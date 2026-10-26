@@ -3062,9 +3062,8 @@ class XabberUploadManager: AbstractXMPPManager {
                         metadata?["duration"] = reference.metadata?["duration"] as? String
                         if reference.localFileUrl == nil,
                            let url = reference.decodedUrl {
-                            let unwrappedUrl = URL(fileURLWithPath: url.absoluteString)
                             try realm.write {
-                                reference.localFileUrl = try? AudioMessageReceiver.shared.encode(url: unwrappedUrl)
+                                reference.localFileUrl = try? AudioMessageReceiver.shared.encode(url: url)
                             }
                         }
                     default:
@@ -3082,13 +3081,17 @@ class XabberUploadManager: AbstractXMPPManager {
                     }
 
                     var data = try Data(contentsOf: localFileUrl as URL)
+                    let originalByteCount = data.count
                     let encryptionKeyb64 = reference.metadata?["encryption-key"] as? String
                     let ivb64 = reference.metadata?["iv"] as? String
                     var encryptedFiles = false
-                    if CommonConfigManager.shared.config.use_file_enryption_by_default,
-                       reference.conversationType.isEncrypted {
+                    if reference.conversationType.isEncrypted {
                         guard let encryptionKeyb64 = encryptionKeyb64,
-                              let ivb64 = ivb64 else {
+                              let ivb64 = ivb64,
+                              let keyBytes = Data(base64Encoded: encryptionKeyb64),
+                              [16, 32].contains(keyBytes.count), keyBytes.base64EncodedString() == encryptionKeyb64,
+                              let ivBytes = Data(base64Encoded: ivb64), ivBytes.count == 16,
+                              ivBytes.base64EncodedString() == ivb64 else {
                             logMediaUploadTrace("media_reference_prepare_failed", details: mediaUploadTraceDetails(context: traceContext, extra: [
                                 ("filename", filename),
                                 ("mediaType", mediaType),
@@ -3098,8 +3101,8 @@ class XabberUploadManager: AbstractXMPPManager {
                             failOnce("Selected file could not be encrypted. Please try again.".localizeString(id: "upload_error_encryption_failed", arguments: []), code: 400)
                             return
                         }
-                        let encryptionKey = Array<UInt8>(base64: encryptionKeyb64)
-                        let iv = Array<UInt8>(base64: ivb64)
+                        let encryptionKey = Array(keyBytes)
+                        let iv = Array(ivBytes)
                         guard let encrypted = try data.encrypt(key: encryptionKey, iv: iv) else {
                             logMediaUploadTrace("media_reference_prepare_failed", details: mediaUploadTraceDetails(context: traceContext, extra: [
                                 ("filename", filename),
@@ -3115,6 +3118,7 @@ class XabberUploadManager: AbstractXMPPManager {
                         encryptedFiles = true
                     }
 
+                    let ciphertextHash = encryptedFiles ? data.sha256Data.hexEncodedString() : nil
                     logMediaUploadTrace("media_reference_prepared", details: mediaUploadTraceDetails(context: traceContext, extra: [
                         ("filename", filename),
                         ("mediaType", mediaType),
@@ -3137,7 +3141,15 @@ class XabberUploadManager: AbstractXMPPManager {
                                         uploadedReference.metadata?["uri"] = getUrl
                                         uploadedReference.metadata?["fileID"] = fileID
                                         uploadedReference.metadata?["filename"] = name
-                                        uploadedReference.metadata?["hash"] = hash
+                                        if let ciphertextHash {
+                                            // Gallery hashes identify server objects; they are not the
+                                            // protected file's locally computed ciphertext integrity.
+                                            uploadedReference.metadata?["gallery-hash"] = hash
+                                            uploadedReference.metadata?["hash"] = ciphertextHash
+                                            uploadedReference.metadata?["size"] = originalByteCount
+                                        } else {
+                                            uploadedReference.metadata?["hash"] = hash
+                                        }
                                         uploadedReference.isUploaded = true
                                         uploadedReference.url = getUrl
                                     }

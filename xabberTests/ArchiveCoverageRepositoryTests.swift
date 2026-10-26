@@ -1,5 +1,6 @@
 import XCTest
 import RealmSwift
+import XMPPFramework
 @testable import xabber
 
 @MainActor
@@ -26,6 +27,170 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
         retainedRealm = nil
         configuration = nil
         super.tearDown()
+    }
+
+
+    func testOpaquePagePersistsServerOrderAndMembershipWithoutDateOrIDSorting() async throws {
+        let repository = makeRepository()
+        var request = makeRequest(queryID: "opaque-order")
+        request.usesFlippedPage = false
+        for (primary, id) in [("p-z", "z"), ("p-2", "2"), ("p-a", "a")] {
+            try persistMessage(primary: primary, archivedID: id)
+        }
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: ["z", "2", "a"], primaryIDs: ["p-z", "p-2", "p-a"], complete: true), for: request)
+        let result = try await repository.commit(page, request: request,
+            freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: request.queryID))
+        guard case .verified(let snapshot) = result else { return XCTFail("Expected opaque ordered proof") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p-z", "p-2", "p-a"])
+        XCTAssertEqual(snapshot.verifiedSegment.orderedArchiveIDs.map(\.rawValue), ["z", "2", "a"])
+        XCTAssertFalse(snapshot.verifiedSegment.contains(ArchiveCursor(rawValue: "5")!))
+    }
+
+    func testMaterializationAndCoverageKeepCanonicallyEquivalentUIDsDistinct() async throws {
+        let ids = ["caf\u{00E9}", "cafe\u{0301}"]
+        let primaries = ["p-composed", "p-decomposed"]
+        for (primary, id) in zip(primaries, ids) {
+            try persistMessage(primary: primary, archivedID: id)
+        }
+        let repository = makeRepository()
+        let materialized = try await repository.materializedMessages(conversation: conversation, archiveIDs: ids)
+        XCTAssertEqual(materialized.map(\.primaryID), primaries)
+        XCTAssertEqual(materialized.map { Array($0.archiveID.utf8) }, ids.map { Array($0.utf8) })
+
+        var request = makeRequest(queryID: "unicode-materialization")
+        request.usesFlippedPage = false
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: ids, primaryIDs: primaries, complete: true), for: request)
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: request.queryID)
+        let result = try await repository.commit(page, request: request, freshnessToken: token)
+        guard case .verified(let snapshot) = result else { return XCTFail("Expected exact UID coverage") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, primaries)
+        XCTAssertEqual(snapshot.verifiedSegment.orderedArchiveIDs.map { Array($0.rawValue.utf8) },
+            ids.map { Array($0.utf8) })
+        let anchor = try await repository.materializedAnchor(conversation: conversation,
+            locator: .archiveID(ArchiveCursor(rawValue: ids[1])!), candidateArchiveIDs: ids)
+        XCTAssertEqual(anchor?.primaryID, primaries[1])
+    }
+
+    func testSuccessfulEmptyUnknownPageIsNoProgressWithoutCoverageOrFalseEmpty() async throws {
+        let repository = makeRepository()
+        let request = makeRequest(queryID: "opaque-no-progress")
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: [], primaryIDs: [], complete: false), for: request)
+        let result = try await repository.commit(page, request: request,
+            freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: request.queryID))
+        XCTAssertEqual(result, .noProgress)
+        let realm = try await Realm(configuration: configuration)
+        XCTAssertTrue(realm.objects(ConversationArchiveCoverageStorageItem.self).isEmpty)
+    }
+
+
+    func testConflictingOpaqueOrderDoesNotReplacePreviouslyCommittedProof() async throws {
+        let repository = makeRepository()
+        var request = makeRequest(queryID: "opaque-consistent")
+        request.usesFlippedPage = false
+        for (primary, id) in [("p-z", "z"), ("p-2", "2"), ("p-a", "a")] {
+            try persistMessage(primary: primary, archivedID: id)
+        }
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: request.queryID)
+        let first = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: ["z", "2", "a"], primaryIDs: ["p-z", "p-2", "p-a"], complete: true), for: request)
+        _ = try await repository.commit(first, request: request, freshnessToken: token)
+        let conflicting = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: ["2", "z", "a"], primaryIDs: ["p-2", "p-z", "p-a"], complete: true), for: request)
+        do {
+            _ = try await repository.commit(conflicting, request: request, freshnessToken: token)
+            XCTFail("A contradictory page cannot replace server order")
+        } catch {
+            XCTAssertEqual(error as? ArchiveCoverageRepositoryError, .persistedMessageIdentityMismatch)
+        }
+        let realm = try await Realm(configuration: configuration)
+        let stored = try XCTUnwrap(realm.objects(ConversationArchiveCoverageStorageItem.self).first)
+        XCTAssertEqual(stored.coverageGeneration, 1)
+        XCTAssertEqual(stored.segments.first?.orderedArchiveIDs.map(\.rawValue), ["z", "2", "a"])
+    }
+
+    func testCorruptCoverageMetadataCannotBeAdmittedAsAnEmptyArchive() async throws {
+        let realm = try await Realm(configuration: configuration)
+        try realm.write {
+            let stored = ConversationArchiveCoverageStorageItem.ensure(key: conversation, in: realm)
+            stored.archiveFreshnessFingerprint = "session:1"
+            stored.coverageGeneration = 1
+            stored.segmentsJSON = "{broken"
+        }
+        let admission = try await makeRepository().verifiedAdmission(for: currentTailIntent(.latest),
+            freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "read-corruption"))
+        XCTAssertNil(admission)
+    }
+
+
+    func testLatestLargeLedgerMaterializesOnlyItsBoundedEightyRowWindow() async throws {
+        let probe = ArchiveMaterializationProbe()
+        let configuration = self.configuration!
+        let repository = RealmArchiveCoverageRepository(realmProvider: { try Realm(configuration: configuration) },
+            materializationBatchObserver: { probe.record(ids: $0, rows: $1) })
+        let ids = (0..<100_000).map { ArchiveCursor(rawValue: "opaque/" + String($0))! }
+        let segment = try XCTUnwrap(ArchiveCoverageSegment(orderedArchiveIDs: ids,
+            reachesArchiveStart: true, reachesLiveEdge: true, fingerprint: "session:1", isVerified: true))
+        let realm = try await Realm(configuration: configuration)
+        try realm.write {
+            let storage = ConversationArchiveCoverageStorageItem.ensure(key: conversation, in: realm)
+            storage.archiveFreshnessFingerprint = "session:1"
+            storage.coverageGeneration = 1
+            storage.segments = [segment]
+            for index in Array(99_920..<100_000) + [0, 1] {
+                let message = MessageStorageItem()
+                message.primary = "p/" + String(index)
+                message.owner = conversation.owner
+                message.opponent = conversation.jid
+                message.conversationType = conversation.conversationType
+                message.mamArchiveId = ids[index].rawValue
+                message.date = Date(timeIntervalSince1970: Double(100_000 - index))
+                realm.add(message)
+            }
+        }
+        let admission = try await repository.verifiedAdmission(for: currentTailIntent(.latest),
+            freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "large-ledger"))
+        guard case .verified(let snapshot) = admission else { return XCTFail("Expected bounded persisted admission") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, (99_920..<100_000).map { "p/" + String($0) })
+        XCTAssertEqual(probe.batches.map(\.ids), [80])
+        XCTAssertEqual(probe.batches.map(\.rows), [80])
+    }
+
+    func testSparseOpaqueLedgerScansBoundedBatchesWithoutDroppingVisibleRows() async throws {
+        let probe = ArchiveMaterializationProbe()
+        let configuration = self.configuration!
+        let repository = RealmArchiveCoverageRepository(realmProvider: { try Realm(configuration: configuration) },
+            materializationBatchObserver: { probe.record(ids: $0, rows: $1) })
+        let ids = (0..<240).map { ArchiveCursor(rawValue: "opaque/" + String($0))! }
+        let segment = try XCTUnwrap(ArchiveCoverageSegment(orderedArchiveIDs: ids,
+            reachesArchiveStart: true, reachesLiveEdge: true, fingerprint: "session:1", isVerified: true))
+        let realm = try await Realm(configuration: configuration)
+        try realm.write {
+            let storage = ConversationArchiveCoverageStorageItem.ensure(key: conversation, in: realm)
+            storage.archiveFreshnessFingerprint = "session:1"
+            storage.coverageGeneration = 1
+            storage.segments = [segment]
+            for index in [1, 119, 160, 220] {
+                let message = MessageStorageItem()
+                message.primary = "p/" + String(index)
+                message.owner = conversation.owner
+                message.opponent = conversation.jid
+                message.conversationType = conversation.conversationType
+                message.mamArchiveId = ids[index].rawValue
+                message.isDeleted = index == 220
+                realm.add(message)
+            }
+        }
+        let intent = ArchiveWindowIntent(conversation: conversation, locator: .latest,
+            contextBefore: 2, contextAfter: 0, priority: .visibleIntegrity)
+        let admission = try await repository.verifiedAdmission(for: intent,
+            freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "sparse-ledger"))
+        guard case .verified(let snapshot) = admission else { return XCTFail("Expected sparse visible admission") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p/119", "p/160"])
+        XCTAssertTrue(probe.batches.allSatisfy { $0.ids <= 100 && $0.rows <= 100 })
+        XCTAssertLessThan(probe.batches.reduce(0) { $0 + $1.rows }, 10)
     }
 
     func testMissingPersistedRowsEmitExactUnsampledCommitDiagnostic() async throws {
@@ -381,7 +546,8 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             contextAfter: 2,
             proofFingerprint: "session:1",
             isUnfiltered: true,
-            producesContinuousCoverage: true
+            producesContinuousCoverage: true,
+            usesFlippedPage: true
         )
         let olderPage = try ArchiveTransportReceiptValidator.validate(
             ArchiveTransportReceipt(
@@ -452,7 +618,8 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             contextAfter: 0,
             proofFingerprint: "session:1",
             isUnfiltered: true,
-            producesContinuousCoverage: true
+            producesContinuousCoverage: true,
+            usesFlippedPage: true
         )
         let emptyPage = try ArchiveTransportReceiptValidator.validate(
             receipt(
@@ -518,7 +685,8 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
                 reachesArchiveStart: true,
                 reachesLiveEdge: false,
                 fingerprint: "session:1",
-                isVerified: true
+                isVerified: true,
+                orderedArchiveIDs: [oldest, newest]
             ))]
         }
 
@@ -532,7 +700,8 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             contextAfter: 100,
             proofFingerprint: "session:1",
             isUnfiltered: true,
-            producesContinuousCoverage: true
+            producesContinuousCoverage: true,
+            usesFlippedPage: true
         )
         let emptyPage = try ArchiveTransportReceiptValidator.validate(
             receipt(
@@ -740,6 +909,18 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
         // Models a MAM-backed row persisted while no chat presentation is
         // attached, so the previously proven live edge was not extended.
         try persistMessage(primary: "p30", archivedID: "30")
+        let tailRealm = try await Realm(configuration: configuration)
+        try tailRealm.write {
+            let chat = LastChatsStorageItem()
+            chat.owner = conversation.owner
+            chat.jid = conversation.jid
+            chat.conversationType = conversation.conversationType
+            chat.primary = LastChatsStorageItem.genPrimary(jid: conversation.jid,
+                owner: conversation.owner, conversationType: conversation.conversationType)
+            chat.lastMessage = tailRealm.object(ofType: MessageStorageItem.self, forPrimaryKey: "p30")
+            chat.lastMessageId = "m30"
+            tailRealm.add(chat, update: .modified)
+        }
 
         let admission = try await repository.verifiedAdmission(
             for: ArchiveWindowIntent(
@@ -756,6 +937,179 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             admission,
             "A newer durable MAM cursor must force a fresh latest request"
         )
+    }
+
+    func testLatestAdmissionRequiresFreshMAMForCurrentNormallyPersistedLiveTail() async throws {
+        let repository = makeRepository()
+        let token = try await seedCurrentTailCoverage(repository)
+        let primary = try persistNormalLiveTail()
+        let before = try await repository.verifiedAdmission(
+            for: currentTailIntent(.latest), freshnessToken: token
+        )
+        XCTAssertNil(before, "A server-accepted current live tail must invalidate the cached latest page")
+
+        let realm = try await Realm(configuration: configuration)
+        realm.refresh()
+        let live = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(live.archivedId, "opaque-delivery-reference")
+        XCTAssertEqual(live.mamArchiveId, "", "A raw stanza reference cannot become a MAM cursor")
+        XCTAssertEqual(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversation.jid,
+                owner: conversation.owner, conversationType: conversation.conversationType))?.lastMessage?.primary,
+            primary, "Use the current tail produced by ordinary message persistence")
+
+        let request = makeRequest(queryID: "q-current-live-tail-owned-MAM")
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: ["30", "20", "10"], primaryIDs: [primary, "p20", "p10"], complete: true), for: request)
+        // The normal MAM projection reconciles the actual outer result identity
+        // before the validated transport page can commit archive membership.
+        try realm.write {
+            let projection = MessageStorageItem()
+            projection.owner = live.owner
+            projection.opponent = live.opponent
+            projection.conversationType = live.conversationType
+            projection.messageId = live.messageId
+            projection.date = live.date
+            projection.sentDate = live.sentDate
+            projection.shouldReconcileMAMArchiveIdentity = true
+            projection.mamArchiveId = "30"
+            _ = projection.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+        _ = try await repository.commit(page, request: request, freshnessToken: token)
+        let after = try await repository.verifiedAdmission(
+            for: currentTailIntent(.latest), freshnessToken: token
+        )
+        guard case .verified(let snapshot) = after else {
+            return XCTFail("Only the fresh owned archive page should restore latest admission")
+        }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20", primary])
+        XCTAssertEqual(snapshot.verifiedSegment.newest.rawValue, "30")
+    }
+
+    func testFirstUnreadWithoutBoundaryRejectsCachedPageMissingCurrentLiveTail() async throws {
+        let repository = makeRepository()
+        let token = try await seedCurrentTailCoverage(repository)
+        _ = try persistNormalLiveTail()
+        let admission = try await repository.verifiedAdmission(
+            for: currentTailIntent(.firstUnread(after: nil)), freshnessToken: token
+        )
+        XCTAssertNil(admission)
+    }
+
+    func testAuthoritativeEmptyCannotReadmitAfterCurrentNormallyPersistedLiveTail() async throws {
+        let repository = makeRepository()
+        let request = makeRequest(queryID: "q-empty-before-normal-live-tail")
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: request.queryID)
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: [], primaryIDs: [], complete: true), for: request)
+        _ = try await repository.commit(page, request: request, freshnessToken: token)
+        _ = try persistNormalLiveTail()
+        let admission = try await repository.verifiedAdmission(
+            for: currentTailIntent(.latest), freshnessToken: token
+        )
+        XCTAssertNil(admission, "The old empty proof cannot suppress a new durable current live tail")
+    }
+
+    func testCurrentTailInvalidationIgnoresOlderNonTailAndUnacknowledgedOrInvisibleRows() async throws {
+        let repository = makeRepository()
+        let token = try await seedCurrentTailCoverage(repository)
+        _ = try persistNormalLiveTail(originID: "older-live", stamp: "1970-01-01T00:00:15Z")
+        try await assertCurrentTailAdmission(repository, token: token, context: "older non-tail")
+
+        _ = try persistNormalLiveTail(originID: "pending-outgoing", rawReference: nil) {
+            $0.outgoing = true
+            $0.state = .sending
+        }
+        try await assertCurrentTailAdmission(repository, token: token, context: "unacknowledged pending tail")
+
+        let hidden = try persistNormalLiveTail(originID: "hidden-live")
+        try mutateTail(hidden) { $0.isLocallyHiddenByReport = true }
+        try await assertCurrentTailAdmission(repository, token: token, context: "hidden tail")
+
+        let deleted = try persistNormalLiveTail(originID: "deleted-live")
+        try mutateTail(deleted) { $0.isDeleted = true }
+        try await assertCurrentTailAdmission(repository, token: token, context: "deleted tail")
+
+        let tombstoned = try persistNormalLiveTail(originID: "tombstoned-live")
+        try mutateTail(tombstoned) { $0.deleteState = .autoDeleted }
+        try await assertCurrentTailAdmission(repository, token: token, context: "nonvisible tombstone tail")
+
+        let expired = try persistNormalLiveTail(originID: "expired-live")
+        try mutateTail(expired) { $0.autoDeleteExpiresAt = 1 }
+        try await assertCurrentTailAdmission(repository, token: token, context: "operationally expired tail")
+
+        for field in ["owner", "opponent", "conversationType"] {
+            let foreign = try persistNormalLiveTail(originID: "wrong-\(field)")
+            try mutateTail(foreign) {
+                switch field {
+                case "owner": $0.owner = "other-owner@example.org"
+                case "opponent": $0.opponent = "other-peer@example.org"
+                default: $0.conversationType = .omemo
+                }
+            }
+            try await assertCurrentTailAdmission(repository, token: token, context: "wrong \(field)")
+        }
+    }
+
+    private func currentTailIntent(_ locator: ArchiveWindowLocator) -> ArchiveWindowIntent {
+        ArchiveWindowIntent(conversation: conversation, locator: locator,
+            contextBefore: 80, contextAfter: 0, priority: .visibleIntegrity)
+    }
+
+    private func seedCurrentTailCoverage(_ repository: RealmArchiveCoverageRepository) async throws -> ArchiveFreshnessToken {
+        try persistMessage(primary: "p10", archivedID: "10")
+        try persistMessage(primary: "p20", archivedID: "20")
+        let request = makeRequest(queryID: "q-proven-before-live-tail")
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: request.queryID)
+        _ = try await repository.commit(validatedPage(request: request, primaryIDs: ["p20", "p10"]),
+            request: request, freshnessToken: token)
+        let realm = try await Realm(configuration: configuration)
+        try realm.write {
+            let chat = LastChatsStorageItem()
+            chat.owner = conversation.owner
+            chat.jid = conversation.jid
+            chat.conversationType = conversation.conversationType
+            chat.primary = LastChatsStorageItem.genPrimary(jid: conversation.jid,
+                owner: conversation.owner, conversationType: conversation.conversationType)
+            chat.lastMessage = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: "p20")
+            chat.lastMessageId = "m20"
+            realm.add(chat, update: .modified)
+        }
+        return token
+    }
+
+    private func persistNormalLiveTail(originID: String = "normal-live-tail",
+        rawReference: String? = "opaque-delivery-reference", stamp: String = "1970-01-01T00:00:30Z",
+        configure: (MessageStorageItem) -> Void = { _ in }) throws -> String {
+        let reference = rawReference.map {
+            "<stanza-id xmlns='urn:xmpp:sid:0' by='\(conversation.owner)' id='\($0)'/>"
+        } ?? ""
+        let wire = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(conversation.jid)/device' to='\(conversation.owner)' id='\(originID)' type='chat'><body>live tail</body><origin-id xmlns='urn:xmpp:sid:0' id='\(originID)'/>\(reference)<time xmlns='https://xabber.com/protocol/delivery' by='\(conversation.owner)' stamp='\(stamp)'/></message>")
+        let item = MessageStorageItem()
+        item.configureIncomingMessage(wire, owner: conversation.owner, opponent: conversation.jid,
+            outgoing: false, isRead: false, date: try XCTUnwrap(getDeliveryTime(wire, owner: conversation.owner)))
+        item.state = .deliver
+        configure(item)
+        let realm = try Realm(configuration: configuration)
+        try realm.write { _ = item.applyMessagePersistence(in: realm, silentNotifications: true) }
+        return item.primary
+    }
+
+    private func mutateTail(_ primary: String, _ change: (MessageStorageItem) -> Void) throws {
+        let realm = try Realm(configuration: configuration)
+        let item = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+        try realm.write { change(item) }
+    }
+
+    private func assertCurrentTailAdmission(_ repository: RealmArchiveCoverageRepository,
+        token: ArchiveFreshnessToken, context: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let admission = try await repository.verifiedAdmission(
+            for: currentTailIntent(.latest), freshnessToken: token
+        )
+        guard case .verified(let snapshot) = admission else {
+            return XCTFail("Valid cached MAM proof must remain available: \(context)", file: file, line: line)
+        }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20"], context, file: file, line: line)
     }
 
     func testLegacySessionOneCoverageCannotAdmitRandomizedProcessGeneration() async throws {
@@ -972,7 +1326,8 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             contextAfter: 0,
             proofFingerprint: "session:\(connectionGeneration)",
             isUnfiltered: true,
-            producesContinuousCoverage: true
+            producesContinuousCoverage: true,
+            usesFlippedPage: true
         )
     }
 
@@ -1015,7 +1370,8 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             contextAfter: 30,
             proofFingerprint: fingerprint,
             isUnfiltered: true,
-            producesContinuousCoverage: true
+            producesContinuousCoverage: true,
+            usesFlippedPage: true
         )
     }
 
@@ -1060,5 +1416,18 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             message.date = Date(timeIntervalSince1970: TimeInterval(archivedID) ?? 0)
             realm.add(message, update: .modified)
         }
+    }
+}
+
+private final class ArchiveMaterializationProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [(ids: Int, rows: Int)] = []
+    func record(ids: Int, rows: Int) {
+        lock.lock(); defer { lock.unlock() }
+        values.append((ids, rows))
+    }
+    var batches: [(ids: Int, rows: Int)] {
+        lock.lock(); defer { lock.unlock() }
+        return values
     }
 }

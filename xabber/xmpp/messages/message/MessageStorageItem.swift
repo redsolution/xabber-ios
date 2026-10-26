@@ -263,36 +263,24 @@ struct MessageHistoryOrderKey: Comparable, Equatable {
     }
 
     static func < (lhs: MessageHistoryOrderKey, rhs: MessageHistoryOrderKey) -> Bool {
-        if lhs.date != rhs.date {
-            return lhs.date < rhs.date
-        }
+        // This is only the deterministic local cache order. Verified MAM
+        // windows use their server page ledger, never the spelling of a UID.
+        MessageHistoryPositionComponents.make(primary: lhs.primary, archivedId: nil,
+            messageId: lhs.messageId, date: lhs.date)
+            < MessageHistoryPositionComponents.make(primary: rhs.primary, archivedId: nil,
+                messageId: rhs.messageId, date: rhs.date)
+    }
 
-        let cursorComparison = compareIdentifier(lhs.cursorId, rhs.cursorId)
-        if cursorComparison != .orderedSame {
-            return cursorComparison == .orderedAscending
-        }
-
-        let messageComparison = compareIdentifier(lhs.messageId, rhs.messageId)
-        if messageComparison != .orderedSame {
-            return messageComparison == .orderedAscending
-        }
-
-        let primaryComparison = compareIdentifier(lhs.primary, rhs.primary)
-        if primaryComparison != .orderedSame {
-            return primaryComparison == .orderedAscending
-        }
-        return lhs.primary < rhs.primary
+    static func == (lhs: MessageHistoryOrderKey, rhs: MessageHistoryOrderKey) -> Bool {
+        MessageHistoryPositionComponents.make(primary: lhs.primary, archivedId: nil,
+            messageId: lhs.messageId, date: lhs.date)
+            == MessageHistoryPositionComponents.make(primary: rhs.primary, archivedId: nil,
+                messageId: rhs.messageId, date: rhs.date)
     }
 
     private static func normalized(_ value: String?) -> String? {
-        guard let value, value.isNotEmpty else {
-            return nil
-        }
+        guard let value, value.isNotEmpty else { return nil }
         return value
-    }
-
-    private static func compareIdentifier(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        lhs.compare(rhs, options: [.numeric, .caseInsensitive])
     }
 }
 
@@ -309,28 +297,16 @@ struct MessageHistoryPositionComponents: Comparable, Equatable {
         messageId: String?,
         date: Date
     ) -> MessageHistoryPositionComponents {
-        let archivedId = archivedId?.isNotEmpty == true ? archivedId! : ""
-        let messageId = messageId?.isNotEmpty == true ? messageId! : ""
-        let identity = archivedId + "\u{1F}" + messageId + "\u{1F}" + primary
-
-        if let numericArchiveId = Int64(archivedId), archivedId.isNotEmpty {
-            return MessageHistoryPositionComponents(
-                ordinal: chronologicalOrdinal(date: date, numericArchiveId: numericArchiveId, cursor: archivedId),
-                kind: 1,
-                high: numericArchiveId,
-                low: 0,
-                discriminator: stableDiscriminator(identity)
-            )
-        }
-
-        let cursor = archivedId.isNotEmpty ? archivedId : (messageId.isNotEmpty ? messageId : primary)
-        let bytes = Array(cursor.utf8)
+        // A local primary is stable when an archive replay adds/replaces its
+        // opaque MAM token. No part of that token supplies chronology.
+        let identity = primary.isNotEmpty ? primary : (messageId ?? "")
+        let discriminator = stableDiscriminator(identity)
         return MessageHistoryPositionComponents(
-            ordinal: chronologicalOrdinal(date: date, numericArchiveId: nil, cursor: cursor),
-            kind: archivedId.isNotEmpty ? 2 : 0,
-            high: lexicographicChunk(bytes, offset: 0),
-            low: lexicographicChunk(bytes, offset: 7),
-            discriminator: stableDiscriminator(identity)
+            ordinal: chronologicalOrdinal(date: date, tie: 0),
+            kind: 0,
+            high: localIdentityChunk(Array(identity.utf8), offset: 0),
+            low: localIdentityChunk(Array(identity.utf8), offset: 7),
+            discriminator: discriminator
         )
     }
 
@@ -342,14 +318,11 @@ struct MessageHistoryPositionComponents: Comparable, Equatable {
         return lhs.discriminator < rhs.discriminator
     }
 
-    private static func lexicographicChunk(_ bytes: [UInt8], offset: Int) -> Int64 {
+    private static func localIdentityChunk(_ bytes: [UInt8], offset: Int) -> Int64 {
         var value: UInt64 = 0
         for index in 0..<7 {
             value <<= 8
-            let sourceIndex = offset + index
-            if sourceIndex < bytes.count {
-                value |= UInt64(bytes[sourceIndex])
-            }
+            if offset + index < bytes.count { value |= UInt64(bytes[offset + index]) }
         }
         return Int64(value)
     }
@@ -363,26 +336,12 @@ struct MessageHistoryPositionComponents: Comparable, Equatable {
         return Int64(value & UInt64(Int64.max))
     }
 
-    private static func chronologicalOrdinal(
-        date: Date,
-        numericArchiveId: Int64?,
-        cursor: String
-    ) -> Int64 {
+    private static func chronologicalOrdinal(date: Date, tie: Int64) -> Int64 {
         let millisecondsSinceUnixEpoch = Int64((date.timeIntervalSince1970 * 1_000).rounded(.towardZero))
-        let millisecondsAtReferenceEpoch: Int64 = 946_684_800_000 // 2000-01-01T00:00:00Z
+        let millisecondsAtReferenceEpoch: Int64 = 946_684_800_000
         let timeComponent = millisecondsSinceUnixEpoch - millisecondsAtReferenceEpoch
         let scale: Int64 = 1_048_576
         let tieRange: Int64 = 1_000_000
-        let tie: Int64
-        if let numericArchiveId {
-            tie = ((numericArchiveId % tieRange) + tieRange) % tieRange
-        } else {
-            var suffix: UInt64 = 0
-            for byte in cursor.utf8.suffix(3) {
-                suffix = (suffix << 8) | UInt64(byte)
-            }
-            tie = Int64(suffix % UInt64(tieRange))
-        }
         let (scaled, overflow) = timeComponent.multipliedReportingOverflow(by: scale)
         guard !overflow else {
             return timeComponent >= 0 ? Int64.max - tieRange + tie : Int64.min + tie
@@ -654,18 +613,13 @@ class MessageStorageItem: Object {
     
     @objc dynamic var archivedId: String = "" {
         didSet {
-            rawProtocolStanzaIDNumericValue = Self.rawProtocolStanzaIDNumericValue(
-                from: archivedId
-            )
+            rawProtocolStanzaIDNumericValue = 0
             refreshHistoryPositionComponents()
         }
     }
 
-    /// Numeric projection of the raw protocol stanza ID in `archivedId`.
-    /// It is intentionally separate from `mamArchiveId`: XEP-SYNC unread
-    /// boundaries are compared against the former, while MAM/RSM cursors use
-    /// only the latter. Zero means the raw ID is absent, nonnumeric, or cannot
-    /// fit in Realm's signed integer storage.
+    /// Legacy schema column retained for non-destructive upgrades. Archive
+    /// and stanza IDs are opaque; runtime code never derives a number here.
     @objc dynamic var rawProtocolStanzaIDNumericValue: Int64 = 0
 
     /// The outer XEP-0313 `<result id>` assigned by the archive. Unlike
@@ -987,14 +941,9 @@ class MessageStorageItem: Object {
     }
 
     static func rawProtocolStanzaIDNumericValue(from rawValue: String?) -> Int64 {
-        guard let rawValue = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let numericValue = UInt64(rawValue),
-              numericValue > 0,
-              numericValue <= UInt64(Int64.max) else {
-            return 0
-        }
-        return Int64(numericValue)
+        0
     }
+
     var groupMentionIntent: GroupMessageMentionIntent? {
         get { GroupMessageMentionsCodec.intent(fromStorageValue: groupMentionIntent_) }
         set { groupMentionIntent_ = GroupMessageMentionsCodec.storageValue(for: newValue) }
@@ -1826,7 +1775,7 @@ class MessageStorageItem: Object {
         self.archivedId = getStanzaId(messageContainer, owner: self.owner)
         self.previousId = getPreviousId(messageContainer)
         self.updatePrimary()
-        self.references.append(objectsIn: parseReferences(messageContainer, primary: self.primary, jid: opponent, owner: owner))
+        self.references.append(objectsIn: parseReferences(messageContainer, primary: self.primary, jid: opponent, owner: owner, sourceDate: date))
         self.legacyBody = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: "jabber:client").first?.stringValue ?? ""
         self.body = self.legacyBody
         self.systemMetadata = parseSystemMessageMetadata(messageContainer, source: source)
@@ -1845,7 +1794,8 @@ class MessageStorageItem: Object {
             messageContainer,
             primary: self.primary,
             jid: opponent,
-            owner: owner
+            owner: owner,
+            sourceDate: date
         )
         let parsedInlineForwards = parseInlineMessages(
             messageContainer,
@@ -1887,7 +1837,7 @@ class MessageStorageItem: Object {
         self.archivedId = getStanzaId(messageContainer, owner: self.owner)
         self.previousId = getPreviousId(messageContainer)
         updatePrimary()
-        self.references.append(objectsIn: parseReferences(messageContainer, primary: self.primary, jid: opponent, owner: owner))
+        self.references.append(objectsIn: parseReferences(messageContainer, primary: self.primary, jid: opponent, owner: owner, sourceDate: date))
         self.groupMentionIntent = GroupMessageMentionsCodec.decode(from: messageContainer)
         self.body = normalizedIncomingTextBody(from: messageContainer)
         if messageContainer.from == nil {
@@ -1923,6 +1873,25 @@ class MessageStorageItem: Object {
 //        }
     }
     
+    internal var outgoingOperationalDate: Date {
+        guard outgoing, let value = systemMetadata?["localOutgoingOperationalReferenceDate"] as? Double,
+              value.isFinite else { return sentDate }
+        return Date(timeIntervalSinceReferenceDate: value)
+    }
+
+    internal func applyOutgoingAuthoredTime(_ time: Omemo2PayloadCodec.AuthoredTime) {
+        var metadata = systemMetadata ?? [:]
+        // This clock belongs to queue/TTL policy, never displayed chronology.
+        if metadata["localOutgoingOperationalReferenceDate"] == nil {
+            metadata["localOutgoingOperationalReferenceDate"] = sentDate.timeIntervalSinceReferenceDate
+        }
+        date = time.date
+        sentDate = time.date
+        references.forEach { $0.sentDate = time.date }
+        metadata["localAuthoredSCETime"] = time.xml
+        systemMetadata = metadata
+    }
+
     func configureOutgoingMessage(_ body: String, legacy: String, messageId: String, owner: String, opponent: String, references: [MessageReferenceStorageItem], inlineForwards: [MessageForwardsInlineStorageItem]) {
         self.inlineForwards.append(objectsIn: inlineForwards)
         self.references.append(objectsIn: references)
@@ -1942,33 +1911,33 @@ class MessageStorageItem: Object {
         try? self.references.forEach {
             $0.messageId = self.primary
             $0.sentDate = Date()
-            if CommonConfigManager.shared.config.use_file_enryption_by_default {
-                
-                if $0.conversationType.isEncrypted && !$0.isUploaded && [.media, .voice].contains($0.kind) {
-                    
-                    var key = Data(count: 32)
-                    
-                    key.withUnsafeMutableBytes { (bytes) -> Void in
-                        _ = SecRandomCopyBytes(kSecRandomDefault, 32, bytes.baseAddress!)
-                    }
-                    
-                    let salt = Array<UInt8>(repeating: 0, count: 32)
-                    
-                    let hkdf = try HKDF(
-                        password: key.bytes,
-                        salt: salt,
-                        info: Array("Files encryption".data(using: .utf8)!),
-                        keyLength: key.bytes.count,
-                        variant: .sha256
-                    ).calculate()
-                    
-                    let encryptionKey: Array<UInt8> = Array(hkdf.prefix(16))
-                    let iv: Array<UInt8> = Array(hkdf.suffix(16))
-                    
-                    $0.metadata?["encryption-key"] = encryptionKey.toBase64()
-                    $0.metadata?["iv"] = iv.toBase64()
-                }
+            guard $0.conversationType.isEncrypted, !$0.isUploaded, [.media, .voice].contains($0.kind) else { return }
+            var key = Data(count: 32)
+
+            let randomStatus = key.withUnsafeMutableBytes { bytes in
+                SecRandomCopyBytes(kSecRandomDefault, 32, bytes.baseAddress!)
             }
+            guard randomStatus == errSecSuccess else {
+                $0.metadata?["encryption-key"] = nil
+                $0.metadata?["iv"] = nil
+                return
+            }
+
+            let salt = Array<UInt8>(repeating: 0, count: 32)
+
+            let hkdf = try HKDF(
+                password: key.bytes,
+                salt: salt,
+                info: Array("Files encryption".data(using: .utf8)!),
+                keyLength: key.bytes.count,
+                variant: .sha256
+            ).calculate()
+
+            let encryptionKey: Array<UInt8> = Array(hkdf.prefix(16))
+            let iv: Array<UInt8> = Array(hkdf.suffix(16))
+
+            $0.metadata?["encryption-key"] = encryptionKey.toBase64()
+            $0.metadata?["iv"] = iv.toBase64()
         }
         
     }
@@ -2208,6 +2177,22 @@ class MessageStorageItem: Object {
             if shouldReconcileMAMArchiveIdentity,
                mamArchiveId.isNotEmpty,
                instance.mamArchiveId != mamArchiveId {
+                if instance.mamArchiveId.isNotEmpty {
+                    var flags = 0
+                    if owner == instance.owner, opponent == instance.opponent,
+                       conversationType == instance.conversationType { flags |= 1 }
+                    if hasSameIncomingContent(as: instance) { flags |= 2 }
+                    if date == instance.date { flags |= 4 }
+                    if outgoing == instance.outgoing { flags |= 8 }
+                    if messageType == instance.messageType { flags |= 16 }
+                    if let incomingXML = originalStanza?.xmlString,
+                       let storedXML = realm.object(ofType: MessageStanzaStorageItem.self,
+                            forPrimaryKey: instance.primary + "_stanza")?.stanza,
+                       storedXML.isNotEmpty,
+                       Data(incomingXML.utf8) == Data(storedXML.utf8) { flags |= 32 }
+                    ArchiveEngineObservability.event(.persistenceIdentityRebind, value: flags)
+                    ChatArchiveDebugTrace.logDiagnostic("archivePersistenceIdentityRebind", [("flags", flags)])
+                }
                 instance.mamArchiveId = mamArchiveId
             }
             if self.trustedSource && !instance.trustedSource {
@@ -2570,6 +2555,10 @@ class MessageStorageItem: Object {
                                     thumb.addAttribute(withName: "uri", stringValue: value)
                                     file.addChild(thumb)
                                 }
+                            case "hash" where reference.metadata?.keys.contains("encryption-key") == true || reference.metadata?.keys.contains("iv") == true:
+                                if let hash = EncryptedAttachmentHashCodec.element(metadata: reference.metadata) {
+                                    file.addChild(hash)
+                                }
                             case "media-type", "name", "height", "width", "size", "desc", "duration", "hash", "orientation", "video_duration":
                                 if let value = $0.value as? String {
                                     file.addChild(DDXMLElement(name: $0.key, stringValue: value))
@@ -2580,8 +2569,9 @@ class MessageStorageItem: Object {
                                 break
                         }
                     }
-                    if let iv = reference.metadata?["iv"] as? String,
-                       let encryptionKey = reference.metadata?["encryption-key"] as? String {
+                    if reference.metadata?.keys.contains("iv") == true || reference.metadata?.keys.contains("encryption-key") == true {
+                        let iv = reference.metadata?["iv"] as? String ?? ""
+                        let encryptionKey = reference.metadata?["encryption-key"] as? String ?? ""
                         let encryptedElement = DDXMLElement(name: "encrypted", xmlns: "urn:xmpp:esfs:0")
                         let keyElement = DDXMLElement(name: "key")
                         keyElement.stringValue = encryptionKey
@@ -2708,8 +2698,9 @@ class MessageStorageItem: Object {
                     }
                     let file = DDXMLElement(name: "file")
                     
-                    if let iv = reference.metadata?["iv"] as? String,
-                       let encryptionKey = reference.metadata?["encryption-key"] as? String {
+                    if reference.metadata?.keys.contains("iv") == true || reference.metadata?.keys.contains("encryption-key") == true {
+                        let iv = reference.metadata?["iv"] as? String ?? ""
+                        let encryptionKey = reference.metadata?["encryption-key"] as? String ?? ""
                         let encryptedElement = DDXMLElement(name: "encrypted", xmlns: "urn:xmpp:esfs:0")
                         let keyElement = DDXMLElement(name: "key")
                         keyElement.stringValue = encryptionKey
@@ -2725,7 +2716,14 @@ class MessageStorageItem: Object {
                     file.addChild(DDXMLElement(name: "desc", stringValue: "Voice message"))
                     file.addChild(DDXMLElement(name: "duration", stringValue: "\(reference.duration ?? 0)"))
                     
-                    if let url = reference.localFileUrl,
+                    if reference.metadata?.keys.contains("encryption-key") == true || reference.metadata?.keys.contains("iv") == true {
+                        if let size = reference.metadata?["size"] {
+                            file.addChild(DDXMLElement(name: "size", stringValue: "\(size)"))
+                        }
+                        if let hash = EncryptedAttachmentHashCodec.element(metadata: reference.metadata) {
+                            file.addChild(hash)
+                        }
+                    } else if let url = reference.localFileUrl,
                        let data = try? Data(contentsOf: url) {
                         file.addChild(DDXMLElement(name: "size", stringValue: "\(data.bytes.count)"))
                         let hashed = SHA256.hash(data: data).compactMap { String(format: "%02x", $0) }.joined()
@@ -2984,8 +2982,16 @@ enum ChatLocalHistoryLinkedIndex {
         )
     }
 
-    static func upsert(_ message: MessageStorageItem, in realm: Realm) {
+    static func upsert(
+        _ message: MessageStorageItem,
+        in realm: Realm,
+        neighborMaterializationObserver: ((Int) -> Void)? = nil
+    ) {
         precondition(realm.isInWriteTransaction, "History index updates must share the message write transaction")
+        // Counts range-query candidates materialized by this upsert, excluding
+        // exact primary-key lookups and the explicit legacy rebuild path.
+        var materializedNeighborCount = 0
+        defer { neighborMaterializationObserver?(materializedNeighborCount) }
         guard message.primary.isNotEmpty,
               message.owner.isNotEmpty,
               message.opponent.isNotEmpty else {
@@ -3043,18 +3049,10 @@ enum ChatLocalHistoryLinkedIndex {
             return
         }
 
-        let orderedCandidates = scopedMessages(for: message, in: realm).sorted {
-            MessageHistoryOrderKey(message: $0) < MessageHistoryOrderKey(message: $1)
-        }
-        let insertionIndex = orderedCandidates.firstIndex {
-            !(MessageHistoryOrderKey(message: $0) < messageOrder)
-        } ?? orderedCandidates.endIndex
-        let previous = insertionIndex > orderedCandidates.startIndex
-            ? orderedCandidates[orderedCandidates.index(before: insertionIndex)]
-            : nil
-        let next = insertionIndex < orderedCandidates.endIndex
-            ? orderedCandidates[insertionIndex]
-            : nil
+        let candidates = scopedMessages(for: message, in: realm)
+        let previous = neighbor(of: message, before: true, candidates: candidates)
+        let next = neighbor(of: message, before: false, candidates: candidates)
+        materializedNeighborCount = (previous == nil ? 0 : 1) + (next == nil ? 0 : 1)
 
         message.historyPreviousMessagePrimary = previous?.primary
         message.historyNextMessagePrimary = next?.primary
@@ -3062,6 +3060,44 @@ enum ChatLocalHistoryLinkedIndex {
         previous?.historyNextMessagePrimary = message.primary
         next?.historyPreviousMessagePrimary = message.primary
         state.indexedVisibleCount += 1
+    }
+
+    private static func neighbor(
+        of message: MessageStorageItem,
+        before: Bool,
+        candidates: Results<MessageStorageItem>
+    ) -> MessageStorageItem? {
+        let position = MessageHistoryPositionComponents.make(
+            primary: message.primary,
+            archivedId: nil,
+            messageId: message.messageId,
+            date: message.date
+        )
+        let fields: [(String, NSNumber)] = [
+            ("historyPositionOrdinal", NSNumber(value: position.ordinal)),
+            ("historyPositionKind", NSNumber(value: position.kind)),
+            ("historyPositionHigh", NSNumber(value: position.high)),
+            ("historyPositionLow", NSNumber(value: position.low)),
+            ("historyPositionDiscriminator", NSNumber(value: position.discriminator))
+        ]
+        var equalPrefix: [NSPredicate] = []
+        var branches: [NSPredicate] = []
+        let comparison = before ? "<" : ">"
+        for (key, value) in fields {
+            branches.append(NSCompoundPredicate(andPredicateWithSubpredicates:
+                equalPrefix + [NSPredicate(format: "%K \(comparison) %@", key, value)]
+            ))
+            equalPrefix.append(NSPredicate(format: "%K == %@", key, value))
+        }
+        // Keep the complete local tuple used by the reader's keyset queries.
+        // Realm selects the nearest result without hydrating/sorting history
+        // in Swift; an opaque MAM cursor never supplies the ordering.
+        return candidates
+            .filter(NSCompoundPredicate(orPredicateWithSubpredicates: branches))
+            .sorted(by: fields.map {
+                RealmSwift.SortDescriptor(keyPath: $0.0, ascending: !before)
+            })
+            .first
     }
 
     static func rebuildConversation(

@@ -1,33 +1,102 @@
 import Foundation
 import XMPPFramework
+import os.signpost
+
+/// Counts only: distinguishes an ingress/outcome gap from a saved identity
+/// that can no longer be materialized, without exposing any archive identity.
+struct ArchiveTransportAccountingDiagnostic: Equatable, Sendable {
+    let deliveredIDCount: Int
+    let uniqueDeliveredIDCount: Int
+    let materializedRowCount: Int
+    let uniqueMaterializedPrimaryCount: Int
+    let matchedMaterializedIDCount: Int
+    let explicitConsumedIDCount: Int
+    let consumedWithoutRowCount: Int
+    let missingUnaccountedIDCount: Int
+    let duplicateMaterializedIDCount: Int
+    let summaryReceived: Int
+    let summaryQueued: Int
+    let summarySavedNew: Int
+    let summaryUpdatedExisting: Int
+    let summarySkipped: Int
+    let summaryFailed: Int
+    let summaryProcessed: Int
+    let summaryQueuedWithoutOutcome: Int
+    let scopedPersistedIDCount: Int
+    let scopedVisibleRowCount: Int
+    let visibleScopeCount: Int
+    let unaccountedWithScopedPersistedIDCount: Int
+    let recognizedSamePeerOMEMOIDCount: Int
+    let recognizedSamePeerLegacyEncryptedIDCount: Int
+    let recognizedSamePeerGroupIDCount: Int
+    let recognizedSamePeerSavedIDCount: Int
+}
+
+typealias ArchiveTransportAccountingDiagnosticSink =
+    @Sendable (ArchiveTransportAccountingDiagnostic) -> Void
+
+private enum ArchiveTransportAccountingObservability {
+    private static let log = OSLog(
+        subsystem: Bundle.main.bundleIdentifier ?? "org.xabber", category: "ArchiveEngine")
+
+    static func event(_ value: ArchiveTransportAccountingDiagnostic) {
+        let transaction = ArchiveEngineDiagnosticExecutionCodes.take()
+        os_signpost(.event, log: log, name: "archive.accounting_identity",
+            "transaction=%{public}llu delivered=%{public}lld uniqueDelivered=%{public}lld rows=%{public}lld uniquePrimaries=%{public}lld matched=%{public}lld explicitConsumed=%{public}lld consumedWithoutRow=%{public}lld missing=%{public}lld duplicates=%{public}lld",
+            transaction, Int64(clamping: value.deliveredIDCount), Int64(clamping: value.uniqueDeliveredIDCount),
+            Int64(clamping: value.materializedRowCount), Int64(clamping: value.uniqueMaterializedPrimaryCount),
+            Int64(clamping: value.matchedMaterializedIDCount), Int64(clamping: value.explicitConsumedIDCount),
+            Int64(clamping: value.consumedWithoutRowCount), Int64(clamping: value.missingUnaccountedIDCount),
+            Int64(clamping: value.duplicateMaterializedIDCount))
+        os_signpost(.event, log: log, name: "archive.accounting_summary",
+            "transaction=%{public}llu received=%{public}lld queued=%{public}lld saved=%{public}lld updated=%{public}lld skipped=%{public}lld failed=%{public}lld processed=%{public}lld",
+            transaction, Int64(clamping: value.summaryReceived), Int64(clamping: value.summaryQueued),
+            Int64(clamping: value.summarySavedNew), Int64(clamping: value.summaryUpdatedExisting),
+            Int64(clamping: value.summarySkipped), Int64(clamping: value.summaryFailed),
+            Int64(clamping: value.summaryProcessed))
+        os_signpost(.event, log: log, name: "archive.accounting_scope",
+            "transaction=%{public}llu queuedWithoutOutcome=%{public}lld persisted=%{public}lld visible=%{public}lld visibleScopes=%{public}lld unaccountedSaved=%{public}lld otherOMEMO=%{public}lld otherLegacyEncrypted=%{public}lld otherGroup=%{public}lld otherSaved=%{public}lld",
+            transaction, Int64(clamping: value.summaryQueuedWithoutOutcome), Int64(clamping: value.scopedPersistedIDCount),
+            Int64(clamping: value.scopedVisibleRowCount), Int64(clamping: value.visibleScopeCount),
+            Int64(clamping: value.unaccountedWithScopedPersistedIDCount),
+            Int64(clamping: value.recognizedSamePeerOMEMOIDCount),
+            Int64(clamping: value.recognizedSamePeerLegacyEncryptedIDCount),
+            Int64(clamping: value.recognizedSamePeerGroupIDCount),
+            Int64(clamping: value.recognizedSamePeerSavedIDCount))
+    }
+}
 
 struct ArchiveTransportPersistenceAccounting: Equatable, Sendable {
     let messagePrimaryIDs: [String]
     let persistedResultCount: Int
     let intentionallyConsumedResultCount: Int
     let failedPersistenceCount: Int
+    let diagnostic: ArchiveTransportAccountingDiagnostic
 
     static func make(
         summary: MessageManager.ArchivePersistenceSummary,
         deliveredArchiveIDs: [String],
-        explicitlyConsumedArchiveIDs: Set<String>,
-        materializedMessages: [ArchiveMaterializedMessageIdentity]
+        explicitlyConsumedArchiveIDs: Set<ArchiveCursor>,
+        materializedMessages: [ArchiveMaterializedMessageIdentity],
+        conversation: ArchiveConversationKey? = nil
     ) -> ArchiveTransportPersistenceAccounting {
-        let deliveredIDs = Set(deliveredArchiveIDs.filter(\.isNotEmpty))
+        let deliveredIDs = Set(deliveredArchiveIDs.compactMap(ArchiveCursor.init(rawValue:)))
         let materializedByArchiveID = Dictionary(
-            grouping: materializedMessages,
-            by: \.archiveID
+            grouping: materializedMessages.compactMap { identity in
+                ArchiveCursor(rawValue: identity.archiveID).map { ($0, identity.primaryID) }
+            },
+            by: { $0.0 }
         )
         let duplicateMaterializedIDs = Set(
             materializedByArchiveID.compactMap { archiveID, identities in
-                Set(identities.map(\.primaryID)).count > 1 ? archiveID : nil
+                Set(identities.map { Data($0.1.utf8) }).count > 1 ? archiveID : nil
             }
         ).intersection(deliveredIDs)
         let uniquePrimaryByArchiveID = materializedByArchiveID.reduce(
-            into: [String: String]()
+            into: [ArchiveCursor: String]()
         ) { result, entry in
-            guard Set(entry.value.map(\.primaryID)).count == 1,
-                  let primaryID = entry.value.first?.primaryID else {
+            guard Set(entry.value.map { Data($0.1.utf8) }).count == 1,
+                  let primaryID = entry.value.first?.1 else {
                 return
             }
             result[entry.key] = primaryID
@@ -41,9 +110,46 @@ struct ArchiveTransportPersistenceAccounting: Equatable, Sendable {
         let unaccountedIDs = unresolvedIDs
             .subtracting(explicitlyConsumedArchiveIDs)
             .union(duplicateMaterializedIDs)
-        let orderedPrimaryIDs = deliveredArchiveIDs.compactMap {
+        let orderedPrimaryIDs = deliveredArchiveIDs.compactMap(ArchiveCursor.init(rawValue:)).compactMap {
             uniquePrimaryByArchiveID[$0]
         }
+        let scopedPersistedIDs = conversation.map {
+            summary.persistedArchiveIds(owner: $0.owner, jid: $0.jid,
+                conversationType: $0.conversationType)
+        } ?? []
+        func samePeerPersistedIDs(
+            _ type: ClientSynchronizationManager.ConversationType
+        ) -> Set<ArchiveCursor> {
+            guard let conversation else { return [] }
+            return summary.persistedArchiveIds(owner: conversation.owner,
+                jid: conversation.jid, conversationType: type)
+        }
+        let diagnostic = ArchiveTransportAccountingDiagnostic(
+            deliveredIDCount: deliveredArchiveIDs.count, uniqueDeliveredIDCount: deliveredIDs.count,
+            materializedRowCount: materializedMessages.count,
+            uniqueMaterializedPrimaryCount: Set(materializedMessages.map { Data($0.primaryID.utf8) }).count,
+            matchedMaterializedIDCount: materializedIDs.count,
+            explicitConsumedIDCount: explicitlyConsumedArchiveIDs.intersection(deliveredIDs).count,
+            consumedWithoutRowCount: consumedWithoutRows.count,
+            missingUnaccountedIDCount: unresolvedIDs.subtracting(explicitlyConsumedArchiveIDs)
+                .subtracting(duplicateMaterializedIDs).count,
+            duplicateMaterializedIDCount: duplicateMaterializedIDs.count,
+            summaryReceived: summary.received, summaryQueued: summary.queued,
+            summarySavedNew: summary.savedNew, summaryUpdatedExisting: summary.updatedExisting,
+            summarySkipped: summary.skipped, summaryFailed: summary.failed,
+            summaryProcessed: summary.processedRows,
+            summaryQueuedWithoutOutcome: max(0, summary.queued - summary.processedRows),
+            scopedPersistedIDCount: scopedPersistedIDs.count,
+            scopedVisibleRowCount: conversation.map {
+                summary.visibleRows(owner: $0.owner, jid: $0.jid, conversationType: $0.conversationType)
+            } ?? 0,
+            visibleScopeCount: summary.visibleConversationCount,
+            unaccountedWithScopedPersistedIDCount: unaccountedIDs.intersection(scopedPersistedIDs).count,
+            recognizedSamePeerOMEMOIDCount: deliveredIDs.intersection(samePeerPersistedIDs(.omemo)).count,
+            recognizedSamePeerLegacyEncryptedIDCount: deliveredIDs.intersection(
+                samePeerPersistedIDs(.omemo1).union(samePeerPersistedIDs(.axolotl))).count,
+            recognizedSamePeerGroupIDCount: deliveredIDs.intersection(samePeerPersistedIDs(.group)).count,
+            recognizedSamePeerSavedIDCount: deliveredIDs.intersection(samePeerPersistedIDs(.saved)).count)
         return ArchiveTransportPersistenceAccounting(
             messagePrimaryIDs: orderedPrimaryIDs,
             persistedResultCount: materializedIDs.count,
@@ -53,7 +159,8 @@ struct ArchiveTransportPersistenceAccounting: Equatable, Sendable {
             // durable (notably repeated group/system archive rows). Coverage
             // admission depends on durable identity accounting, not on whether
             // this particular write call inserted or updated the row.
-            failedPersistenceCount: unaccountedIDs.count
+            failedPersistenceCount: unaccountedIDs.count,
+            diagnostic: diagnostic
         )
     }
 }
@@ -62,7 +169,7 @@ enum ArchiveTransportShadowConsumptionPolicy {
     static func archiveIDs(
         summary: MessageManager.ArchivePersistenceSummary,
         conversation: ArchiveConversationKey
-    ) -> Set<String> {
+    ) -> Set<ArchiveCursor> {
         guard conversation.conversationType == .group else {
             return []
         }
@@ -81,13 +188,10 @@ enum ArchiveTransportShadowConsumptionPolicy {
 enum ArchiveSearchTransportRowPolicy {
     static func strictMAMArchiveID(for item: MessageStorageItem) -> String? {
         let archiveID = item.mamArchiveId
-        let normalized = archiveID.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        guard normalized.isNotEmpty else {
+        guard archiveID.isNotEmpty else {
             return nil
         }
-        return normalized
+        return archiveID
     }
 
     static func accepts(
@@ -136,7 +240,7 @@ enum ArchiveSearchTransportRowInsertResult: Equatable {
 /// The transaction owns synchronization; this value intentionally has no lock.
 struct ArchiveSearchTransportRowAccumulator {
     private(set) var messages: [ArchiveSearchMessage] = []
-    private var primaryIDByIdentityKey: [String: String] = [:]
+    private var primaryIDByIdentityKey: [Data: String] = [:]
     private(set) var hasConflictingArchiveIdentity = false
 
     mutating func insert(
@@ -147,14 +251,15 @@ struct ArchiveSearchTransportRowAccumulator {
         ) else {
             return .duplicate
         }
-        if let existingPrimaryID = primaryIDByIdentityKey[identityKey] {
-            guard existingPrimaryID == message.primaryID else {
+        let exactIdentityKey = Data(identityKey.utf8)
+        if let existingPrimaryID = primaryIDByIdentityKey[exactIdentityKey] {
+            guard existingPrimaryID.utf8.elementsEqual(message.primaryID.utf8) else {
                 hasConflictingArchiveIdentity = true
                 return .conflictingPrimary
             }
             return .duplicate
         }
-        primaryIDByIdentityKey[identityKey] = message.primaryID
+        primaryIDByIdentityKey[exactIdentityKey] = message.primaryID
         messages.append(message)
         return .inserted
     }
@@ -168,22 +273,96 @@ final class MessageArchiveTransportAdapter: ArchiveTransport, @unchecked Sendabl
     private let materializationResolver: ArchiveMessageMaterializationResolving
     private let requestTerminalTimeout: TimeInterval
     private let persistenceTerminalTimeout: TimeInterval
+    private let accountingDiagnosticSink: ArchiveTransportAccountingDiagnosticSink
 
     init(
         account: Account,
         materializationResolver: ArchiveMessageMaterializationResolving,
         requestTerminalTimeout: TimeInterval = 30,
-        persistenceTerminalTimeout: TimeInterval = 30
+        persistenceTerminalTimeout: TimeInterval = 30,
+        accountingDiagnosticSink: @escaping ArchiveTransportAccountingDiagnosticSink = ArchiveTransportAccountingObservability.event
     ) {
         self.account = account
         self.materializationResolver = materializationResolver
         self.requestTerminalTimeout = max(0, requestTerminalTimeout)
         self.persistenceTerminalTimeout = max(0, persistenceTerminalTimeout)
+        self.accountingDiagnosticSink = accountingDiagnosticSink
     }
 
     func request(
         _ request: ArchiveTransportRequest,
         priority: ArchiveIntentPriority
+    ) async throws -> ArchiveTransportReceipt {
+        let receipt = try await requestPage(
+            request,
+            priority: priority,
+            timestampDirection: .atOrAfter
+        )
+        guard case .timestamp = request.locator,
+              receipt.deliveredResultCount == 0 else {
+            return receipt
+        }
+        // A timestamp after the newest message still needs a nearby anchor.
+        // Validate the empty forward page before trying the last bounded page
+        // at/before the date. A new query identity rejects late forward replies.
+        _ = try ArchiveTransportReceiptValidator.validate(receipt, for: request)
+        let fallback = ArchiveTransportRequest(
+            queryID: "\(request.queryID).before.\(UUID().uuidString)",
+            conversation: request.conversation,
+            locator: request.locator,
+            connectionGeneration: request.connectionGeneration,
+            pageSize: request.pageSize,
+            contextBefore: request.contextBefore,
+            contextAfter: request.contextAfter,
+            proofFingerprint: request.proofFingerprint,
+            isUnfiltered: request.isUnfiltered,
+            producesContinuousCoverage: request.producesContinuousCoverage
+        )
+        var fallbackReceipt = try await requestPage(
+            fallback,
+            priority: priority,
+            timestampDirection: .atOrBefore
+        )
+        _ = try ArchiveTransportReceiptValidator.validate(fallbackReceipt, for: fallback)
+        fallbackReceipt.queryID = request.queryID
+        return fallbackReceipt
+    }
+
+    func resolveStanzaReference(
+        _ request: ArchiveStanzaReferenceResolutionRequest,
+        priority: ArchiveIntentPriority
+    ) async throws -> ArchiveCursor? {
+        guard let account else { throw ArchiveTransportError.disconnected }
+        guard request.conversation.owner == account.jid else {
+            throw ArchiveTransportError.authentication
+        }
+        let lookup = ArchiveTransportRequest(
+            queryID: request.queryID,
+            conversation: request.conversation,
+            locator: .latest,
+            connectionGeneration: request.connectionGeneration,
+            pageSize: 1,
+            contextBefore: 0,
+            contextAfter: 0,
+            proofFingerprint: "reference-resolution",
+            isUnfiltered: false,
+            producesContinuousCoverage: false
+        )
+        let receipt = try await requestPage(
+            lookup,
+            priority: priority,
+            timestampDirection: .atOrAfter,
+            referenceResolution: request
+        )
+        _ = try ArchiveTransportReceiptValidator.validate(receipt, for: lookup)
+        return receipt.resolvedStanzaReference
+    }
+
+    private func requestPage(
+        _ request: ArchiveTransportRequest,
+        priority: ArchiveIntentPriority,
+        timestampDirection: ArchiveTimestampLookupDirection,
+        referenceResolution: ArchiveStanzaReferenceResolutionRequest? = nil
     ) async throws -> ArchiveTransportReceipt {
         guard let account else {
             throw ArchiveTransportError.disconnected
@@ -194,7 +373,8 @@ final class MessageArchiveTransportAdapter: ArchiveTransport, @unchecked Sendabl
             account.xmppTaskScheduler.enqueueAccountTask(
                 priority: Self.schedulerPriority(priority),
                 resource: .mamArchive,
-                deduplicationKey: Self.deduplicationKey(for: request),
+                deduplicationKey: referenceResolution.map { "archive-reference.\($0.queryID)" }
+                    ?? Self.deduplicationKey(for: request),
                 unavailable: {
                     continuationBox.resume(throwing: ArchiveTransportError.disconnected)
                 }
@@ -206,11 +386,14 @@ final class MessageArchiveTransportAdapter: ArchiveTransport, @unchecked Sendabl
                 }
                 let transaction = ArchiveTransportTransaction(
                     request: request,
+                    timestampDirection: timestampDirection,
+                    referenceResolution: referenceResolution,
                     account: user,
                     materializationResolver: self.materializationResolver,
                     continuationBox: continuationBox,
                     requestTerminalTimeout: self.requestTerminalTimeout,
                     persistenceTerminalTimeout: self.persistenceTerminalTimeout,
+                    accountingDiagnosticSink: self.accountingDiagnosticSink,
                     finishSchedulerSlot: finishSchedulerSlot
                 )
                 // Every transport callback intentionally captures the transaction
@@ -435,8 +618,15 @@ final class ArchiveTransportContinuationBox: @unchecked Sendable {
     }
 }
 
+private enum ArchiveTimestampLookupDirection: Equatable, Sendable {
+    case atOrAfter
+    case atOrBefore
+}
+
 private final class ArchiveTransportTransaction: @unchecked Sendable {
     private let request: ArchiveTransportRequest
+    private let timestampDirection: ArchiveTimestampLookupDirection
+    private let referenceResolution: ArchiveStanzaReferenceResolutionRequest?
     private let account: Account
     private let materializationResolver: ArchiveMessageMaterializationResolving
     private let continuationBox: ArchiveTransportContinuationBox
@@ -444,6 +634,7 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
     private let lock = NSLock()
     private let requestTerminalGate: ArchivePersistenceTerminalGate
     private let persistenceGate: ArchivePersistenceTerminalGate
+    private let accountingDiagnosticSink: ArchiveTransportAccountingDiagnosticSink
     private var didStartTerminal = false
     private var didFinish = false
     private var failureToken: MessageArchiveRequestFailureDispatcher.Token?
@@ -452,14 +643,19 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
 
     init(
         request: ArchiveTransportRequest,
+        timestampDirection: ArchiveTimestampLookupDirection,
+        referenceResolution: ArchiveStanzaReferenceResolutionRequest?,
         account: Account,
         materializationResolver: ArchiveMessageMaterializationResolving,
         continuationBox: ArchiveTransportContinuationBox,
         requestTerminalTimeout: TimeInterval,
         persistenceTerminalTimeout: TimeInterval,
+        accountingDiagnosticSink: @escaping ArchiveTransportAccountingDiagnosticSink,
         finishSchedulerSlot: @escaping () -> Void
     ) {
         self.request = request
+        self.timestampDirection = timestampDirection
+        self.referenceResolution = referenceResolution
         self.account = account
         self.materializationResolver = materializationResolver
         self.continuationBox = continuationBox
@@ -470,12 +666,18 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
             timeout: persistenceTerminalTimeout
         )
         self.finishSchedulerSlot = finishSchedulerSlot
+        self.accountingDiagnosticSink = accountingDiagnosticSink
     }
 
     func start(on stream: XMPPStream) {
         guard stream.isAuthenticated,
               account.sendReadiness.snapshot.canFlushApplicationStanzas else {
             finish(.failure(ArchiveTransportError.disconnected))
+            return
+        }
+        if let referenceResolution,
+           !account.mam.registerStanzaReferenceResolution(referenceResolution) {
+            finish(.failure(ArchiveTransportError.protocolViolation))
             return
         }
 
@@ -531,7 +733,7 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
             purpose: purpose,
             queryId: request.queryID,
             ids: ids,
-            flipPage: true,
+            flipPage: request.usesFlippedPage,
             beforeId: beforeID,
             afterId: afterID,
             start: startDate,
@@ -640,8 +842,10 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
                                         conversation: self.request.conversation
                                     )
                             ),
-                            materializedMessages: materializedMessages
+                            materializedMessages: materializedMessages,
+                            conversation: self.request.conversation
                         )
+                    self.accountingDiagnosticSink(persistenceAccounting.diagnostic)
                     ChatArchiveDebugTrace.logDiagnostic(
                         "archiveTransportPersistenceAccounting",
                         context: ChatArchiveDebugTrace.DiagnosticContext(
@@ -682,6 +886,15 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
                             ("accountedFailedResultCount", persistenceAccounting.failedPersistenceCount)
                         ]
                     )
+                    let resolvedReference: ArchiveCursor?
+                    if self.referenceResolution != nil {
+                        resolvedReference = try self.account.mam.resolvedStanzaReferenceCursor(
+                            queryID: self.request.queryID,
+                            deliveredArchiveIDs: accounting.resultArchiveIDs
+                        )
+                    } else {
+                        resolvedReference = nil
+                    }
                     let receipt = ArchiveTransportReceipt(
                         queryID: queryID,
                         connectionGeneration: self.request.connectionGeneration,
@@ -700,9 +913,12 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
                                 .intentionallyConsumedResultCount,
                         failedPersistenceCount:
                             persistenceAccounting.failedPersistenceCount,
-                        finalReceived: true
+                        finalReceived: true,
+                        resolvedStanzaReference: resolvedReference
                     )
                     self.finish(.success(receipt))
+                } catch let error as ArchiveTransportError {
+                    self.finish(.failure(error))
                 } catch {
                     self.finish(.failure(ArchiveTransportError.storage))
                 }
@@ -839,6 +1055,7 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
     }
 
     private var purpose: MessageArchiveManager.RequestPurpose {
+        if referenceResolution != nil { return .jump }
         switch request.locator {
         case .latest, .firstUnread(.none): return .bootstrap
         case .firstUnread(.some), .newer: return .pageNewer
@@ -850,22 +1067,27 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
     }
 
     private var ids: [String]? {
+        if let referenceResolution { return [referenceResolution.reference] }
         guard case .archiveID(let cursor) = request.locator else { return nil }
         return [cursor.rawValue]
     }
 
     private var nextPage: String? {
+        if referenceResolution != nil { return nil }
         switch request.locator {
         case .latest, .firstUnread(.none), .gap:
             return ""
         case .older(let cursor):
             return cursor.rawValue
+        case .timestamp where timestampDirection == .atOrBefore:
+            return ""
         default:
             return nil
         }
     }
 
     private var previousPage: String? {
+        if referenceResolution != nil { return nil }
         switch request.locator {
         case .newer(let cursor), .firstUnread(.some(let cursor)):
             return cursor.rawValue
@@ -885,13 +1107,17 @@ private final class ArchiveTransportTransaction: @unchecked Sendable {
     }
 
     private var startDate: Date? {
-        guard case .timestamp(let date) = request.locator else { return nil }
-        return date.addingTimeInterval(-43_200)
+        guard case .timestamp(let date) = request.locator,
+              timestampDirection == .atOrAfter else { return nil }
+        // Default RSM paging starts at the earliest matching result. A broad
+        // date window would select its oldest page instead of a nearby anchor.
+        return date
     }
 
     private var endDate: Date? {
-        guard case .timestamp(let date) = request.locator else { return nil }
-        return date.addingTimeInterval(43_200)
+        guard case .timestamp(let date) = request.locator,
+              timestampDirection == .atOrBefore else { return nil }
+        return date
     }
 
     private static func persistencePriority(

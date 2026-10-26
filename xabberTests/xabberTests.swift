@@ -11789,7 +11789,7 @@ final class NotificationsFeatureTests: XCTestCase {
         <message type='chat' from='\(owner)' to='\(owner)'>
           <result xmlns='urn:xmpp:mam:2' queryid='notifications-query' id='\(stanzaId)'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message type='chat' from='\(notificationsNode)' to='\(owner)' id='\(wrapperId)'>
+              <message xmlns='jabber:client' type='chat' from='\(notificationsNode)' to='\(owner)' id='\(wrapperId)'>
                 <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(stanzaId)'/>
                 <notification xmlns='urn:xabber:xen:0' type='alert'>
                   <info>Security update</info>
@@ -11816,7 +11816,7 @@ final class NotificationsFeatureTests: XCTestCase {
         <message type='chat' from='\(owner)' to='\(owner)'>
           <result xmlns='urn:xmpp:mam:2' queryid='notifications-query' id='\(archivedId)'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message type='chat' from='\(notificationsNode)' to='\(owner)' id='\(wrapperId)'>
+              <message xmlns='jabber:client' type='chat' from='\(notificationsNode)' to='\(owner)' id='\(wrapperId)'>
                 <archived xmlns='urn:xmpp:mam:tmp' by='\(owner)' id='\(archivedId)'/>
                 <notification xmlns='urn:xabber:xen:0' type='alert'>
                   <info>Security update</info>
@@ -11875,7 +11875,7 @@ final class NotificationsFeatureTests: XCTestCase {
           <notification xmlns='urn:xabber:xen:0' type='mention'>
             <mention>You were mentioned</mention>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message type='chat' from='\(groupchatJid)' to='\(owner)' id='\(sourceMessageId)'>
+              <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' to='\(owner)' id='\(sourceMessageId)'>
                 <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='\(sourceArchivedId)'/>
                 <origin-id xmlns='urn:xmpp:sid:0' id='\(sourceMessageId)'/>
                 <time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='\(sourceDate)'/>
@@ -12086,7 +12086,7 @@ final class NotificationsFeatureTests: XCTestCase {
         <message type='chat' from='notifications.xmppdev01.xabber.com' to='\(owner)' id='notif-1'>
           <notification xmlns='urn:xabber:xen:0' type='alert' category='security'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message type='chat' from='security@xmppdev01.xabber.com' to='\(owner)'>
+              <message xmlns='jabber:client' type='chat' from='security@xmppdev01.xabber.com' to='\(owner)'>
                 <nick xmlns='http://jabber.org/protocol/nick'>Security Bot</nick>
                 <body>Login from Chrome on macOS</body>
                 <device id='device-1'/>
@@ -12117,7 +12117,7 @@ final class NotificationsFeatureTests: XCTestCase {
         <message type='chat' from='notifications.xmppdev01.xabber.com' to='\(owner)' id='notif-2'>
           <notification xmlns='urn:xabber:xen:0' type='alert' category='security'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message type='chat' from='wrong@xmppdev01.xabber.com' to='\(owner)'>
+              <message xmlns='jabber:client' type='chat' from='wrong@xmppdev01.xabber.com' to='\(owner)'>
                 <body>Suspicious login</body>
                 <device id='device-2'/>
               </message>
@@ -12154,7 +12154,7 @@ final class NotificationsFeatureTests: XCTestCase {
         <message type='chat' from='notifications.xmppdev01.xabber.com' to='\(owner)' id='notif-3'>
           <notification xmlns='urn:xabber:xen:0' type='alert' category='security'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message type='chat' from='security@xmppdev01.xabber.com' to='\(owner)'>
+              <message xmlns='jabber:client' type='chat' from='security@xmppdev01.xabber.com' to='\(owner)'>
                 <body>New login</body>
                 <device id='device-3'/>
               </message>
@@ -12770,7 +12770,7 @@ final class NotificationsFeatureTests: XCTestCase {
         <message type='chat' from='\(notificationsNode)' to='\(owner)' id='notif-info-category'>
           <notification xmlns='urn:xabber:xen:0' type='alert' category='info'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message type='chat' from='info@xmppdev01.xabber.com' to='\(owner)'>
+              <message xmlns='jabber:client' type='chat' from='info@xmppdev01.xabber.com' to='\(owner)'>
                 <body>Server maintenance tonight</body>
               </message>
             </forwarded>
@@ -13239,6 +13239,113 @@ final class NotificationsFeatureTests: XCTestCase {
             ),
             "Echo reconciliation must persist the media row with its reference"
         )
+    }
+
+    private func makeGroupchatMediaEcho(
+        messageId: String,
+        dateMetadata: String,
+        outerJid: String? = nil
+    ) throws -> XMPPMessage {
+        let sourceURL = "https://files.example.com/echo-photo.jpg"
+        return try makeMessage(xml: """
+        <message xmlns='jabber:client' from='\(outerJid ?? groupchatJid)/Group' to='\(owner)/test' type='headline'>
+          <x xmlns='https://xabber.com/protocol/groups'>
+            <forwarded xmlns='urn:xmpp:forward:0'>
+              <message xmlns='jabber:client' from='\(owner)/test' to='\(groupchatJid)/Group' type='chat' id='\(messageId)'>
+                <origin-id xmlns='urn:xmpp:sid:0' id='\(messageId)'/>
+                <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='echo-clock-archive'/>
+                \(dateMetadata)
+                <body>\(sourceURL)</body>
+                <reference xmlns='https://xabber.com/protocol/references' begin='0' end='\(sourceURL.count)' type='mutable'>
+                  <file-sharing xmlns='https://xabber.com/protocol/files'>
+                    <file><name>echo-photo.jpg</name><media-type>image/jpeg</media-type><size>42</size></file>
+                    <sources><uri>\(sourceURL)</uri></sources>
+                  </file-sharing>
+                </reference>
+              </message>
+            </forwarded>
+          </x>
+        </message>
+        """)
+    }
+
+    func testGroupchatEchoSelectsGroupTimeAfterForeignClockAndDatesMediaTogether() throws {
+        let stored = try insertOutgoingGroupchatMessage(messageId: "group-clock-echo")
+        let headline = try makeGroupchatMediaEcho(
+            messageId: stored.messageId,
+            dateMetadata: """
+            <time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>
+            <time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/>
+            """
+        )
+
+        ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
+
+        let expectedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-04-07T11:29:00Z"))
+        let realm = try WRealm.safe()
+        realm.refresh()
+        XCTAssertEqual(stored.state, .deliver)
+        XCTAssertEqual(stored.date, expectedDate)
+        XCTAssertEqual(stored.sentDate, expectedDate)
+        XCTAssertEqual(stored.references.first(where: { $0.kind == .media })?.sentDate, expectedDate)
+        let media = realm.object(ofType: MessageMediaAttachmentStorageItem.self,
+            forPrimaryKey: MessageMediaAttachmentStorageItem.genPrimary(jid: groupchatJid, owner: owner,
+                url: "https://files.example.com/echo-photo.jpg", messagePrimary: stored.primary))
+        XCTAssertEqual(media?.date, expectedDate)
+    }
+
+    func testGroupchatEchoAdmitsDelayOnlyDateAndMediaTogether() throws {
+        let stored = try insertOutgoingGroupchatMessage(messageId: "group-delay-echo")
+        let headline = try makeGroupchatMediaEcho(messageId: stored.messageId,
+            dateMetadata: "<delay xmlns='urn:xmpp:delay' stamp='2026-04-07T11:29:00Z'/>")
+
+        ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
+
+        let expectedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-04-07T11:29:00Z"))
+        let realm = try WRealm.safe()
+        realm.refresh()
+        XCTAssertEqual(stored.state, .deliver)
+        XCTAssertEqual(stored.date, expectedDate)
+        let media = realm.object(ofType: MessageMediaAttachmentStorageItem.self,
+            forPrimaryKey: MessageMediaAttachmentStorageItem.genPrimary(jid: groupchatJid, owner: owner,
+                url: "https://files.example.com/echo-photo.jpg", messagePrimary: stored.primary))
+        XCTAssertEqual(media?.date, expectedDate)
+    }
+
+    func testGroupchatEchoInvalidOrForeignDatePreservesOutgoingRowWithoutMedia() throws {
+        let dateMetadata = [
+            "",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>",
+            "<time xmlns='urn:foreign:clock' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/>"
+        ]
+        for (index, metadata) in dateMetadata.enumerated() {
+            let stored = try insertOutgoingGroupchatMessage(primary: "invalid-echo-\(index)", messageId: "invalid-date-\(index)")
+            let originalDate = stored.date
+            let headline = try makeGroupchatMediaEcho(messageId: stored.messageId, dateMetadata: metadata)
+
+            ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
+
+            XCTAssertEqual(stored.state, .sending, "date profile \(index)")
+            XCTAssertEqual(stored.date, originalDate, "date profile \(index)")
+            XCTAssertTrue(stored.references.isEmpty, "date profile \(index)")
+            XCTAssertTrue(try WRealm.safe().objects(MessageMediaAttachmentStorageItem.self)
+                .filter("messagePrimary == %@", stored.primary).isEmpty, "date profile \(index)")
+        }
+    }
+
+    func testGroupchatEchoFromDifferentGroupCannotReconcileKnownOrigin() throws {
+        let stored = try insertOutgoingGroupchatMessage(messageId: "known-origin-other-group")
+        let originalDate = stored.date
+        let headline = try makeGroupchatMediaEcho(messageId: stored.messageId,
+            dateMetadata: "<time xmlns='https://xabber.com/protocol/delivery' by='other-group@example.com' stamp='2099-04-07T11:29:00Z'/>",
+            outerJid: "other-group@example.com")
+
+        ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
+
+        XCTAssertEqual(stored.state, .sending)
+        XCTAssertEqual(stored.date, originalDate)
+        XCTAssertTrue(stored.references.isEmpty)
     }
 
     func testAccountFilteringUsesOnlySelectedOwnersNotifications() throws {
@@ -16065,8 +16172,8 @@ final class ChatDatasetPerformanceHelpersTests: XCTestCase {
 
         XCTAssertEqual(snapshot.primaryIndex["first"], 0)
         XCTAssertEqual(snapshot.primaryIndex["second"], 1)
-        XCTAssertEqual(snapshot.mamArchiveIdIndex["m1"], 0)
-        XCTAssertEqual(snapshot.mamArchiveIdIndex["m2"], 1)
+        XCTAssertEqual(snapshot.mamArchiveIdIndex[ArchiveCursor(rawValue: "m1")!], 0)
+        XCTAssertEqual(snapshot.mamArchiveIdIndex[ArchiveCursor(rawValue: "m2")!], 1)
         XCTAssertEqual(snapshot.archivedIdIndex["a1"], 0)
         XCTAssertEqual(snapshot.archivedIdIndex["a2"], 1)
         XCTAssertEqual(
@@ -17226,10 +17333,16 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
 
     private func captureArchiveRequest(
         manager: MessageArchiveManager,
-        jid: String,
+        jid: String?,
         conversationType: ClientSynchronizationManager.ConversationType,
         purpose: MessageArchiveManager.RequestPurpose,
-        queryId: String
+        queryId: String,
+        ids: [String]? = nil,
+        flipPage: Bool = true,
+        start: Date? = nil,
+        end: Date? = nil,
+        nextPage: String? = nil,
+        prevPage: String? = nil
     ) throws -> XMPPIQ {
         let stream = CapturingXMPPStream()
         var sentElement: DDXMLElement?
@@ -17243,7 +17356,13 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
             isContinues: true,
             conversationType: conversationType,
             purpose: purpose,
-            queryId: queryId
+            queryId: queryId,
+            ids: ids,
+            flipPage: flipPage,
+            start: start,
+            end: end,
+            nextPage: nextPage,
+            prevPage: prevPage
         )
 
         return XMPPIQ(from: try XCTUnwrap(sentElement))
@@ -17265,7 +17384,7 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
 
     private func captureSearchRequest(
         manager: MessageArchiveManager,
-        jid: String,
+        jid: String?,
         conversationType: ClientSynchronizationManager.ConversationType,
         text: String,
         queryId: String
@@ -17328,8 +17447,8 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
         XCTAssertTrue(callbackRouted.allSatisfy { !$0.routesMamServerErrorAsRequestFailure })
     }
 
-    func testRegularHistoryRequestsOmitConversationTypeFilter() {
-        XCTAssertFalse(
+    func testRegularHistoryRequestsIncludeConversationTypeOnExtendedArchive() {
+        XCTAssertTrue(
             MessageArchiveManager.ConversationTypeFilterPolicy.shouldIncludeConversationTypeField(
                 conversationType: .regular,
                 purpose: .bootstrap,
@@ -17338,7 +17457,7 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
             )
         )
 
-        XCTAssertFalse(
+        XCTAssertTrue(
             MessageArchiveManager.ConversationTypeFilterPolicy.shouldIncludeConversationTypeField(
                 conversationType: .regular,
                 purpose: .pageOlder,
@@ -17346,6 +17465,144 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
                 isExtendedArchiveAvailable: true
             )
         )
+    }
+
+    func testDirectArchiveRequestXMLIncludesOrdinaryAndEncryptedTypesForEveryTimelinePurpose() throws {
+        let purposes: [MessageArchiveManager.RequestPurpose] = [
+            .bootstrap, .pageOlder, .pageNewer, .jump, .gapRepair, .timestampLookup
+        ]
+        let types: [ClientSynchronizationManager.ConversationType] = [.regular, .omemo]
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let end = start.addingTimeInterval(60)
+        for (typeIndex, type) in types.enumerated() {
+            for (purposeIndex, purpose) in purposes.enumerated() {
+                let manager = MessageArchiveManager(withOwner: owner)
+                manager.isExtendedArchiveAvailable = true
+                let iq = try captureArchiveRequest(
+                    manager: manager, jid: jid, conversationType: type,
+                    purpose: purpose, queryId: "typed-request-\(typeIndex)-\(purposeIndex)",
+                    ids: purpose == .jump ? ["opaque-anchor"] : nil,
+                    flipPage: purpose != .pageNewer,
+                    start: purpose == .timestampLookup ? start : nil,
+                    end: purpose == .timestampLookup ? end : nil,
+                    nextPage: purpose == .bootstrap ? "" : (purpose == .pageOlder ? "older-cursor" : nil),
+                    prevPage: purpose == .pageNewer ? "newer-cursor" : nil
+                )
+
+                XCTAssertEqual(dataFormFieldValues(in: iq, named: "conversation-type"), [type.rawValue],
+                    "\(type) / \(purpose) must constrain the server query to the requested conversation type")
+                XCTAssertEqual(dataFormFieldValues(in: iq, named: "with"), [jid])
+                if purpose == .jump {
+                    XCTAssertEqual(dataFormFieldValues(in: iq, named: "ids"), ["opaque-anchor"])
+                }
+                if purpose == .timestampLookup {
+                    XCTAssertEqual(dataFormFieldValues(in: iq, named: "start"), [start.XMPPFormattedDate])
+                    XCTAssertEqual(dataFormFieldValues(in: iq, named: "end"), [end.XMPPFormattedDate])
+                }
+                if purpose == .pageOlder {
+                    XCTAssertEqual(iq.element(forName: "query")?.element(forName: "set")?
+                        .element(forName: "before")?.stringValue, "older-cursor")
+                }
+                if purpose == .pageNewer {
+                    XCTAssertEqual(iq.element(forName: "query")?.element(forName: "set")?
+                        .element(forName: "after")?.stringValue, "newer-cursor")
+                }
+            }
+        }
+    }
+
+    func testDirectSearchRequestXMLIncludesOrdinaryAndEncryptedConversationTypes() throws {
+        let types: [ClientSynchronizationManager.ConversationType] = [.regular, .omemo]
+        for (index, type) in types.enumerated() {
+            let manager = MessageArchiveManager(withOwner: owner)
+            manager.isExtendedArchiveAvailable = true
+            let request = try captureSearchRequest(
+                manager: manager, jid: jid, conversationType: type,
+                text: "typed search", queryId: "typed-search-\(index)"
+            )
+
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [type.rawValue])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [jid])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["typed search"])
+        }
+    }
+
+    func testAccountWideSearchRequestXMLOmitsOrdinaryTypeButKeepsEncryptedType() throws {
+        let types: [ClientSynchronizationManager.ConversationType] = [.regular, .omemo]
+        for (index, type) in types.enumerated() {
+            let manager = MessageArchiveManager(withOwner: owner)
+            manager.isExtendedArchiveAvailable = true
+            let request = try captureSearchRequest(
+                manager: manager, jid: nil, conversationType: type,
+                text: "account-wide search", queryId: "account-wide-type-\(index)"
+            )
+
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"),
+                type == .regular ? [] : [type.rawValue])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["account-wide search"])
+        }
+    }
+
+    func testUnscopedOrdinaryUtilityRequestXMLOmitsTypeAndPeerFilter() throws {
+        let purposes: [MessageArchiveManager.RequestPurpose] = [.inviteRecovery, .latest, .media]
+        for (index, purpose) in purposes.enumerated() {
+            let manager = MessageArchiveManager(withOwner: owner)
+            manager.isExtendedArchiveAvailable = true
+            let iq = try captureArchiveRequest(
+                manager: manager, jid: nil, conversationType: .regular,
+                purpose: purpose, queryId: "unscoped-utility-\(index)"
+            )
+
+            XCTAssertEqual(dataFormFieldValues(in: iq, named: "conversation-type"), [],
+                "An unscoped ordinary \(purpose) request must preserve account-wide archive semantics")
+            XCTAssertEqual(dataFormFieldValues(in: iq, named: "with"), [])
+        }
+    }
+
+    func testDirectArchiveAndSearchRequestXMLOmitConversationTypeWithoutExtension() throws {
+        let purposes: [MessageArchiveManager.RequestPurpose] = [
+            .bootstrap, .pageOlder, .pageNewer, .jump, .gapRepair, .timestampLookup
+        ]
+        let types: [ClientSynchronizationManager.ConversationType] = [.regular, .omemo]
+        for (typeIndex, type) in types.enumerated() {
+            for (purposeIndex, purpose) in purposes.enumerated() {
+                let manager = MessageArchiveManager(withOwner: owner)
+                manager.isExtendedArchiveAvailable = false
+                let iq = try captureArchiveRequest(
+                    manager: manager, jid: jid, conversationType: type,
+                    purpose: purpose, queryId: "standard-request-\(typeIndex)-\(purposeIndex)"
+                )
+
+                XCTAssertEqual(dataFormFieldValues(in: iq, named: "conversation-type"), [])
+                XCTAssertEqual(dataFormFieldValues(in: iq, named: "with"), [jid])
+            }
+            let manager = MessageArchiveManager(withOwner: owner)
+            manager.isExtendedArchiveAvailable = false
+            let request = try captureSearchRequest(
+                manager: manager, jid: jid, conversationType: type,
+                text: "standard search", queryId: "standard-search-\(typeIndex)"
+            )
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["standard search"])
+        }
+    }
+
+    func testGroupAndChannelRequestXMLKeepDedicatedArchiveRoutingWithoutTypeField() throws {
+        let types: [ClientSynchronizationManager.ConversationType] = [.group, .channel]
+        for (index, type) in types.enumerated() {
+            let manager = MessageArchiveManager(withOwner: owner)
+            manager.isExtendedArchiveAvailable = true
+            let groupJID = "room@groups.example.com"
+            let iq = try captureArchiveRequest(
+                manager: manager, jid: groupJID, conversationType: type,
+                purpose: .pageOlder, queryId: "group-type-\(index)", nextPage: "group-cursor"
+            )
+
+            XCTAssertEqual(iq.to?.bare, groupJID)
+            XCTAssertEqual(dataFormFieldValues(in: iq, named: "conversation-type"), [])
+            XCTAssertEqual(dataFormFieldValues(in: iq, named: "with"), [])
+        }
     }
 
     func testNonRegularDirectHistoryUsesConversationTypeOnlyWithArchiveExtension() {
@@ -17656,7 +17913,6 @@ final class MessageArchivePagingRequestTests: XCTestCase {
 }
 
 final class RegularChatArchiveSyncStateTests: XCTestCase {
-
     private let owner = "juliet@example.com"
     private let jid = "romeo@example.com"
 
@@ -17664,134 +17920,106 @@ final class RegularChatArchiveSyncStateTests: XCTestCase {
         super.setUp()
         Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "RegularChatArchiveSyncStateTests-\(name)")
         let realm = try! WRealm.safe()
-        try! realm.write {
-            realm.deleteAll()
-        }
+        try! realm.write { realm.deleteAll() }
     }
 
-    func testMergingRegularArchivePageUpdatesBoundsAndContinuousRange() throws {
-        let realm = try WRealm.safe()
-        try realm.write {
-            let state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
-            state.mergeLoadedRange(first: "300", last: "200", updateKind: .bootstrapNewest)
-            state.mergeLoadedRange(first: "250", last: "100", updateKind: .disjointWindow)
-        }
-
-        let state = try XCTUnwrap(realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner)
-        ))
-        XCTAssertEqual(state.oldestLoadedArchiveId, "100")
-        XCTAssertEqual(state.newestLoadedArchiveId, "300")
-        XCTAssertEqual(state.loadedRanges, [RegularChatArchiveIDRange(oldestArchiveId: "100", newestArchiveId: "300")])
+    func testRegularArchivePagePreservesSuppliedChronologicalOpaqueEndpoints() throws {
+        let state = try mergePages([
+            ("z/old", "2/new", .bootstrapNewest),
+        ])
+        XCTAssertEqual(state.oldestLoadedArchiveId, "z/old")
+        XCTAssertEqual(state.newestLoadedArchiveId, "2/new")
+        XCTAssertEqual(state.loadedRanges, [range("z/old", "2/new")])
         XCTAssertTrue(state.knownGaps.isEmpty)
+        XCTAssertFalse(state.containsArchiveId("middle"), "Endpoints cannot prove interior membership")
     }
 
-    func testDisjointRegularArchiveRangesRecordKnownGap() throws {
-        let realm = try WRealm.safe()
-        try realm.write {
-            let state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
-            state.mergeLoadedRange(first: "200", last: "100", updateKind: .bootstrapNewest)
-            state.mergeLoadedRange(first: "500", last: "400", updateKind: .disjointWindow)
-        }
-
-        let state = try XCTUnwrap(realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner)
-        ))
-        XCTAssertEqual(
-            state.knownGaps,
-            [RegularChatArchiveGap(olderRangeNewestArchiveId: "200", newerRangeOldestArchiveId: "400")]
-        )
+    func testDisjointEndpointOnlyRangesDoNotInventOverlapOrKnownGap() throws {
+        let state = try mergePages([
+            ("z/old", "2/new", .bootstrapNewest),
+            ("a/other", "9/end", .disjointWindow),
+        ])
+        XCTAssertEqual(state.loadedRanges, [range("z/old", "2/new"), range("a/other", "9/end")])
+        XCTAssertTrue(state.knownGaps.isEmpty)
+        XCTAssertNil(state.oldestLoadedArchiveId, "Disconnected ranges do not establish global order")
+        XCTAssertNil(state.newestLoadedArchiveId)
     }
 
     func testOlderExclusiveRsmPageMergesByRequestAdjacency() throws {
-        let realm = try WRealm.safe()
-        try realm.write {
-            let state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
-            state.mergeLoadedRange(first: "500", last: "400", updateKind: .bootstrapNewest)
-            state.mergeLoadedRange(first: "399", last: "300", updateKind: .pageOlder(cursorArchiveId: "400"))
-        }
-
-        let state = try XCTUnwrap(realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner)
-        ))
-        XCTAssertEqual(state.loadedRanges, [RegularChatArchiveIDRange(oldestArchiveId: "300", newestArchiveId: "500")])
+        let state = try mergePages([
+            ("2/current-old", "a/current-new", .bootstrapNewest),
+            ("z/older-old", "9/older-new", .pageOlder(cursorArchiveId: "2/current-old")),
+        ])
+        XCTAssertEqual(state.loadedRanges, [range("z/older-old", "a/current-new")])
+        XCTAssertEqual(state.oldestLoadedArchiveId, "z/older-old")
+        XCTAssertEqual(state.newestLoadedArchiveId, "a/current-new")
         XCTAssertTrue(state.knownGaps.isEmpty)
     }
 
     func testNewerExclusiveRsmPageMergesByRequestAdjacency() throws {
-        let realm = try WRealm.safe()
-        try realm.write {
-            let state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
-            state.mergeLoadedRange(first: "200", last: "100", updateKind: .bootstrapNewest)
-            state.mergeLoadedRange(first: "300", last: "201", updateKind: .pageNewer(cursorArchiveId: "200"))
-        }
-
-        let state = try XCTUnwrap(realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner)
-        ))
-        XCTAssertEqual(state.loadedRanges, [RegularChatArchiveIDRange(oldestArchiveId: "100", newestArchiveId: "300")])
+        let state = try mergePages([
+            ("z/current-old", "9/current-new", .bootstrapNewest),
+            ("2/newer-old", "a/newer-new", .pageNewer(cursorArchiveId: "9/current-new")),
+        ])
+        XCTAssertEqual(state.loadedRanges, [range("z/current-old", "a/newer-new")])
         XCTAssertTrue(state.knownGaps.isEmpty)
     }
 
-    func testPartialGapRepairShrinksKnownGap() throws {
-        let realm = try WRealm.safe()
-        try realm.write {
-            let state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
-            state.mergeLoadedRange(first: "200", last: "100", updateKind: .bootstrapNewest)
-            state.mergeLoadedRange(first: "500", last: "400", updateKind: .disjointWindow)
-            state.mergeLoadedRange(first: "399", last: "300", updateKind: .gapRepairOlder(cursorArchiveId: "400"))
-        }
-
-        let state = try XCTUnwrap(realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner)
-        ))
-        XCTAssertEqual(
-            state.loadedRanges,
-            [
-                RegularChatArchiveIDRange(oldestArchiveId: "100", newestArchiveId: "200"),
-                RegularChatArchiveIDRange(oldestArchiveId: "300", newestArchiveId: "500")
-            ]
-        )
-        XCTAssertEqual(
-            state.knownGaps,
-            [RegularChatArchiveGap(olderRangeNewestArchiveId: "200", newerRangeOldestArchiveId: "300")]
-        )
+    func testPartialGapRepairExtendsOnlyTheExplicitlyAdjacentRange() throws {
+        let state = try mergePages([
+            ("z/first-old", "2/first-new", .bootstrapNewest),
+            ("a/second-old", "9/second-new", .disjointWindow),
+            ("y/repair-old", "3/repair-new", .gapRepairOlder(cursorArchiveId: "a/second-old")),
+        ])
+        XCTAssertEqual(state.loadedRanges, [range("z/first-old", "2/first-new"), range("y/repair-old", "9/second-new")])
+        XCTAssertTrue(state.knownGaps.isEmpty)
+        XCTAssertNil(state.oldestLoadedArchiveId)
+        XCTAssertNil(state.newestLoadedArchiveId)
     }
 
-    func testGapRepairPageThatReachesOlderRangeRemovesKnownGap() throws {
-        let realm = try WRealm.safe()
-        try realm.write {
-            let state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
-            state.mergeLoadedRange(first: "200", last: "100", updateKind: .bootstrapNewest)
-            state.mergeLoadedRange(first: "500", last: "400", updateKind: .disjointWindow)
-            state.mergeLoadedRange(first: "399", last: "150", updateKind: .gapRepairOlder(cursorArchiveId: "400"))
-        }
-
-        let state = try XCTUnwrap(realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner)
-        ))
-        XCTAssertEqual(state.loadedRanges, [RegularChatArchiveIDRange(oldestArchiveId: "100", newestArchiveId: "500")])
+    func testGapRepairWithOnlyUnrelatedEndpointsCannotProveOverlapWithAnotherRange() throws {
+        let state = try mergePages([
+            ("z/first-old", "2/first-new", .bootstrapNewest),
+            ("a/second-old", "9/second-new", .disjointWindow),
+            ("y/repair-old", "3/repair-new", .gapRepairNewer(cursorArchiveId: "2/first-new")),
+        ])
+        XCTAssertEqual(state.loadedRanges, [range("z/first-old", "3/repair-new"), range("a/second-old", "9/second-new")])
+        XCTAssertFalse(state.containsArchiveIdsInSameLoadedRange(["z/first-old", "9/second-new"]))
         XCTAssertTrue(state.knownGaps.isEmpty)
+    }
+
+    func testRequestAdjacencyMustMatchTheCorrectDirectionalEndpoint() throws {
+        let state = try mergePages([
+            ("z/current-old", "2/current-new", .bootstrapNewest),
+            ("a/older-old", "9/older-new", .pageOlder(cursorArchiveId: "2/current-new")),
+            ("b/newer-old", "8/newer-new", .pageNewer(cursorArchiveId: "z/current-old")),
+        ])
+        XCTAssertEqual(state.loadedRanges, [range("z/current-old", "2/current-new"),
+            range("a/older-old", "9/older-new"), range("b/newer-old", "8/newer-new")])
+    }
+
+    func testCanonicalUnicodeEquivalenceCannotDeduplicateRangesOrAuthorizeAdjacency() throws {
+        let composed = "caf\u{00E9}"
+        let decomposed = "cafe\u{0301}"
+        let state = try mergePages([
+            (composed, "tail", .bootstrapNewest),
+            (decomposed, "tail", .disjointWindow),
+            ("older", "older-tail", .pageOlder(cursorArchiveId: "CAF\u{00E9}")),
+        ])
+        XCTAssertEqual(state.loadedRanges.count, 3)
+        XCTAssertEqual(state.loadedRanges.map { Array($0.oldestArchiveId.utf8) },
+            [composed, decomposed, "older"].map { Array($0.utf8) })
+        let single = RegularChatArchiveSyncStateStorageItem()
+        single.mergeLoadedRange(first: composed, last: "tail", updateKind: .bootstrapNewest)
+        XCTAssertFalse(single.containsArchiveId(decomposed))
+        single.mergeLoadedRange(first: "older", last: "older-tail", updateKind: .pageOlder(cursorArchiveId: decomposed))
+        XCTAssertEqual(single.loadedRanges.count, 2, "A canonically equivalent cursor is not the requested endpoint")
     }
 
     func testSnapshotIdentityDoesNotCreateKnownGapWithoutLoadedNewerWindow() throws {
+        let state = try mergePages([("z/old", "2/new", .bootstrapNewest)])
         let realm = try WRealm.safe()
-        try realm.write {
-            let state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
-            state.mergeLoadedRange(first: "200", last: "100", updateKind: .bootstrapNewest)
-            state.recordKnownNewerGap(to: "500")
-        }
-
-        let state = try XCTUnwrap(realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner)
-        ))
+        try realm.write { state.recordKnownNewerGap(to: "a/snapshot") }
         XCTAssertTrue(state.knownGaps.isEmpty)
     }
 
@@ -17801,20 +18029,30 @@ final class RegularChatArchiveSyncStateTests: XCTestCase {
             _ = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, conversationType: .regular, in: realm)
             _ = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, conversationType: .group, in: realm)
         }
-
-        let regular = realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)
-        )
-        let group = realm.object(
-            ofType: RegularChatArchiveSyncStateStorageItem.self,
-            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group)
-        )
-
+        let regular = realm.object(ofType: RegularChatArchiveSyncStateStorageItem.self,
+            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular))
+        let group = realm.object(ofType: RegularChatArchiveSyncStateStorageItem.self,
+            forPrimaryKey: RegularChatArchiveSyncStateStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group))
         XCTAssertNotNil(regular)
         XCTAssertNotNil(group)
         XCTAssertNotEqual(regular?.primary, group?.primary)
         XCTAssertEqual(group?.conversationType, .group)
+    }
+
+    private func range(_ oldest: String, _ newest: String) -> RegularChatArchiveIDRange {
+        RegularChatArchiveIDRange(oldestArchiveId: oldest, newestArchiveId: newest)
+    }
+
+    private func mergePages(_ pages: [(String, String, RegularArchiveCoverageUpdateKind)]) throws -> RegularChatArchiveSyncStateStorageItem {
+        let realm = try WRealm.safe()
+        var state: RegularChatArchiveSyncStateStorageItem!
+        try realm.write {
+            state = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, in: realm)
+            for (first, last, kind) in pages {
+                state.mergeLoadedRange(first: first, last: last, updateKind: kind)
+            }
+        }
+        return state
     }
 }
 
@@ -18560,6 +18798,86 @@ final class LastChatUnreadCounterTests: XCTestCase {
         XCTAssertEqual(chat.runtimeUnreadCount, 1)
         XCTAssertEqual(chat.unread, 103)
         XCTAssertEqual(message.unreadCounterBucket, .runtime)
+    }
+
+    func testLiveIngressWithOpaqueDescendingIDsCountsWhenSnapshotBoundaryIsMissing() throws {
+        let chat = try insertChat()
+        let realm = try WRealm.safe()
+        let first = makeMessage(primary: "opaque-live-first", archivedId: "opaque/z", date: 1_711_283_203,
+                                countsAsRuntimeUnread: true)
+        let second = makeMessage(primary: "opaque-live-second", archivedId: "opaque/a", date: 1_711_283_204,
+                                 countsAsRuntimeUnread: true)
+
+        try realm.write {
+            LastChatUnreadCounter.applySynchronizationSnapshot(
+                to: chat, count: 7, afterId: "read/previous", snapshotLastArchiveId: "snapshot/missing", in: realm
+            )
+            _ = first.applyMessagePersistence(in: realm, silentNotifications: true)
+            _ = second.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+
+        XCTAssertEqual(chat.syncUnreadCount, 7)
+        XCTAssertEqual(chat.runtimeUnreadCount, 2)
+        XCTAssertEqual(chat.unread, 9)
+        XCTAssertEqual(first.unreadCounterBucket, .runtime)
+        XCTAssertEqual(second.unreadCounterBucket, .runtime)
+    }
+
+    func testNewUnknownBoundarySnapshotAbsorbsRuntimeWithoutRecountingDuplicateLiveIngress() throws {
+        let chat = try insertChat()
+        let realm = try WRealm.safe()
+        let absorbed = makeMessage(primary: "absorbed-live", archivedId: "opaque/z", date: 1_711_283_203,
+                                   countsAsRuntimeUnread: true)
+        let duplicate = makeMessage(primary: "absorbed-live", archivedId: "opaque/z", date: 1_711_283_203,
+                                    countsAsRuntimeUnread: true)
+        let newLive = makeMessage(primary: "new-live", archivedId: "opaque/a", date: 1_711_283_204,
+                                  countsAsRuntimeUnread: true)
+
+        try realm.write {
+            _ = absorbed.applyMessagePersistence(in: realm, silentNotifications: true)
+            XCTAssertEqual(chat.runtimeUnreadCount, 1)
+            LastChatUnreadCounter.applySynchronizationSnapshot(
+                to: chat, count: 8, afterId: "read/previous", snapshotLastArchiveId: "snapshot/unavailable", in: realm
+            )
+            XCTAssertEqual(chat.runtimeUnreadCount, 0)
+            XCTAssertEqual(absorbed.unreadCounterBucket, .none)
+            _ = duplicate.applyMessagePersistence(in: realm, silentNotifications: true)
+            XCTAssertEqual(chat.runtimeUnreadCount, 0)
+            _ = newLive.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+
+        XCTAssertEqual(chat.syncUnreadCount, 8)
+        XCTAssertEqual(chat.runtimeUnreadCount, 1)
+        XCTAssertEqual(chat.unread, 9)
+        XCTAssertEqual(absorbed.unreadCounterBucket, .none)
+        XCTAssertEqual(newLive.unreadCounterBucket, .runtime)
+    }
+
+    func testKnownSnapshotBoundaryReconcilesRuntimeUsingLocalRowsRatherThanOpaqueIDValues() throws {
+        let chat = try insertChat()
+        let realm = try WRealm.safe()
+        let earlier = makeMessage(primary: "runtime-earlier", archivedId: "opaque/z", date: 1_711_283_201,
+                                  countsAsRuntimeUnread: true)
+        let boundary = makeMessage(primary: "snapshot-boundary", archivedId: "opaque/m", date: 1_711_283_202,
+                                   countsAsRuntimeUnread: true)
+        let later = makeMessage(primary: "runtime-later", archivedId: "opaque/a", date: 1_711_283_203,
+                                countsAsRuntimeUnread: true)
+
+        try realm.write {
+            _ = earlier.applyMessagePersistence(in: realm, silentNotifications: true)
+            _ = boundary.applyMessagePersistence(in: realm, silentNotifications: true)
+            _ = later.applyMessagePersistence(in: realm, silentNotifications: true)
+            LastChatUnreadCounter.applySynchronizationSnapshot(
+                to: chat, count: 5, afterId: "read/previous", snapshotLastArchiveId: boundary.archivedId, in: realm
+            )
+        }
+
+        XCTAssertEqual(chat.syncUnreadCount, 5)
+        XCTAssertEqual(chat.runtimeUnreadCount, 1)
+        XCTAssertEqual(chat.unread, 6)
+        XCTAssertEqual(earlier.unreadCounterBucket, .none)
+        XCTAssertEqual(boundary.unreadCounterBucket, .none)
+        XCTAssertEqual(later.unreadCounterBucket, .runtime)
     }
 
     func testArchiveReplayDoesNotIncrementRuntimeUnread() throws {
@@ -19884,30 +20202,30 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
     func testUnreadBoundaryTargetPrefersFirstIncomingMessageAfterBoundary() {
         let boundary = ChatUnreadBoundaryTargetPolicy.Candidate(
             primary: "boundary",
-            archivedId: "1711283295000000",
+            archivedId: "stanza/z-boundary",
             messageId: "boundary-id",
             sourceDate: Date(timeIntervalSince1970: 1_711_283_295),
             isOutgoing: false
         )
         let outgoingAfterBoundary = ChatUnreadBoundaryTargetPolicy.Candidate(
             primary: "outgoing-after",
-            archivedId: "1711283295000001",
+            archivedId: "stanza/a-outgoing",
             messageId: "outgoing-id",
             sourceDate: Date(timeIntervalSince1970: 1_711_283_296),
             isOutgoing: true
         )
         let incomingAfterBoundary = ChatUnreadBoundaryTargetPolicy.Candidate(
             primary: "incoming-after",
-            archivedId: "1711283295000002",
+            archivedId: "stanza/12-incoming",
             messageId: "incoming-id",
             sourceDate: Date(timeIntervalSince1970: 1_711_283_297),
             isOutgoing: false
         )
 
         let target = ChatUnreadBoundaryTargetPolicy.target(
-            boundaryArchivedId: "1711283295000000",
+            boundaryArchivedId: "stanza/z-boundary",
             fallback: boundary,
-            loadedMessages: [incomingAfterBoundary, outgoingAfterBoundary, boundary]
+            loadedMessages: [boundary, outgoingAfterBoundary, incomingAfterBoundary]
         )
 
         XCTAssertEqual(target, incomingAfterBoundary)
@@ -19916,33 +20234,34 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
     func testUnreadBoundaryTargetChoosesEarliestIncomingArchiveAfterBoundary() {
         let boundary = ChatUnreadBoundaryTargetPolicy.Candidate(
             primary: "boundary",
-            archivedId: "1711283295000000",
+            archivedId: "stanza/boundary",
             messageId: "boundary-id",
             sourceDate: Date(timeIntervalSince1970: 1_711_283_295),
             isOutgoing: false
         )
         let laterIncoming = ChatUnreadBoundaryTargetPolicy.Candidate(
             primary: "later-incoming",
-            archivedId: "1711283295000009",
+            archivedId: "stanza/a-later",
             messageId: "later-id",
-            sourceDate: Date(timeIntervalSince1970: 1_711_283_299),
+            sourceDate: Date(timeIntervalSince1970: 1_711_283_297),
             isOutgoing: false
         )
         let earlierIncoming = ChatUnreadBoundaryTargetPolicy.Candidate(
             primary: "earlier-incoming",
-            archivedId: "1711283295000002",
+            archivedId: "stanza/z-earlier",
             messageId: "earlier-id",
-            sourceDate: Date(timeIntervalSince1970: 1_711_283_297),
+            sourceDate: Date(timeIntervalSince1970: 1_711_283_299),
             isOutgoing: false
         )
 
         let target = ChatUnreadBoundaryTargetPolicy.target(
-            boundaryArchivedId: "1711283295000000",
+            boundaryArchivedId: "stanza/boundary",
             fallback: boundary,
-            loadedMessages: [laterIncoming, earlierIncoming]
+            loadedMessages: [boundary, earlierIncoming, laterIncoming]
         )
 
-        XCTAssertEqual(target, earlierIncoming)
+        XCTAssertEqual(target, earlierIncoming,
+            "Supplied chronological ledger order takes precedence over unrelated ID or timestamp values")
     }
 
     func testUnreadBoundaryTargetUsesBoundaryWhenFirstIncomingUnreadIsNotLoaded() {
@@ -19963,7 +20282,7 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
         XCTAssertEqual(target, boundary)
     }
 
-    func testUnreadBoundaryTargetUsesFallbackWhenBoundaryIdIsNotNumeric() {
+    func testUnreadBoundaryTargetUsesFallbackWhenExactBoundaryIsNotLoaded() {
         let fallback = ChatUnreadBoundaryTargetPolicy.Candidate(
             primary: "fallback",
             archivedId: "not-a-number",
@@ -19986,6 +20305,23 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
         )
 
         XCTAssertEqual(target, fallback)
+    }
+
+    func testUnreadBoundaryTargetRequiresExactUTF8BoundaryIdentity() {
+        let composed = "stanza-\u{00e9}"
+        let decomposed = "stanza-e\u{0301}"
+        let boundaryAlias = ChatUnreadBoundaryTargetPolicy.Candidate(primary: "alias",
+            archivedId: decomposed, messageId: "alias-id", sourceDate: .distantPast, isOutgoing: false)
+        let incoming = ChatUnreadBoundaryTargetPolicy.Candidate(primary: "incoming",
+            archivedId: "opaque-next", messageId: "incoming-id", sourceDate: .distantFuture, isOutgoing: false)
+        let fallback = ChatUnreadBoundaryTargetPolicy.Candidate(primary: "fallback",
+            archivedId: composed, messageId: "fallback-id", sourceDate: .distantPast, isOutgoing: false)
+
+        let target = ChatUnreadBoundaryTargetPolicy.target(boundaryArchivedId: composed,
+            fallback: fallback, loadedMessages: [boundaryAlias, incoming])
+
+        XCTAssertEqual(target.primary, fallback.primary,
+            "A canonical Unicode alias does not establish the exact server boundary")
     }
 
     func testVisiblePositionSelectionIgnoresFakeSkeletonDateUnreadAndInitialRows() {
@@ -20333,31 +20669,36 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
     func testLoadedUnreadBoundaryUsesProtocolStanzaIDBeforeMAMCursor() {
         let items = [
             makeDatasource(
+                primary: "boundary",
+                archivedId: "stanza/z-boundary",
+                mamArchiveId: "mam/unrelated-boundary"
+            ),
+            makeDatasource(
                 primary: "first-after-boundary",
-                archivedId: "151",
-                mamArchiveId: "300"
+                archivedId: "stanza/a-first",
+                mamArchiveId: "mam/z-first"
             ),
             makeDatasource(
                 primary: "later",
-                archivedId: "200",
-                mamArchiveId: "200"
+                archivedId: "stanza/100-later",
+                mamArchiveId: "stanza/z-boundary"
             )
         ]
         let request = ChatOpenMessageRequest(
             chatJid: "group@xabber.example",
             owner: "owner@example.com",
             conversationType: .group,
-            anchor: makeAnchor(archivedId: "150"),
+            anchor: makeAnchor(archivedId: "stanza/z-boundary"),
             highlight: false,
             markReadOnVisible: false,
             source: .initialUnreadBoundary,
-            targetResolution: .firstIncomingAfterBoundary("150")
+            targetResolution: .firstIncomingAfterBoundary("stanza/z-boundary")
         )
 
         XCTAssertEqual(
             ChatLoadedMessageNavigationPolicy.index(in: items, for: request),
-            0,
-            "Unread boundaries compare raw sync stanza IDs; outer MAM result IDs are unrelated cursor evidence"
+            1,
+            "Unread boundaries resolve their exact raw stanza row, then follow loaded order; MAM result IDs are unrelated"
         )
     }
 
@@ -20950,6 +21291,28 @@ final class ChatDatasourceApplyGenerationPolicyTests: XCTestCase {
 
 
 final class MessageManagerQueueSynchronizationTests: XCTestCase {
+    private final class ArchiveIdentityRebindTraceRecorder {
+        private let lock = NSLock()
+        private var storedFlags: [Int] = []
+
+        func record(_ line: String) {
+            guard line.contains("event=archivePersistenceIdentityRebind"),
+                  let field = line.split(separator: " ").first(where: { $0.hasPrefix("flags=") }),
+                  let flags = Int(field.dropFirst("flags=".count)) else {
+                return
+            }
+            lock.lock()
+            storedFlags.append(flags)
+            lock.unlock()
+        }
+
+        var flags: [Int] {
+            lock.lock()
+            defer { lock.unlock() }
+            return storedFlags
+        }
+    }
+
     private final class BlockingSensitiveMediaAnalyzer: SensitiveMediaAnalyzing {
         let analysisPolicy: SensitiveMediaAnalysisPolicy = .enabled
         let didEnter: XCTestExpectation
@@ -21025,6 +21388,15 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Queue completion proves the writer committed. Explicitly advance the
+    /// test-thread Realm before observing that commit, independent of run-loop
+    /// auto-refresh timing.
+    private func persistedMessageCount() throws -> Int {
+        let realm = try WRealm.safe()
+        realm.refresh()
+        return realm.objects(MessageStorageItem.self).count
+    }
+
     private func makeElement(xml: String) throws -> DDXMLElement {
         let document = try DDXMLDocument(xmlString: xml, options: 0)
         guard let root = document.rootElement() else {
@@ -21063,10 +21435,17 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         index: Int,
         queryId: String,
         resultID: String? = nil,
-        stanzaID: String? = nil
+        stanzaID: String? = nil,
+        body: String? = nil,
+        date: Date? = nil,
+        coherentServerTriple: Bool = false
     ) throws -> XMPPMessage {
         let resultID = resultID ?? "archive-\(index)"
-        let stanzaID = stanzaID ?? resultID
+        let stanzaID = coherentServerTriple ? resultID : (stanzaID ?? resultID)
+        let stamp = date?.XMPPFormattedDate ?? "2026-06-04T10:00:00Z"
+        let deliveryTime = coherentServerTriple
+            ? "<time xmlns='https://xabber.com/protocol/delivery' by='owner@example.com' stamp='\(stamp)'/>"
+            : ""
         return try XMPPMessage(from: makeElement(xml: """
         <message to='owner@example.com' from='owner@example.com'>
           <result xmlns='urn:xmpp:mam:2' queryid='\(queryId)' id='\(resultID)'>
@@ -21075,9 +21454,9 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
                 <archived xmlns='urn:xmpp:mam:tmp' by='owner@example.com' id='\(stanzaID)'/>
                 <stanza-id xmlns='urn:xmpp:sid:0' by='owner@example.com' id='\(stanzaID)'/>
                 <origin-id xmlns='urn:xmpp:sid:0' id='message-\(index)'/>
-                <body>\(index)</body>
+                \(deliveryTime)<body>\(body ?? String(index))</body>
               </message>
-              <delay xmlns='urn:xmpp:delay' from='example.com' stamp='2026-06-04T10:00:00Z'/>
+              <delay xmlns='urn:xmpp:delay' from='example.com' stamp='\(stamp)'/>
             </forwarded>
           </result>
         </message>
@@ -21688,7 +22067,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
             ["chunk:100", "chunk:1", "interactive-finished", "chunk:100", "chunk:5"],
             "query-scoped interactive persistence must run before the second ordinary first-login chunk"
         )
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 206)
+        XCTAssertEqual(try self.persistedMessageCount(), 206)
     }
 
     func testInteractiveArchivePersistenceFinishesAllChunksBeforeOrdinaryDrainResumes() throws {
@@ -22049,7 +22428,11 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
                 "chunk:5",
             ]
         )
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 206)
+        // The writer committed on its queue; observe its latest Realm version
+        // before checking the exact count on the test thread.
+        let realm = try WRealm.safe()
+        realm.refresh()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 206)
     }
 
     func testSealedInteractiveArchiveBatchRunsBeforeQueuedBackgroundBatches() throws {
@@ -22443,7 +22826,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
             1,
             "late ingress must be coalesced into the single bounded page persistence pass"
         )
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, transportDeliveredResultCount)
+        XCTAssertEqual(try self.persistedMessageCount(), transportDeliveredResultCount)
         XCTAssertFalse(manager.isArchiveQueryBatchActive(queryId: queryId))
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: queryId))
         XCTAssertNotEqual(
@@ -22653,7 +23036,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
 
         XCTAssertTrue(
             waitUntil {
-                (try? WRealm.safe().objects(MessageStorageItem.self).count) == 1
+                (try? self.persistedMessageCount()) == 1
             },
             "a parked archive request has no runnable Realm work and must yield to the ordinary queue"
         )
@@ -22677,7 +23060,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
 
         XCTAssertFalse(manager.isArchiveQueryBatchActive(queryId: queryId))
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: queryId))
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 1)
+        XCTAssertEqual(try self.persistedMessageCount(), 1)
 
         let completed = expectation(description: "late terminal joiners completed")
         completed.expectedFulfillmentCount = 2
@@ -22885,7 +23268,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
             },
             81
         )
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 0)
+        XCTAssertEqual(try self.persistedMessageCount(), 0)
 
         let summary = manager.finishArchiveQueryBatchSummary(queryId: queryId)
 
@@ -22893,7 +23276,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         XCTAssertEqual(manager.messagePersistenceChunkSizes, [81])
         XCTAssertFalse(manager.isArchiveQueryBatchActive(queryId: queryId))
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: queryId))
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 81)
+        XCTAssertEqual(try self.persistedMessageCount(), 81)
     }
 
     func testSameArchivedStanzaHasIndependentPersistenceTerminalForEachActiveQuery() throws {
@@ -22936,7 +23319,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         XCTAssertEqual(secondSummary.savedNew, 0)
         XCTAssertEqual(secondSummary.updatedExisting, 1)
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: secondQueryId))
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 1)
+        XCTAssertEqual(try self.persistedMessageCount(), 1)
 
         let stored = try XCTUnwrap(
             WRealm.safe()
@@ -22977,7 +23360,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
 
         XCTAssertEqual(summary.persistedRows, 1)
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: queryId))
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 2)
+        XCTAssertEqual(try self.persistedMessageCount(), 2)
     }
 
     func testArchiveBatchFailureCleanupPersistsPartialPageAsynchronously() throws {
@@ -22998,7 +23381,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         wait(for: [flushed], timeout: 2)
         XCTAssertFalse(manager.isArchiveQueryBatchActive(queryId: queryId))
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: queryId))
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 5)
+        XCTAssertEqual(try self.persistedMessageCount(), 5)
     }
 
 
@@ -23017,7 +23400,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
 
         XCTAssertFalse(manager.isArchiveQueryBatchActive(queryId: queryId))
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: queryId))
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 7)
+        XCTAssertEqual(try self.persistedMessageCount(), 7)
     }
 
     func testArchivePersistenceSummaryCountsDuplicateExistingRows() throws {
@@ -23048,6 +23431,225 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         )
         XCTAssertTrue(stored.queryIds?.contains("initial-query") == true)
         XCTAssertTrue(stored.queryIds?.contains("duplicate-query") == true)
+    }
+
+    func testDistinctArchivedSourcesWithSharedOriginIDKeepBothRowsAndStrictReceipt() async throws {
+        let queryID = "distinct-source-page"
+        let resultIDs = ["older-source-MAM", "newer-source-MAM"]
+        let firstDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let manager = MessageManager(withOwner: "owner@example.com", activeStream: false)
+        manager.unsubscribeReceiver()
+        manager.archiveQueryIdPersistenceResolver = { $0 == queryID }
+        manager.beginArchiveQueryBatch(queryId: queryID, priority: .interactive)
+        manager.receiveArchived(try makeArchivedMessage(index: 1, queryId: queryID,
+            resultID: resultIDs[0], body: "older source body", date: firstDate, coherentServerTriple: true))
+        manager.receiveArchived(try makeArchivedMessage(index: 1, queryId: queryID,
+            resultID: resultIDs[1], body: "newer source body", date: firstDate.addingTimeInterval(60),
+            coherentServerTriple: true))
+
+        let summary = manager.finishArchiveQueryBatchSummary(queryId: queryID)
+
+        XCTAssertEqual(summary.savedNew, 2)
+        XCTAssertEqual(summary.updatedExisting, 0)
+        XCTAssertEqual(summary.failed, 0)
+        let realm = try WRealm.safe()
+        realm.refresh()
+        let rows = realm.objects(MessageStorageItem.self)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(Set(rows.map(\.body)), ["older source body", "newer source body"])
+        XCTAssertEqual(Set(rows.map(\.messageId)), ["message-1"])
+        let configuration = Realm.Configuration.defaultConfiguration
+        let repository = RealmArchiveCoverageRepository { try Realm(configuration: configuration) }
+        let conversation = ArchiveConversationKey(owner: "owner@example.com", jid: "romeo@example.com",
+            conversationType: .regular)
+        let resolved = try await repository.materializedMessages(conversation: conversation, archiveIDs: resultIDs)
+        XCTAssertEqual(Set(resolved.map(\.archiveID)), Set(resultIDs))
+        XCTAssertEqual(Set(resolved.map(\.primaryID)).count, 2)
+        let request = ArchiveTransportRequest(queryID: queryID, conversation: conversation,
+            locator: .latest, connectionGeneration: 1, pageSize: 80, contextBefore: 80,
+            contextAfter: 0, proofFingerprint: "session:1", isUnfiltered: true,
+            producesContinuousCoverage: true, usesFlippedPage: false)
+        let receipt = ArchiveTransportReceipt(queryID: queryID, connectionGeneration: 1,
+            resultArchiveIDs: resultIDs, messagePrimaryIDs: resolved.map(\.primaryID),
+            first: resultIDs[0], last: resultIDs[1], complete: true, cheapPageCount: 2,
+            deliveredResultCount: 2, persistedResultCount: resolved.count,
+            intentionallyConsumedResultCount: 0,
+            failedPersistenceCount: Set(resultIDs).subtracting(Set(resolved.map(\.archiveID))).count,
+            finalReceived: true)
+        XCTAssertNoThrow(try ArchiveTransportReceiptValidator.validate(receipt, for: request))
+    }
+
+    func testExactArchivedForkReplayKeepsStablePrimariesWithoutAdditionalRows() async throws {
+        let initialQuery = "fork-first-page"
+        let replayQuery = "fork-replay-page"
+        let resultIDs = ["fork-source-first", "fork-source-second"]
+        let firstDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let manager = MessageManager(withOwner: "owner@example.com", activeStream: false)
+        manager.unsubscribeReceiver()
+        manager.archiveQueryIdPersistenceResolver = { $0 == initialQuery || $0 == replayQuery }
+        let configuration = Realm.Configuration.defaultConfiguration
+        let repository = RealmArchiveCoverageRepository { try Realm(configuration: configuration) }
+        let conversation = ArchiveConversationKey(owner: "owner@example.com", jid: "romeo@example.com",
+            conversationType: .regular)
+        var initialPrimariesByID: [String: String] = [:]
+        for queryID in [initialQuery, replayQuery] {
+            manager.beginArchiveQueryBatch(queryId: queryID, priority: .interactive)
+            for index in 0..<2 {
+                manager.receiveArchived(try makeArchivedMessage(index: 1, queryId: queryID,
+                    resultID: resultIDs[index], body: "source version \(index)",
+                    date: firstDate.addingTimeInterval(TimeInterval(index * 60)), coherentServerTriple: true))
+            }
+            let summary = manager.finishArchiveQueryBatchSummary(queryId: queryID)
+            XCTAssertEqual(summary.savedNew, queryID == initialQuery ? 2 : 0)
+            XCTAssertEqual(summary.updatedExisting, queryID == initialQuery ? 0 : 2)
+            XCTAssertEqual(summary.failed, 0)
+            let resolved = try await repository.materializedMessages(conversation: conversation, archiveIDs: resultIDs)
+            let primariesByID = Dictionary(uniqueKeysWithValues: resolved.map { ($0.archiveID, $0.primaryID) })
+            XCTAssertEqual(primariesByID.count, 2)
+            if queryID == initialQuery {
+                initialPrimariesByID = primariesByID
+            } else {
+                XCTAssertEqual(primariesByID, initialPrimariesByID)
+            }
+        }
+        let realm = try WRealm.safe()
+        realm.refresh()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 2)
+    }
+
+    func testCopiedMAMUIDWithDifferentLogicalMessageIDCannotBorrowExistingRow() throws {
+        let queryID = "copied-uid-page"
+        let manager = MessageManager(withOwner: "owner@example.com", activeStream: false)
+        manager.unsubscribeReceiver()
+        manager.archiveQueryIdPersistenceResolver = { $0 == queryID }
+        manager.beginArchiveQueryBatch(queryId: queryID, priority: .interactive)
+        let firstDate = Date(timeIntervalSince1970: 1_700_000_000)
+        manager.receiveArchived(try makeArchivedMessage(index: 1, queryId: queryID,
+            resultID: "same-copied-MAM", body: "original source", date: firstDate, coherentServerTriple: true))
+        manager.receiveArchived(try makeArchivedMessage(index: 2, queryId: queryID,
+            resultID: "same-copied-MAM", body: "different logical source",
+            date: firstDate.addingTimeInterval(60), coherentServerTriple: true))
+
+        let summary = manager.finishArchiveQueryBatchSummary(queryId: queryID)
+
+        XCTAssertEqual(summary.savedNew, 1)
+        XCTAssertEqual(summary.updatedExisting, 0)
+        XCTAssertEqual(summary.failed, 1)
+        let realm = try WRealm.safe()
+        realm.refresh()
+        let rows = realm.objects(MessageStorageItem.self)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.messageId, "message-1")
+        XCTAssertEqual(rows.first?.body, "original source")
+    }
+
+    func testMatchingOriginalSourceWithCoherentServerTripleKeepsEditedCacheWithoutFork() throws {
+        let firstQuery = "edited-cache-original-page"
+        let replayQuery = "edited-cache-replay-page"
+        let firstDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let manager = MessageManager(withOwner: "owner@example.com", activeStream: false)
+        manager.unsubscribeReceiver()
+        manager.archiveQueryIdPersistenceResolver = { $0 == firstQuery || $0 == replayQuery }
+        manager.beginArchiveQueryBatch(queryId: firstQuery, priority: .interactive)
+        manager.receiveArchived(try makeArchivedMessage(index: 1, queryId: firstQuery,
+            resultID: "edited-cache-first-MAM", body: "original source body", date: firstDate,
+            coherentServerTriple: true))
+        _ = manager.finishArchiveQueryBatchSummary(queryId: firstQuery)
+        let realm = try WRealm.safe()
+        realm.refresh()
+        let stored = try XCTUnwrap(realm.objects(MessageStorageItem.self).first)
+        let originalPrimary = stored.primary
+        let originalSource = try XCTUnwrap(realm.object(ofType: MessageStanzaStorageItem.self,
+            forPrimaryKey: stored.primary + "_stanza")?.stanza)
+        try realm.write {
+            stored.body = "edited cached body"
+            stored.legacyBody = "edited cached body"
+        }
+        manager.beginArchiveQueryBatch(queryId: replayQuery, priority: .interactive)
+        let replay = try makeArchivedMessage(index: 1, queryId: replayQuery,
+            resultID: "edited-cache-second-MAM", body: "original source body",
+            date: firstDate.addingTimeInterval(60), coherentServerTriple: true)
+        XCTAssertNotEqual(getArchivedMessageContainer(replay)?.xmlString, originalSource,
+            "The fixture must vary the coherent owner-generated server records")
+        manager.receiveArchived(replay)
+
+        let summary = manager.finishArchiveQueryBatchSummary(queryId: replayQuery)
+
+        realm.refresh()
+        XCTAssertEqual(summary.savedNew, 0)
+        XCTAssertEqual(summary.updatedExisting, 1)
+        XCTAssertEqual(summary.failed, 0)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 1)
+        let current = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: originalPrimary))
+        XCTAssertEqual(current.body, "edited cached body")
+        XCTAssertEqual(current.legacyBody, "edited cached body")
+    }
+
+    func testArchiveIdentityRebindDiagnosticsRecognizeEquivalentPayloads() async throws {
+        try await assertArchiveIdentityRebindDiagnostics(differentBody: false, expectedFlags: 63)
+    }
+
+    func testArchiveIdentityRebindDiagnosticsIdentifyDifferentBodiesBeforeRebinding() async throws {
+        try await assertArchiveIdentityRebindDiagnostics(differentBody: true, expectedFlags: 29)
+    }
+
+    private func assertArchiveIdentityRebindDiagnostics(
+        differentBody: Bool,
+        expectedFlags: Int,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let queryID = "identity-rebind-diagnostic-query"
+        let resultIDs = ["first-outer-MAM-id", "second-outer-MAM-id"]
+        let recorder = ArchiveIdentityRebindTraceRecorder()
+        ChatArchiveDebugTrace.configureForTesting(enabled: true, sampleEvery: 1, sink: recorder.record)
+        defer { ChatArchiveDebugTrace.resetTestingConfiguration() }
+        let manager = MessageManager(withOwner: "owner@example.com", activeStream: false)
+        manager.unsubscribeReceiver()
+        manager.archiveQueryIdPersistenceResolver = { $0 == queryID }
+        manager.beginArchiveQueryBatch(queryId: queryID, priority: .interactive)
+
+        manager.receiveArchived(try makeArchivedMessage(
+            index: 1, queryId: queryID, resultID: resultIDs[0], stanzaID: "stable-protocol-stanza"
+        ))
+        manager.receiveArchived(try makeArchivedMessage(
+            index: 1, queryId: queryID, resultID: resultIDs[1], stanzaID: "stable-protocol-stanza",
+            body: differentBody ? "different body" : nil
+        ))
+        let summary = manager.finishArchiveQueryBatchSummary(queryId: queryID)
+
+        XCTAssertEqual(summary.received, 2, file: file, line: line)
+        XCTAssertEqual(summary.queued, 2, file: file, line: line)
+        XCTAssertEqual(summary.savedNew, 1, file: file, line: line)
+        XCTAssertEqual(summary.updatedExisting, 1, file: file, line: line)
+        XCTAssertEqual(summary.skipped, 0, file: file, line: line)
+        XCTAssertEqual(summary.failed, 0, file: file, line: line)
+        XCTAssertEqual(summary.persistedArchiveIds(owner: "owner@example.com", jid: "romeo@example.com",
+            conversationType: .regular), Set(resultIDs.compactMap(ArchiveCursor.init(rawValue:))),
+            file: file, line: line)
+        XCTAssertEqual(recorder.flags, [expectedFlags],
+            "The real receiver must diagnose the rebind before changing its current behavior",
+            file: file, line: line)
+
+        let realm = try WRealm.safe()
+        realm.refresh()
+        let rows = realm.objects(MessageStorageItem.self)
+        XCTAssertEqual(rows.count, 1, file: file, line: line)
+        let durable = try XCTUnwrap(rows.first, file: file, line: line)
+        let durablePrimary = durable.primary
+        XCTAssertTrue(resultIDs.contains(durable.mamArchiveId), file: file, line: line)
+        let configuration = Realm.Configuration.defaultConfiguration
+        let repository = RealmArchiveCoverageRepository { try Realm(configuration: configuration) }
+        let resolved = try await repository.materializedMessages(
+            conversation: ArchiveConversationKey(owner: "owner@example.com", jid: "romeo@example.com",
+                conversationType: .regular), archiveIDs: resultIDs
+        )
+
+        XCTAssertEqual(resolved.count, 1, file: file, line: line)
+        XCTAssertEqual(Set(resolved.map(\.primaryID)), [durablePrimary], file: file, line: line)
+        XCTAssertEqual(Set(resultIDs).subtracting(Set(resolved.map(\.archiveID))).count, 1,
+            "Both outcomes are recorded, but the current canonical-only resolver loses one MAM identity",
+            file: file, line: line)
     }
 
     func testArchivedMAMResultIDReconcilesTrustedExistingRowWithoutReplacingProtocolStanzaID() throws {
@@ -23099,7 +23701,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
                 jid: "romeo@example.com",
                 conversationType: .regular
             ),
-            Set(["200"])
+            Set([ArchiveCursor(rawValue: "200")!])
         )
     }
 
@@ -23230,7 +23832,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         XCTAssertEqual(summary.updatedExisting, 0)
         XCTAssertEqual(summary.failed, 0)
         XCTAssertEqual(summary.visibleRows(owner: "owner@example.com", jid: "romeo@example.com", conversationType: .regular), 2)
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 2)
+        XCTAssertEqual(try self.persistedMessageCount(), 2)
     }
 
     func testStoreMessagesNowPersistsLargeArchiveQueryInConfiguredChunks() throws {
@@ -23260,7 +23862,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         XCTAssertEqual(summary.failed, 0)
         XCTAssertEqual(summary.visibleRows(owner: "owner@example.com", jid: "romeo@example.com", conversationType: .regular), 5)
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: queryId))
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 5)
+        XCTAssertEqual(try self.persistedMessageCount(), 5)
     }
 
     func testStoreMessagesNowChunkingDrainsOnlyRequestedQuery() throws {
@@ -23287,7 +23889,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         XCTAssertFalse(manager.hasPendingMessages(forQueryId: requestedQueryId))
         XCTAssertTrue(manager.hasPendingMessages(forQueryId: unrelatedQueryId))
         XCTAssertEqual(manager.performMessageQueueSync { manager.queuedMessages.count }, 2)
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 3)
+        XCTAssertEqual(try self.persistedMessageCount(), 3)
     }
 
     func testChunkFallbackDoesNotPoisonLaterChunks() throws {
@@ -23319,7 +23921,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         XCTAssertEqual(summary.savedNew, 5)
         XCTAssertEqual(summary.failed, 0)
         XCTAssertEqual(summary.visibleRows(owner: "owner@example.com", jid: "romeo@example.com", conversationType: .regular), 5)
-        XCTAssertEqual(try WRealm.safe().objects(MessageStorageItem.self).count, 5)
+        XCTAssertEqual(try self.persistedMessageCount(), 5)
     }
 
     func testChunkedPersistencePreservesChronologicalOrder() throws {
@@ -24264,10 +24866,86 @@ final class ClientSynchronizationManagerTests: XCTestCase {
         """)
 
         let normalizedStamp = ClientSynchronizationManager.syncStamp(from: message, fallback: 1_700_000_000_000_000)
-        let archivedDate = ClientSynchronizationManager.archivedMessageDate(from: message, fallbackSyncStamp: 1_700_000_000_000_000)
+        let archivedDate = try XCTUnwrap(ClientSynchronizationManager.archivedMessageDate(from: message))
 
         XCTAssertEqual(normalizedStamp, 1_774_355_696_000_000, accuracy: 1)
         XCTAssertEqual(archivedDate.timeIntervalSince1970, 1_774_355_696, accuracy: 0.001)
+    }
+
+    func testArchivedMessageDateUsesQualifiedDelayWithoutDeliveryTime() throws {
+        let message = try makeElement(xml: """
+        <message xmlns='jabber:client'>
+          <delay xmlns='urn:xmpp:delay' stamp='2026-03-24T12:34:56.123456Z'/>
+        </message>
+        """)
+
+        let date = try XCTUnwrap(ClientSynchronizationManager.archivedMessageDate(
+            from: message
+        ))
+
+        XCTAssertEqual(date.timeIntervalSince1970, 1_774_355_696.123456, accuracy: 0.000001)
+    }
+
+    func testArchivedMessageDateDoesNotSubstituteSynchronizationStampForMissingTags() throws {
+        let message = try makeElement(xml: """
+        <message xmlns='jabber:client'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='1774355696000000'/>
+          <body>No message time</body>
+        </message>
+        """)
+
+        XCTAssertNil(ClientSynchronizationManager.archivedMessageDate(
+            from: message
+        ))
+        XCTAssertNil(ClientSynchronizationManager.archivedMessageDate(
+            from: nil
+        ))
+    }
+
+    func testArchivedMessageDateIgnoresForeignTimestampNamespaces() throws {
+        let message = try makeElement(xml: """
+        <message xmlns='jabber:client'>
+          <time xmlns='urn:foreign:delivery' stamp='2026-03-24T12:34:56Z'/>
+          <delay xmlns='urn:foreign:delay' stamp='2026-03-24T12:34:56Z'/>
+        </message>
+        """)
+
+        XCTAssertNil(ClientSynchronizationManager.archivedMessageDate(
+            from: message
+        ))
+    }
+
+    func testArchivedMessageDateRejectsMalformedOrAmbiguousTimestampMetadata() throws {
+        let delivery = "<time xmlns='https://xabber.com/protocol/delivery' stamp='2026-03-24T12:34:56Z'/>"
+        let delay = "<delay xmlns='urn:xmpp:delay' stamp='2026-03-24T12:34:56Z'/>"
+        for metadata in [
+            "<time xmlns='https://xabber.com/protocol/delivery' stamp='invalid'/>",
+            "<delay xmlns='urn:xmpp:delay' stamp='2026-02-30T12:34:56Z'/>",
+            delivery + delivery,
+            delay + delay,
+            delivery + "<delay xmlns='urn:xmpp:delay' stamp='invalid'/>",
+        ] {
+            let message = try makeElement(xml: "<message xmlns='jabber:client'>\(metadata)</message>")
+
+            XCTAssertNil(ClientSynchronizationManager.archivedMessageDate(
+                from: message
+            ), metadata)
+        }
+    }
+
+    func testArchivedMessageDatePrefersDeliveryTimeOverValidQueueDelay() throws {
+        let message = try makeElement(xml: """
+        <message xmlns='jabber:client'>
+          <delay xmlns='urn:xmpp:delay' stamp='2026-03-24T13:34:56Z'/>
+          <time xmlns='https://xabber.com/protocol/delivery' stamp='2026-03-24T12:34:56Z'/>
+        </message>
+        """)
+
+        let date = try XCTUnwrap(ClientSynchronizationManager.archivedMessageDate(
+            from: message
+        ))
+
+        XCTAssertEqual(date.timeIntervalSince1970, 1_774_355_696, accuracy: 0.001)
     }
 
     func testReadSnapshotRejectsNonHttpsNamespace() throws {
@@ -29160,6 +29838,31 @@ final class ListEmptyStateTests: XCTestCase {
 }
 
 final class MessageRoutingRegressionTests: XCTestCase {
+
+    private let conversationTypes: [ClientSynchronizationManager.ConversationType] = [
+        .regular, .group, .channel, .omemo, .omemo1, .axolotl, .notifications, .saved
+    ]
+
+    func testAllConversationTypesIgnoreRosterResourceWhenAddressingMessages() {
+        for type in conversationTypes {
+            let jid = MessageManager.outboundDestinationJID(
+                for: "romeo@example.com", conversationType: type, resource: "stale-iPhone"
+            )
+            XCTAssertEqual(jid?.full, "romeo@example.com", type.rawValue)
+        }
+    }
+
+    func testQualifiedOpponentCannotPinMessagesToAResource() {
+        let resources: [String?] = [nil, "roster-resource"]
+        for type in conversationTypes {
+            for resource in resources {
+                let jid = MessageManager.outboundDestinationJID(
+                    for: "romeo@example.com/old-device", conversationType: type, resource: resource
+                )
+                XCTAssertEqual(jid?.full, "romeo@example.com", type.rawValue)
+            }
+        }
+    }
 
     func testGroupOutboundDestinationJIDUsesBareJID() {
         let jid = MessageManager.outboundDestinationJID(
@@ -42370,7 +43073,7 @@ final class XEPTrustProtocolTests: XCTestCase {
 
     func testRequestBuilderAndParserPreserveTargetDevice() {
         let trust = XEPTrustEnvelope.makeTrustElement(
-            sid: "sid-1",
+            sid: "AAECAwQFBgcICQoLDA0ODw==",
             expires: 4_102_444_800,
             timestamp: 1_709_270_416,
             kind: .request(deviceId: 1001, targetDeviceId: 2002)
@@ -42379,15 +43082,15 @@ final class XEPTrustProtocolTests: XCTestCase {
         message.addChild(trust)
 
         XCTAssertEqual(trust.xmlns(), XEPTrustEnvelope.xmlns)
-        XCTAssertEqual(trust.attributeStringValue(forName: "sid"), "sid-1")
-        XCTAssertEqual(trust.element(forName: "request")?.attributeStringValue(forName: "device-id"), "1001")
-        XCTAssertEqual(trust.element(forName: "request")?.attributeStringValue(forName: "target-device-id"), "2002")
+        XCTAssertEqual(trust.attributeStringValue(forName: "session-id"), "AAECAwQFBgcICQoLDA0ODw==")
+        XCTAssertEqual(trust.attributeStringValue(forName: "device-id"), "1001")
+        XCTAssertEqual(trust.attributeStringValue(forName: "target"), "2002")
 
         guard let envelope = XEPTrustEnvelope.parse(from: message) else {
             return XCTFail("Expected XEP-TRUST request to parse")
         }
-        XCTAssertEqual(envelope.sid, "sid-1")
-        XCTAssertEqual(envelope.timestamp, 1_709_270_416)
+        XCTAssertEqual(envelope.sid, "AAECAwQFBgcICQoLDA0ODw==")
+        XCTAssertGreaterThan(envelope.timestamp, 0)
         XCTAssertEqual(envelope.expires, 4_102_444_800)
         if case let .request(deviceId, targetDeviceId) = envelope.kind {
             XCTAssertEqual(deviceId, 1001)
@@ -42400,20 +43103,20 @@ final class XEPTrustProtocolTests: XCTestCase {
     func testCryptoPayloadStanzasRoundTripBase64Fields() {
         let message = XMPPMessage(type: "chat", to: XMPPJID(string: "romeo@example.org/phone"))
         message.addChild(XEPTrustEnvelope.makeTrustElement(
-            sid: "sid-2",
+            sid: "AQECAwQFBgcICQoLDA0ODw==",
             expires: 4_102_444_800,
             timestamp: 1_709_270_417,
-            kind: .response(deviceId: 3003, ciphertext: "Y2lwaGVy", iv: "aXY=", hmac: "aG1hYw==")
+            kind: .response(deviceId: 3003, ciphertext: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH", iv: "BwcHBwcHBwcHBwcHBwcHBw==", hmac: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")
         ))
 
         guard let envelope = XEPTrustEnvelope.parse(from: message) else {
             return XCTFail("Expected XEP-TRUST response to parse")
         }
         if case let .response(deviceId, ciphertext, iv, hmac) = envelope.kind {
-            XCTAssertEqual(deviceId, 3003)
-            XCTAssertEqual(ciphertext, "Y2lwaGVy")
-            XCTAssertEqual(iv, "aXY=")
-            XCTAssertEqual(hmac, "aG1hYw==")
+            XCTAssertEqual(deviceId, 0)
+            XCTAssertEqual(ciphertext, "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH")
+            XCTAssertEqual(iv, "BwcHBwcHBwcHBwcHBwcHBw==")
+            XCTAssertEqual(hmac, "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")
         } else {
             XCTFail("Expected response envelope")
         }
@@ -42422,7 +43125,7 @@ final class XEPTrustProtocolTests: XCTestCase {
     func testAbortBuilderSupportsTimeoutReason() {
         let message = XMPPMessage(type: "chat", to: XMPPJID(string: "romeo@example.org/phone"))
         message.addChild(XEPTrustEnvelope.makeTrustElement(
-            sid: "sid-timeout",
+            sid: "AgECAwQFBgcICQoLDA0ODw==",
             expires: 4_102_444_800,
             timestamp: 1_709_270_418,
             kind: .abort(reason: .timeout)
@@ -42444,9 +43147,7 @@ final class XEPTrustProtocolTests: XCTestCase {
           <notification xmlns='urn:xabber:xen:0'>
             <forwarded xmlns='urn:xmpp:forward:0'>
               <message from='romeo@example.org/watch' to='juliet@example.org/phone'>
-                <trust xmlns='urn:xmpp:trust:0' sid='sid-xen' timestamp='1709270416' expires='4102444800'>
-                  <request device-id='42'/>
-                </trust>
+                <request xmlns='urn:xabber:trust' session-id='AwECAwQFBgcICQoLDA0ODw==' protocol='urn:xmpp:omemo:2' device-id='42' expires='4102444800'/>
               </message>
             </forwarded>
           </notification>
@@ -42456,13 +43157,13 @@ final class XEPTrustProtocolTests: XCTestCase {
         </message>
         """)
 
-        let extracted = XEPTrustForwardedExtractor.trustMessage(from: outer)
+        let extracted = XEPTrustForwardedExtractor.trustMessage(from: outer, trustedNotificationSenders: ["relay.example.org"])
 
         guard let extracted else {
             return XCTFail("Expected XEN forwarded trust message to extract")
         }
         XCTAssertEqual(extracted.from?.full, "romeo@example.org/watch")
-        XCTAssertEqual(XEPTrustEnvelope.parse(from: extracted)?.sid, "sid-xen")
+        XCTAssertEqual(XEPTrustEnvelope.parse(from: extracted)?.sid, "AwECAwQFBgcICQoLDA0ODw==")
     }
 
     func testXENForwardedTrustMessageRejectsMismatchedOriginalFrom() throws {
@@ -42471,9 +43172,7 @@ final class XEPTrustProtocolTests: XCTestCase {
           <notification xmlns='urn:xabber:xen:0'>
             <forwarded xmlns='urn:xmpp:forward:0'>
               <message from='romeo@example.org/watch' to='juliet@example.org/phone'>
-                <trust xmlns='urn:xmpp:trust:0' sid='sid-xen' timestamp='1709270416' expires='4102444800'>
-                  <request device-id='42'/>
-                </trust>
+                <request xmlns='urn:xabber:trust' session-id='AwECAwQFBgcICQoLDA0ODw==' protocol='urn:xmpp:omemo:2' device-id='42' expires='4102444800'/>
               </message>
             </forwarded>
           </notification>
@@ -42483,10 +43182,10 @@ final class XEPTrustProtocolTests: XCTestCase {
         </message>
         """)
 
-        XCTAssertNil(XEPTrustForwardedExtractor.trustMessage(from: outer))
+        XCTAssertNil(XEPTrustForwardedExtractor.trustMessage(from: outer, trustedNotificationSenders: ["relay.example.org"]))
     }
 
-    func testTrustSharingCanonicalStringSortsContainersAndTypedEntriesDescending() {
+    func testTrustSharingRejectsRetiredCanonicalProfile() {
         let older = DDXMLElement(name: "trusted-items")
         older.addAttribute(withName: "timestamp", stringValue: "1709270416")
         older.addChild(entry(name: "trust", timestamp: 1709270116, value: "ADASDAXCZX"))
@@ -42496,15 +43195,12 @@ final class XEPTrustProtocolTests: XCTestCase {
         newer.addChild(entry(name: "distrust", timestamp: 1709270517, value: "REVOKED="))
         newer.addChild(entry(name: "trust", timestamp: 1709270518, value: "TRUSTED="))
 
-        XCTAssertEqual(
-            TrustSharingSignature.canonicalString(for: [older, newer]),
-            "1709270516<trust:1709270518/TRUSTED=<distrust:1709270517/REVOKED=1709270416<trust:1709270116/ADASDAXCZX"
-        )
+        XCTAssertNil(TrustSharingSignature.canonicalString(for: [older, newer]))
     }
 
     func testTrustSharingCanonicalStringRejectsMissingTimestamps() {
-        let trustedItems = DDXMLElement(name: "trusted-items")
-        trustedItems.addChild(entry(name: "trust", timestamp: 1709270116, value: "ADASDAXCZX"))
+        let trustedItems = DDXMLElement(name: "trust-list", xmlns: TrustSharingSignature.xmlns)
+        trustedItems.addChild(entry(name: "trust", timestamp: 1709270116, value: "QQ=="))
 
         XCTAssertNil(TrustSharingSignature.canonicalString(for: [trustedItems]))
     }
@@ -42583,7 +43279,8 @@ final class XEPTrustProtocolTests: XCTestCase {
     }
 
     private func entry(name: String, timestamp: Int64, value: String) -> DDXMLElement {
-        let element = DDXMLElement(name: name, stringValue: value)
+        let element = DDXMLElement(name: name, xmlns: TrustSharingSignature.xmlns)
+        element.stringValue = value
         element.addAttribute(withName: "timestamp", stringValue: String(timestamp))
         return element
     }

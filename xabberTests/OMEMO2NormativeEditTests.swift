@@ -57,7 +57,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                 XCTAssertNotNil(wire.element(forName: "encrypted", xmlns: "urn:xmpp:omemo:2"))
                 XCTAssertNil(SCEReceivePolicy.children(of: iq, named: "encryption", xmlns: "urn:xmpp:eme:0").first)
                 XCTAssertEqual(replacement.xmlString, originalXML, "Sender must not mutate the caller's draft")
-                guard case let .verified(clean, proof, _) = fixture.bob.prepareIncoming(wire) else {
+                guard case let .verified(clean, proof, _) = fixture.bob.prepareIncoming(try delivered(wire, owner: fixture.bob.owner)) else {
                     return XCTFail("Expected a genuine decryptable replacement for \(type.rawValue)")
                 }
                 XCTAssertTrue(proof.isAuthenticated)
@@ -137,7 +137,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
             XCTAssertEqual(getOriginId(wire), item.messageId)
             XCTAssertFalse(iq.xmlString.contains("private UI correction"))
             XCTAssertFalse(iq.xmlString.contains("https://example.test/private-edit.jpg"))
-            guard case let .verified(clean, _, _) = fixture.bob.prepareIncoming(wire) else { return XCTFail("Expected decryptable UI edit") }
+            guard case let .verified(clean, _, _) = fixture.bob.prepareIncoming(try delivered(wire, owner: fixture.bob.owner)) else { return XCTFail("Expected decryptable UI edit") }
             XCTAssertEqual(clean.body, "private UI correction")
             XCTAssertEqual(SCEReceivePolicy.children(of: clean, named: "reference", xmlns: referenceNamespace).count, 1)
         }
@@ -175,7 +175,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                     XCTAssertEqual(SCEReceivePolicy.children(of: wire, named: "thread", xmlns: "jabber:client").first?.stringValue, "original-thread", "Immutable server-visible thread is preserved")
                     XCTAssertEqual(replace.attributeStringValue(forName: "id"), item.archivedId)
                     XCTAssertEqual(raw.stanza.contains("original-xml-id"), true)
-                    guard case let .verified(clean, _, _) = f.bob.prepareIncoming(wire) else { return XCTFail("Expected authentic persisted-identity edit") }
+                    guard case let .verified(clean, _, _) = f.bob.prepareIncoming(try delivered(wire, owner: f.bob.owner)) else { return XCTFail("Expected authentic persisted-identity edit") }
                     XCTAssertEqual(clean.body, "corrected after reopening")
                     XCTAssertEqual(SCEReceivePolicy.children(of: clean, named: "thread", xmlns: "jabber:client").first?.stringValue, "original-thread")
                 }
@@ -214,7 +214,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                     XCTAssertTrue(SCEReceivePolicy.children(of: wire, named: "origin-id", xmlns: "urn:xmpp:sid:0").isEmpty)
                     XCTAssertTrue(SCEReceivePolicy.children(of: wire, named: "thread", xmlns: "jabber:client").isEmpty)
                     XCTAssertFalse(iq.xmlString.contains("protected correction without raw XML"))
-                    guard case let .verified(clean, _, _) = f.bob.prepareIncoming(wire) else { return XCTFail("Expected authentic edit using known bare routing") }
+                    guard case let .verified(clean, _, _) = f.bob.prepareIncoming(try delivered(wire, owner: f.bob.owner)) else { return XCTFail("Expected authentic edit using known bare routing") }
                     XCTAssertEqual(clean.body, "protected correction without raw XML")
                     XCTAssertTrue(SCEReceivePolicy.children(of: clean, named: "origin-id", xmlns: "urn:xmpp:sid:0").isEmpty)
                     XCTAssertTrue(SCEReceivePolicy.children(of: clean, named: "thread", xmlns: "jabber:client").isEmpty)
@@ -360,6 +360,14 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         let manager = MessageDeleteManager(withOwner: owner)
         let stream = CapturingStream()
 
+        // Isolate the policy prerequisite from the host's protected storage;
+        // the encryption provider itself must remain absent for this test.
+        manager.omemo2OptOutStorage = try XabberOMEMO2Storage(owner: owner, persistence: Memory())
+        XCTAssertNil(AccountManager.shared.find(for: owner))
+        XCTAssertTrue(OMEMO2OptOutPolicy.allowsMessage(
+            owner: owner, jid: item.opponent, storage: manager.omemo2OptOutStorage
+        ))
+
         manager.editMessage(stream, primary: item.primary, editedMessage: try replacementMessage(item: item, body: "private"), conversationType: .omemo)
 
         XCTAssertTrue(stream.iqs.isEmpty)
@@ -372,6 +380,10 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         let item = try storedMessage(owner: owner, jid: "bob@example.test", type: .omemo)
         let manager = MessageDeleteManager(withOwner: owner)
         let stream = CapturingStream()
+        manager.omemo2OptOutStorage = try XabberOMEMO2Storage(owner: owner, persistence: Memory())
+        XCTAssertTrue(OMEMO2OptOutPolicy.allowsMessage(
+            owner: owner, jid: item.opponent, storage: manager.omemo2OptOutStorage
+        ))
 
         manager.editMessage(stream, primary: item.primary, editedMessage: try replacementMessage(item: item, body: "private"), conversationType: .regular)
 
@@ -383,6 +395,11 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         let replacement = try replacementMessage(item: item, body: "ordinary correction")
         let manager = MessageDeleteManager(withOwner: item.owner)
         let stream = CapturingStream()
+
+        manager.omemo2OptOutStorage = try XabberOMEMO2Storage(owner: item.owner, persistence: Memory())
+        XCTAssertTrue(OMEMO2OptOutPolicy.allowsMessage(
+            owner: item.owner, jid: item.opponent, storage: manager.omemo2OptOutStorage
+        ))
 
         manager.editMessage(stream, primary: item.primary, editedMessage: replacement, conversationType: .regular)
 
@@ -426,6 +443,14 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                 XCTAssertEqual(item.editDate, stamp.xmppDate)
             }
         }
+    }
+
+    /// Outbound capture assertions remain unchanged; only the synthetic receive
+    /// copy gains the account server's delivery metadata.
+    private func delivered(_ source: XMPPMessage, owner: String) throws -> XMPPMessage {
+        let copy = XMPPMessage(from: SCEReceivePolicy.canonicalElementCopy(source))
+        copy.addChild(try DDXMLElement(xmlString: "<time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='\(Date().XMPPFormattedDate)'/>"))
+        return copy
     }
 
     private func storedMessage(owner: String, jid: String, type: ClientSynchronizationManager.ConversationType) throws -> MessageStorageItem {

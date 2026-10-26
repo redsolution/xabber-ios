@@ -1241,6 +1241,18 @@ enum LastChatMessagePreviewPolicy {
         let isItalic: Bool
     }
 
+    /// A persisted freshness hint cannot replace content that is already
+    /// available for this row, including a cold materialized/list-only preview.
+    static func shouldShowEmptyEncryptedPlaceholder(
+        for chat: LastChatsStorageItem,
+        message: MessageStorageItem?,
+        synchronizedProjection: LastChatListSyncPreviewProjection? = nil
+    ) -> Bool {
+        chat.conversationType.isEncrypted &&
+            chat.isFreshNotEmptyEncryptedChat &&
+            message == nil && synchronizedProjection == nil
+    }
+
     static func preview(
         for message: MessageStorageItem?,
         synchronizedProjection: LastChatListSyncPreviewProjection? = nil,
@@ -3100,6 +3112,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     internal func sharedVoiceDescriptor(referencePrimary: String) -> VoiceMessageDescriptor? {
         do {
             let realm = try WRealm.safe()
+            realm.refresh()
             guard let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) else {
                 return nil
             }
@@ -3111,7 +3124,10 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 duration: TimeInterval(reference.duration ?? 0),
                 downloaded: reference.isDownloaded || reference.decodedUrl != nil,
                 pcm: reference.meteringLevels ?? [],
-                sentDate: reference.sentDate
+                sentDate: reference.sentDate,
+                encryptedAttachment: ChatEncryptedAttachmentDescriptor(metadata: reference.metadata,
+                    url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary),
+                authenticatedAttachmentCacheIdentity: reference.metadata?["authenticated-media-cache-identity"] as? String
             )
         } catch {
             DDLogDebug("LastChatsViewController: \(#function). \(error.localizedDescription)")
@@ -3454,7 +3470,10 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         guard LastChatsSelectionReturnPolicy.shouldClearSelectedChat(route: route) else {
             return
         }
+        clearSelectedChatSelection(animated: animated)
+    }
 
+    internal final func clearSelectedChatSelection(animated: Bool) {
         let selectedIndexPath = selectedChatIdentity.flatMap {
             Self.indexPathForChat($0, in: datasourceSections)
         } ?? tableView.indexPathForSelectedRow
@@ -4275,7 +4294,11 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 if isAttachmentPreviewItalic {
                     isSystemMessage = true
                 }
-                if item.isFreshNotEmptyEncryptedChat {
+                if LastChatMessagePreviewPolicy.shouldShowEmptyEncryptedPlaceholder(
+                    for: item,
+                    message: presentationLastMessage,
+                    synchronizedProjection: synchronizedPreview
+                ) {
                     message = L10n.text("chat__empty_conversation__encrypted_message_placeholder", fallback: "Write your encrypted messages here")
                     isSystemMessage = true
                 }
@@ -5574,7 +5597,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         if ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop {
             tableView.backgroundView = nil
         } else if tableView.backgroundView !== chatBackgroundBackdropView {
-            chatBackgroundBackdropView.reload(encrypted: false)
+            chatBackgroundBackdropView.reloadFromSettings()
             tableView.backgroundView = chatBackgroundBackdropView
         }
     }

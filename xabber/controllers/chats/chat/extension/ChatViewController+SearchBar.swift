@@ -138,7 +138,6 @@ enum ChatInitialPositionPolicy {
            ChatInitialAutomaticOpenPolicy.shouldOpenUnreadBoundaryOnChatOpen(),
            chat.syncUnreadCount > 0,
            let boundaryId = normalizedUnreadBoundaryId(chat.syncUnreadAfterId) {
-            let sourceDate = archiveDate(from: boundaryId) ?? chat.messageDate
             return .open(
                 ChatOpenMessageRequest(
                     chatJid: chat.jid,
@@ -150,7 +149,7 @@ enum ChatInitialPositionPolicy {
                         messageId: nil,
                         authorId: nil,
                         bodyFingerprint: nil,
-                        sourceDate: sourceDate
+                        sourceDate: nil
                     ),
                     highlight: false,
                     markReadOnVisible: false,
@@ -191,31 +190,14 @@ enum ChatInitialPositionPolicy {
     }
 
     static func normalizedUnreadBoundaryId(_ value: String?) -> String? {
-        guard let normalized = normalizedId(value),
-              let numericValue = Double(normalized),
-              numericValue > 0 else {
-            return nil
-        }
-
-        return normalized
-    }
-
-    static func archiveDate(from archivedId: String) -> Date? {
-        guard let value = Double(archivedId) else {
-            return nil
-        }
-
-        return Date(timeIntervalSince1970: value / 1_000_000)
+        normalizedId(value)
     }
 
     static func normalizedId(_ value: String?) -> String? {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              value.isNotEmpty else {
-            return nil
-        }
-
+        guard let value, value.isNotEmpty else { return nil }
         return value
     }
+
 }
 
 enum ChatUnreadBoundaryTargetPolicy {
@@ -242,41 +224,21 @@ enum ChatUnreadBoundaryTargetPolicy {
 
     /// XEP-SYNC `unread@after` is a protocol stanza ID. It is intentionally
     /// compared only with `MessageStorageItem.archivedId`, never with an outer
-    /// MAM result cursor.
+    /// MAM result cursor. Candidates must follow their known chronological
+    /// ledger/local order; neither IDs nor timestamps establish that order.
     static func firstIncoming<T>(
         in candidates: [T],
         after boundaryArchivedId: String,
         archivedId: (T) -> String?,
         isOutgoing: (T) -> Bool
     ) -> T? {
-        guard let boundary = numericValue(boundaryArchivedId) else {
-            return nil
-        }
-
-        return candidates
-            .filter { candidate in
-                guard !isOutgoing(candidate),
-                      let value = numericValue(archivedId(candidate)) else {
-                    return false
-                }
-                return value > boundary
-            }
-            .min { lhs, rhs in
-                (numericValue(archivedId(lhs)) ?? .max)
-                    < (numericValue(archivedId(rhs)) ?? .max)
-            }
+        guard !boundaryArchivedId.isEmpty else { return nil }
+        guard let boundaryIndex = candidates.firstIndex(where: {
+            archivedId($0)?.utf8.elementsEqual(boundaryArchivedId.utf8) == true
+        }) else { return nil }
+        return candidates.dropFirst(boundaryIndex + 1).first { !isOutgoing($0) }
     }
 
-    static func numericValue(_ rawProtocolStanzaId: String?) -> UInt64? {
-        guard let rawProtocolStanzaId = rawProtocolStanzaId?.trimmingCharacters(
-                in: .whitespacesAndNewlines
-              ),
-              let value = UInt64(rawProtocolStanzaId),
-              value > 0 else {
-            return nil
-        }
-        return value
-    }
 }
 
 enum ChatVisiblePositionPolicy {
@@ -4551,6 +4513,19 @@ extension ChatViewController {
             return
         }
 
+        // The atomic archive frame already positioned this exact target.
+        // Its outer presentation receipt owns completion; the generic loaded
+        // shortcut must not finish the request before that receipt arrives.
+        if self.isProtectingInitialTargetFirstFrame(request),
+           let context = self.initialTargetFirstFrameContext,
+           context.hasCommittedAlignedFrame(
+                for: request,
+                applyGeneration: self.archiveWindowApplyGeneration,
+                datasourceGeneration: self.scrollResidentMetadataGeneration
+           ) {
+            return
+        }
+
         if ChatArchiveWindowPresentationPolicy.shouldDeferOpenMessageRequest(
             isPresentationActive: true,
             state: self.archiveWindowState,
@@ -5269,7 +5244,7 @@ extension ChatViewController {
                     messageId: target.messageId,
                     authorId: target.authorId,
                     bodyFingerprint: nil,
-                    sourceDate: target.date
+                    sourceDate: target.date.timeIntervalSince1970 == 0 ? nil : target.date
                 ),
                 highlight: false,
                 markReadOnVisible: false,

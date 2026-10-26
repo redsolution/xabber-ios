@@ -402,7 +402,7 @@ struct ChatOpenMessageRequest: Equatable {
         owner: String,
         conversationType: ClientSynchronizationManager.ConversationType,
         stanzaId: String,
-        sourceDate: Date = Date()
+        sourceDate: Date? = nil
     ) -> ChatOpenMessageRequest? {
         guard let archivedId = normalizedIdentifier(stanzaId) else {
             return nil
@@ -635,46 +635,19 @@ enum ChatScrollDownTargetPolicy {
         chat: ChatState,
         visibleMessages: [VisibleMessage]
     ) -> Target {
-        guard chat.unread > 0,
-              chat.syncUnreadCount > 0,
-              let boundaryId = normalizedPositiveNumericBoundary(chat.syncUnreadAfterId)
-                ?? normalizedPositiveNumericBoundary(chat.lastReadId),
-              let boundaryValue = Double(boundaryId) else {
-            return .latest
+        guard chat.unread > 0, chat.syncUnreadCount > 0,
+              let boundaryId = nonemptyReference(chat.syncUnreadAfterId) ?? nonemptyReference(chat.lastReadId) else { return .latest }
+        let boundaryIsVisible = visibleMessages.contains {
+            $0.rowKind == .message && !$0.isFakeMessage && $0.archivedId == boundaryId
         }
-
-        let realVisibleMessages = visibleMessages.filter {
-            $0.rowKind == .message && !$0.isFakeMessage
-        }
-        guard realVisibleMessages.isNotEmpty else {
-            return .unreadBoundary(boundaryId)
-        }
-
-        var maxVisibleValue: Double?
-        for message in realVisibleMessages {
-            guard let archivedId = message.archivedId,
-                  let visibleValue = Double(archivedId),
-                  visibleValue.isFinite else {
-                return .latest
-            }
-            maxVisibleValue = max(maxVisibleValue ?? visibleValue, visibleValue)
-        }
-
-        guard let maxVisibleValue else {
-            return .unreadBoundary(boundaryId)
-        }
-        return boundaryValue > maxVisibleValue ? .unreadBoundary(boundaryId) : .latest
+        return boundaryIsVisible ? .latest : .unreadBoundary(boundaryId)
     }
 
-    private static func normalizedPositiveNumericBoundary(_ value: String?) -> String? {
-        guard let normalized = ChatInitialPositionPolicy.normalizedId(value),
-              let numericValue = Double(normalized),
-              numericValue.isFinite,
-              numericValue > 0 else {
-            return nil
-        }
-        return normalized
+    private static func nonemptyReference(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
     }
+
 }
 
 enum ChatViewportReadBoundaryPolicy {
@@ -2580,15 +2553,15 @@ class ChatViewController: MessagesViewController {
     let datasourcePageSize: Int = ArchivePageSizing.history
         
     override var owner: String {
-        didSet { if owner != oldValue { setComposerForwardSelection([], intent: .forward) } }
+        didSet { if owner != oldValue { cancelMediaOpening(); setComposerForwardSelection([], intent: .forward) } }
     }
 
     override var jid: String {
-        didSet { if jid != oldValue { setComposerForwardSelection([], intent: .forward) } }
+        didSet { if jid != oldValue { cancelMediaOpening(); setComposerForwardSelection([], intent: .forward) } }
     }
 
     var conversationType: ClientSynchronizationManager.ConversationType = ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular {
-        didSet { if conversationType != oldValue { setComposerForwardSelection([], intent: .forward) } }
+        didSet { if conversationType != oldValue { cancelMediaOpening(); setComposerForwardSelection([], intent: .forward) } }
     }
 
     var timelineInteractionState = ChatTimelineInteractionState()
@@ -2668,9 +2641,21 @@ class ChatViewController: MessagesViewController {
     var committedTimelineSensitiveRevealRemapRetryCount = 0
     var archiveWindowAtomicApplyRetryCount = 0
     var archiveWindowAtomicApplyRetryWorkItem: DispatchWorkItem?
-    var archiveHistoryAutomaticRetryWorkItem: DispatchWorkItem?
-    var archiveHistoryAutomaticRetryEpoch: UInt64 = 0
-    var archiveHistoryAutomaticRetryAttempt = 0
+    var archiveHistoryFailureVisibleSnapshot: ChatArchiveFailureVisibleSnapshot?
+    var archiveOpeningWaitWorkItem: DispatchWorkItem?
+    var archiveOpeningWaitDescriptor: ArchiveIntentDescriptor?
+    var archiveOpeningWaitToken: UUID?
+    var archiveOpeningWaitExpired = false
+    var archiveHistoryFailureFallbackRequestID: UUID?
+    var archiveHistoryFailureFallbackIsVisible = false
+    var archiveReferenceResolutionID: UUID?
+    var archiveReferenceResolutionTask: Task<Void, Never>?
+    var archiveWindowTargetOpenRequest: ChatOpenMessageRequest?
+    var archiveUnavailableTargetFirstFrameContext: ChatInitialTargetFirstFrameContext?
+    var archiveHistoryRecoveryStatusConstraints: [NSLayoutConstraint] = []
+    var archiveHistoryRecoveryBannerHeight: CGFloat = 0
+    var archiveHistoryRecoveryCollectionTopConstraint: NSLayoutConstraint?
+    var isApplyingArchiveHistoryRecoveryViewport = false
     var archiveSkeletonBeganAt: Date?
     var archiveInteractiveGate: AccountInteractiveChatOpenGate?
     var archiveInteractiveGateToken: AccountInteractiveChatOpenGate.Token?
@@ -2758,6 +2743,14 @@ class ChatViewController: MessagesViewController {
     
 // attachments
     var chatAttachmentFlowCoordinator: ChatAttachmentFlowCoordinating? = nil
+    internal var mediaAttachmentReceive: (ChatEncryptedAttachmentDescriptor, @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask = { descriptor, completion in
+        ChatEncryptedAttachmentReceiver.shared.receive(descriptor, completion: completion)
+    }
+    internal var mediaPresentationForTesting: ((ChatMediaOpeningKind, [URL], URL) -> Void)?
+    internal var mediaOpenTasks: [ChatEncryptedAttachmentReceiveTask] = []
+    internal var mediaOpenGeneration = UUID()
+    internal var documentPreviewURL: URL?
+
 #if DEBUG
     internal var chatAttachmentPickerEntryHandlerForTesting: (() -> Void)?
 #endif
@@ -2794,6 +2787,7 @@ class ChatViewController: MessagesViewController {
     }
     internal var navigationAvatarItem: UIBarButtonItem? = nil
     internal var savedMessagesSearchNavigationItem: UIBarButtonItem? = nil
+    private var splitChatCloseNavigationItem: UIBarButtonItem?
     private var navigationTitleWidthConstraint: NSLayoutConstraint? = nil
     private var navigationTitleHeightConstraint: NSLayoutConstraint? = nil
 
@@ -3110,6 +3104,26 @@ class ChatViewController: MessagesViewController {
 
     internal func setSkeletonVisible(_ isVisible: Bool) {
         self.performOnMain {
+            if isVisible, self.archiveOpeningWaitExpired,
+               self.archiveOpeningWaitDescriptor == self.archiveWindowIntent?.semanticDescriptor,
+               self.isArchiveHistoryUnavailable {
+                self.showNeutralArchivePendingStateIfNeeded(allowPendingRequest: true)
+                return
+            }
+            if isVisible, self.hasVisibleArchiveFallbackAwaitingCommit {
+                self.refreshArchiveHistoryRecoveryPresentation()
+                return
+            }
+            let preservesFailureFallback: Bool
+            if case .skeleton? = self.archiveWindowState {
+                preservesFailureFallback = self.archiveHistoryFailureFallbackIsVisible
+            } else { preservesFailureFallback = false }
+            if self.isArchiveHistoryUnavailable || preservesFailureFallback {
+                if self.restoreArchiveHistoryFailurePresentationIfNeeded() { return }
+                if !isVisible { return }
+            } else {
+                self.archiveHistoryFailureFallbackRequestID = nil
+            }
             if !isVisible,
                let state = self.archiveWindowState,
                ChatArchiveWindowPresentationPolicy.shouldShowFullSkeleton(
@@ -3121,6 +3135,11 @@ class ChatViewController: MessagesViewController {
                 return
             }
             self.showSkeletonObserver.accept(isVisible)
+            if !isVisible {
+                self.archiveHistoryFailureFallbackIsVisible = false
+                self.retainArchiveHistoryVisibleMessages()
+                self.finishUnavailableArchiveTargetPreparationIfNeeded()
+            }
             self.refreshArchiveHistoryRecoveryPresentation()
             if !isVisible {
                 self.drainPendingTimelineStoreSnapshot()
@@ -4003,6 +4022,15 @@ class ChatViewController: MessagesViewController {
         
         return button
     }()
+
+    private let navigationTitleEffectView: UIVisualEffectView = {
+        let view = UIVisualEffectView(effect: nil)
+        XabberGlassStyle.applySurface(to: view, role: .clearInputSurface, cornerStyle: .capsule, interactive: true)
+        view.accessibilityIdentifier = NavigationTitlePillSurface.accessibilityIdentifier
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.isUserInteractionEnabled = false
+        return view
+    }()
     
     var titleStack: UIStackView = {
         let stack = UIStackView()
@@ -4125,6 +4153,20 @@ class ChatViewController: MessagesViewController {
         return bar
     }()
     
+    internal lazy var archiveHistoryPendingLabel: UILabel = {
+        let label = UILabel()
+        label.text = L10n.text("chat__history__not_loaded_yet", fallback: "Messages aren’t loaded yet")
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.isHidden = true
+        label.accessibilityIdentifier = "chat.history.pending"
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }()
+
     internal lazy var archiveHistoryRecoveryStatusView: UIStackView = {
         let label = UILabel()
         label.font = .preferredFont(forTextStyle: .body)
@@ -4743,10 +4785,11 @@ class ChatViewController: MessagesViewController {
             anchor: ChatMessageAnchorRef(
                 messagePrimary: nil,
                 archivedId: boundaryId,
+                archiveCursor: self.localUnreadBoundaryArchiveCursor(boundaryId: boundaryId),
                 messageId: nil,
                 authorId: nil,
                 bodyFingerprint: nil,
-                sourceDate: ChatInitialPositionPolicy.archiveDate(from: boundaryId) ?? Date()
+                sourceDate: nil
             ),
             highlight: false,
             markReadOnVisible: false,
@@ -5348,6 +5391,7 @@ class ChatViewController: MessagesViewController {
         updateFloatingControlsFrames(animated: false, ensureComposerLayout: false)
         updateInitialMessageOverlayFrame()
         updateFloatingBubblesVisibility(animated: false)
+        reconcileArchiveHistoryRecoveryViewport()
         recordChatOpenTimingFirstMessagesVisibleIfPossible(
             reason: "viewDidLayoutSubviews",
             modeDescription: "layout"
@@ -6104,7 +6148,7 @@ class ChatViewController: MessagesViewController {
     }
     
     final func configureBackground() {
-        if backgroundPresentationMode == .sharedSplitBackdrop && !conversationType.isEncrypted {
+        if backgroundPresentationMode == .sharedSplitBackdrop {
             backgroundView.removeFromSuperview()
             localChatBackdropView.removeFromSuperview()
             messagesCollectionView.backgroundColor = .clear
@@ -6113,12 +6157,11 @@ class ChatViewController: MessagesViewController {
             return
         }
 
-        if backgroundPresentationMode == .localChatBackdrop ||
-            (backgroundPresentationMode == .sharedSplitBackdrop && conversationType.isEncrypted) {
+        if backgroundPresentationMode == .localChatBackdrop {
             backgroundView.removeFromSuperview()
             localChatBackdropView.frame = view.bounds
             localChatBackdropView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            localChatBackdropView.reload(encrypted: conversationType.isEncrypted)
+            localChatBackdropView.reloadFromSettings()
             if localChatBackdropView.superview !== view {
                 view.addSubview(localChatBackdropView)
             }
@@ -6194,13 +6237,7 @@ class ChatViewController: MessagesViewController {
         guard !isInSelectionMode.value, !inSearchMode.value else {
             return
         }
-        if navigationItem.hidesBackButton {
-            navigationItem.setHidesBackButton(false, animated: false)
-        }
-        if navigationItem.leftItemsSupplementBackButton {
-            navigationItem.leftItemsSupplementBackButton = false
-        }
-
+        setupNavigationLeadingItem()
         setupNavigationTitleView()
         setupNavigationTrailingItem()
 
@@ -6212,8 +6249,85 @@ class ChatViewController: MessagesViewController {
         updateNavbarTitleWidth()
     }
 
+    private func currentExpandedSplitChatContext() -> (
+        split: UISplitViewController, navigation: UINavigationController
+    )? {
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let split = splitViewController, !split.isCollapsed,
+              let navigation = navigationController,
+              navigation.topViewController === self,
+              split.viewController(for: .secondary) === navigation else {
+            return nil
+        }
+        return (split, navigation)
+    }
+
+    private func setupNavigationLeadingItem() {
+        guard !isInSelectionMode.value, !inSearchMode.value else { return }
+        let showsClose = currentExpandedSplitChatContext() != nil
+        if navigationItem.hidesBackButton != showsClose {
+            navigationItem.setHidesBackButton(showsClose, animated: false)
+        }
+        if navigationItem.leftItemsSupplementBackButton {
+            navigationItem.leftItemsSupplementBackButton = false
+        }
+        if showsClose {
+            if splitChatCloseNavigationItem == nil {
+                let item = UIBarButtonItem(
+                    image: UIImage(systemName: "xmark"),
+                    style: .plain,
+                    target: self,
+                    action: #selector(onCloseSplitChat(_:))
+                )
+                item.accessibilityIdentifier = "chat.navigation.close"
+                item.accessibilityLabel = L10n.text("common__action__close", fallback: "Close")
+                splitChatCloseNavigationItem = item
+            }
+            if let splitChatCloseNavigationItem {
+                NavigationBarItemOwnership.setIfChanged(
+                    .item(splitChatCloseNavigationItem), on: navigationItem,
+                    side: .left, animated: false
+                )
+            }
+        } else if let splitChatCloseNavigationItem,
+                  navigationItem.leftBarButtonItem === splitChatCloseNavigationItem {
+            NavigationBarItemOwnership.setIfChanged(
+                .none, on: navigationItem, side: .left, animated: false
+            )
+        }
+    }
+
+    @objc internal func onCloseSplitChat(_ sender: UIBarButtonItem) {
+        guard !isInSelectionMode.value, !inSearchMode.value,
+              sender === splitChatCloseNavigationItem,
+              navigationItem.leftBarButtonItem === sender,
+              let context = currentExpandedSplitChatContext() else { return }
+        viewIfLoaded?.endEditing(true)
+        let listNavigation = context.split.viewController(for: .supplementary) as? UINavigationController
+        let listDelegate = lastChatsDisplayDelegate
+            ?? (listNavigation?.topViewController as? LastChatsDisplayDelegate)
+        listDelegate?.didCloseSplitChat(self)
+        // Cancelling pending navigation may synchronously install another chat.
+        guard let current = currentExpandedSplitChatContext(),
+              current.split === context.split,
+              current.navigation === context.navigation else { return }
+        let empty = EmptyChatViewController()
+        let emptyNavigation = makeStackedDetailNavigationController(
+            rootViewController: empty, splitViewController: context.split
+        )
+        context.split.setViewController(emptyNavigation, for: .secondary)
+    }
+
     private func setupNavigationTitleView() {
-        NavigationTitlePillSurface.install(on: titleButton, role: .clearInputSurface)
+        if navigationTitleEffectView.superview !== titleButton {
+            titleButton.insertSubview(navigationTitleEffectView, at: 0)
+            NSLayoutConstraint.activate([
+                navigationTitleEffectView.leadingAnchor.constraint(equalTo: titleButton.leadingAnchor),
+                navigationTitleEffectView.trailingAnchor.constraint(equalTo: titleButton.trailingAnchor),
+                navigationTitleEffectView.topAnchor.constraint(equalTo: titleButton.topAnchor),
+                navigationTitleEffectView.bottomAnchor.constraint(equalTo: titleButton.bottomAnchor)
+            ])
+        }
         // Navigation-bar edge adaptation must not turn capsule text white over
         // its light material. Follow the content window's actual appearance.
         titleButton.overrideUserInterfaceStyle = view.window?.traitCollection.userInterfaceStyle
@@ -6225,8 +6339,8 @@ class ChatViewController: MessagesViewController {
             titleStack.addArrangedSubview(titleLabel)
             titleStack.addArrangedSubview(statusLabel)
         }
-        if titleStack.superview !== titleButton {
-            titleButton.addSubview(titleStack)
+        if titleStack.superview !== navigationTitleEffectView.contentView {
+            navigationTitleEffectView.contentView.addSubview(titleStack)
             titleStack.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 titleStack.leadingAnchor.constraint(equalTo: titleButton.leadingAnchor, constant: 16),
@@ -6252,6 +6366,12 @@ class ChatViewController: MessagesViewController {
         }
         titleButton.isUserInteractionEnabled = titleOpensConversationInfo
         titleButton.isAccessibilityElement = titleOpensConversationInfo
+        if #available(iOS 26.0, *),
+           let glass = navigationTitleEffectView.effect as? UIGlassEffect,
+           glass.isInteractive != titleOpensConversationInfo {
+            glass.isInteractive = titleOpensConversationInfo
+            navigationTitleEffectView.effect = glass
+        }
 
         if navigationTitleWidthConstraint == nil {
             titleButton.translatesAutoresizingMaskIntoConstraints = false
@@ -6361,7 +6481,7 @@ class ChatViewController: MessagesViewController {
         } else {
             // `configureNavbar()` intentionally runs before the push so the
             // first navigation frame already contains title and avatar.
-            // Keep the installed 140-point cap until UIKit supplies geometry;
+            // Keep the installed 140-point width until UIKit supplies geometry;
             // writing zero here collapses the title for the whole transition.
             return
         }
@@ -6493,7 +6613,10 @@ class ChatViewController: MessagesViewController {
     internal func updateChatCollectionInsets(inputHeight: CGFloat? = nil) {
         let composerHeight = inputHeight ?? self.currentChatComposerKeyboardLayoutMetrics()
             .collectionObstructionHeight
-        let navigationHeight = currentNavigationVisualHeight()
+        let viewportTop = messagesCollectionView.superview === view
+            ? messagesCollectionView.frame.minY - view.bounds.minY : 0
+        let navigationHeight = max(0,
+            currentNavigationVisualHeight() + archiveHistoryRecoveryBannerHeight - viewportTop)
         let indicatorInsets = ChatFloatingHeaderLayoutPolicy.scrollIndicatorInsets(
             composerHeight: composerHeight,
             navigationVisualHeight: navigationHeight,
@@ -7468,6 +7591,10 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func canAdvanceReadStateFromVisiblePresentation() -> Bool {
+        // A cached rendering remains useful on failure, but it is not a
+        // verified archive window and cannot acknowledge unseen history.
+        if self.archiveHistoryFailureFallbackIsVisible { return false }
+        if self.isArchiveHistoryUnavailable { return false }
         guard self.readVisiblePresentationCoordinator.hasPresentationReceipt else {
             return false
         }
@@ -8188,7 +8315,7 @@ class ChatViewController: MessagesViewController {
     }
     
     @objc func updateBackground() {
-        localChatBackdropView.reload(encrypted: conversationType.isEncrypted)
+        localChatBackdropView.reloadFromSettings()
         let document = AppearanceSettingsStore()?.load()
             ?? AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
         let snapshot = AppearanceResolver.resolve(
@@ -8197,15 +8324,6 @@ class ChatViewController: MessagesViewController {
         )
         backgroundImage.transform = .identity
         backgroundBlurView.effect = nil
-
-        if conversationType.isEncrypted {
-            backgroundImage.image = nil
-            gradient.colors = [
-                UIColor(red: 253 / 255, green: 216 / 255, blue: 25 / 255, alpha: 1).cgColor,
-                UIColor(red: 232 / 255, green: 5 / 255, blue: 5 / 255, alpha: 1).cgColor
-            ]
-            return
-        }
 
         gradient.colors = snapshot.palette.backgroundStops.map { $0.uiColor.cgColor }
         switch document.profile.wallpaper {
@@ -8265,6 +8383,7 @@ class ChatViewController: MessagesViewController {
             self?.view.layoutIfNeeded()
         }, completion: { [weak self] _ in
             self?.handleChatSearchLayoutInterruption()
+            self?.setupNavigationLeadingItem()
         })
     }
 
@@ -8531,6 +8650,7 @@ class ChatViewController: MessagesViewController {
     /// test teardown may both reach it without reviving or double-finishing
     /// work. Cancelled navigation transitions must never enter this boundary.
     internal func performTerminalChatResourceTeardown() {
+        self.cancelMediaOpening()
         self.cancelActiveAudioRecordingForLifecycle()
         self.cancelChatOpenPerformanceTrace()
         self.invalidateTimelineStoreSnapshotBinding()
@@ -8554,6 +8674,8 @@ class ChatViewController: MessagesViewController {
         self.currentInChatSearchQueryContext = nil
         self.pendingOpenMessageRequest = nil
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
+        self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
+        self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
         self.claimedUnreadMentionBadgeNotificationPrimary = nil
 #if DEBUG || CHAT_PERFORMANCE_LAB
@@ -8718,6 +8840,7 @@ class ChatViewController: MessagesViewController {
     }
     
     deinit {
+        self.mediaOpenTasks.forEach { $0.cancel() }
         // Do not initialize lazy coordinators while the object is already in
         // deallocation. Normal disappearance runs the complete policy above;
         // this fallback touches only resources that already exist eagerly.
@@ -8905,12 +9028,13 @@ extension ChatViewController {
         let fallback = VoiceMessageDescriptor(
             referencePrimary: audio.primary,
             containerMessagePrimary: containerPrimary,
-            remoteURL: nil,
-            decodedURL: audio.url,
+            remoteURL: audio.encryptedAttachment?.sourceURL,
+            decodedURL: audio.encryptedAttachment?.requiresAuthentication == true ? nil : audio.url,
             duration: TimeInterval(audio.duration),
-            downloaded: audio.downloaded || audio.url != nil,
+            downloaded: audio.encryptedAttachment?.requiresAuthentication == true ? false : (audio.downloaded || audio.url != nil),
             pcm: audio.pcm,
-            sentDate: sentDate
+            sentDate: sentDate,
+            encryptedAttachment: audio.encryptedAttachment
         )
         return voiceMessageDescriptorFromRealm(
             referencePrimary: audio.primary,
@@ -8926,13 +9050,26 @@ extension ChatViewController {
         sentDate: Date,
         fallback: VoiceMessageDescriptor? = nil
     ) -> VoiceMessageDescriptor? {
+        let fallback = fallback.flatMap { value -> VoiceMessageDescriptor? in
+            guard value.referencePrimary == referencePrimary else { return nil }
+            if let attachment = value.encryptedAttachment {
+                guard attachment.owner == owner, attachment.referenceIdentity == referencePrimary else { return nil }
+            }
+            return value
+        }
         do {
             let realm = try WRealm.safe()
+            guard !realm.isInWriteTransaction else { return nil }
+            realm.refresh()
             guard let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) else {
                 return fallback
             }
-            let decodedURL = reference.decodedUrl ?? fallback?.decodedURL
-            let downloaded = reference.isDownloaded || decodedURL != nil || fallback?.downloaded == true
+            guard reference.owner == owner, reference.jid == jid, reference.conversationType == conversationType else { return nil }
+            let attachment = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+            let authenticatedCacheIdentity = reference.metadata?["authenticated-media-cache-identity"] as? String
+            let authenticatedLocal = attachment.state == .encrypted && authenticatedCacheIdentity == attachment.cacheIdentity && reference.isDownloaded && reference.decodedUrl?.isFileURL == true
+            let decodedURL = attachment.requiresAuthentication ? (authenticatedLocal ? reference.decodedUrl : nil) : (reference.decodedUrl ?? fallback?.decodedURL)
+            let downloaded = attachment.requiresAuthentication ? authenticatedLocal : (reference.isDownloaded || decodedURL != nil || fallback?.downloaded == true)
             return VoiceMessageDescriptor(
                 referencePrimary: reference.primary,
                 containerMessagePrimary: containerPrimary ?? reference.messageId,
@@ -8941,7 +9078,9 @@ extension ChatViewController {
                 duration: TimeInterval(reference.duration ?? Int(fallback?.duration ?? 0)),
                 downloaded: downloaded,
                 pcm: reference.meteringLevels ?? fallback?.pcm ?? [],
-                sentDate: sentDate == Date.distantPast ? reference.sentDate : sentDate
+                sentDate: sentDate == Date.distantPast ? reference.sentDate : sentDate,
+                encryptedAttachment: attachment.requiresAuthentication ? attachment : nil,
+                authenticatedAttachmentCacheIdentity: authenticatedCacheIdentity
             )
         } catch {
             DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
@@ -8989,6 +9128,8 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
             self.setSkeletonVisible(true)
         }
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
+        self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
+        self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
         if ChatInitialTargetFirstFramePolicy.owns(
             request: self.pendingOpenMessageRequest,
@@ -9089,6 +9230,8 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = false
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
         self.initialTargetFirstFrameContext = nil
+        self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
+        self.archiveUnavailableTargetFirstFrameContext = nil
         self.visibleUnreadMentionReconciliationWorkItem?.cancel()
         self.visibleUnreadMentionReconciliationWorkItem = nil
         self.readVisibleStableLayoutRetryWorkItem?.cancel()
@@ -9115,6 +9258,8 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
             _ = self.commitArchiveEngineOpeningSkeletonSynchronously()
         }
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
+        self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
+        self.archiveUnavailableTargetFirstFrameContext = nil
         self.isPreparingStackedNavigationPresentation = false
         DDLogDebug(
             "LAST_CHATS_NAVIGATION event=destinationPreparationTimeout " +

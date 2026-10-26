@@ -842,7 +842,7 @@ final class ChatNavigationBarStateTests: XCTestCase {
     @objc
     private func legacyBackAction() {}
 
-    func testNarrowChatTitleUsesStableMaximumWidthConstraintWithoutMinimumWidthChurn() throws {
+    func testNarrowChatTitleUsesStableFixedWidthConstraintWithoutChurn() throws {
         let rootViewController = UIViewController()
         let chat = ChatViewController()
         let navigationController = UINavigationController(rootViewController: rootViewController)
@@ -875,7 +875,7 @@ final class ChatNavigationBarStateTests: XCTestCase {
         XCTAssertEqual(finalWidthConstraint.constant, initialConstant, accuracy: 0.001)
     }
 
-    func testRegularWidthChatTitleUsesAvailableSpaceBetweenNavigationItems() throws {
+    func testRegularWidthChatTitleFillsSafeCenterWithFixedWidth() throws {
         let rootViewController = UIViewController()
         let chat = ChatViewController()
         let navigationController = UINavigationController(rootViewController: rootViewController)
@@ -907,7 +907,7 @@ final class ChatNavigationBarStateTests: XCTestCase {
         )
     }
 
-    func testChatTitleKeepsLastWidthCapWhenNavigationGeometryIsUnavailable() throws {
+    func testChatTitleKeepsLastFixedWidthWhenNavigationGeometryIsUnavailable() throws {
         let chat = ChatViewController()
         chat.loadViewIfNeeded()
         chat.configureNavbar()
@@ -918,6 +918,7 @@ final class ChatNavigationBarStateTests: XCTestCase {
             })
         )
         let establishedWidth = widthConstraint.constant
+        XCTAssertEqual(widthConstraint.relation, .equal)
 
         chat.view.frame = .zero
         chat.viewDidLayoutSubviews()

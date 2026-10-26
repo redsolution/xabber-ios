@@ -131,6 +131,7 @@ public class MessageContentCell: MessageCollectionViewCell {
     let backgroundContentView: UIView = {
         let view = UIView()
         view.backgroundColor = .clear
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         
         return view
     }()
@@ -187,6 +188,7 @@ public class MessageContentCell: MessageCollectionViewCell {
 
     public override func prepareForReuse() {
         super.prepareForReuse()
+        accessibilityIdentifier = nil
         isSelectedMessage = false
         drawSelectionMode()
         ChatAnchorHighlightOverlay.remove(from: self)
@@ -212,7 +214,7 @@ public class MessageContentCell: MessageCollectionViewCell {
     
     public override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
         super.apply(layoutAttributes)
-        backgroundContentView.frame = contentView.frame
+        backgroundContentView.frame = contentView.bounds
         
         guard let attributes = layoutAttributes as? MessagesCollectionViewLayoutAttributes else { return }
         
@@ -221,7 +223,7 @@ public class MessageContentCell: MessageCollectionViewCell {
         layoutReplyIcon()
         layoutAvatarView(with: attributes)
         
-        self.initialFrame = self.contentView.frame
+        self.initialFrame = self.backgroundContentView.frame
     }
 
     @objc
@@ -230,6 +232,7 @@ public class MessageContentCell: MessageCollectionViewCell {
     }
 
     private func applyBaseContent(with message: MessageType, at indexPath: IndexPath, and messagesCollectionView: MessagesCollectionView) {
+        accessibilityIdentifier = "chat.message.\(Data(message.messageId.utf8).base64EncodedString()).\(Data(message.primary.utf8).base64EncodedString())"
         guard let dataSource = messagesCollectionView.messagesDataSource else {
             fatalError(MessageKitError.nilMessagesDataSource)
         }
@@ -323,7 +326,7 @@ public class MessageContentCell: MessageCollectionViewCell {
                 let origin = CGPoint(x: self.initialFrame.minX +
                                         deltaX,
                                      y: self.initialFrame.minY)
-                self.backgroundContentView.frame = CGRect(origin: origin, size: messageContainerView.frame.size)
+                self.backgroundContentView.frame.origin = origin
                 self.setNeedsLayout()
                 self.layoutIfNeeded()
                 let alpha = abs(deltaX) / abs(max)

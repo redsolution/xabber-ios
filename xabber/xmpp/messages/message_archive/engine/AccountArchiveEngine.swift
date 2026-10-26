@@ -85,7 +85,24 @@ enum ArchiveAdmissionRetryPolicy {
     }
 }
 
+private struct ArchiveRetryBudgetKey: Hashable {
+    let conversation: ArchiveConversationKey
+    let locator: ArchiveWindowLocator
+    init(_ descriptor: ArchiveIntentDescriptor) {
+        conversation = descriptor.conversation
+        locator = descriptor.locator
+    }
+}
+
 actor AccountArchiveEngine {
+    private struct NoProgress: Error {}
+    private struct UnreadScanProgress {
+        let generation: UInt64
+        let boundary: ArchiveCursor
+        let after: ArchiveCursor
+    }
+
+    private var unreadScanProgress: [ArchiveConversationKey: UnreadScanProgress] = [:]
     private struct ConnectionState {
         let generation: UInt64
     }
@@ -102,18 +119,25 @@ actor AccountArchiveEngine {
 
     private struct ActiveExecution {
         let id: UUID
+        let diagnosticCode: UInt64
         var intent: ArchiveWindowIntent
         var requestIDs: Set<UUID>
     }
 
-    /// Ownership retained after a terminal archive failure while presentation
-    /// backoff is waiting. A retry callback may only consume the exact failed
-    /// execution in the same authenticated stream generation. Any newer submit,
-    /// replacement or reconnect invalidates this value before it can start work.
-    private struct AutomaticRetryOwnership {
-        let descriptor: ArchiveIntentDescriptor
-        let failedExecutionID: UUID
+    /// Retry ownership outlives UIKit demand. Reopening a conversation cannot
+    /// replenish the budget for the same request on the same authenticated stream.
+    private struct RetryBudget {
         let connectionGeneration: UInt64
+        var failureCount: Int = 0
+        var terminalFailure: ArchiveRetryableFailure?
+        var diagnosticFailureDomainCode = 0
+        var diagnosticFailureReasonCode = 0
+    }
+
+    private struct ReferenceResolutionKey: Hashable {
+        let conversation: ArchiveConversationKey
+        let reference: ArchiveCursor
+        let generation: UInt64
     }
 
     private struct SearchExecution {
@@ -122,7 +146,8 @@ actor AccountArchiveEngine {
         let query: String
         let generation: UInt64
         var residentPages: [ArchiveSearchPage] = []
-        var cursorStack: [String] = []
+        // nil is the initial unbounded page; every actual UID compares by bytes.
+        var cursorStack: [ArchiveCursor?] = []
         var nextCursor: String?
         var loadedPageCount = 0
         var requestAttempt = 0
@@ -137,6 +162,7 @@ actor AccountArchiveEngine {
     private let transport: ArchiveTransport
     private let admissionProvider: ArchiveConversationAdmissionProviding
     private let retryClock: ArchiveRetryClock
+    private let diagnosticSink: ArchiveEngineDiagnosticSink
     private let retryDelays: [TimeInterval] = [0.5, 1, 2, 4, 8, 16, 30]
 
     private var connection: ConnectionState?
@@ -153,8 +179,8 @@ actor AccountArchiveEngine {
         [ArchiveConversationKey: ArchiveLiveEdgeAdmission] = [:]
     private var activities: [ArchiveConversationKey: ArchiveWindowActivity] = [:]
     private var activeByDescriptor: [ArchiveIntentDescriptor: ActiveExecution] = [:]
-    private var automaticRetryOwnershipByConversation:
-        [ArchiveConversationKey: AutomaticRetryOwnership] = [:]
+    private var retryBudgets: [ArchiveRetryBudgetKey: RetryBudget] = [:]
+    private var referenceResolutionTasks: [ReferenceResolutionKey: Task<ArchiveCursor?, Error>] = [:]
     private var continuations: [ArchiveConversationKey: [UUID: AsyncStream<ArchiveWindowState>.Continuation]] = [:]
     private var liveEdgeContinuations:
         [ArchiveConversationKey: [UUID: AsyncStream<ArchiveLiveEdgeAdmission>.Continuation]] = [:]
@@ -177,7 +203,8 @@ actor AccountArchiveEngine {
         transport: ArchiveTransport,
         admissionProvider: ArchiveConversationAdmissionProviding,
         preKeyCleanup: OMEMO2PreKeyCleanupCoordinator? = nil,
-        retryClock: ArchiveRetryClock = .production
+        retryClock: ArchiveRetryClock = .production,
+        diagnosticSink: @escaping ArchiveEngineDiagnosticSink = ArchiveEngineObservability.diagnostic
     ) {
         self.preKeyCleanup = preKeyCleanup
         self.owner = owner
@@ -185,6 +212,7 @@ actor AccountArchiveEngine {
         self.transport = transport
         self.admissionProvider = admissionProvider
         self.retryClock = retryClock
+        self.diagnosticSink = diagnosticSink
     }
 
     func states(for conversation: ArchiveConversationKey) -> AsyncStream<ArchiveWindowState> {
@@ -202,6 +230,53 @@ actor AccountArchiveEngine {
 
     func currentState(for conversation: ArchiveConversationKey) -> ArchiveWindowState? {
         states[conversation]
+    }
+
+    func resolveStanzaReference(
+        _ reference: String,
+        conversation: ArchiveConversationKey,
+        priority: ArchiveIntentPriority = .target
+    ) async throws -> ArchiveCursor? {
+        guard conversation.owner == owner else {
+            throw ArchiveTransportError.authentication
+        }
+        guard let referenceCursor = ArchiveCursor(rawValue: reference) else {
+            throw ArchiveTransportError.malformedCursor
+        }
+        guard let generation = connection?.generation else {
+            throw ArchiveTransportError.disconnected
+        }
+        let key = ReferenceResolutionKey(conversation: conversation, reference: referenceCursor, generation: generation)
+        if let pending = referenceResolutionTasks[key] { return try await pending.value }
+        let task = Task { try await executeReferenceResolution(key, priority: priority) }
+        referenceResolutionTasks[key] = task
+        return try await task.value
+    }
+
+    private func executeReferenceResolution(
+        _ key: ReferenceResolutionKey, priority: ArchiveIntentPriority
+    ) async throws -> ArchiveCursor? {
+        var failures = 0
+        while connection?.generation == key.generation {
+            do {
+                _ = try await admissionProvider.admit(key.conversation, connectionGeneration: key.generation)
+                guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
+                let cursor = try await transport.resolveStanzaReference(
+                    ArchiveStanzaReferenceResolutionRequest(
+                        queryID: "archive.engine.reference.\(UUID().uuidString)",
+                        conversation: key.conversation, reference: key.reference.rawValue, connectionGeneration: key.generation
+                    ), priority: priority
+                )
+                guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
+                return cursor
+            } catch {
+                failures += 1
+                guard connection?.generation == key.generation,
+                      isRetryable(error), failures <= retryDelays.count else { throw error }
+                await retryClock.sleep(retryClock.jitter(retryDelays[failures - 1]))
+            }
+        }
+        throw ArchiveTransportError.disconnected
     }
 
     func liveEdgeAdmissions(
@@ -330,9 +405,9 @@ actor AccountArchiveEngine {
         // reconnect work; removing the execution here would discard a valid
         // in-flight page before persistence/coverage accounting completes.
         presentationDemandIDs.removeValue(forKey: conversation)
+        unreadScanProgress.removeValue(forKey: conversation)
         latestIntentByConversation.removeValue(forKey: conversation)
         replacementIntentByConversation.removeValue(forKey: conversation)
-        automaticRetryOwnershipByConversation.removeValue(forKey: conversation)
         states.removeValue(forKey: conversation)
         currentLiveEdgeAdmissions.removeValue(forKey: conversation)
         activities.removeValue(forKey: conversation)
@@ -468,14 +543,19 @@ actor AccountArchiveEngine {
               hasPresentationDemand(for: intent.conversation) else {
             return
         }
+        let diagnosticCode = activeByDescriptor[intent.semanticDescriptor]?.diagnosticCode
+            ?? ArchiveEngineDiagnosticExecutionCodes.take()
+        diagnose(.submitted, intent: intent, executionCode: diagnosticCode)
+        if case .firstUnread(.some(let boundary)) = intent.locator {
+            if unreadScanProgress[intent.conversation]?.boundary != boundary {
+                unreadScanProgress.removeValue(forKey: intent.conversation)
+            }
+        } else {
+            unreadScanProgress.removeValue(forKey: intent.conversation)
+        }
         ArchiveEngineObservability.event(
             .queued,
             value: intent.priority.rawValue
-        )
-        // A concrete submit supersedes every delayed callback retained for an
-        // older failed execution, even when the semantic descriptor is equal.
-        automaticRetryOwnershipByConversation.removeValue(
-            forKey: intent.conversation
         )
         let acceptedIntent: ArchiveWindowIntent
         if let current = latestIntentByConversation[intent.conversation],
@@ -508,13 +588,15 @@ actor AccountArchiveEngine {
         rememberReplacementIntent(for: acceptedIntent)
         latestIntentByConversation[acceptedIntent.conversation] = acceptedIntent
         guard connection != nil else {
+            diagnose(.offline, intent: acceptedIntent, executionCode: diagnosticCode)
             publish(
                 .skeleton(reason: .offline, target: acceptedIntent.locator),
                 for: acceptedIntent.conversation
             )
             return
         }
-        startOrJoin(acceptedIntent, skeletonReason: .unverifiedCoverage)
+        startOrJoin(acceptedIntent, skeletonReason: .unverifiedCoverage,
+            diagnosticCode: diagnosticCode)
     }
 
     func connectionDidBecomeReady(
@@ -537,8 +619,10 @@ actor AccountArchiveEngine {
         // the latest intent and cannot start a duplicate MAM.
         connection = nil
         pendingConnectionGeneration = generation
+        unreadScanProgress.removeAll()
         currentLiveEdgeAdmissions.removeAll(keepingCapacity: true)
-        automaticRetryOwnershipByConversation.removeAll(keepingCapacity: true)
+        retryBudgets.removeAll(keepingCapacity: true)
+        referenceResolutionTasks.removeAll(keepingCapacity: true)
         let formerlyActiveConversations = cancelAllActiveExecutions()
         formerlyActiveConversations.forEach { publishActivity(for: $0) }
         await admissionProvider.connectionDidBecomeReady(generation: generation)
@@ -577,8 +661,8 @@ actor AccountArchiveEngine {
         }
         connection = nil
         pendingConnectionGeneration = nil
+        unreadScanProgress.removeAll()
         currentLiveEdgeAdmissions.removeAll(keepingCapacity: true)
-        automaticRetryOwnershipByConversation.removeAll(keepingCapacity: true)
         let formerlyActiveConversations = cancelAllActiveExecutions()
         formerlyActiveConversations.forEach { publishActivity(for: $0) }
         replaceDirectionalIntentsForFreshConnection()
@@ -603,32 +687,9 @@ actor AccountArchiveEngine {
     }
 
     func retry(conversation: ArchiveConversationKey) {
-        guard let connection,
-              let ownership = automaticRetryOwnershipByConversation[conversation],
-              ownership.connectionGeneration == connection.generation,
-              let intent = latestIntentByConversation[conversation],
-              intent.semanticDescriptor == ownership.descriptor,
-              hasPresentationDemand(for: conversation) else {
-            automaticRetryOwnershipByConversation.removeValue(
-                forKey: conversation
-            )
-            return
-        }
-        guard activeByDescriptor[ownership.descriptor]?.id !=
-                ownership.failedExecutionID else {
-            return
-        }
-        guard activeByDescriptor[ownership.descriptor] == nil else {
-            // A newer submit or reconnect already owns this semantic request.
-            // Joining requires no second transport request and, crucially, no
-            // cancelled terminal that could release its presentation gate.
-            automaticRetryOwnershipByConversation.removeValue(
-                forKey: conversation
-            )
-            return
-        }
-        automaticRetryOwnershipByConversation.removeValue(forKey: conversation)
-        startOrJoin(intent, skeletonReason: .loadingTarget)
+        // Compatibility entry point for old callbacks. Only execute() owns
+        // automatic retry; a UI timer cannot restart an exhausted execution.
+        _ = conversation
     }
 
     func liveMessageDidPersist(
@@ -686,8 +747,7 @@ actor AccountArchiveEngine {
                snapshot.freshnessToken.fingerprint == freshnessToken.fingerprint,
                snapshot.coverageGeneration >= initialCoverageGeneration,
                initialSegment.map({
-                   snapshot.verifiedSegment.oldest <= $0.oldest &&
-                       snapshot.verifiedSegment.newest >= $0.newest
+                   snapshot.verifiedSegment.containsSegment($0)
                }) ?? true,
                self.connection?.generation == connection.generation,
                hasPresentationDemand(for: conversation),
@@ -719,7 +779,8 @@ actor AccountArchiveEngine {
 
     private func startOrJoin(
         _ intent: ArchiveWindowIntent,
-        skeletonReason: ArchiveSkeletonReason
+        skeletonReason: ArchiveSkeletonReason,
+        diagnosticCode: UInt64? = nil
     ) {
         let descriptor = intent.semanticDescriptor
         if var active = activeByDescriptor[descriptor] {
@@ -758,6 +819,7 @@ actor AccountArchiveEngine {
         }
         let execution = ActiveExecution(
             id: UUID(),
+            diagnosticCode: diagnosticCode ?? ArchiveEngineDiagnosticExecutionCodes.take(),
             intent: intent,
             requestIDs: [intent.id]
         )
@@ -782,7 +844,40 @@ actor AccountArchiveEngine {
             return
         }
         let intent = execution.intent
-        var admissionFailureCount = 0
+        diagnose(.executionStarted, intent: intent, executionCode: execution.diagnosticCode)
+        if let budget = retryBudgets[ArchiveRetryBudgetKey(descriptor)],
+           budget.connectionGeneration == connection.generation,
+           let failure = budget.terminalFailure {
+            diagnose(.retainedTerminalBudget, intent: intent,
+                executionCode: execution.diagnosticCode,
+                failureDomainCode: budget.diagnosticFailureDomainCode,
+                failureReasonCode: budget.diagnosticFailureReasonCode)
+            // A failed wire request cannot veto proof independently committed
+            // on this stream. Recheck local admission without replenishing budget.
+            let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: connection.generation,
+                queryID: "archive.engine.admission.\(connection.generation)")
+            if let admission = try? await repository.verifiedAdmission(for: intent, freshnessToken: token),
+               isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation) {
+                switch admission {
+                case .verified(let snapshot):
+                    diagnose(.localVerified, intent: intent, executionCode: execution.diagnosticCode)
+                    publish(.verified(snapshot), for: intent.conversation)
+                case .authoritativeEmpty:
+                    diagnose(.localEmpty, intent: intent, executionCode: execution.diagnosticCode)
+                    publish(.authoritativeEmpty(target: intent.locator, freshnessToken: token), for: intent.conversation)
+                }
+                finish(executionID, descriptor: descriptor, result: .succeeded, preserveRetryBudget: true)
+                return
+            }
+            diagnose(.localAdmissionMiss, intent: intent, executionCode: execution.diagnosticCode)
+            if isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation),
+               !preservesVerifiedPresentation(for: intent) {
+                publish(.retryableFailure(failure, target: intent.locator), for: intent.conversation)
+            }
+            finish(executionID, descriptor: descriptor, result: .failed(failure))
+            return
+        }
+        var admissionFailureCount = retryBudgets[ArchiveRetryBudgetKey(descriptor)]?.failureCount ?? 0
         while isCurrent(
             executionID,
             descriptor: descriptor,
@@ -798,23 +893,28 @@ actor AccountArchiveEngine {
                 return
             }
             do {
+                diagnose(.admissionProviderStarted, intent: intent, executionCode: execution.diagnosticCode)
                 _ = try await admissionProvider.admit(
                     intent.conversation,
                     connectionGeneration: connection.generation
                 )
+                diagnose(.admissionProviderSucceeded, intent: intent, executionCode: execution.diagnosticCode)
                 break
             } catch {
-                guard isCurrentPresentation(
-                    executionID,
-                    descriptor: descriptor,
-                    intent: intent,
-                    generation: connection.generation
-                ) else {
-                    finish(executionID, descriptor: descriptor)
-                    return
-                }
-                admissionFailureCount += 1
+                diagnose(.admissionProviderFailed, intent: intent,
+                    executionCode: execution.diagnosticCode,
+                    failureDomainCode: diagnosticErrorDomainCode(error),
+                    failureReasonCode: diagnosticErrorReasonCode(error))
+                guard isCurrent(executionID, descriptor: descriptor, generation: connection.generation) else { return }
+                admissionFailureCount = recordFailure(descriptor, generation: connection.generation)
                 let retryable = isRetryable(error)
+                if !retryable || admissionFailureCount > retryDelays.count {
+                    retainTerminalFailure(for: intent, descriptor: descriptor,
+                        failedExecutionID: executionID, connectionGeneration: connection.generation,
+                        diagnosticError: error,
+                        failure: ArchiveRetryableFailure(message: String(describing: error),
+                            retryCount: admissionFailureCount, canRetry: false, recoveryAction: recoveryAction(for: error)))
+                }
                 ArchiveEngineObservability.event(
                     .retry,
                     value: admissionFailureCount,
@@ -831,14 +931,15 @@ actor AccountArchiveEngine {
                         let terminalFailure = ArchiveRetryableFailure(
                             message: String(describing: error),
                             retryCount: admissionFailureCount,
-                            canRetry: retryable,
+                            canRetry: false,
                             recoveryAction: recoveryAction(for: error)
                         )
-                        retainAutomaticRetryOwnership(
+                        retainTerminalFailure(
                             for: intent,
                             descriptor: descriptor,
                             failedExecutionID: executionID,
                             connectionGeneration: connection.generation,
+                            diagnosticError: error,
                             failure: terminalFailure
                         )
                         if !preservesVerifiedPresentation(for: intent) {
@@ -856,6 +957,7 @@ actor AccountArchiveEngine {
                             result: .failed(terminalFailure)
                         )
                     }
+                    finish(executionID, descriptor: descriptor)
                     return
                 }
                 let upperBound = retryDelays[admissionFailureCount - 1]
@@ -887,8 +989,10 @@ actor AccountArchiveEngine {
             ) {
                 switch admission {
                 case .verified(let snapshot):
+                    diagnose(.localVerified, intent: intent, executionCode: execution.diagnosticCode)
                     publish(.verified(snapshot), for: intent.conversation)
                 case .authoritativeEmpty:
+                    diagnose(.localEmpty, intent: intent, executionCode: execution.diagnosticCode)
                     publish(
                         .authoritativeEmpty(
                             target: intent.locator,
@@ -904,13 +1008,19 @@ actor AccountArchiveEngine {
                 )
                 return
             }
+            diagnose(.localAdmissionMiss, intent: intent, executionCode: execution.diagnosticCode)
         } catch {
+            diagnose(.localAdmissionFailed, intent: intent,
+                executionCode: execution.diagnosticCode,
+                failureDomainCode: diagnosticErrorDomainCode(error),
+                failureReasonCode: diagnosticErrorReasonCode(error))
             // Without a current-session admission the transport request is
             // still the only proof that may make the window visible.
         }
 
-        var failureCount = 0
+        var failureCount = retryBudgets[ArchiveRetryBudgetKey(descriptor)]?.failureCount ?? 0
         var nextGapBoundary: ArchiveCursor?
+        var visitedGapBoundaries = Set<ArchiveCursor>()
         var consumedOnlyContinuationBoundary: ArchiveCursor?
         var consumedOnlyContinuationBoundaries = Set<ArchiveCursor>()
         while isCurrentPresentation(
@@ -935,14 +1045,14 @@ actor AccountArchiveEngine {
                     contextAfter: intent.contextAfter,
                     priority: intent.priority
                 )
-            } else if case .gap(let olderBoundary, let originalNewerBoundary) = intent.locator,
+            } else if case .gap(let olderBoundary, _) = intent.locator,
                let nextGapBoundary {
                 requestIntent = ArchiveWindowIntent(
                     id: intent.id,
                     conversation: intent.conversation,
                     locator: .gap(
                         olderBoundary: olderBoundary,
-                        newerBoundary: min(nextGapBoundary, originalNewerBoundary)
+                        newerBoundary: nextGapBoundary
                     ),
                     contextBefore: intent.contextBefore,
                     contextAfter: intent.contextAfter,
@@ -958,10 +1068,12 @@ actor AccountArchiveEngine {
                 proofFingerprint: proofFingerprint
             )
             do {
+                diagnose(.transportEnqueued, intent: intent, executionCode: execution.diagnosticCode)
                 let receipt = try await transport.request(
                     request,
                     priority: activeByDescriptor[descriptor]?.intent.priority ?? intent.priority
                 )
+                diagnose(.transportReceipt, intent: intent, executionCode: execution.diagnosticCode)
                 let page = try ArchiveTransportReceiptValidator.validate(receipt, for: request)
                 guard isCurrent(
                     executionID,
@@ -973,6 +1085,16 @@ actor AccountArchiveEngine {
                     request: request,
                     freshnessToken: freshnessToken
                 )
+                let commitCode: Int
+                switch commit {
+                case .verified: commitCode = 1
+                case .authoritativeEmpty: commitCode = 2
+                case .noProgress: commitCode = 3
+                case .materializedWithoutCoverage: commitCode = 4
+                case .coverageAdvanced: commitCode = 5
+                }
+                diagnose(.repositoryCommitted, intent: intent,
+                    executionCode: execution.diagnosticCode, resultCode: commitCode)
                 ArchiveEngineObservability.event(
                     .proof,
                     value: page.messagePrimaryIDs.count
@@ -1004,7 +1126,7 @@ actor AccountArchiveEngine {
                        !snapshot.verifiedSegment.reachesArchiveStart {
                         let nextBoundary = snapshot.verifiedSegment.oldest
                         if case .older(let previousBoundary) = request.locator,
-                           nextBoundary >= previousBoundary {
+                           nextBoundary == previousBoundary {
                             throw ArchiveTransportValidationError.nonAdvancingCursor
                         }
                         guard consumedOnlyContinuationBoundaries.insert(nextBoundary).inserted else {
@@ -1020,7 +1142,6 @@ actor AccountArchiveEngine {
                             finish(executionID, descriptor: descriptor)
                             return
                         }
-                        failureCount = 0
                         continue
                     }
                     if ownsPresentation {
@@ -1041,6 +1162,12 @@ actor AccountArchiveEngine {
                             for: intent.conversation
                         )
                     }
+                case .noProgress:
+                    // Successful but incomplete empty pages prove neither end
+                    // nor failure. Do not turn them into anchor lookup/retry loops.
+                    finishNoProgress(intent: intent, descriptor: descriptor,
+                        executionID: executionID, generation: connection.generation)
+                    return
                 case .materializedWithoutCoverage:
                     guard ownsPresentation else {
                         finish(executionID, descriptor: descriptor)
@@ -1071,12 +1198,12 @@ actor AccountArchiveEngine {
                         return
                     }
                     guard case .gap(let olderBoundary, let newerBoundary) = request.locator,
-                          boundary > olderBoundary,
-                          boundary < newerBoundary else {
+                          boundary != olderBoundary, boundary != newerBoundary,
+                          page.chronologicalArchiveIDs.compactMap(ArchiveCursor.init(rawValue:)).contains(boundary),
+                          visitedGapBoundaries.insert(boundary).inserted else {
                         throw ArchiveTransportError.malformedCursor
                     }
                     nextGapBoundary = boundary
-                    failureCount = 0
                     continue
                 }
                 finish(
@@ -1086,17 +1213,21 @@ actor AccountArchiveEngine {
                 )
                 return
             } catch {
-                guard isCurrentPresentation(
-                    executionID,
-                    descriptor: descriptor,
-                    intent: intent,
-                    generation: connection.generation
-                ) else {
-                    finish(executionID, descriptor: descriptor)
+                guard isCurrent(executionID, descriptor: descriptor, generation: connection.generation) else { return }
+                if error is NoProgress {
+                    finishNoProgress(intent: intent, descriptor: descriptor,
+                        executionID: executionID, generation: connection.generation)
                     return
                 }
-                failureCount += 1
+                failureCount = recordFailure(descriptor, generation: connection.generation)
                 let retryable = isRetryable(error)
+                if !retryable || failureCount > retryDelays.count {
+                    retainTerminalFailure(for: intent, descriptor: descriptor,
+                        failedExecutionID: executionID, connectionGeneration: connection.generation,
+                        diagnosticError: error,
+                        failure: ArchiveRetryableFailure(message: String(describing: error),
+                            retryCount: failureCount, canRetry: false, recoveryAction: recoveryAction(for: error)))
+                }
                 ChatArchiveDebugTrace.logDiagnostic(
                     "archiveEngineRequestRejected",
                     context: ChatArchiveDebugTrace.DiagnosticContext(
@@ -1130,14 +1261,15 @@ actor AccountArchiveEngine {
                         let terminalFailure = ArchiveRetryableFailure(
                             message: String(describing: error),
                             retryCount: failureCount,
-                            canRetry: retryable,
+                            canRetry: false,
                             recoveryAction: recoveryAction(for: error)
                         )
-                        retainAutomaticRetryOwnership(
+                        retainTerminalFailure(
                             for: intent,
                             descriptor: descriptor,
                             failedExecutionID: executionID,
                             connectionGeneration: connection.generation,
+                            diagnosticError: error,
                             failure: terminalFailure
                         )
                         if !preservesVerifiedPresentation(for: intent) {
@@ -1158,6 +1290,7 @@ actor AccountArchiveEngine {
                             result: .failed(terminalFailure)
                         )
                     }
+                    finish(executionID, descriptor: descriptor)
                     return
                 }
                 let upperBound = retryDelays[failureCount - 1]
@@ -1232,10 +1365,19 @@ actor AccountArchiveEngine {
             throw ArchiveTransportError.disconnected
         }
 
+        let newerStart: ArchiveCursor
+        if case .firstUnread(.some(let boundary)) = intent.locator,
+           let progress = unreadScanProgress[intent.conversation],
+           progress.generation == connection.generation,
+           progress.boundary == boundary {
+            newerStart = progress.after
+        } else {
+            newerStart = anchor.cursor
+        }
         let newerRequest = ArchiveTransportRequest(
             queryID: "archive.engine.anchor.newer.\(UUID().uuidString)",
             conversation: intent.conversation,
-            locator: .newer(after: anchor.cursor),
+            locator: .newer(after: newerStart),
             connectionGeneration: connection.generation,
             pageSize: max(1, intent.contextAfter),
             contextBefore: 0,
@@ -1259,6 +1401,115 @@ actor AccountArchiveEngine {
             newerReceipt,
             for: newerRequest
         )
+        if case .firstUnread(.some(let boundary)) = intent.locator {
+            // Retain continuity from the real unread boundary while searching.
+            // These commits remain private until its incoming target resolves.
+            if newerStart == anchor.cursor {
+                _ = try await repository.commitAnchorWindow(
+                    intent: intent, anchor: anchor, exactPage: exactPage,
+                    olderPage: olderPage, newerPage: newerPage,
+                    freshnessToken: freshnessToken
+                )
+            } else {
+                _ = try await repository.commit(
+                    newerPage, request: newerRequest, freshnessToken: freshnessToken
+                )
+            }
+            var page = newerPage
+            var previousBoundary = newerStart
+            var visitedBoundaries: Set<ArchiveCursor> = [newerStart]
+            var newerPageCount = 1
+            while true {
+                guard isCurrentPresentation(
+                    executionID, descriptor: descriptor, intent: intent,
+                    generation: connection.generation
+                ) else { throw ArchiveTransportError.disconnected }
+                let incoming = try await repository.firstIncomingAnchor(
+                    conversation: intent.conversation,
+                    after: boundary,
+                    candidateArchiveIDs: page.chronologicalArchiveIDs
+                )
+                guard isCurrentPresentation(
+                    executionID, descriptor: descriptor, intent: intent,
+                    generation: connection.generation
+                ) else { throw ArchiveTransportError.disconnected }
+                if let incoming {
+                    // Center the bounded window on the proven incoming row.
+                    // Keeping the original boundary as its center would trim
+                    // the target behind a long prefix of outgoing messages.
+                    let centered = ArchiveWindowIntent(
+                        id: intent.id, conversation: intent.conversation,
+                        locator: .archiveID(incoming.cursor),
+                        contextBefore: intent.contextBefore,
+                        contextAfter: intent.contextAfter,
+                        priority: intent.priority
+                    )
+                    _ = try await verifyMaterializedTargetWindow(
+                        intent: centered, exactPage: page, connection: connection,
+                        proofFingerprint: proofFingerprint, freshnessToken: freshnessToken,
+                        executionID: executionID, descriptor: descriptor
+                    )
+                    guard let admission = try await repository.verifiedAdmission(
+                        for: centered, freshnessToken: freshnessToken
+                    ), case .verified(let snapshot) = admission,
+                        snapshot.verifiedSegment.contains(boundary),
+                        snapshot.verifiedSegment.contains(incoming.cursor) else {
+                        throw ArchiveCoverageRepositoryError.storageFailure
+                    }
+                    guard try await repository.firstIncomingAnchor(
+                        conversation: intent.conversation, after: boundary,
+                        candidateArchiveIDs: [incoming.cursor.rawValue]
+                    ) != nil else {
+                        throw ArchiveTransportError.targetNotFound
+                    }
+                    guard isCurrentPresentation(
+                        executionID, descriptor: descriptor, intent: intent,
+                        generation: connection.generation
+                    ) else { throw ArchiveTransportError.disconnected }
+                    unreadScanProgress.removeValue(forKey: intent.conversation)
+                    return retarget(snapshot, to: intent.locator)
+                }
+                if !page.requestComplete, page.deliveredResultCount == 0 { throw NoProgress() }
+                guard !page.requestComplete else {
+                    unreadScanProgress.removeValue(forKey: intent.conversation)
+                    throw ArchiveTransportError.targetNotFound
+                }
+                guard let last = page.chronologicalArchiveIDs.last.flatMap(ArchiveCursor.init(rawValue:)),
+                      last != previousBoundary,
+                      visitedBoundaries.insert(last).inserted else {
+                    throw ArchiveTransportValidationError.nonAdvancingCursor
+                }
+                previousBoundary = last
+                unreadScanProgress[intent.conversation] = UnreadScanProgress(
+                    generation: connection.generation, boundary: boundary, after: last
+                )
+                // Yield to the retry budget without losing validated progress.
+                guard newerPageCount < 32 else {
+                    throw ArchiveTransportError.targetSearchLimit
+                }
+                let continuation = ArchiveTransportRequest(
+                    queryID: "archive.engine.unread.newer.\(UUID().uuidString)",
+                    conversation: intent.conversation, locator: .newer(after: last),
+                    connectionGeneration: connection.generation,
+                    pageSize: max(1, intent.contextAfter), contextBefore: 0,
+                    contextAfter: intent.contextAfter, proofFingerprint: proofFingerprint,
+                    isUnfiltered: true, producesContinuousCoverage: true
+                )
+                let receipt = try await transport.request(
+                    continuation,
+                    priority: activeByDescriptor[descriptor]?.intent.priority ?? intent.priority
+                )
+                guard isCurrentPresentation(
+                    executionID, descriptor: descriptor, intent: intent,
+                    generation: connection.generation
+                ) else { throw ArchiveTransportError.disconnected }
+                page = try ArchiveTransportReceiptValidator.validate(receipt, for: continuation)
+                _ = try await repository.commit(
+                    page, request: continuation, freshnessToken: freshnessToken
+                )
+                newerPageCount += 1
+            }
+        }
         return try await repository.commitAnchorWindow(
             intent: intent,
             anchor: anchor,
@@ -1346,8 +1597,8 @@ actor AccountArchiveEngine {
                 return
             }
 
-            let requestCursorKey = request.pageCursor ?? ""
-            if let continuation = page.continuationCursor,
+            let requestCursorKey = request.pageCursor.flatMap(ArchiveCursor.init(rawValue:))
+            if let continuation = page.continuationCursor.flatMap(ArchiveCursor.init(rawValue:)),
                current.cursorStack.contains(continuation) ||
                 continuation == requestCursorKey {
                 throw ArchiveTransportValidationError.nonAdvancingCursor
@@ -1421,7 +1672,7 @@ actor AccountArchiveEngine {
             generation: execution.generation,
             query: execution.query,
             residentPages: execution.residentPages,
-            cursorStack: execution.cursorStack,
+            cursorStack: execution.cursorStack.map { $0?.rawValue ?? "" },
             requestAttempt: execution.requestAttempt,
             continuationCursor: execution.nextCursor,
             isComplete: execution.isComplete,
@@ -1533,6 +1784,7 @@ actor AccountArchiveEngine {
     }
 
     private func diagnosticErrorDomainCode(_ error: Error) -> Int {
+        if error is NoProgress { return 5 }
         if error is ArchiveCoverageRepositoryError {
             return 1
         }
@@ -1549,6 +1801,7 @@ actor AccountArchiveEngine {
     }
 
     private func diagnosticErrorReasonCode(_ error: Error) -> Int {
+        if error is NoProgress { return 1 }
         if let error = error as? ArchiveCoverageRepositoryError {
             switch error {
             case .missingPersistedMessages: return 1
@@ -1579,6 +1832,8 @@ actor AccountArchiveEngine {
             case .authentication: return 5
             case .protocolViolation: return 6
             case .malformedCursor: return 7
+            case .targetNotFound: return 8
+            case .targetSearchLimit: return 9
             }
         }
         if let error = error as? ArchiveConversationAdmissionError {
@@ -1598,6 +1853,9 @@ actor AccountArchiveEngine {
     private func recoveryAction(
         for error: Error
     ) -> ArchiveFailureRecoveryAction {
+        if error as? ArchiveTransportError == .targetNotFound {
+            return .showLatest
+        }
         if let transportError = error as? ArchiveTransportError,
            transportError == .authentication {
             return .recoverAccount
@@ -1679,30 +1937,48 @@ actor AccountArchiveEngine {
             activeByDescriptor[descriptor]?.id == executionID
     }
 
-    private func retainAutomaticRetryOwnership(
+    private func recordFailure(_ descriptor: ArchiveIntentDescriptor, generation: UInt64) -> Int {
+        var budget = retryBudgets[ArchiveRetryBudgetKey(descriptor)].flatMap {
+            $0.connectionGeneration == generation ? $0 : nil
+        } ?? RetryBudget(connectionGeneration: generation)
+        budget.failureCount += 1
+        retryBudgets[ArchiveRetryBudgetKey(descriptor)] = budget
+        return budget.failureCount
+    }
+
+    private func finishNoProgress(
+        intent: ArchiveWindowIntent, descriptor: ArchiveIntentDescriptor,
+        executionID: UUID, generation: UInt64
+    ) {
+        let pending = ArchiveRetryableFailure(message: "Archive page made no progress",
+            retryCount: retryBudgets[ArchiveRetryBudgetKey(descriptor)]?.failureCount ?? 0, canRetry: false, recoveryAction: .retry)
+        retainTerminalFailure(for: intent, descriptor: descriptor,
+            failedExecutionID: executionID, connectionGeneration: generation,
+            diagnosticError: NoProgress(), failure: pending)
+        if isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: generation),
+           !preservesVerifiedPresentation(for: intent) {
+            publish(.retryableFailure(pending, target: intent.locator), for: intent.conversation)
+        }
+        finish(executionID, descriptor: descriptor, result: .cancelled)
+    }
+
+    private func retainTerminalFailure(
         for intent: ArchiveWindowIntent,
         descriptor: ArchiveIntentDescriptor,
         failedExecutionID: UUID,
         connectionGeneration: UInt64,
+        diagnosticError: Error? = nil,
         failure: ArchiveRetryableFailure
     ) {
-        guard failure.recoveryAction == .retry,
-              isCurrent(
-                failedExecutionID,
-                descriptor: descriptor,
-                generation: connectionGeneration
-              ),
-              hasPresentationDemand(for: intent.conversation),
-              latestIntentByConversation[intent.conversation]?
-                .semanticDescriptor == descriptor else {
-            return
+        guard isCurrent(failedExecutionID, descriptor: descriptor, generation: connectionGeneration) else { return }
+        var budget = retryBudgets[ArchiveRetryBudgetKey(descriptor)] ?? RetryBudget(connectionGeneration: connectionGeneration)
+        budget.failureCount = max(budget.failureCount, failure.retryCount)
+        budget.terminalFailure = failure
+        if let diagnosticError {
+            budget.diagnosticFailureDomainCode = diagnosticErrorDomainCode(diagnosticError)
+            budget.diagnosticFailureReasonCode = diagnosticErrorReasonCode(diagnosticError)
         }
-        automaticRetryOwnershipByConversation[intent.conversation] =
-            AutomaticRetryOwnership(
-                descriptor: descriptor,
-                failedExecutionID: failedExecutionID,
-                connectionGeneration: connectionGeneration
-            )
+        retryBudgets[ArchiveRetryBudgetKey(descriptor)] = budget
     }
 
     private func hasPresentationDemand(
@@ -1727,18 +2003,46 @@ actor AccountArchiveEngine {
                 .semanticDescriptor == descriptor
     }
 
+    private func diagnose(
+        _ branch: ArchiveEngineDiagnosticBranch,
+        intent: ArchiveWindowIntent,
+        executionCode: UInt64,
+        resultCode: Int = 0,
+        failureDomainCode: Int = 0,
+        failureReasonCode: Int = 0
+    ) {
+        diagnosticSink(ArchiveEngineDiagnosticEvent(
+            branch: branch, executionCode: executionCode,
+            locator: ArchiveEngineDiagnosticLocator(intent.locator),
+            resultCode: resultCode, failureDomainCode: failureDomainCode,
+            failureReasonCode: failureReasonCode))
+    }
+
     private func finish(
         _ executionID: UUID,
         descriptor: ArchiveIntentDescriptor,
-        result: ArchiveBoundaryTerminalResult = .cancelled
+        result: ArchiveBoundaryTerminalResult = .cancelled,
+        preserveRetryBudget: Bool = false
     ) {
         guard let execution = activeByDescriptor[descriptor],
               execution.id == executionID else { return }
+        let resultCode: Int
+        let budget: RetryBudget?
+        switch result {
+        case .succeeded: resultCode = 1; budget = nil
+        case .cancelled: resultCode = 2; budget = retryBudgets[ArchiveRetryBudgetKey(descriptor)]
+        case .failed: resultCode = 3; budget = retryBudgets[ArchiveRetryBudgetKey(descriptor)]
+        }
+        diagnose(.finished, intent: execution.intent, executionCode: execution.diagnosticCode,
+            resultCode: resultCode,
+            failureDomainCode: budget?.diagnosticFailureDomainCode ?? 0,
+            failureReasonCode: budget?.diagnosticFailureReasonCode ?? 0)
         publishBoundaryTerminal(
             result,
             descriptor: descriptor,
             execution: execution
         )
+        if case .succeeded = result, !preserveRetryBudget { retryBudgets.removeValue(forKey: ArchiveRetryBudgetKey(descriptor)) }
         activeByDescriptor.removeValue(forKey: descriptor)
         preKeyCleanup?.finishCatchUp(id: execution.id)
         publishActivity(for: execution.intent.conversation)
@@ -1748,6 +2052,8 @@ actor AccountArchiveEngine {
         let executions = activeByDescriptor
         activeByDescriptor.removeAll(keepingCapacity: true)
         for (descriptor, execution) in executions {
+            diagnose(.finished, intent: execution.intent,
+                executionCode: execution.diagnosticCode, resultCode: 2)
             preKeyCleanup?.finishCatchUp(id: execution.id)
             publishBoundaryTerminal(
                 .cancelled,
@@ -1823,8 +2129,7 @@ actor AccountArchiveEngine {
                 current.freshnessToken.fingerprint == fingerprint &&
                 snapshot.freshnessToken.fingerprint == fingerprint &&
                 snapshot.coverageGeneration >= current.coverageGeneration &&
-                snapshot.verifiedSegment.oldest <= current.verifiedSegment.oldest &&
-                snapshot.verifiedSegment.newest >= current.verifiedSegment.newest
+                snapshot.verifiedSegment.containsSegment(current.verifiedSegment)
         case .authoritativeEmpty(_, let freshnessToken):
             return freshnessToken.fingerprint == fingerprint &&
                 snapshot.freshnessToken.fingerprint == fingerprint

@@ -313,8 +313,10 @@ extension Account: XMPPStreamDelegate {
         self.primaryStreamAckRequestCoordinator.reset()
         let ackedIds = (resumedStanzaIds as? [Any])?.compactMap { $0 as? String } ?? []
         if didResume {
+            self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds)
             _ = self.primaryStreamStanzaTracker.noteResumeSucceeded(ackedIds: ackedIds)
         } else {
+            self.omemo.preparedOMEMO2TransportDidDisconnect(canResume: false)
             _ = self.primaryStreamStanzaTracker.noteResumeFailedOrFullReconnect()
         }
         self.cancelDelayedConnectTimer()
@@ -436,6 +438,18 @@ extension Account: XMPPStreamDelegate {
         self.sendReadiness.markStreamError(self.streamErrorName(error))
     }
 
+    func xmppStream(_ sender: XMPPStream, didSendCustomElement element: DDXMLElement) {
+        guard sender === self.xmppStream,
+              element.localName == "a",
+              element.uri == "urn:xmpp:sm:3" || element.uri == "urn:xmpp:sm:2",
+              let rawCount = element.attributeStringValue(forName: "h"),
+              let handledCount = UInt32(rawCount) else { return }
+        self.logConnectionDiagnostics(
+            event: "stream_management_ack_sent",
+            details: ["handledCount": handledCount]
+        )
+    }
+
     func xmppStream(_ sender: XMPPStream, didReceiveCustomElement element: DDXMLElement) {
         guard sender === self.xmppStream,
               element.name == "a",
@@ -456,6 +470,7 @@ extension Account: XMPPStreamDelegate {
             DDLogDebug("ignore stale primary stream disconnect jid=\(self.jid)")
             return
         }
+        self.cancelPendingGracefulDisconnect()
         DDLogDebug("primary stream didDisconnect jid=\(self.jid) error=\(self.disconnectErrorDescription(error)) phase=\(self.connectionGate.snapshot().phase.rawValue)")
         self.logConnectionDiagnostics(
             event: "tcp_disconnected",
@@ -496,6 +511,7 @@ extension Account: XMPPStreamDelegate {
         self.sendReadiness.markDisconnected(cause: disconnect.cause)
         self.sendCoordinator.streamDidDisconnect(canResume: self.sm.canResumeStream())
         self.primaryStreamStanzaTracker.noteStreamDidDisconnect(canResume: self.sm.canResumeStream())
+        self.omemo.preparedOMEMO2TransportDidDisconnect(canResume: self.sm.canResumeStream())
         self.primaryStreamAckRequestCoordinator.reset()
         self.roster.clearInitialRosterSession()
         self.syncManager.suspendInitialPresenceUntilAuthenticatedStream()
@@ -507,14 +523,16 @@ extension Account: XMPPStreamDelegate {
 
     func xmppStream(_ sender: XMPPStream, willSend iq: XMPPIQ) -> XMPPIQ? {
         guard sender === self.xmppStream else { return iq }
-        return self.preparePrimaryStreamStanzaForSend(iq) ? iq : nil
+        guard self.preparePrimaryStreamStanzaForSend(iq, finalDelegate: true) else { return nil }
+        self.omemo.queuePreparedOMEMO2Transport(iq, finalDelegate: true)
+        return iq
     }
     
     func xmppStream(_ sender: XMPPStream, didSend iq: XMPPIQ) {
         if sender === self.xmppStream {
             self.push.didSend(iq, xmppStream: sender)
         }
-        self.notePrimaryStreamStanzaDidSend(iq)
+        self.notePrimaryStreamStanzaDidSend(iq, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_iq",
             details: [
@@ -647,7 +665,8 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didSend presence: XMPPPresence) {
-        self.notePrimaryStreamStanzaDidSend(presence)
+        guard sender === self.xmppStream else { return }
+        self.notePrimaryStreamStanzaDidSend(presence, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_presence",
             details: [
@@ -662,6 +681,7 @@ extension Account: XMPPStreamDelegate {
         if SettingManager.logEnabled {
             DDLogInfo("S. presence: to \(presence.to?.bare ?? "none"), from \(presence.from?.bare ?? "none")")
         }
+        self.gracefulDisconnectPresenceCompleted(presence, stream: sender, sent: true)
     }
     
     func xmppStream(_ sender: XMPPStream, willReceive message: XMPPMessage) -> XMPPMessage? {
@@ -714,6 +734,13 @@ extension Account: XMPPStreamDelegate {
         let context: OMEMOReceiveContext = isArchivedMessage(message) ? .archive :
             ((isCarbonCopy(message) || isCarbonForwarded(message)) ? .carbon : .live)
         let prepared = self.omemo.prepareIncoming(message, context: context)
+        if didObserveArchiveResult, case .consumed(.duplicate) = prepared,
+           let storage = self.omemo.omemo2Storage,
+           let localID = try? storage.localBundle().deviceID,
+           self.messages.receiveAuthenticatedArchivedReplay(message, localDeviceID: localID) {
+            didRouteArchiveResultToPersistence = true
+            return
+        }
         guard let message = prepared.message else {
             didIntentionallyConsumeArchiveResult = true
             return
@@ -945,11 +972,13 @@ extension Account: XMPPStreamDelegate {
 
     func xmppStream(_ sender: XMPPStream, willSend message: XMPPMessage) -> XMPPMessage? {
         guard sender === self.xmppStream else { return message }
-        return self.preparePrimaryStreamStanzaForSend(message) ? message : nil
+        guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true) else { return nil }
+        self.omemo.queuePreparedOMEMO2Transport(message, finalDelegate: true)
+        return message
     }
     
     func xmppStream(_ sender: XMPPStream, didSend message: XMPPMessage) {
-        self.notePrimaryStreamStanzaDidSend(message)
+        self.notePrimaryStreamStanzaDidSend(message, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_message",
             details: [
@@ -966,7 +995,7 @@ extension Account: XMPPStreamDelegate {
     }
     
     func xmppStream(_ sender: XMPPStream, didFailToSend message: XMPPMessage, error: Error) {
-        self.notePrimaryStreamStanzaDidFailToSend(message)
+        self.notePrimaryStreamStanzaDidFailToSend(message, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_failed_message",
             details: [
@@ -984,7 +1013,7 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didFailToSend iq: XMPPIQ, error: Error) {
-        self.notePrimaryStreamStanzaDidFailToSend(iq)
+        self.notePrimaryStreamStanzaDidFailToSend(iq, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_failed_iq",
             details: [
@@ -997,7 +1026,8 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didFailToSend presence: XMPPPresence, error: Error) {
-        self.notePrimaryStreamStanzaDidFailToSend(presence)
+        guard sender === self.xmppStream else { return }
+        self.notePrimaryStreamStanzaDidFailToSend(presence, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_failed_presence",
             details: [
@@ -1007,6 +1037,7 @@ extension Account: XMPPStreamDelegate {
             rawXML: presence.prettyXMLString ?? presence.xmlString,
             error: error
         )
+        self.gracefulDisconnectPresenceCompleted(presence, stream: sender, sent: false)
     }
 
     func xmppStreamWasTold(toAbortConnect sender: XMPPStream) {
@@ -1157,6 +1188,7 @@ extension Account: XMPPStreamManagementDelegate {
 
     func xmppStreamManagement(_ sender: XMPPStreamManagement, didReceiveAckForStanzaIds stanzaIds: [Any]) {
         let ackedIds = stanzaIds.compactMap { $0 as? String }
+        if sender === self.sm { self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds) }
         _ = self.primaryStreamStanzaTracker.noteAck(ids: ackedIds)
         self.primaryStreamAckRequestCoordinator.noteAcknowledgedStanzaIds(ackedIds)
         self.logConnectionDiagnostics(

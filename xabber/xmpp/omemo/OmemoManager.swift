@@ -78,6 +78,11 @@ open class OmemoManager: AbstractXMPPManager {
         omemo2CleanupCoordinator = coordinator
         return coordinator
     }
+    internal let omemo2OutgoingProofLock = NSLock()
+    internal var omemo2OutgoingProofs: [Data: OMEMO2OutgoingTransportProof] = [:]
+    internal var omemo2OutgoingProofReservations = Set<UUID>()
+    internal var omemo2OutgoingTransmitted: [String: [[Data]]] = [:]
+    internal var omemo2OutgoingQueued: [ObjectIdentifier: OMEMO2QueuedTransportAttempt] = [:]
     internal var omemo2ControlSender: ((XMPPMessage) -> Void)?
     internal var omemo2FreshBundleRequester: ((String, Int, String) -> Void)?
     internal var omemo2FreshBundleRequests: [OMEMO2PeerAddress: OMEMO2FreshBundleRequest] = [:]
@@ -390,7 +395,7 @@ extension OmemoManager {
         case device = "urn:xmpp:omemo:2:devices"
         case bundle = "urn:xmpp:omemo:2:bundles"
         case update = "urn:xmpp:omemo:2:bundles:update"
-        case trustList = "urn:xmpp:trustsharing:0:items"
+        case trustList = "urn:xmpp:trustsharing:0"
     }
     
     public final func subscribeNode(_ xmppStream: XMPPStream, jid: String, node: NodeType) {
@@ -803,6 +808,7 @@ extension OmemoManager {
         if jid == self.owner {
             AccountManager.shared.find(for: self.owner)?.action { user, stream in user.devices.requestList(stream) }
         }
+        AccountManager.shared.find(for: owner)?.trustSharingManager.didCommitContactBundle(jid: jid, deviceID: cDeviceId)
         return true
     }
 
@@ -924,6 +930,30 @@ extension OmemoManager {
         return true
     }
 
+    private enum IncomingDateAdmissionError: Error {
+        case missingUserMessageDate
+    }
+
+    private static func isEmptyControlBody(_ element: DDXMLElement) -> Bool {
+        SCEReceivePolicy.matches(element, name: "body", namespace: "jabber:client") &&
+        (element.stringValue ?? "").isEmpty && (element.attributes ?? []).isEmpty &&
+        !(element.children ?? []).contains(where: { $0 is DDXMLElement })
+    }
+
+    private static func hasUserMessageContent(_ content: DDXMLElement) -> Bool {
+        let elements = content.children?.compactMap { $0 as? DDXMLElement } ?? []
+        let hasControl = elements.contains {
+            SCEReceivePolicy.matches($0, name: "opt-out", namespace: Self.xmlns) ||
+            SCEReceivePolicy.matches($0, name: "share", namespace: "urn:xmpp:trustsharing:0")
+        }
+        return elements.contains {
+            !SCEReceivePolicy.matches($0, name: "opt-out", namespace: Self.xmlns) &&
+            !SCEReceivePolicy.matches($0, name: "share", namespace: "urn:xmpp:trustsharing:0") &&
+            !SCEReceivePolicy.matches($0, name: "origin-id", namespace: "urn:xmpp:sid:0") &&
+            !(hasControl && Self.isEmptyControlBody($0))
+        }
+    }
+
     private enum DecryptedIncoming {
         case content(Omemo2PayloadCodec.OpenedPayload, OMEMOReceiveProfile, OMEMOAuthenticatedSender? = nil)
         case control
@@ -945,13 +975,21 @@ extension OmemoManager {
             guard let bare = path.last, SCEReceivePolicy.hasOMEMO2(bare) else { return .notEncrypted(copy) }
             do {
                 let originalSendingTime = try Self.originalSendingTime(in: path, supplied: suppliedTime, owner: owner, serverContext: timestampAuthority)
-                switch try decryptIncoming(XMPPMessage(from: bare), originalSendingTime: originalSendingTime, optOutContext: context) {
+                let receivedMessageDate = getReceivedMessageDate(copy, owner: owner)
+                switch try decryptIncoming(XMPPMessage(from: bare), originalSendingTime: originalSendingTime, optOutContext: context, validatingUserContent: {
+                    // Classify authenticated SCE content before committing a
+                    // native candidate. Pure controls do not create dated rows.
+                    guard receivedMessageDate != nil else {
+                        throw IncomingDateAdmissionError.missingUserMessageDate
+                    }
+                }) {
                 case .content(let opened, let profile, let sender):
                     let contentElements = opened.content.children?.compactMap { $0 as? DDXMLElement } ?? []
                     let hasOptOut = contentElements.contains { SCEReceivePolicy.matches($0, name: "opt-out", namespace: Self.xmlns) }
                     let onlyOptOut = contentElements.allSatisfy {
                         SCEReceivePolicy.matches($0, name: "opt-out", namespace: Self.xmlns) ||
-                        SCEReceivePolicy.matches($0, name: "origin-id", namespace: "urn:xmpp:sid:0")
+                        SCEReceivePolicy.matches($0, name: "origin-id", namespace: "urn:xmpp:sid:0") ||
+                        Self.isEmptyControlBody($0)
                     }
                     if profile == .omemo2, hasOptOut, onlyOptOut { return .consumed(.control) }
                     Self.reconstruct(path, content: opened.content, owner: owner, serverContext: timestampAuthority)
@@ -959,6 +997,8 @@ extension OmemoManager {
                 case .control: return .consumed(.control)
                 case .duplicate: return .consumed(.duplicate)
                 }
+            } catch IncomingDateAdmissionError.missingUserMessageDate {
+                return .consumed(.invalidTransport)
             } catch {
                 Self.reconstruct(path, content: nil)
                 return .failed(XMPPMessage(from: SCEReceivePolicy.canonicalElementCopy(copy)), error)
@@ -1044,15 +1084,7 @@ extension OmemoManager {
     ) throws -> OMEMOOriginalSendingTime? {
         guard let original = path.last else { throw OmemoManagerError.invalidEncryptedPayload }
         var times: [OMEMOOriginalSendingTime] = []
-        func appendTime(
-            from element: DDXMLElement,
-            name: String,
-            namespace: String,
-            source: OMEMOOriginalSendingTime.Source
-        ) throws {
-            let elements = SCEReceivePolicy.children(of: element, named: name, xmlns: namespace)
-            guard elements.count <= 1 else { throw OmemoManagerError.invalidDecryptedPayload }
-            guard let metadata = elements.first else { return }
+        func readTime(_ metadata: DDXMLElement, source: OMEMOOriginalSendingTime.Source) throws -> OMEMOOriginalSendingTime {
             let stamps = metadata.attributes?.filter {
                 $0.name == "stamp" && ($0.uri ?? "").isEmpty
             } ?? []
@@ -1060,16 +1092,59 @@ extension OmemoManager {
                   !(metadata.children ?? []).contains(where: { $0 is DDXMLElement }) else {
                 throw OmemoManagerError.invalidDecryptedPayload
             }
-            times.append(OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp(stamp), source: source))
+            return OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp(stamp), source: source)
+        }
+        func appendTime(
+            from element: DDXMLElement,
+            name: String,
+            namespace: String,
+            source: OMEMOOriginalSendingTime.Source,
+            fallbackOnly: Bool = false
+        ) throws {
+            let elements = SCEReceivePolicy.children(of: element, named: name, xmlns: namespace)
+            guard elements.count <= 1 else { throw OmemoManagerError.invalidDecryptedPayload }
+            guard let metadata = elements.first else { return }
+            let time = try readTime(metadata, source: source)
+            if !fallbackOnly || times.isEmpty { times.append(time) }
         }
 
-        try appendTime(from: original, name: "time", namespace: "https://xabber.com/protocol/delivery", source: .xabberDelivery)
+        // Each federated account archive adds its own reception time. Bind SCE
+        // to this account's marker rather than comparing different servers' clocks.
+        let delivery = try SCEReceivePolicy.children(of: original, named: "time", xmlns: "https://xabber.com/protocol/delivery").map { metadata in
+            let attributes = metadata.attributes?.filter { $0.localName == "by" } ?? []
+            guard attributes.count <= 1 else { throw OmemoManagerError.invalidDecryptedPayload }
+            var authority: String?
+            if let attribute = attributes.first {
+                guard attribute.name == "by", (attribute.uri ?? "").isEmpty,
+                      let value = attribute.stringValue, !value.isEmpty,
+                      let jid = XMPPJID(string: value), jid.bare == value else {
+                    throw OmemoManagerError.invalidDecryptedPayload
+                }
+                authority = value
+            }
+            return (authority: authority, time: try readTime(metadata, source: .xabberDelivery))
+        }
+        if delivery.count > 1 {
+            let authorities = delivery.compactMap { $0.authority }
+            guard authorities.count == delivery.count, Set(authorities).count == authorities.count,
+                  let owner, let selected = delivery.first(where: { $0.authority == owner }) else {
+                throw OmemoManagerError.invalidDecryptedPayload
+            }
+            times.append(selected.time)
+        } else if let selected = delivery.first,
+                  selected.authority == nil || selected.authority == owner {
+            // Keep the unqualified legacy singleton. An explicit foreign
+            // account marker is validated above, but cannot select our clock.
+            times.append(selected.time)
+        }
         if let forwarded = path.dropLast().last(where: {
             SCEReceivePolicy.matches($0, name: "forwarded", namespace: "urn:xmpp:forward:0")
         }) {
             try appendTime(from: forwarded, name: "delay", namespace: "urn:xmpp:delay", source: .forwardedDelay)
         }
-        try appendTime(from: original, name: "delay", namespace: "urn:xmpp:delay", source: .stanzaDelay)
+        // A direct delay may be a resend/offline queue timestamp, rather than
+        // this account archive's timestamp. Validate it even when not selected.
+        try appendTime(from: original, name: "delay", namespace: "urn:xmpp:delay", source: .stanzaDelay, fallbackOnly: true)
         if let supplied {
             guard supplied.date.timeIntervalSince1970.isFinite else { throw OmemoManagerError.invalidDecryptedPayload }
             times.append(supplied)
@@ -1159,7 +1234,8 @@ extension OmemoManager {
     private func decryptIncoming(
         _ message: XMPPMessage,
         originalSendingTime: OMEMOOriginalSendingTime?,
-        optOutContext: OMEMOReceiveContext? = nil
+        optOutContext: OMEMOReceiveContext? = nil,
+        validatingUserContent: (() throws -> Void)? = nil
     ) throws -> DecryptedIncoming {
         guard let from = message.from?.bare else { throw OmemoManagerError.invalidEncryptedPayload }
         let encryptedElements = message.children?.compactMap { $0 as? DDXMLElement }.filter { $0.localName == "encrypted" && $0.uri == Self.xmlns } ?? []
@@ -1197,10 +1273,13 @@ extension OmemoManager {
         let previousSessionIdentity = try storage.sessionMetadata(jid: from, deviceID: sid)?.remoteIdentityKey
         var opened: Omemo2PayloadCodec.OpenedPayload?
         var authenticatedIdentity: Data?
+        var materializationID: String?
         do {
             _ = try storage.decrypt(ciphertext, jid: from, deviceID: sid, replayFingerprint: replayFingerprint, previouslyAuthenticated: {
                 OMEMO2ReplayProtection.hasVerifiedHistory(fingerprint: replayFingerprint, owner: self.owner)
-            }, updatingIdentity: { identity in
+            }, retainingSyncContent: optOutContext == .syncPreview,
+            recoveringSyncContent: optOutContext == .archive,
+            materializationIdentity: { materializationID }, updatingIdentity: { identity in
                 try self.updateAuthenticatedOMEMO2Identity(identity, jid: from, deviceID: sid, previousSessionIdentity: previousSessionIdentity)
             }, recordingOptOut: {
                 guard let opened, let context = optOutContext, from != self.owner, message.type != "groupchat",
@@ -1220,6 +1299,14 @@ extension OmemoManager {
                 authenticatedIdentity = identity
             }) { plaintext in
                 opened = try Omemo2PayloadCodec.openVerified(payload, keyAndMAC: plaintext, expectedFrom: from, expectedTo: message.to?.bare ?? owner, requireTo: message.type == "groupchat", originalSendingTime: originalSendingTime)
+                if let opened {
+                    if Self.hasUserMessageContent(opened.content) {
+                        try validatingUserContent?()
+                        let clean = XMPPMessage(from: SCEReceivePolicy.sanitized(message, content: opened.content))
+                        let identifier = getUniqueMessageId(clean, owner: owner)
+                        materializationID = identifier.isEmpty ? nil : identifier
+                    }
+                }
             }
         } catch OMEMO2StorageError.authenticatedDuplicate {
             return .duplicate

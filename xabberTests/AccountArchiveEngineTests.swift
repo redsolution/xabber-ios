@@ -1,4 +1,5 @@
 import XCTest
+import RealmSwift
 @testable import xabber
 
 final class AccountArchiveEngineTests: XCTestCase {
@@ -7,6 +8,439 @@ final class AccountArchiveEngineTests: XCTestCase {
         jid: "juliet@example.org",
         conversationType: .regular
     )
+
+    func testActorDiagnosticsIdentifyLocalAdmissionWithoutEnqueuingTransport() async throws {
+        let recorder = ArchiveActorDiagnosticRecorder()
+        let finished = expectation(description: "local admission emits its actual terminal diagnostic")
+        let repository = ArchiveEngineRepositorySpy()
+        await repository.setSnapshot(makeSnapshot(sessionGeneration: 920))
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: repository, transport: transport,
+            admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate,
+            diagnosticSink: { event in
+                recorder.record(event)
+                if event.branch == .finished { finished.fulfill() }
+            })
+        await engine.connectionDidBecomeReady(generation: 920)
+
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await fulfillment(of: [finished], timeout: 2)
+
+        let events = recorder.snapshot()
+        XCTAssertEqual(events.map(\.branch), [.submitted, .executionStarted,
+            .admissionProviderStarted, .admissionProviderSucceeded, .localVerified, .finished])
+        XCTAssertEqual(Set(events.map(\.executionCode)).count, 1)
+        XCTAssertNotEqual(events.first?.executionCode, 0)
+        XCTAssertTrue(events.allSatisfy { $0.locator == .latest })
+        XCTAssertEqual(events.last?.resultCode, 1)
+        let wireCount = await transport.requestCount
+        XCTAssertEqual(wireCount, 0)
+    }
+
+    func testActorDiagnosticsIdentifyTransportAndCommittedEmptyResult() async throws {
+        let recorder = ArchiveActorDiagnosticRecorder()
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport,
+            admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate,
+            diagnosticSink: recorder.record)
+        await engine.connectionDidBecomeReady(generation: 921)
+
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+
+        let events = recorder.snapshot()
+        XCTAssertEqual(events.map(\.branch), [.submitted, .executionStarted,
+            .admissionProviderStarted, .admissionProviderSucceeded, .localAdmissionMiss,
+            .transportEnqueued, .transportReceipt, .repositoryCommitted, .finished])
+        XCTAssertEqual(Set(events.map(\.executionCode)).count, 1)
+        XCTAssertNotEqual(events.first?.executionCode, 0)
+        XCTAssertEqual(events.first(where: { $0.branch == .repositoryCommitted })?.resultCode, 2)
+        XCTAssertEqual(events.last?.resultCode, 1)
+        let wireCount = await transport.requestCount
+        XCTAssertEqual(wireCount, 1)
+    }
+
+    func testActorDiagnosticsIdentifyRetainedTerminalBudgetWithoutAnotherWireRequest() async throws {
+        let recorder = ArchiveActorDiagnosticRecorder()
+        let transport = FailingArchiveEngineTransport(error: .protocolViolation)
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport,
+            admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate,
+            diagnosticSink: recorder.record)
+        await engine.connectionDidBecomeReady(generation: 922)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+        let previousCode = try XCTUnwrap(recorder.snapshot().last?.executionCode)
+        recorder.clear()
+
+        await engine.submit(latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+
+        let events = recorder.snapshot()
+        XCTAssertEqual(events.map(\.branch), [.submitted, .executionStarted,
+            .retainedTerminalBudget, .localAdmissionMiss, .finished])
+        XCTAssertEqual(Set(events.map(\.executionCode)).count, 1)
+        XCTAssertNotEqual(events.first?.executionCode, previousCode)
+        XCTAssertEqual(events.last?.resultCode, 3)
+        XCTAssertEqual(events.last?.failureDomainCode, 3)
+        XCTAssertEqual(events.last?.failureReasonCode, 6)
+        let wireCount = await transport.requestCount
+        XCTAssertEqual(wireCount, 1)
+    }
+
+    func testActorDiagnosticsIdentifyOfflineSubmitWithoutCreatingExecution() async {
+        let recorder = ArchiveActorDiagnosticRecorder()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: ArchiveEngineTransportSpy(),
+            admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate,
+            diagnosticSink: recorder.record)
+
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+
+        let events = recorder.snapshot()
+        XCTAssertEqual(events.map(\.branch), [.submitted, .offline])
+        XCTAssertEqual(Set(events.map(\.executionCode)).count, 1)
+        XCTAssertNotEqual(events.first?.executionCode, 0)
+    }
+
+    func testExhaustedRetryBudgetSurvivesPresentationReopen() async throws {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 901)
+        let demand = UUID()
+        await engine.attachPresentationDemand(for: conversation, demandID: demand)
+        await engine.submit(latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+        let initialCount = await transport.requestCount
+        XCTAssertEqual(initialCount, 8)
+
+        await engine.detachPresentationDemand(for: conversation, demandID: demand)
+        await engine.attachPresentationDemand(for: conversation, demandID: UUID())
+        for _ in 0..<3 {
+            await engine.submit(latestIntent(priority: .visibleIntegrity))
+            await engine.retry(conversation: conversation)
+            await engine.waitUntilIdleForTesting()
+        }
+
+        let reopenedCount = await transport.requestCount
+        XCTAssertEqual(reopenedCount, initialCount,
+            "Opening the same conversation must not replenish its exhausted actor retry budget")
+    }
+
+    func testPermanentProtocolFailureDoesNotRestartThroughSubmitOrRetry() async throws {
+        let transport = FailingArchiveEngineTransport(error: .protocolViolation)
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 902)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+
+        for _ in 0..<3 {
+            await engine.submit(latestIntent(priority: .visibleIntegrity))
+            await engine.retry(conversation: conversation)
+            await engine.waitUntilIdleForTesting()
+        }
+
+        let requestCount = await transport.requestCount
+        XCTAssertEqual(requestCount, 1,
+            "An unchanged invalid response must not enter a new presentation-owned retry cycle")
+    }
+
+    func testContextOnlyChangesDoNotReplenishWireRetryBudget() async throws {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 906)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+        await engine.submit(.init(conversation: conversation, locator: .latest,
+            contextBefore: 20, contextAfter: 5, priority: .target))
+        await engine.waitUntilIdleForTesting()
+        let count = await transport.requestCount
+        XCTAssertEqual(count, 8, "A presentation context change must not restart the same latest wire query")
+    }
+
+    func testReconnectStartsFreshBoundedRetryBudget() async throws {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 903)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+        await engine.connectionDidDisconnect()
+        await engine.connectionDidBecomeReady(generation: 904)
+        await engine.waitUntilIdleForTesting()
+
+        let requestCount = await transport.requestCount
+        XCTAssertEqual(requestCount, 16, "A genuinely new connection may retry using one fresh bounded budget")
+    }
+
+    func testExhaustedWireBudgetStillAdmitsNewCurrentLocalProof() async throws {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let repository = ArchiveEngineRepositorySpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: repository, transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 905)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+        let before = await transport.requestCount
+        let snapshot = makeSnapshot(sessionGeneration: 905)
+        await repository.setSnapshot(snapshot)
+
+        await engine.submit(latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+
+        let after = await transport.requestCount
+        XCTAssertEqual(after, before, "New local proof must not replenish the exhausted wire budget")
+        guard case .verified(let current) = await engine.currentState(for: conversation) else {
+            return XCTFail("Independent current-session proof must remain locally admissible after a wire failure")
+        }
+        XCTAssertEqual(current.messagePrimaryIDs, snapshot.messagePrimaryIDs)
+    }
+
+    @MainActor
+    func testUnreadTargetContinuesFullOutgoingPagesAndCentersFirstProvenIncoming() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: "105")
+        guard case .verified(let snapshot) = result.state else {
+            return XCTFail("Unread context must finish around the first incoming row")
+        }
+        XCTAssertTrue(snapshot.messagePrimaryIDs.contains("unread-primary-105"))
+        XCTAssertLessThanOrEqual(snapshot.messagePrimaryIDs.count, 5,
+                                 "Scanning a long outgoing prefix must not expand the resident window")
+        XCTAssertEqual(snapshot.target, .firstUnread(after: ArchiveCursor(rawValue: "100")))
+        XCTAssertTrue(snapshot.verifiedSegment.contains(ArchiveCursor(rawValue: "100")!),
+                      "Re-centering must retain the privately validated boundary-to-incoming chain")
+        XCTAssertTrue(result.requests.contains { $0.locator == .newer(after: ArchiveCursor(rawValue: "102")!) })
+        XCTAssertTrue(result.requests.contains { $0.locator == .newer(after: ArchiveCursor(rawValue: "104")!) })
+        XCTAssertTrue(result.published.allSatisfy {
+            $0.messagePrimaryIDs.contains("unread-primary-105")
+        }, "Do not publish a verified window while its incoming target is unresolved")
+        XCTAssertEqual(result.published.count, 1)
+    }
+
+    @MainActor
+    func testUnreadTargetEndingWithOnlyOutgoingRowsTerminatesWithShowLatest() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: nil)
+        guard case .retryableFailure(let failure, _) = result.state else {
+            return XCTFail("An exhausted unread target needs a terminal latest recovery")
+        }
+        XCTAssertFalse(failure.canRetry)
+        XCTAssertEqual(failure.recoveryAction, .showLatest)
+        XCTAssertTrue(result.published.isEmpty,
+                      "An outgoing-only window cannot satisfy first incoming after unread boundary")
+        XCTAssertLessThanOrEqual(result.requests.count, 6, "Exhaustion must terminate bounded pages")
+    }
+
+    @MainActor
+    func testIncompleteEmptyUnreadContextDoesNotProveTargetAbsenceOrArchiveEnd() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: nil,
+            archiveUpperBound: 100, incompleteEmptyNewerPage: true)
+        guard case .retryableFailure(let failure, _) = result.state else {
+            return XCTFail("An incomplete empty context must terminate to neutral unknown state")
+        }
+        XCTAssertFalse(failure.canRetry)
+        XCTAssertEqual(failure.recoveryAction, .retry,
+            "Only proven exhaustion may switch an unread target to latest")
+        XCTAssertEqual(result.requests.count, 3, "Unknown empty context must not retry or request replacement latest")
+        XCTAssertTrue(result.published.isEmpty)
+    }
+
+    @MainActor
+    func testUnreadTargetDoesNotReuseVerifiedOutgoingOnlyPrefixAsIncomingTarget() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: "105", seedVerifiedOutgoingPrefix: true)
+        guard case .verified(let snapshot) = result.state else {
+            return XCTFail("A cached outgoing prefix must repair towards its incoming target")
+        }
+        XCTAssertTrue(snapshot.messagePrimaryIDs.contains("unread-primary-105"))
+        XCTAssertFalse(result.requests.isEmpty, "Coverage of the boundary alone cannot admit an unresolved unread target")
+        XCTAssertTrue(result.published.allSatisfy { $0.messagePrimaryIDs.contains("unread-primary-105") })
+    }
+
+    @MainActor
+    func testUnreadTargetSkipsTombstonedAndExpiredIncomingRows() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: "105", hiddenIncomingPrefix: true)
+        guard case .verified(let snapshot) = result.state else {
+            return XCTFail("Hidden rows must not prevent finding the next visible incoming target")
+        }
+        XCTAssertTrue(snapshot.messagePrimaryIDs.contains("unread-primary-105"))
+        XCTAssertTrue(result.published.allSatisfy { $0.messagePrimaryIDs.contains("unread-primary-105") })
+    }
+
+    @MainActor
+    func testUnreadTargetBudgetsForwardPagesAndResumesWithoutRepeatingOutgoingPrefix() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: "170", archiveUpperBound: 172)
+        guard case .verified(let snapshot) = result.state else {
+            return XCTFail("A bounded retry must resume towards the incoming target")
+        }
+        XCTAssertTrue(snapshot.messagePrimaryIDs.contains("unread-primary-170"))
+        XCTAssertEqual(result.backoffs.count, 1, "Each attempt has a budget of 32 bounded newer pages")
+        if let count = result.backoffs.first { XCTAssertLessThanOrEqual(count, 34) }
+        XCTAssertEqual(result.requests.filter {
+            $0.locator == .newer(after: ArchiveCursor(rawValue: "100")!)
+        }.count, 1, "Retry must resume from proven progress instead of replaying the same prefix")
+        XCTAssertTrue(result.published.allSatisfy { $0.messagePrimaryIDs.contains("unread-primary-170") })
+    }
+
+    @MainActor
+    private func unreadContinuationFixture(
+        firstIncomingID: String?, seedVerifiedOutgoingPrefix: Bool = false,
+        hiddenIncomingPrefix: Bool = false, archiveUpperBound: Int = 106,
+        incompleteEmptyNewerPage: Bool = false
+    ) async throws -> (
+        state: ArchiveWindowState?, requests: [ArchiveTransportRequest],
+        published: [ArchiveWindowSnapshot], backoffs: [Int]
+    ) {
+        let configuration = makeRealmMigrationConfiguration(
+            scheme: XabberRealmSchema.current,
+            inMemoryIdentifier: "unread-continuation-\(UUID().uuidString)"
+        )
+        let retainedRealm = try await Realm(configuration: configuration)
+        let ids = (100...archiveUpperBound).map(String.init)
+        try retainedRealm.write {
+            for (index, id) in ids.enumerated() {
+                let message = MessageStorageItem()
+                message.primary = "unread-primary-\(id)"
+                message.owner = conversation.owner
+                message.opponent = conversation.jid
+                message.conversationType = conversation.conversationType
+                message.mamArchiveId = id
+                message.archivedId = String(7_000 + index)
+                message.messageId = "unread-message-\(index)"
+                message.date = Date(timeIntervalSince1970: 1_792_405_900 + Double(index))
+                message.outgoing = id != firstIncomingID
+                if hiddenIncomingPrefix, id == "101" {
+                    message.outgoing = false
+                    message.deleteState = .autoDeleted
+                }
+                if hiddenIncomingPrefix, id == "102" {
+                    message.outgoing = false
+                    message.autoDeleteExpiresAt = Date().addingTimeInterval(-60).timeIntervalSince1970
+                }
+                retainedRealm.add(message)
+            }
+            if seedVerifiedOutgoingPrefix {
+                let storage = ConversationArchiveCoverageStorageItem.ensure(key: conversation, in: retainedRealm)
+                let fingerprint = ArchiveFreshnessToken.sessionMAM(
+                    connectionGeneration: 820, queryID: "cached-unread-prefix"
+                ).fingerprint
+                storage.segments = [ArchiveCoverageSegment(
+                    oldest: ArchiveCursor(rawValue: "100")!, newest: ArchiveCursor(rawValue: "102")!,
+                    reachesArchiveStart: true, reachesLiveEdge: false,
+                    fingerprint: fingerprint, isVerified: true,
+                    orderedArchiveIDs: ["100", "101", "102"].compactMap(ArchiveCursor.init(rawValue:))
+                )!]
+                storage.archiveFreshnessFingerprint = fingerprint
+                storage.coverageGeneration = 1
+            }
+        }
+        let transport = UnreadContinuationFixtureTransport(archiveIDs: ids,
+            incompleteEmptyNewerPage: incompleteEmptyNewerPage)
+        let backoffs = UnreadContinuationFixtureBackoffs()
+        let repository = RealmArchiveCoverageRepository { try Realm(configuration: configuration) }
+        let engine = AccountArchiveEngine(
+            owner: conversation.owner, repository: repository,
+            transport: transport,
+            retryClock: ArchiveRetryClock(
+                sleep: { _ in await backoffs.record(await transport.requests.count) },
+                jitter: { _ in 0 }
+            )
+        )
+        let stream = await engine.states(for: conversation)
+        let recorder = UnreadContinuationFixtureRecorder()
+        let recording = Task {
+            for await state in stream { await recorder.record(state) }
+        }
+        defer { recording.cancel() }
+        await engine.connectionDidBecomeReady(generation: 820)
+        await engine.attachPresentationDemand(for: conversation, demandID: UUID())
+        await engine.submit(ArchiveWindowIntent(
+            conversation: conversation,
+            locator: .firstUnread(after: ArchiveCursor(rawValue: "100")),
+            contextBefore: 2, contextAfter: 2, priority: .target
+        ))
+        for _ in 0..<1_000 {
+            let state = await engine.currentState(for: conversation)
+            if case .verified = state { break }
+            if case .retryableFailure = state { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        await engine.waitUntilIdleForTesting()
+        for _ in 0..<20 { await Task.yield() }
+        let state = await engine.currentState(for: conversation)
+        let requests = await transport.requests
+        let published = await recorder.published
+        withExtendedLifetime(retainedRealm) {}
+        return (state, requests, published, await backoffs.counts)
+    }
+
+    func testStanzaReferenceResolutionUsesCurrentGenerationWithoutPublishingCoverage() async throws {
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(
+            owner: conversation.owner, repository: ArchiveEngineRepositorySpy(),
+            transport: transport, retryClock: .immediate
+        )
+        await engine.connectionDidBecomeReady(generation: 810)
+
+        let cursor = try await engine.resolveStanzaReference("7002", conversation: conversation)
+
+        XCTAssertEqual(cursor?.rawValue, "2002")
+        let requests = await transport.referenceRequests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.reference, "7002")
+        XCTAssertEqual(requests.first?.conversation, conversation)
+        XCTAssertEqual(requests.first?.connectionGeneration, 810)
+        let state = await engine.currentState(for: conversation)
+        XCTAssertNil(state, "A resolved reference is an identity, not archive-window coverage")
+    }
+
+    func testStanzaReferenceResolutionRejectsDisconnectedAndForeignOwner() async {
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(
+            owner: conversation.owner, repository: ArchiveEngineRepositorySpy(),
+            transport: transport, retryClock: .immediate
+        )
+        do {
+            _ = try await engine.resolveStanzaReference("7002", conversation: conversation)
+            XCTFail("Disconnected reference resolution must fail")
+        } catch {
+            XCTAssertEqual(error as? ArchiveTransportError, .disconnected)
+        }
+        await engine.connectionDidBecomeReady(generation: 811)
+        do {
+            _ = try await engine.resolveStanzaReference(
+                "7002", conversation: ArchiveConversationKey(
+                    owner: "foreign@example.org", jid: conversation.jid, conversationType: .regular
+                )
+            )
+            XCTFail("The account must not resolve another owner's reference")
+        } catch {
+            XCTAssertEqual(error as? ArchiveTransportError, .authentication)
+        }
+        let requests = await transport.referenceRequests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testReferenceResolutionDeduplicatesExactBytesWithoutMergingUnicodeAliases() async throws {
+        let composed = "reference-\u{00e9}"
+        let decomposed = "reference-e\u{0301}"
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 811)
+
+        _ = try await engine.resolveStanzaReference(composed, conversation: conversation)
+        _ = try await engine.resolveStanzaReference(decomposed, conversation: conversation)
+        _ = try await engine.resolveStanzaReference(composed, conversation: conversation)
+
+        let requests = await transport.referenceRequests
+        XCTAssertEqual(requests.map { Array($0.reference.utf8) },
+                       [Array(composed.utf8), Array(decomposed.utf8)])
+        let state = await engine.currentState(for: conversation)
+        XCTAssertNil(state)
+    }
 
     func testLocalOutgoingAdmissionsReplayRowsPublishedBeforeSubscription()
         async {
@@ -418,11 +852,18 @@ final class AccountArchiveEngineTests: XCTestCase {
                 failedState else {
             let firstRequestCount = await transport.requestCount
             return XCTFail(
-                "Expected the first execution to retain automatic retry ownership; state=\(String(describing: failedState)) requests=\(firstRequestCount)"
+                "Expected the first execution to terminate without retrying its invalid response; state=\(String(describing: failedState)) requests=\(firstRequestCount)"
             )
         }
 
-        await engine.submit(latestIntent(priority: .visibleIntegrity))
+        let replacement = ArchiveWindowIntent(
+            conversation: conversation,
+            locator: .older(before: try XCTUnwrap(ArchiveCursor(rawValue: "replacement-boundary"))),
+            contextBefore: ArchivePageSizing.initial,
+            contextAfter: 0,
+            priority: .visibleIntegrity
+        )
+        await engine.submit(replacement)
         let replacementStarted = await transport.waitForRequestCount(2)
         XCTAssertTrue(replacementStarted)
 
@@ -438,9 +879,11 @@ final class AccountArchiveEngineTests: XCTestCase {
 
         await transport.resumeAll(generation: 51)
         await engine.waitUntilIdleForTesting()
-        guard case .authoritativeEmpty = await engine.currentState(for: conversation) else {
+        guard case .verified(let snapshot) = await engine.currentState(for: conversation) else {
             return XCTFail("Expected the newer execution to keep ownership through its terminal receipt")
         }
+        XCTAssertEqual(snapshot.target, replacement.locator)
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["retry-ownership-replacement"])
     }
 
     func testLowerPrioritySemanticRequestAfterCompletionStartsNewOwnedExecution() async {
@@ -632,7 +1075,8 @@ final class AccountArchiveEngineTests: XCTestCase {
             reachesArchiveStart: initial.verifiedSegment.reachesArchiveStart,
             reachesLiveEdge: true,
             fingerprint: initial.verifiedSegment.fingerprint,
-            isVerified: true
+            isVerified: true,
+            orderedArchiveIDs: initial.verifiedSegment.orderedArchiveIDs + [XCTUnwrap(ArchiveCursor(rawValue: "21"))]
         ))
         let live = ArchiveWindowSnapshot(
             messagePrimaryIDs: initial.messagePrimaryIDs + ["p21"],
@@ -709,7 +1153,8 @@ final class AccountArchiveEngineTests: XCTestCase {
             reachesArchiveStart: initial.verifiedSegment.reachesArchiveStart,
             reachesLiveEdge: true,
             fingerprint: initial.verifiedSegment.fingerprint,
-            isVerified: true
+            isVerified: true,
+            orderedArchiveIDs: initial.verifiedSegment.orderedArchiveIDs + [XCTUnwrap(ArchiveCursor(rawValue: "21"))]
         ))
         let live = ArchiveWindowSnapshot(
             messagePrimaryIDs: initial.messagePrimaryIDs + ["p21"],
@@ -1033,11 +1478,11 @@ final class AccountArchiveEngineTests: XCTestCase {
             return XCTFail("Expected retryable failure after bounded retries")
         }
         XCTAssertEqual(failure.retryCount, 8)
-        XCTAssertTrue(failure.canRetry)
+        XCTAssertFalse(failure.canRetry)
         XCTAssertEqual(
             failure.recoveryAction,
             .retry,
-            "The presentation layer must re-submit this semantic request automatically"
+            "The actor budget is exhausted; a presentation timer cannot start another cycle"
         )
         let retryDiagnostics = traceLines.filter {
             $0.contains("event=archiveEngineRequestRejected")
@@ -1076,7 +1521,7 @@ final class AccountArchiveEngineTests: XCTestCase {
         XCTAssertEqual(
             failure.recoveryAction,
             .retry,
-            "Protocol failures stop the actor loop, then presentation retries automatically without user UI"
+            "Protocol failures remain terminal for unchanged semantic work"
         )
     }
 
@@ -1341,7 +1786,7 @@ final class AccountArchiveEngineTests: XCTestCase {
             return XCTFail("Expected a typed boundary failure terminal")
         }
         XCTAssertEqual(failure.retryCount, 8)
-        XCTAssertTrue(failure.canRetry)
+        XCTAssertFalse(failure.canRetry)
         XCTAssertEqual(terminalState, .verified(admitted))
         XCTAssertEqual(terminalActivity, .idle)
         XCTAssertEqual(terminalRequestCount, 8)
@@ -1387,6 +1832,31 @@ final class AccountArchiveEngineTests: XCTestCase {
         XCTAssertEqual(snapshot.target, intent.locator)
         XCTAssertEqual(snapshot.verifiedSegment.oldest, older)
         XCTAssertEqual(snapshot.verifiedSegment.newest, newer)
+    }
+
+    func testGapContinuationMustBelongToExactPageUIDLedger() async throws {
+        let composed = "uid-\u{00e9}"
+        let decomposed = try XCTUnwrap(ArchiveCursor(rawValue: "uid-e\u{0301}"))
+        let repository = PagingGapArchiveRepositorySpy(continuationOverride: decomposed)
+        let transport = PagingGapArchiveTransportSpy(firstPageArchiveIDs: [composed, "tail"])
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, retryClock: .immediate)
+        let intent = ArchiveWindowIntent(conversation: conversation,
+            locator: .gap(olderBoundary: try XCTUnwrap(ArchiveCursor(rawValue: "100")),
+                          newerBoundary: try XCTUnwrap(ArchiveCursor(rawValue: "300"))),
+            contextBefore: ArchivePageSizing.history, contextAfter: ArchivePageSizing.history,
+            priority: .visibleIntegrity)
+        await engine.connectionDidBecomeReady(generation: 14)
+        await submit(engine, intent)
+        await engine.waitUntilIdleForTesting()
+
+        let locators = await transport.requestLocators
+        XCTAssertEqual(locators.count, 1,
+            "A canonically equivalent UID absent from the delivered ledger cannot become a request boundary")
+        guard case .retryableFailure(let failure, _) = await engine.currentState(for: conversation) else {
+            return XCTFail("Expected invalid continuation to terminate without publishing coverage")
+        }
+        XCTAssertFalse(failure.canRetry)
     }
 
     func testHardCutBootstrapUsesEngineForEveryTimelineConversationType() async throws {
@@ -1654,7 +2124,8 @@ final class AccountArchiveEngineTests: XCTestCase {
             reachesArchiveStart: true,
             reachesLiveEdge: true,
             fingerprint: freshnessToken.fingerprint,
-            isVerified: true
+            isVerified: true,
+            orderedArchiveIDs: [oldest, newest]
         )!
         return ArchiveWindowSnapshot(
             messagePrimaryIDs: ["p10", "p20"],
@@ -1677,6 +2148,11 @@ final class AccountArchiveEngineTests: XCTestCase {
             connectionGeneration: freshnessGeneration,
             queryID: "archive.engine.admission.\(freshnessGeneration)"
         )
+        var ledger = ids.map { String($0.dropFirst()) }.compactMap(ArchiveCursor.init(rawValue:))
+        let oldestCursor = try XCTUnwrap(ArchiveCursor(rawValue: oldest))
+        let newestCursor = try XCTUnwrap(ArchiveCursor(rawValue: newest))
+        if !ledger.contains(oldestCursor) { ledger.insert(oldestCursor, at: 0) }
+        if !ledger.contains(newestCursor) { ledger.append(newestCursor) }
         let segment = try XCTUnwrap(
             ArchiveCoverageSegment(
                 oldest: XCTUnwrap(ArchiveCursor(rawValue: oldest)),
@@ -1684,7 +2160,8 @@ final class AccountArchiveEngineTests: XCTestCase {
                 reachesArchiveStart: false,
                 reachesLiveEdge: true,
                 fingerprint: freshnessToken.fingerprint,
-                isVerified: true
+                isVerified: true,
+                orderedArchiveIDs: ledger
             )
         )
         return ArchiveWindowSnapshot(
@@ -1791,6 +2268,12 @@ extension AccountArchiveEngine {
 }
 
 private actor PagingGapArchiveRepositorySpy: ArchiveCoverageRepository {
+    private let continuationOverride: ArchiveCursor?
+
+    init(continuationOverride: ArchiveCursor? = nil) {
+        self.continuationOverride = continuationOverride
+    }
+
     func verifiedAdmission(
         for intent: ArchiveWindowIntent,
         freshnessToken: ArchiveFreshnessToken
@@ -1808,7 +2291,7 @@ private actor PagingGapArchiveRepositorySpy: ArchiveCoverageRepository {
             throw ArchiveTransportError.protocolViolation
         }
         if !page.requestComplete {
-            return .coverageAdvanced(nextGapBoundary: pageSegment.oldest)
+            return .coverageAdvanced(nextGapBoundary: continuationOverride ?? pageSegment.oldest)
         }
         let originalNewer = ArchiveCursor(rawValue: "300")!
         guard newer == ArchiveCursor(rawValue: "201")!,
@@ -1818,7 +2301,8 @@ private actor PagingGapArchiveRepositorySpy: ArchiveCoverageRepository {
                   reachesArchiveStart: false,
                   reachesLiveEdge: false,
                   fingerprint: freshnessToken.fingerprint,
-                  isVerified: true
+                  isVerified: true,
+                  orderedArchiveIDs: [older] + ["101", "200", "201", "299"].compactMap(ArchiveCursor.init(rawValue:)) + [originalNewer]
               ) else {
             throw ArchiveTransportError.protocolViolation
         }
@@ -1859,6 +2343,11 @@ private actor PagingGapArchiveRepositorySpy: ArchiveCoverageRepository {
 
 private actor PagingGapArchiveTransportSpy: ArchiveTransport {
     private(set) var requestLocators: [ArchiveWindowLocator] = []
+    private let firstPageArchiveIDs: [String]
+
+    init(firstPageArchiveIDs: [String] = ["201", "299"]) {
+        self.firstPageArchiveIDs = firstPageArchiveIDs
+    }
 
     func request(
         _ request: ArchiveTransportRequest,
@@ -1869,10 +2358,10 @@ private actor PagingGapArchiveTransportSpy: ArchiveTransport {
         let complete: Bool
         switch request.locator {
         case .gap(_, let newer) where newer == ArchiveCursor(rawValue: "300")!:
-            archiveIDs = ["299", "201"]
+            archiveIDs = firstPageArchiveIDs
             complete = false
         case .gap(_, let newer) where newer == ArchiveCursor(rawValue: "201")!:
-            archiveIDs = ["200", "101"]
+            archiveIDs = ["101", "200"]
             complete = true
         default:
             throw ArchiveTransportError.protocolViolation
@@ -1997,12 +2486,49 @@ private actor RetryOwnershipArchiveTransportSpy: ArchiveTransport {
         let requests = pendingRequests
         pendingRequests.removeAll(keepingCapacity: true)
         for pending in requests {
+            let receipt: ArchiveTransportReceipt
+            if case .latest = pending.request.locator {
+                receipt = .emptyLatest(generation: generation)
+            } else {
+                receipt = ArchiveTransportReceipt(
+                    queryID: pending.request.queryID,
+                    connectionGeneration: generation,
+                    resultArchiveIDs: ["replacement-id"],
+                    messagePrimaryIDs: ["retry-ownership-replacement"],
+                    first: "replacement-id", last: "replacement-id",
+                    complete: true, cheapPageCount: 1,
+                    deliveredResultCount: 1, persistedResultCount: 1,
+                    intentionallyConsumedResultCount: 0, failedPersistenceCount: 0,
+                    finalReceived: true
+                )
+            }
             pending.continuation.resume(
-                returning: ArchiveTransportReceipt
-                    .emptyLatest(generation: generation)
-                    .replacingIdentity(from: pending.request)
+                returning: receipt.replacingIdentity(from: pending.request)
             )
         }
+    }
+}
+
+private final class ArchiveActorDiagnosticRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [ArchiveEngineDiagnosticEvent] = []
+
+    @Sendable func record(_ event: ArchiveEngineDiagnosticEvent) {
+        lock.lock()
+        events.append(event)
+        lock.unlock()
+    }
+
+    func snapshot() -> [ArchiveEngineDiagnosticEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
+    }
+
+    func clear() {
+        lock.lock()
+        events.removeAll()
+        lock.unlock()
     }
 }
 
@@ -2084,7 +2610,75 @@ private actor ArchiveEngineRepositorySpy: ArchiveCoverageRepository {
     }
 }
 
+private actor UnreadContinuationFixtureBackoffs {
+    private(set) var counts: [Int] = []
+    func record(_ count: Int) { counts.append(count) }
+}
+
+private actor UnreadContinuationFixtureRecorder {
+    private(set) var published: [ArchiveWindowSnapshot] = []
+
+    func record(_ state: ArchiveWindowState) {
+        if case .verified(let snapshot) = state { published.append(snapshot) }
+    }
+}
+
+private actor UnreadContinuationFixtureTransport: ArchiveTransport {
+    let archiveIDs: [String]
+    let incompleteEmptyNewerPage: Bool
+    private(set) var requests: [ArchiveTransportRequest] = []
+
+    init(archiveIDs: [String], incompleteEmptyNewerPage: Bool = false) {
+        self.archiveIDs = archiveIDs
+        self.incompleteEmptyNewerPage = incompleteEmptyNewerPage
+    }
+
+    func request(_ request: ArchiveTransportRequest, priority: ArchiveIntentPriority) async throws -> ArchiveTransportReceipt {
+        requests.append(request)
+        let matching: [String]
+        let selected: [String]
+        switch request.locator {
+        case .archiveID(let cursor):
+            matching = archiveIDs.filter { $0 == cursor.rawValue }
+            selected = matching
+        case .older(let cursor):
+            guard let index = archiveIDs.firstIndex(of: cursor.rawValue) else { throw ArchiveTransportError.malformedCursor }
+            matching = Array(archiveIDs[..<index])
+            selected = Array(matching.suffix(request.pageSize))
+        case .newer(let cursor):
+            guard let index = archiveIDs.firstIndex(of: cursor.rawValue) else { throw ArchiveTransportError.malformedCursor }
+            matching = Array(archiveIDs.suffix(from: index + 1))
+            selected = Array(matching.prefix(request.pageSize))
+        default:
+            throw ArchiveTransportError.protocolViolation
+        }
+        let complete: Bool
+        if case .newer = request.locator, selected.isEmpty, incompleteEmptyNewerPage { complete = false }
+        else { complete = selected.count == matching.count }
+        return ArchiveTransportReceipt(
+            queryID: request.queryID,
+            connectionGeneration: request.connectionGeneration,
+            resultArchiveIDs: selected,
+            messagePrimaryIDs: selected.map { "unread-primary-\($0)" },
+            first: selected.first ?? "", last: selected.last ?? "",
+            complete: complete,
+            cheapPageCount: matching.count,
+            deliveredResultCount: selected.count,
+            persistedResultCount: selected.count,
+            intentionallyConsumedResultCount: 0, failedPersistenceCount: 0,
+            finalReceived: true
+        )
+    }
+
+    func searchPage(_ request: ArchiveSearchTransportRequest, priority: ArchiveIntentPriority) async throws -> ArchiveSearchTransportReceipt {
+        throw ArchiveTransportError.protocolViolation
+    }
+
+    func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64, to priority: ArchiveIntentPriority) async {}
+}
+
 private actor ArchiveEngineTransportSpy: ArchiveTransport {
+    private(set) var referenceRequests: [ArchiveStanzaReferenceResolutionRequest] = []
     private(set) var requestCount = 0
     private(set) var promotedPriorities: [ArchiveIntentPriority] = []
     private(set) var promotedConnectionGenerations: [UInt64] = []
@@ -2093,6 +2687,14 @@ private actor ArchiveEngineTransportSpy: ArchiveTransport {
     private var isSuspended = false
     private var continuation: CheckedContinuation<ArchiveTransportReceipt, Error>?
     private var immediateReceipt: ArchiveTransportReceipt?
+
+    func resolveStanzaReference(
+        _ request: ArchiveStanzaReferenceResolutionRequest,
+        priority: ArchiveIntentPriority
+    ) async throws -> ArchiveCursor? {
+        referenceRequests.append(request)
+        return ArchiveCursor(rawValue: "2002")
+    }
 
     func suspendRequests() {
         isSuspended = true

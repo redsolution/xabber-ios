@@ -34,7 +34,9 @@ class InlineImagesGridView: InlineAttachmentView {
             case unavailable
         }
         
-        var primary: String
+        var primary: String {
+            didSet { accessibilityIdentifier = primary.isEmpty ? nil : "chat.attachment.image.\(Data(primary.utf8).base64EncodedString())" }
+        }
         /// Resource used by the bounded thumbnail pipeline.
         var url: URL?
         /// First-choice bounded preview. Kept separate from `url` so a failed
@@ -42,6 +44,7 @@ class InlineImagesGridView: InlineAttachmentView {
         private(set) var preferredThumbnailURL: URL?
         /// Full source retained for gallery/open/download callbacks.
         var sourceURL: URL?
+        var encryptedAttachment: ChatEncryptedAttachmentDescriptor?
         var representedRequest: InlineAttachmentRepresentedRequest
         var representedThumbnailRequest: ChatThumbnailRequest?
         var representedThumbnailConsumer: ChatThumbnailConsumer?
@@ -76,6 +79,7 @@ class InlineImagesGridView: InlineAttachmentView {
             self.isSensitive = isSensitive
             self.representedRequest = representedRequest
             super.init(frame: frame)
+            accessibilityIdentifier = primary.isEmpty ? nil : "chat.attachment.image.\(Data(primary.utf8).base64EncodedString())"
             setup()
             updateSensitiveAppearance()
         }
@@ -303,6 +307,7 @@ class InlineImagesGridView: InlineAttachmentView {
                 isSensitive: item.isSensitive && !item.isSensitiveRevealed,
                 representedRequest: request
             )
+            view.encryptedAttachment = item.encryptedAttachment
             self.contentViews.append(view)
             self.addSubview(view)
             self.views.append(view)
@@ -336,6 +341,7 @@ class InlineImagesGridView: InlineAttachmentView {
             )
             view.frame = rect
             view.primary = item.primary
+            view.encryptedAttachment = item.encryptedAttachment
             view.isSensitive = item.isSensitive && !item.isSensitiveRevealed
             view.representedRequest = request
             view.updateThumbnailResources(
@@ -363,7 +369,8 @@ class InlineImagesGridView: InlineAttachmentView {
                     height: Double(view.frame.height)
                 ),
                 scale: scale,
-                traitStyle: style
+                traitStyle: style,
+                encryptedAttachment: url == view.sourceURL ? view.encryptedAttachment : nil
             )
             let consumer = ChatThumbnailConsumer(
                 identity: ChatCollectionPrefetchIdentity(

@@ -22,25 +22,10 @@ import Foundation
 import XMPPFramework
 
 func compareArchiveIds(_ lhs: String?, _ rhs: String?) -> ComparisonResult? {
-    guard let lhs = lhs?.trimmingCharacters(in: .whitespacesAndNewlines),
-          let rhs = rhs?.trimmingCharacters(in: .whitespacesAndNewlines),
-          lhs.isNotEmpty,
-          rhs.isNotEmpty else {
-        return nil
-    }
-
-    if let lhsNumeric = Int64(lhs), let rhsNumeric = Int64(rhs) {
-        if lhsNumeric == rhsNumeric {
-            return .orderedSame
-        }
-        return lhsNumeric < rhsNumeric ? .orderedAscending : .orderedDescending
-    }
-
-    if lhs == rhs {
-        return .orderedSame
-    }
-
-    return lhs < rhs ? .orderedAscending : .orderedDescending
+    guard let lhs, let rhs, lhs.isNotEmpty, rhs.isNotEmpty else { return nil }
+    // A token carries identity only. Callers needing order must resolve both
+    // references in an observed archive page or an existing local timeline.
+    return lhs.utf8.elementsEqual(rhs.utf8) ? .orderedSame : nil
 }
 
 func isArchiveId(_ candidate: String?, newerThan boundary: String?) -> Bool? {
@@ -125,8 +110,7 @@ func getMAMResultID(_ message: XMPPMessage) -> String? {
         return nil
     }
     let resultID = getMAMResultElement(message)?
-        .attributeStringValue(forName: "id")?
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .attributeStringValue(forName: "id")
     return resultID?.isNotEmpty == true ? resultID : nil
 }
 
@@ -281,6 +265,68 @@ func isModernForwardedMessage(_ message: XMPPMessage) -> Bool {
 
 func getQueryId(_ message: XMPPMessage) -> String? {
     return getMAMResultElement(message)?.attributeStringValue(forName: "queryid")
+}
+
+/// A received display date comes only from the owned time/delay path. This is
+/// separate from the replacement-version timestamp used to authenticate edits.
+private enum QualifiedMessageDateError: Error { case invalid }
+
+private func qualifiedMessageTagDate(_ element: DDXMLElement) throws -> Date {
+    let stamps = (element.attributes ?? []).filter { $0.localName == "stamp" }
+    guard stamps.count == 1, stamps[0].name == "stamp", (stamps[0].uri ?? "").isEmpty,
+          let value = stamps[0].stringValue,
+          !(element.children ?? []).contains(where: { $0 is DDXMLElement }) else {
+        throw QualifiedMessageDateError.invalid
+    }
+    return try Omemo2PayloadCodec.timestamp(value)
+}
+
+/// Direct qualified delivery clocks, for original stanzas and their actual receipt container.
+func qualifiedDeliveryMessageDate(_ container: DDXMLElement, owner: String) throws -> Date? {
+    let delivery = try SCEReceivePolicy.children(of: container, named: "time", xmlns: "https://xabber.com/protocol/delivery").map { element -> (by: String?, date: Date) in
+        let attributes = (element.attributes ?? []).filter { $0.localName == "by" }
+        guard attributes.count <= 1 else { throw QualifiedMessageDateError.invalid }
+        let authority = attributes.first?.stringValue
+        if let attribute = attributes.first {
+            guard attribute.name == "by", (attribute.uri ?? "").isEmpty,
+                  let authority, let jid = XMPPJID(string: authority), jid.bare == authority else {
+                throw QualifiedMessageDateError.invalid
+            }
+        }
+        return (authority, try qualifiedMessageTagDate(element))
+    }
+    if delivery.count > 1 {
+        let authorities = delivery.compactMap(\.by)
+        guard authorities.count == delivery.count, Set(authorities).count == authorities.count else { return nil }
+        return delivery.first(where: { $0.by == owner })?.date
+    }
+    guard let value = delivery.first, value.by == nil || value.by == owner else { return nil }
+    return value.date
+}
+
+func getReceivedMessageDate(_ message: XMPPMessage, owner: String) -> Date? {
+    do {
+        let path = try OmemoManager.incomingPath(message, owner: owner)
+        guard let leaf = path.last else { return nil }
+        func singularDate(_ element: DDXMLElement, name: String, xmlns: String) throws -> Date? {
+            let nodes = SCEReceivePolicy.children(of: element, named: name, xmlns: xmlns)
+            guard nodes.count <= 1 else { throw QualifiedMessageDateError.invalid }
+            return try nodes.first.map(qualifiedMessageTagDate)
+        }
+        var selected = try qualifiedDeliveryMessageDate(leaf, owner: owner)
+        if let forwarded = path.dropLast().last(where: {
+            SCEReceivePolicy.matches($0, name: "forwarded", namespace: "urn:xmpp:forward:0")
+        }), let archived = try singularDate(forwarded, name: "delay", xmlns: "urn:xmpp:delay") {
+            if let selected, selected != archived { return nil }
+            selected = archived
+        }
+        // Direct delays can describe a later offline delivery. Validate them,
+        // while keeping the stronger account/archive time when it exists.
+        let directDelay = try singularDate(leaf, name: "delay", xmlns: "urn:xmpp:delay")
+        return selected ?? directDelay
+    } catch {
+        return nil
+    }
 }
 
 func getDeliveryTime(_ message: XMPPMessage, owner: String) -> Date? {
