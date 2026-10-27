@@ -1,0 +1,56 @@
+# Services cabinet and native purchases — 2026-10-27
+
+## Scope and decisions
+
+Owner: business logic; affected areas: UIKit, web cabinet, tests. This note is the local task/handoff record because the Igor-specific knowledge/vault directories in AGENTS.md are unavailable on this Mac. Reference intake used the local `~/Projects/xabber-knowledge` Services API and August 26 personal-account client integration notes, plus the earlier **Xabber Services UI** conversation.
+
+The agreed product behavior has two entry points: the cabinet and native app screens. Both use `ServicesPurchaseService` and capture the JID before authorization or purchase begins. They reuse `SubscribtionsManager.appAccountToken(for:)`; Services account UUIDs are not substituted for the existing StoreKit account marker.
+
+Upstream `origin/codex/omemo-xabbercryptoswift` at `750b5a38` was merged into the existing design work on `codex/services-cabinet-integration`. The native iPad close button and history updates remain. Merge adaptations retain the wide, compressible title pills and use the updated wallpaper reload API. The existing local Realm migration guard remains separate and uncommitted; its backup stash is retained.
+
+## Deployment settings
+
+The user supplied the test frontend `https://testrun.xabber.com:8084/` and confirmed its API is `https://api.dxs.xabber.com/`. Local ignored configuration was updated:
+
+- `common_config.plist`: cabinet URL, Services auth issuer/API root, account support enabled.
+- `subscribtions_secret.plist`: resource API `https://api.dxs.xabber.com/api/v1/`.
+
+No configuration secrets are committed. Other installations must configure the matching issuer and subscription resource API explicitly. Do not accidentally send DXS authorization tokens to the production Services resource API.
+
+The remote test server is a Vite-served frontend. Its `/src/services/auth.js` did not include the native adapter during verification. The companion branch is in `../xabber-services-ui-integration`, branch `codex/ios-cabinet-integration`. That frontend must be deployed before the cabinet can authorize inside the updated app. No remote deployment or real purchase was performed.
+
+## Bridge contract, version 1
+
+`window.webkit.messageHandlers.xabberServices.postMessage(request)` returns a Promise through `WKScriptMessageHandlerWithReply`.
+
+| Action | Input | Output |
+| --- | --- | --- |
+| `session` | none | `version`, `jid`, `token`, `platform`, `apiBaseURL`, `capabilities: ['storekit']` |
+| `catalog` | none | supported products with `productID`, `priceID`, `storeProductID`, Apple `name` and `displayPrice`, `period` |
+| `purchase` | `productID` (StoreKit identifier) | `status`, captured `jid`, `productID` |
+| `refresh` | optional StoreKit `productID` | fresh backend confirmation status |
+| `restore` | none | account-scoped restore and backend confirmation status |
+| `manageSubscriptions` | none | Apple subscription management sheet |
+| `unauthorized` | none | invalidate this owner's cached Services token |
+
+The web caller cannot select another JID or supply a StoreKit account token. Requests are limited to the main frame at the exact configured HTTPS origin, including port. Credentials are never embedded in a URL or injected into every document. A weak message proxy avoids retaining the controller through WKWebView. A frontend without the versioned handshake is kept hidden and receives no authenticated session; it cannot silently use its older Stripe-only purchase flow.
+
+Platform metadata does not enable payments. Only the native handshake advertises StoreKit. The Vue app keeps web Stripe checkout when no host exists. In native mode, all existing Stripe charge endpoints are blocked in the API transport; existing subscription cancellation/payment-method management stays separate. Native bearer requests are limited to the configured HTTPS API origin, and account data must match the native session JID.
+
+## Payment semantics and limits
+
+- Native Premium and the cabinet use the same account-bound service.
+- The catalog is the existing iOS backend catalog intersected with available auto-renewing StoreKit products. Prices come from StoreKit, not Stripe arithmetic.
+- Cancellation, pending approval, failure, an in-progress operation, and backend confirmation are distinct outcomes.
+- Apple success alone is not backend confirmation. Only a fresh successful account-products response, an owned active iOS entitlement, and the exact StoreKit product ID confirm the purchase. Local cached entitlements and shared plans cannot do so.
+- Unresolved attempts are recorded per JID across controller/service recreation and app restarts. Reopening cannot issue another charge while that attempt is awaiting confirmation. Restore and transaction updates keep the original deterministic account binding.
+- Backend App Store notification/entitlement processing remains the existing server contract; this change does not invent a receipt endpoint or mark an unconfirmed purchase active in the cabinet.
+- The existing iOS catalog adapter supports Premium. Arbitrary storage quantities and Stripe plugin purchases do not have an equivalent native catalog contract here. The native cabinet explicitly reports storage add-ons unavailable rather than charging through Stripe or fabricating product identifiers.
+
+## Verification
+
+- iPhone 17 Pro / iOS 26: 59 focused tests passed (account-products authentication, cabinet integration, navigation state, title glass).
+- iPad Pro 11-inch M4 / iOS 26: 39 focused tests passed (cabinet integration, authentication, native close navigation, title glass, glass style).
+- Companion Services UI: Node tests and production Vite build passed; see its `NATIVE_IOS_INTEGRATION.md` for the final web test count and deployment instructions.
+- These test actions compiled and signed the affected iOS targets. Test storage and account auto-connect were isolated.
+- Pending live acceptance: deploy the companion frontend, open the cabinet with a connected Services-capable XMPP account, verify auto-authorization and account display, then validate purchase/cancel/pending/restore with an Apple sandbox account and backend notifications. No charge was authorized or made in this task.

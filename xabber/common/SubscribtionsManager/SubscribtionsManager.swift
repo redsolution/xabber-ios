@@ -1361,6 +1361,12 @@ class SubscribtionsManager: NSObject {
         }
     }
 
+    /// Fresh purchase confirmation must not use another owner's shared plan.
+    static func ownedStoreKitAccountProducts(from value: Any, now: Date = Date()) -> [AccountProductEntitlement]? {
+        guard let items = dictionaries(from: value) else { return nil }
+        return activePremiumAccountProducts(from: items.filter { bool(from: $0["is_shared"]) != true }, now: now)
+    }
+
     static func activePremiumGalleryAvailability(from value: Any, now: Date = Date()) -> PremiumGalleryAvailability? {
         guard let products = dictionaries(from: value) else {
             return nil
@@ -1696,6 +1702,7 @@ class SubscribtionsManager: NSObject {
     public func checkXMPPAccountState(
         jid: String,
         retry: Int? = nil,
+        verifiedProductsCallback: (([AccountProductEntitlement]?) -> Void)? = nil,
         callback: ((Bool) -> Void)? = nil
     ) {
         checkXMPPAccountState(
@@ -1704,6 +1711,7 @@ class SubscribtionsManager: NSObject {
             diagnosticAttemptID: nil,
             diagnosticSource: .accountProductsRefresh,
             diagnosticProductID: nil,
+            verifiedProductsCallback: verifiedProductsCallback,
             callback: callback
         )
     }
@@ -1714,6 +1722,7 @@ class SubscribtionsManager: NSObject {
         diagnosticAttemptID: UUID? = nil,
         diagnosticSource: SubscriptionDiagnosticEvent.Source,
         diagnosticProductID: String? = nil,
+        verifiedProductsCallback: (([AccountProductEntitlement]?) -> Void)? = nil,
         callback: ((Bool) -> Void)? = nil
     ) {
         logSubscriptionDiagnostic(
@@ -1734,6 +1743,7 @@ class SubscribtionsManager: NSObject {
                 reason: .apiConfigurationMissing,
                 entitlementActive: hasActiveEntitlement
             )
+            verifiedProductsCallback?(nil)
             callback?(hasActiveEntitlement)
             return
         }
@@ -1838,6 +1848,7 @@ class SubscribtionsManager: NSObject {
                     reason: .staleRefresh,
                     entitlementActive: hasActiveEntitlement
                 )
+                verifiedProductsCallback?(nil)
                 callback?(hasActiveEntitlement)
                 return
             }
@@ -1853,6 +1864,7 @@ class SubscribtionsManager: NSObject {
                     reason: .authenticationUnavailable,
                     entitlementActive: hasActiveEntitlement
                 )
+                verifiedProductsCallback?(nil)
                 callback?(hasActiveEntitlement)
 
             case .response(let response):
@@ -1868,6 +1880,7 @@ class SubscribtionsManager: NSObject {
                         entitlementActive: hasActiveEntitlement,
                         httpStatus: response.statusCode
                     )
+                    verifiedProductsCallback?(nil)
                     callback?(hasActiveEntitlement)
                     return
                 }
@@ -1885,6 +1898,7 @@ class SubscribtionsManager: NSObject {
                             entitlementActive: hasActiveEntitlement,
                             httpStatus: response.statusCode
                         )
+                        verifiedProductsCallback?(nil)
                         callback?(hasActiveEntitlement)
                         return
                     }
@@ -1898,6 +1912,7 @@ class SubscribtionsManager: NSObject {
                         entitlementActive: isActive,
                         httpStatus: response.statusCode
                     )
+                    verifiedProductsCallback?(Self.ownedStoreKitAccountProducts(from: value))
                     callback?(isActive)
 
                 case .failure(let error):
@@ -1914,6 +1929,7 @@ class SubscribtionsManager: NSObject {
                         httpStatus: response.statusCode,
                         error: error
                     )
+                    verifiedProductsCallback?(nil)
                     callback?(hasActiveEntitlement)
                 }
             }
@@ -1935,6 +1951,18 @@ class SubscribtionsManager: NSObject {
         accountUUID: String? = nil,
         jid: String? = nil,
         callback: ((Bool, Transaction?) -> Void)?
+    ) {
+        purchaseWithOutcome(subscribtion: id, accountUUID: accountUUID, jid: jid) { outcome in
+            if case .verified(let transaction) = outcome { callback?(true, transaction) }
+            else { callback?(false, nil) }
+        }
+    }
+
+    public final func purchaseWithOutcome(
+        subscribtion id: String,
+        accountUUID: String? = nil,
+        jid: String? = nil,
+        completion: @escaping (ServicesStoreOutcome) -> Void
     ) {
         let attemptID = UUID()
         let accountBinding: SubscriptionDiagnosticEvent.AccountBinding
@@ -1963,7 +1991,7 @@ class SubscribtionsManager: NSObject {
                 accountBinding: accountBinding,
                 entitlementActive: true
             )
-            callback?(false, nil)
+            completion(.failed)
             return
         }
 
@@ -1977,7 +2005,7 @@ class SubscribtionsManager: NSObject {
                 reason: .productNotLoaded,
                 accountBinding: accountBinding
             )
-            callback?(false, nil)
+            completion(.failed)
             return
         }
         logSubscriptionDiagnostic(
@@ -2004,7 +2032,7 @@ class SubscribtionsManager: NSObject {
                 accountUUID: accountUUID,
                 jid: jid,
                 diagnosticAttemptID: attemptID,
-                callback: callback
+                completion: completion
             )
             return
         }
@@ -2026,7 +2054,7 @@ class SubscribtionsManager: NSObject {
                     accountBinding: accountBinding,
                     entitlementActive: hasActiveEntitlement
                 )
-                callback?(false, nil)
+                completion(.failed)
                 return
             }
             if self.premiumPurchasePreflightDecision(targetProductId: id, jid: purchaseJid) == .blockDuplicateActivePlan {
@@ -2040,7 +2068,7 @@ class SubscribtionsManager: NSObject {
                     accountBinding: accountBinding,
                     entitlementActive: true
                 )
-                callback?(false, nil)
+                completion(.failed)
                 return
             }
             logSubscriptionDiagnostic(
@@ -2057,7 +2085,7 @@ class SubscribtionsManager: NSObject {
                 accountUUID: accountUUID,
                 jid: purchaseJid,
                 diagnosticAttemptID: attemptID,
-                callback: callback
+                completion: completion
             )
         }
     }
@@ -2067,7 +2095,7 @@ class SubscribtionsManager: NSObject {
         accountUUID: String?,
         jid: String?,
         diagnosticAttemptID: UUID,
-        callback: ((Bool, Transaction?) -> Void)?
+        completion: @escaping (ServicesStoreOutcome) -> Void
     ) {
         var options: Set<Product.PurchaseOption> = []
         let accountBinding: SubscriptionDiagnosticEvent.AccountBinding
@@ -2141,9 +2169,9 @@ class SubscribtionsManager: NSObject {
                             persisted: persisted
                         )
                         if entitlementActive {
-                            callback?(true, transaction)
+                            completion(.verified(transaction))
                         } else {
-                            callback?(false, transaction)
+                            completion(.failed)
                         }
                     case .unverified(let transaction, let verificationError):
                         logSubscriptionDiagnostic(
@@ -2162,7 +2190,7 @@ class SubscribtionsManager: NSObject {
                             elapsedMilliseconds: elapsedMilliseconds,
                             error: verificationError
                         )
-                        callback?(false, nil)
+                        completion(.failed)
                     }
                 case .userCancelled:
                     logSubscriptionDiagnostic(
@@ -2178,7 +2206,7 @@ class SubscribtionsManager: NSObject {
                         storeEnvironment: completionSnapshot.storeEnvironment,
                         elapsedMilliseconds: elapsedMilliseconds
                     )
-                    callback?(false, nil)
+                    completion(.cancelled)
                 case .pending:
                     logSubscriptionDiagnostic(
                         event: .storeKitResult,
@@ -2194,7 +2222,7 @@ class SubscribtionsManager: NSObject {
                         storeEnvironment: completionSnapshot.storeEnvironment,
                         elapsedMilliseconds: elapsedMilliseconds
                     )
-                    callback?(false, nil)
+                    completion(.pending)
                 @unknown default:
                     logSubscriptionDiagnostic(
                         event: .storeKitResult,
@@ -2210,7 +2238,7 @@ class SubscribtionsManager: NSObject {
                         storeEnvironment: completionSnapshot.storeEnvironment,
                         elapsedMilliseconds: elapsedMilliseconds
                     )
-                    callback?(false, nil)
+                    completion(.failed)
                 }
             } catch {
                 let elapsedMilliseconds = StoreKitPurchaseFlowDiagnostics.elapsedMilliseconds(
@@ -2231,7 +2259,7 @@ class SubscribtionsManager: NSObject {
                     elapsedMilliseconds: elapsedMilliseconds,
                     error: error
                 )
-                callback?(false, nil)
+                completion(.failed)
             }
         }
     }

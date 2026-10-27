@@ -608,40 +608,27 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
             return
         }
 
-        let accountUUID = self.jid.uuid().uuidString
-
-        SubscribtionsManager.shared.purchase(
-            subscribtion: selectedItem.priceId,
-            accountUUID: accountUUID,
-            jid: self.jid
-        ) { [weak self] success, transaction in
-            guard let self = self else { return }
-
-            guard success, transaction != nil else {
-                DispatchQueue.main.async {
-                    self.entitlementRefreshState = .resolved
-                    self.presentationState = SubscribtionsManager.shared.subscriptionPresentationState(for: self.jid)
-                    if SubscribtionsManager.isSamePremiumSubscriptionPlan(selectedItem.priceId, self.presentationState.activeProductId) {
-                        self.setLoading(false)
-                        self.renderStaticState()
-                        self.renderRemoteSections()
-                        return
-                    }
-                    self.setLoading(false)
-                    self.showAlert(title: L10n.text("premium__dialog__error_title", fallback: "Error"), message: L10n.text("premium__purchase__failed_message", fallback: "Purchase failed. To manage your subscriptions, go to App Store → Settings → Subscriptions."))
-                }
-                return
-            }
-
-            DispatchQueue.main.async {
-                self.isProcessing = false
-                self.purchaseLoadingOverlay.isHidden = true
-
-                self.presentationState = SubscribtionsManager.shared.subscriptionPresentationState(for: self.jid)
-                self.renderStaticState()
-                self.renderRemoteSections()
-
-                self.showAlert(title: L10n.text("premium__dialog__success_title", fallback: "Success"), message: L10n.text("premium__purchase__change_submitted_message", fallback: "Your subscription change has been submitted."))
+        let purchaseJID = jid
+        Task { [weak self] in
+            let result = await ServicesPurchaseService.shared.purchase(productID: selectedItem.priceId, jid: purchaseJID)
+            guard let self else { return }
+            self.entitlementRefreshState = .resolved
+            self.presentationState = SubscribtionsManager.shared.subscriptionPresentationState(for: purchaseJID)
+            self.setLoading(false)
+            self.renderStaticState()
+            self.renderRemoteSections()
+            switch result.status {
+            case .cancelled: return
+            case .confirmed:
+                self.showAlert(title: "Subscription confirmed", message: "Your subscription has been confirmed by Xabber Services.")
+            case .verificationPending:
+                self.showAlert(title: "Confirming subscription", message: "Apple completed the purchase. Xabber Services is still confirming it. Check your plan before starting another purchase.")
+            case .pending:
+                self.showAlert(title: "Awaiting approval", message: "Your purchase is awaiting Apple approval. Your subscription will update after confirmation.")
+            case .busy:
+                self.showAlert(title: "Purchase in progress", message: "Please finish your current purchase first.")
+            case .failed:
+                self.showAlert(title: "Purchase unavailable", message: "We couldn’t complete this purchase. Check your subscription and connection before trying again.")
             }
         }
     }

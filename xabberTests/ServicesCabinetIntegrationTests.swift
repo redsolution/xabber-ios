@@ -1,0 +1,128 @@
+import XCTest
+@testable import xabber
+
+@MainActor
+final class ServicesCabinetIntegrationTests: XCTestCase {
+    func testBridgeRequiresMainFrameAndExactHTTPSOrigin() throws {
+        let policy = try XCTUnwrap(ServicesCabinetPolicy(baseURL: URL(string: "https://ui.dxs.xabber.com/cabinet")!))
+        XCTAssertTrue(policy.allows(URL(string: "https://ui.dxs.xabber.com/#/billing")!, isMainFrame: true))
+        for address in ["http://ui.dxs.xabber.com/", "https://ui.dxs.xabber.com:444/", "https://ui.dxs.xabber.com.evil.test/", "file:///cabinet"] {
+            XCTAssertFalse(policy.allows(URL(string: address)!, isMainFrame: true), address)
+        }
+        XCTAssertFalse(policy.allows(URL(string: "https://ui.dxs.xabber.com/")!, isMainFrame: false))
+        XCTAssertNil(ServicesCabinetPolicy(baseURL: URL(string: "http://example.com")!))
+    }
+
+    func testTestDeploymentPortIsPartOfOrigin() throws {
+        let policy = try XCTUnwrap(ServicesCabinetPolicy(baseURL: URL(string: "https://testrun.xabber.com:8084/")!))
+        XCTAssertTrue(policy.allows(URL(string: "https://testrun.xabber.com:8084/#/account")!, isMainFrame: true))
+        XCTAssertFalse(policy.allows(URL(string: "https://testrun.xabber.com/")!, isMainFrame: true))
+    }
+
+    func testCabinetURLPreservesHashAndSetsPlatform() throws {
+        let policy = try XCTUnwrap(ServicesCabinetPolicy(baseURL: URL(string: "https://example.com/?color=teal&platform=web#/account/")!))
+        let components = try XCTUnwrap(URLComponents(url: policy.launchURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.fragment, "/account/")
+        XCTAssertEqual(components.queryItems?.filter { $0.name == "platform" }.map(\.value), ["ios"])
+        XCTAssertEqual(components.queryItems?.first { $0.name == "color" }?.value, "teal")
+    }
+
+    func testNoAuthenticationPreventsPurchase() async {
+        var purchaseCalls = 0
+        let service = ServicesPurchaseService(dependencies: .init(
+            authorize: { _ in nil }, catalog: { _ in [self.product] },
+            purchase: { _, _, _ in purchaseCalls += 1; return .verified },
+            verify: { _, _ in true }, restore: { _ in }
+        ))
+        let result = await service.purchase(productID: product.storeProductID, jid: "alice@example.com")
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(purchaseCalls, 0)
+    }
+
+    func testCatalogRejectsArbitraryProductIdentifiers() async {
+        var purchaseCalls = 0
+        let service = ServicesPurchaseService(dependencies: .init(
+            authorize: { _ in "token" }, catalog: { _ in [self.product] },
+            purchase: { _, _, _ in purchaseCalls += 1; return .verified },
+            verify: { _, _ in true }, restore: { _ in }
+        ))
+        let result = await service.purchase(productID: "arbitrary.web.product", jid: "alice@example.com")
+        XCTAssertEqual(result.status, .failed)
+        XCTAssertEqual(purchaseCalls, 0)
+    }
+
+    func testPurchaseRemainsBoundToCapturedJIDAndDeterministicStoreKitToken() async {
+        var selectedJID = "alice@example.com"
+        var purchasedJID: String?, verifiedJID: String?, purchaseToken: UUID?
+        let service = ServicesPurchaseService(dependencies: .init(
+            authorize: { jid in selectedJID = "bob@example.com"; return "token-for-\(jid)" },
+            catalog: { _ in [self.product] },
+            purchase: { _, jid, token in purchasedJID = jid; purchaseToken = token; return .verified },
+            verify: { jid, _ in verifiedJID = jid; return true }, restore: { _ in }
+        ))
+        let result = await service.purchase(productID: product.storeProductID, jid: selectedJID)
+        XCTAssertEqual(selectedJID, "bob@example.com")
+        XCTAssertEqual(purchasedJID, "alice@example.com")
+        XCTAssertEqual(verifiedJID, "alice@example.com")
+        XCTAssertEqual(purchaseToken, SubscribtionsManager.appAccountToken(for: "alice@example.com"))
+        XCTAssertEqual(result.status, .confirmed)
+    }
+
+    func testAppleSuccessIsNotBackendConfirmation() async {
+        let service = ServicesPurchaseService(dependencies: .init(
+            authorize: { _ in "token" }, catalog: { _ in [self.product] },
+            purchase: { _, _, _ in .verified }, verify: { _, _ in false }, restore: { _ in }
+        ))
+        let result = await service.purchase(productID: product.storeProductID, jid: "alice@example.com")
+        XCTAssertEqual(result.status, .verificationPending)
+    }
+
+    func testCancelAndPendingNeverBecomeConfirmation() async {
+        for storeStatus in [ServicesStoreStatus.cancelled, .pending, .failed] {
+            var verificationCalls = 0
+            let service = ServicesPurchaseService(dependencies: .init(
+                authorize: { _ in "token" }, catalog: { _ in [self.product] },
+                purchase: { _, _, _ in storeStatus },
+                verify: { _, _ in verificationCalls += 1; return true }, restore: { _ in }
+            ))
+            let result = await service.purchase(productID: product.storeProductID, jid: "alice@example.com")
+            XCTAssertEqual(result.status.rawValue, storeStatus.rawValue)
+            XCTAssertEqual(verificationCalls, 0)
+        }
+    }
+
+    func testUnconfirmedPurchaseBlocksSecondChargeEvenAfterServiceRecreation() async {
+        var pending: String?
+        var calls = 0
+        let dependencies = ServicesPurchaseService.Dependencies(
+            authorize: { _ in "token" }, catalog: { _ in [self.product] },
+            purchase: { _, _, _ in calls += 1; return .verified },
+            verify: { _, _ in false }, restore: { _ in },
+            pendingProduct: { _ in pending }, rememberPending: { _, id in pending = id }
+        )
+        let first = ServicesPurchaseService(dependencies: dependencies)
+        _ = await first.purchase(productID: product.storeProductID, jid: "alice@example.com")
+        let reopened = ServicesPurchaseService(dependencies: dependencies)
+        let result = await reopened.purchase(productID: product.storeProductID, jid: "alice@example.com")
+        XCTAssertEqual(result.status, .verificationPending)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(pending, product.storeProductID)
+    }
+
+    func testBackendConfirmationExcludesSharedPlans() throws {
+        let plan: [String: Any] = [
+            "id": 42, "status": 2, "is_shared": true,
+            "product_data": ["product_id": "premium", "group": "ios"],
+            "price_data": ["price_id": "monthly"],
+            "expires": "2099-01-01T00:00:00Z"
+        ]
+        XCTAssertTrue(try XCTUnwrap(SubscribtionsManager.ownedStoreKitAccountProducts(from: [plan])).isEmpty)
+        var owned = plan
+        owned["is_shared"] = false
+        XCTAssertEqual(SubscribtionsManager.ownedStoreKitAccountProducts(from: [owned])?.first?.storeKitProductId, "premium.monthly")
+    }
+
+    private var product: ServicesStoreProduct {
+        .init(productID: "premium", priceID: "monthly", storeProductID: "premium.monthly", name: "Premium", displayPrice: "$4.99", period: "monthly")
+    }
+}

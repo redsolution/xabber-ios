@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		ACAB20261027000000000102 /* ServicesCabinetIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB20261027000000000101 /* ServicesCabinetIntegrationTests.swift */; };
+		ACAB20261027000000000002 /* ServicesPurchaseService.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB20261027000000000001 /* ServicesPurchaseService.swift */; };
 		08C7AA12149646198E8BEEFB /* ArchiveLoadingLiveDeviceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E919CCE9AA8F4AABA7B8534F /* ArchiveLoadingLiveDeviceTests.swift */; };
 		A32110210000000000000051 /* OMEMO2FinalRecipientTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32110210000000000000052 /* OMEMO2FinalRecipientTransportTests.swift */; };
 		A32110210000000000000041 /* OMEMOThreeClientAttachmentOpenSafetyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32110210000000000000042 /* OMEMOThreeClientAttachmentOpenSafetyTests.swift */; };
@@ -1241,6 +1243,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		ACAB20261027000000000101 /* ServicesCabinetIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServicesCabinetIntegrationTests.swift; sourceTree = "<group>"; };
+		ACAB20261027000000000001 /* ServicesPurchaseService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServicesPurchaseService.swift; sourceTree = "<group>"; };
 		E919CCE9AA8F4AABA7B8534F /* ArchiveLoadingLiveDeviceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveLoadingLiveDeviceTests.swift; sourceTree = "<group>"; };
 		A32110210000000000000052 /* OMEMO2FinalRecipientTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OMEMO2FinalRecipientTransportTests.swift; sourceTree = "<group>"; };
 		A32110210000000000000042 /* OMEMOThreeClientAttachmentOpenSafetyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OMEMOThreeClientAttachmentOpenSafetyTests.swift; sourceTree = "<group>"; };
@@ -2787,6 +2791,7 @@
 			isa = PBXGroup;
 			children = (
 				661441192F596EB500D2D9A7 /* XabberAccountWebViewController.swift */,
+				ACAB20261027000000000001 /* ServicesPurchaseService.swift */,
 			);
 			path = xabber_account;
 			sourceTree = "<group>";
@@ -4564,6 +4569,7 @@
 				EF5941656919486086B1CCE0 /* LastChatsBackgroundAppearanceTests.swift */,
 				A32310230000000000000002 /* EncryptedChatBackgroundAppearanceTests.swift */,
 				A32310230000000000000012 /* ChatNavigationTitleGlassTests.swift */,
+				ACAB20261027000000000101 /* ServicesCabinetIntegrationTests.swift */,
 				A32310230000000000000022 /* ChatSplitCloseNavigationTests.swift */,
 				4E6500012FA400000ABC001 /* ChatBackgroundLastChatsKeyTests.swift */,
 				4E6600012FA500000ABC001 /* ChatDatasourceBoundsTests.swift */,
@@ -6400,6 +6406,7 @@
 				660951A92833C18800FDEAAF /* PincodePresenter.swift in Sources */,
 				1A24A7C927B292B60052F12B /* VideosMediaCollectionCell.swift in Sources */,
 				6614411A2F596EC000D2D9A7 /* XabberAccountWebViewController.swift in Sources */,
+				ACAB20261027000000000002 /* ServicesPurchaseService.swift in Sources */,
 				66022FA023E16AA300E88473 /* BaseNibView.swift in Sources */,
 				4DC843CB28AA22BC00F61AEE /* PasscodeViewController.swift in Sources */,
 				66FF657B21FF347500BFDC22 /* DeleteContactPresenter.swift in Sources */,
@@ -6959,6 +6966,7 @@
 				DA2BEEBA3B894F7D87AB5780 /* LastChatsBackgroundAppearanceTests.swift in Sources */,
 				A32310230000000000000001 /* EncryptedChatBackgroundAppearanceTests.swift in Sources */,
 				A32310230000000000000011 /* ChatNavigationTitleGlassTests.swift in Sources */,
+				ACAB20261027000000000102 /* ServicesCabinetIntegrationTests.swift in Sources */,
 				A32310230000000000000021 /* ChatSplitCloseNavigationTests.swift in Sources */,
 				4E6500022FA400000ABC001 /* ChatBackgroundLastChatsKeyTests.swift in Sources */,
 				4E6600022FA500000ABC001 /* ChatDatasourceBoundsTests.swift in Sources */,
