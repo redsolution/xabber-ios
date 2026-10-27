@@ -619,12 +619,14 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
             self.renderRemoteSections()
             switch result.status {
             case .cancelled: return
+            case .readyToRetry:
+                self.showAlert(title: "Ready to retry", message: "No completed purchase was found. You can try subscribing again.")
             case .confirmed:
                 self.showAlert(title: "Subscription confirmed", message: "Your subscription has been confirmed by Xabber Services.")
             case .verificationPending:
                 self.showAlert(title: "Confirming subscription", message: "Apple completed the purchase. Xabber Services is still confirming it. Check your plan before starting another purchase.")
             case .pending:
-                self.showAlert(title: "Awaiting approval", message: "Your purchase is awaiting Apple approval. Your subscription will update after confirmation.")
+                self.showAlert(title: "Awaiting approval", message: "Apple has not finished this purchase yet. Complete any Apple sign-in or approval request, then check your subscription.")
             case .busy:
                 self.showAlert(title: "Purchase in progress", message: "Please finish your current purchase first.")
             case .failed:

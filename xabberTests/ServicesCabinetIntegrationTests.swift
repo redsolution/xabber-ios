@@ -82,6 +82,8 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         while resumePurchase == nil { await Task.yield() }
         let cabinet = await service.purchase(productID: product.storeProductID, jid: "alice@example.com")
         XCTAssertEqual(cabinet.status, .busy)
+        let refresh = await service.refresh(jid: "alice@example.com", productID: product.storeProductID)
+        XCTAssertEqual(refresh.status, .busy)
         XCTAssertEqual(calls, 1)
         resumePurchase?.resume(returning: .cancelled)
         let result = await native.value
@@ -168,6 +170,76 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(result.status, .verificationPending)
         XCTAssertEqual(calls, 1)
         XCTAssertEqual(pending, product.storeProductID)
+    }
+
+    func testInterruptedAttemptWithoutAppleTransactionCanBeRetriedAfterRecreation() async {
+        var pending: String? = product.storeProductID
+        var purchaseCalls = 0
+        let service = ServicesPurchaseService(dependencies: .init(
+            authorize: { _ in "token" }, catalog: { _ in [self.product] },
+            purchase: { _, _, _ in purchaseCalls += 1; return .cancelled },
+            verify: { _, _ in false }, restore: { _ in },
+            pendingProduct: { _ in pending }, rememberPending: { _, id in pending = id },
+            recover: { _, _ in .noTransaction }
+        ))
+        let recovered = await service.refresh(jid: "alice@example.com", productID: product.storeProductID)
+        XCTAssertEqual(recovered.status, .readyToRetry)
+        XCTAssertNil(pending)
+        XCTAssertEqual(purchaseCalls, 0)
+        let retried = await service.purchase(productID: product.storeProductID, jid: "alice@example.com")
+        XCTAssertEqual(retried.status, .cancelled)
+        XCTAssertEqual(purchaseCalls, 1)
+    }
+
+    func testRecoveryRetainsRealTransactionsAndUnknownStoreState() async {
+        for recovery in [ServicesStoreRecovery.transactionFound, .awaitingApple, .unavailable] {
+            var pending: String? = product.storeProductID
+            let service = ServicesPurchaseService(dependencies: .init(
+                authorize: { _ in "token" }, catalog: { _ in [self.product] },
+                purchase: { _, _, _ in XCTFail("Must not repurchase"); return .failed },
+                verify: { _, _ in false }, restore: { _ in },
+                pendingProduct: { _ in pending }, rememberPending: { _, id in pending = id },
+                recover: { _, _ in recovery }
+            ))
+            let result = await service.refresh(jid: "alice@example.com")
+            XCTAssertNotEqual(result.status, .readyToRetry)
+            XCTAssertEqual(pending, product.storeProductID)
+        }
+    }
+
+    func testAppleApprovalAndCompletedPurchaseMarkersSurviveEmptyRecovery() async {
+        for outcome in [ServicesStoreStatus.pending, .verified] {
+            var pending: String?
+            var phase: String?
+            let dependencies = ServicesPurchaseService.Dependencies(
+                authorize: { _ in "token" }, catalog: { _ in [self.product] },
+                purchase: { _, _, _ in outcome }, verify: { _, _ in false }, restore: { _ in },
+                pendingProduct: { _ in pending }, rememberPending: { _, id in pending = id },
+                recover: { _, _ in .noTransaction },
+                pendingPhase: { _ in phase }, rememberPhase: { _, value in phase = value }
+            )
+            _ = await ServicesPurchaseService(dependencies: dependencies).purchase(productID: product.storeProductID, jid: "alice@example.com")
+            let result = await ServicesPurchaseService(dependencies: dependencies).refresh(jid: "alice@example.com")
+            XCTAssertNotEqual(result.status, .readyToRetry)
+            XCTAssertNotNil(pending)
+        }
+    }
+
+    func testRecoveredTransactionCreatesDurableMarkerBeforeBackendConfirmation() async {
+        var pending: String?
+        var purchaseCalls = 0
+        let service = ServicesPurchaseService(dependencies: .init(
+            authorize: { _ in "token" }, catalog: { _ in [self.product] },
+            purchase: { _, _, _ in purchaseCalls += 1; return .failed },
+            verify: { _, _ in false }, restore: { _ in },
+            pendingProduct: { _ in pending }, rememberPending: { _, id in pending = id },
+            recover: { _, _ in .transactionFound }
+        ))
+        let result = await service.refresh(jid: "alice@example.com", productID: product.storeProductID)
+        XCTAssertEqual(result.status, .verificationPending)
+        XCTAssertEqual(pending, product.storeProductID)
+        _ = await service.purchase(productID: product.storeProductID, jid: "alice@example.com")
+        XCTAssertEqual(purchaseCalls, 0)
     }
 
     func testBackendConfirmationExcludesSharedPlans() throws {
