@@ -8,7 +8,6 @@ import StoreKit
 class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDelegate {
     var webView: WKWebView!
     private var canGoBackObservation: NSKeyValueObservation?
-    private var urlObservation: NSKeyValueObservation?
     private var policy: ServicesCabinetPolicy?
     private var sessionOwner = ""
     private let service = ServicesPurchaseService.shared
@@ -20,6 +19,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        title = ServicesCabinetPresentation.title(for: nil)
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(backButtonTapped))
         sessionOwner = owner
         guard let url = URL(string: CommonConfigManager.shared.config.xabber_account_url),
@@ -87,7 +87,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         canGoBackObservation = webView.observe(\.canGoBack, options: .new) { [weak self] _, _ in
             self?.navigationController?.interactivePopGestureRecognizer?.isEnabled = !(self?.webView?.canGoBack ?? false)
         }
-        urlObservation = webView.observe(\.title, options: .new) { [weak self] _, _ in self?.title = self?.webView?.title }
         webView.load(URLRequest(url: policy.launchURL))
     }
 
@@ -119,7 +118,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                 case "breadcrumbs":
                     let breadcrumbs = request["breadcrumbs"] as? [[String: Any]] ?? []
                     self?.breadcrumbDepth = breadcrumbs.count
-                    self?.title = breadcrumbs.last?["name"] as? String ?? "Xabber Services"
+                    self?.title = ServicesCabinetPresentation.title(for: breadcrumbs.last?["name"] as? String)
                     value = ["status": "updated"]
                 case "embeddedUnauthorized":
                     guard let self, self.authorizationRenewals == 0 else { reply(nil, "Authorization rejected."); return }
@@ -238,5 +237,13 @@ enum ServicesCabinetEmbed {
           window.xabberCabinetBack = () => window.postMessage({type: 'BREADCRUMBS_BACK'}, cabinetOrigin);
         })();
         """
+    }
+}
+
+/// Document titles are build metadata until the cabinet sends route breadcrumbs.
+enum ServicesCabinetPresentation {
+    static func title(for breadcrumb: String?) -> String {
+        let value = breadcrumb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return value.isEmpty || value == "Account" ? "Xabber Account" : value
     }
 }

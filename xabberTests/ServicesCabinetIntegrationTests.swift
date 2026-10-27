@@ -47,6 +47,33 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertFalse(script.contains("postMessage({type: 'TOKEN_RESPONSE'}, '*')"))
     }
 
+    func testCabinetTitleUsesNativeFallbackUntilBreadcrumbsArrive() {
+        XCTAssertEqual(ServicesCabinetPresentation.title(for: nil), "Xabber Account")
+        XCTAssertEqual(ServicesCabinetPresentation.title(for: "Account"), "Xabber Account")
+        XCTAssertEqual(ServicesCabinetPresentation.title(for: "Billing"), "Billing")
+        XCTAssertEqual(ServicesCabinetPresentation.title(for: "  "), "Xabber Account")
+    }
+
+    func testNativeAndCabinetEntryPointsShareBusyPurchaseGate() async {
+        var resumePurchase: CheckedContinuation<ServicesStoreStatus, Never>?
+        var calls = 0
+        let service = ServicesPurchaseService(dependencies: .init(
+            authorize: { _ in "token" }, catalog: { _ in [self.product] },
+            purchase: { _, _, _ in
+                calls += 1
+                return await withCheckedContinuation { resumePurchase = $0 }
+            }, verify: { _, _ in true }, restore: { _ in }
+        ))
+        let native = Task { await service.purchase(productID: product.storeProductID, jid: "alice@example.com") }
+        while resumePurchase == nil { await Task.yield() }
+        let cabinet = await service.purchase(productID: product.storeProductID, jid: "alice@example.com")
+        XCTAssertEqual(cabinet.status, .busy)
+        XCTAssertEqual(calls, 1)
+        resumePurchase?.resume(returning: .cancelled)
+        let result = await native.value
+        XCTAssertEqual(result.status, .cancelled)
+    }
+
     func testNoAuthenticationPreventsPurchase() async {
         var purchaseCalls = 0
         let service = ServicesPurchaseService(dependencies: .init(
