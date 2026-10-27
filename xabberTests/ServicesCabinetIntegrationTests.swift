@@ -1,6 +1,7 @@
 import XCTest
 import WebKit
 import UIKit
+import StoreKit
 @testable import xabber
 
 @MainActor
@@ -273,6 +274,10 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(store.storageMegabytes(jid: "alice"), 103 * 1024, "An older restored transaction cannot replace the latest upgrade")
         XCTAssertEqual(store.storageMegabytes(jid: "bob"), 30)
         store.set(jid: "alice", productID: "com_xabber_premium_account.yearly", expires: .distantPast)
+        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 30 + 100 * 1024)
+        XCTAssertNotNil(store.storagePlan(jid: "alice"))
+        XCTAssertFalse(store.presentation(jid: "alice").hasActiveEntitlement)
+        store.set(jid: "alice", productID: "sim.storage.100.yearly", expires: .distantPast)
         XCTAssertEqual(store.storageMegabytes(jid: "alice"), 30)
     }
 
@@ -332,6 +337,62 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(wrongPeriod.status, .failed)
         local.reset()
         XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30)
+    }
+
+    func testLocalStorageSurvivesPremiumExpiryAndRestoresWithoutPremium() async throws {
+        guard SimulatorServicesMode.enabled else { throw XCTSkip("Run with the Simulator Purchases scheme") }
+        let local = SimulatorServices.shared
+        try local.prepare()
+        local.session?.disableDialogs = true
+        defer { local.reset(); local.session?.disableDialogs = false }
+        local.reset()
+        let jid = "expiry-test@example.invalid"
+        let service = ServicesPurchaseService(dependencies: .simulator)
+        let premium = await service.purchase(productID: SimulatorServices.productIDs[0], jid: jid)
+        XCTAssertEqual(premium.status, .confirmed)
+        let storage = await service.purchase(productID: "sim.storage.50.monthly", jid: jid)
+        XCTAssertEqual(storage.status, .confirmed)
+        let premiumTransaction = try XCTUnwrap(local.session?.allTransactions().first { $0.productIdentifier == SimulatorServices.productIDs[0] })
+        try local.session?.disableAutoRenewForTransaction(identifier: premiumTransaction.identifier)
+        let afterCancellation = await service.restore(jid: jid)
+        XCTAssertEqual(afterCancellation.status, .confirmed)
+        XCTAssertTrue(local.store.presentation(jid: jid).hasActiveEntitlement, "Cancelling renewal keeps paid Premium access")
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 53 * 1024)
+        try await service.simulatorExpirePremium(jid: jid)
+        XCTAssertFalse(local.store.presentation(jid: jid).hasActiveEntitlement)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30 + 50 * 1024)
+        let api = try local.api(jid: jid, method: "get", path: "/api/v1/accounts/account-products/", params: [:])
+        let owned = (api["data"] as? [String: Any])?["results"] as? [[String: Any]]
+        XCTAssertEqual(owned?.count, 1)
+        XCTAssertEqual((owned?.first?["product_data"] as? [String: Any])?["group"] as? String, "storage")
+        let denied = await service.purchase(productID: "sim.storage.100.monthly", jid: jid)
+        XCTAssertEqual(denied.status, .failed)
+        local.store.reset()
+        let restored = await service.restore(jid: jid)
+        XCTAssertEqual(restored.status, .confirmed)
+        XCTAssertFalse(local.store.presentation(jid: jid).hasActiveEntitlement)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30 + 50 * 1024)
+        let checked = await service.refresh(jid: jid, productID: "sim.storage.50.monthly")
+        XCTAssertEqual(checked.status, .confirmed)
+        let oldIDs = Set(local.session?.allTransactions().map(\.identifier) ?? [])
+        try local.session?.forceRenewalOfSubscription(productIdentifier: "sim.storage.50.monthly")
+        var delivered = false
+        for _ in 0..<60 {
+            if let latest = await Transaction.latest(for: "sim.storage.50.monthly"), case .verified(let transaction) = latest,
+               !oldIDs.contains(UInt(transaction.id)), (transaction.expirationDate ?? .distantPast) > Date() {
+                delivered = true; break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(delivered, "The forced local renewal must deliver a new signed transaction")
+        let renewed = await service.restore(jid: jid)
+        XCTAssertEqual(renewed.status, .confirmed)
+        XCTAssertFalse(local.store.presentation(jid: jid).hasActiveEntitlement)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30 + 50 * 1024)
+        let returningPremium = await service.purchase(productID: SimulatorServices.productIDs[1], jid: jid)
+        XCTAssertEqual(returningPremium.status, .confirmed, "Premium can return on its own billing cycle")
+        XCTAssertEqual(local.store.storagePlan(jid: jid)?.id, "sim.storage.50.monthly")
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 53 * 1024)
     }
 
     func testLocalStoreKitPurchaseActivatesSimulatorService() async throws {

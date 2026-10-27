@@ -202,6 +202,13 @@ final class ServicesPurchaseService {
         guard await authorize(jid: jid) != nil else { throw ServiceError.authorization }
         return try await SimulatorServices.shared.storageQuote(jid: jid, gigabytes: gigabytes)
     }
+    func simulatorExpirePremium(jid: String) async throws {
+        guard SimulatorServicesMode.enabled, !purchasing else { throw ServiceError.catalog }
+        purchasing = true
+        defer { purchasing = false }
+        guard await authorize(jid: jid) != nil else { throw ServiceError.authorization }
+        try await SimulatorServices.shared.expirePremium(jid: jid)
+    }
     func resetSimulator() {
         guard SimulatorServicesMode.enabled else { return }
         SimulatorServices.shared.reset()

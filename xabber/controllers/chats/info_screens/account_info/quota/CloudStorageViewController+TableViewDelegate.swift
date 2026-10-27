@@ -49,7 +49,7 @@ extension CloudStorageViewController: UITableViewDelegate {
         #if DEBUG && targetEnvironment(simulator)
         case "simulator_storage":
             guard SimulatorServicesMode.enabled else { return }
-            if SimulatorSubscriptionStore.shared.presentation(jid: jid).hasActiveEntitlement {
+            if SimulatorSubscriptionStore.shared.presentation(jid: jid).hasActiveEntitlement || SimulatorSubscriptionStore.shared.storagePlan(jid: jid) != nil {
                 navigationController?.pushViewController(SimulatorStorageViewController(jid: jid), animated: true)
             } else { openPremiumSubscription() }
             return

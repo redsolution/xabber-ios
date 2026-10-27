@@ -35,15 +35,14 @@ final class SimulatorSubscriptionStore {
         defaults.set(record, forKey: key)
     }
     func storagePlan(jid: String) -> (id: String, expires: Date)? {
-        guard presentation(jid: jid).hasActiveEntitlement,
-              let record = defaults.dictionary(forKey: "storage." + jid),
+        guard let record = defaults.dictionary(forKey: "storage." + jid),
               let id = record["productID"] as? String, let expiry = record["expires"] as? Double,
               expiry > Date().timeIntervalSince1970 else { return nil }
         return (id, Date(timeIntervalSince1970: expiry))
     }
     func storageMegabytes(jid: String) -> Int {
-        guard presentation(jid: jid).hasActiveEntitlement else { return 30 }
-        return 3072 + (storagePlan(jid: jid).flatMap { SimulatorStorageOption.parse($0.id)?.option.gigabytes } ?? 0) * 1024
+        let included = presentation(jid: jid).hasActiveEntitlement ? 3072 : 30
+        return included + (storagePlan(jid: jid).flatMap { SimulatorStorageOption.parse($0.id)?.option.gigabytes } ?? 0) * 1024
     }
     func presentation(jid: String?) -> SubscriptionPresentationState {
         let plan = defaults.dictionary(forKey: "plan.\(jid ?? "")")
@@ -162,6 +161,21 @@ final class SimulatorServices {
         return .init(productID: option.productID, priceID: period, storeProductID: product.id,
                      name: product.displayName, displayPrice: product.displayPrice, period: period)
     }
+    func expirePremium(jid: String) async throws {
+        try prepare()
+        guard let id = store.presentation(jid: jid).activeProductId else { throw SimulatorError.unsupported }
+        let token = SubscribtionsManager.appAccountToken(for: jid)
+        var found = false
+        for await result in Transaction.currentEntitlements {
+            if case .verified(let transaction) = result, transaction.productID == id, transaction.appAccountToken == token {
+                try session?.disableAutoRenewForTransaction(identifier: UInt(transaction.id))
+                found = true
+            }
+        }
+        guard found else { throw SimulatorError.unsupported }
+        try session?.expireSubscription(productIdentifier: id)
+        store.set(jid: jid, productID: id, expires: .distantPast)
+    }
     func register(_ jid: String) {
         let token = SubscribtionsManager.appAccountToken(for: jid)
         owners[token] = jid
@@ -177,7 +191,12 @@ final class SimulatorServices {
         if transaction.revocationDate != nil {
             store.set(jid: owner, productID: transaction.productID, expires: .distantPast, purchasedAt: transaction.purchaseDate, transactionID: String(transaction.id))
         } else {
-            store.set(jid: owner, productID: transaction.productID, expires: transaction.expirationDate ?? .distantPast, purchasedAt: transaction.purchaseDate, transactionID: String(transaction.id))
+            // SKTestSession expiry changes can precede StoreKit 2's cached
+            // signed transaction update. The test session is authoritative only
+            // inside this explicitly enabled local simulator service.
+            let testExpiry = session?.allTransactions().first { $0.identifier == UInt(transaction.id) }?.expirationDate
+            let expiry = min(transaction.expirationDate ?? .distantPast, testExpiry ?? .distantFuture)
+            store.set(jid: owner, productID: transaction.productID, expires: expiry, purchasedAt: transaction.purchaseDate, transactionID: String(transaction.id))
         }
         return true
     }
@@ -212,20 +231,21 @@ final class SimulatorServices {
             let storageCatalog = (SimulatorStorageOption.fixed + [try SimulatorStorageOption(gigabytes: 101)]).map(\.apiProduct)
             data = collection(group == "ios" ? [premium] : group == "basic" ? [basic] : group == "storage" ? storageCatalog : [])
         case "/api/v1/accounts/account-products/":
+            var owned: [[String: Any]] = []
             if active {
                 let period = state.activeProductId?.hasSuffix("yearly") == true ? "yearly" : "monthly"
-                var owned: [[String: Any]] = [["id": 1, "status": 2, "quantity": 1, "is_shared": false,
+                owned.append(["id": 1, "status": 2, "quantity": 1, "is_shared": false,
                     "product_data": premium, "price_data": ["price_id": period, "period": period, "price": period == "yearly" ? 50 : 5],
-                    "expires": ISO8601DateFormatter().string(from: state.activeExpires!)]]
-                if let storage = store.storagePlan(jid: jid), let parsed = SimulatorStorageOption.parse(storage.id) {
-                    let option = parsed.option
-                    let price = (option.apiProduct["prices"] as! [[String: Any]]).first { $0["period"] as? String == parsed.period }!
-                    owned.append(["id": 2, "status": 2, "quantity": option.quantity, "is_shared": false,
-                                  "product_data": option.apiProduct, "price_data": price,
-                                  "expires": ISO8601DateFormatter().string(from: storage.expires)])
-                }
-                data = collection(owned)
-            } else { data = collection([]) }
+                    "expires": ISO8601DateFormatter().string(from: state.activeExpires!)])
+            }
+            if let storage = store.storagePlan(jid: jid), let parsed = SimulatorStorageOption.parse(storage.id) {
+                let option = parsed.option
+                let price = (option.apiProduct["prices"] as! [[String: Any]]).first { $0["period"] as? String == parsed.period }!
+                owned.append(["id": 2, "status": 2, "quantity": option.quantity, "is_shared": false,
+                              "product_data": option.apiProduct, "price_data": price,
+                              "expires": ISO8601DateFormatter().string(from: storage.expires)])
+            }
+            data = collection(owned)
         default: throw SimulatorError.unsupported
         }
         return ["status": 200, "data": data]
@@ -263,8 +283,6 @@ extension ServicesPurchaseService.Dependencies {
                         guard let premium = local.store.presentation(jid: jid).activeProductId,
                               premium.hasSuffix(parsed.period) else { return .failed }
                     }
-                    if SimulatorServices.productIDs.contains(id), let storage = local.store.storagePlan(jid: jid),
-                       let parsed = SimulatorStorageOption.parse(storage.id), !id.hasSuffix(parsed.period) { return .failed }
                     guard let product = try await Product.products(for: [id]).first else { return .failed }
                     switch try await product.purchase(options: [.appAccountToken(token)]) {
                     case .success(.verified(let transaction)):
@@ -280,7 +298,8 @@ extension ServicesPurchaseService.Dependencies {
             },
             verify: { @MainActor jid, id in
                 let state = local.store.presentation(jid: jid)
-                return state.hasActiveEntitlement && (id == nil || state.activeProductId == id || local.store.storagePlan(jid: jid)?.id == id)
+                let storageID = local.store.storagePlan(jid: jid)?.id
+                return id == nil ? state.hasActiveEntitlement || storageID != nil : state.activeProductId == id || storageID == id
             },
             restore: { @MainActor jid in
                 for await result in Transaction.currentEntitlements {
@@ -291,7 +310,8 @@ extension ServicesPurchaseService.Dependencies {
             rememberPending: { defaults.set($1, forKey: "pending.\($0)") },
             recover: { @MainActor jid, id in
                 if let result = await Transaction.latest(for: id), case .verified(let transaction) = result,
-                   local.accept(transaction, jid: jid), local.store.presentation(jid: jid).hasActiveEntitlement { return .transactionFound }
+                   local.accept(transaction, jid: jid),
+                   (local.store.presentation(jid: jid).activeProductId == id || local.store.storagePlan(jid: jid)?.id == id) { return .transactionFound }
                 return .noTransaction
             },
             pendingPhase: { defaults.string(forKey: "phase.\($0)") },
@@ -310,6 +330,7 @@ final class SimulatorStorageViewController: UITableViewController {
     private var busy = false
     private var unresolvedID: String?
     private var message: String?
+    private var premiumActive: Bool { SimulatorSubscriptionStore.shared.presentation(jid: jid).hasActiveEntitlement }
     init(jid: String) { self.jid = jid; super.init(style: .insetGrouped) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func viewDidLoad() {
@@ -327,20 +348,30 @@ final class SimulatorStorageViewController: UITableViewController {
         } catch { message = "Couldn’t load local storage options. Try reopening this screen." }
         tableView.reloadData()
     }
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? 1 : options.count + 1 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 3 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? 1 : section == 1 ? (premiumActive ? options.count + 1 : 0) : 2
+    }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "Local test allowance" : "Replace your storage add-on"
+        section == 0 ? "Local test allowance" : section == 1 ? (premiumActive ? "Replace your storage add-on" : nil) : "Manage subscriptions"
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        section == 0 ? (message ?? "Premium’s 3 GB stays included. These purchases update only simulator data, not server upload limits.") : "One add-on, billed on the same cycle as Premium. Custom storage starts at 101 GB (up to 10,000 GB in this test)."
+        if section == 0 {
+            return message ?? (premiumActive ? "Premium’s 3 GB stays included. These purchases update only simulator data, not server upload limits." : "Your paid add-on remains active with the Basic allowance. Premium benefits have ended; renew Premium to buy or upgrade storage. Server upload limits are unchanged.")
+        }
+        return section == 1 && premiumActive ? "One add-on, billed on the same cycle as Premium. Custom storage starts at 101 GB (up to 10,000 GB in this test)." : nil
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         if indexPath.section == 0 {
-            cell.textLabel?.text = "\(SimulatorSubscriptionStore.shared.storageMegabytes(jid: jid) / 1024) GB total"
-            cell.detailTextLabel?.text = unresolvedID == nil ? "Premium + current storage add-on" : "Tap to check subscription status"
+            let mb = SimulatorSubscriptionStore.shared.storageMegabytes(jid: jid)
+            cell.textLabel?.text = "\(ByteCountFormatter.string(fromByteCount: Int64(mb) * 1024 * 1024, countStyle: .binary)) total"
+            cell.detailTextLabel?.text = unresolvedID == nil ? (premiumActive ? "Premium + current storage add-on" : "Basic allowance + paid storage add-on") : "Tap to check subscription status"
             cell.accessibilityIdentifier = "simulator.storage.allowance"
+        } else if indexPath.section == 2 {
+            cell.textLabel?.text = indexPath.row == 0 ? "Restore purchases" : "Manage Apple subscriptions"
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityIdentifier = indexPath.row == 0 ? "simulator.storage.restore" : "simulator.storage.manage"
         } else if indexPath.row == options.count {
             cell.textLabel?.text = "Choose your amount…"
             cell.detailTextLabel?.text = "101 GB or more · volume pricing"
@@ -364,9 +395,24 @@ final class SimulatorStorageViewController: UITableViewController {
         guard !busy else { return }
         if let id = unresolvedID {
             Task { await perform(id: id, refresh: true) }
-        } else if indexPath.section == 1 && indexPath.row < options.count {
+        } else if indexPath.section == 2 {
+            busy = true; tableView.reloadData()
+            Task {
+                defer { busy = false; tableView.reloadData() }
+                if indexPath.row == 0 {
+                    let result = await ServicesPurchaseService.shared.restore(jid: jid)
+                    message = result.status == .confirmed ? "Your active subscriptions were restored." : "No confirmed subscription found. Check your subscription status before purchasing again."
+                } else {
+                    do {
+                        guard let scene = view.window?.windowScene else { return }
+                        try await AppStore.showManageSubscriptions(in: scene)
+                    } catch { message = "Couldn’t open Apple subscriptions. Please try again." }
+                }
+                await reloadOptions()
+            }
+        } else if indexPath.section == 1 && premiumActive && indexPath.row < options.count {
             confirm(options[indexPath.row])
-        } else if indexPath.section == 1 {
+        } else if indexPath.section == 1 && premiumActive {
             let alert = UIAlertController(title: "Custom storage", message: "Enter additional GB (101–10,000).", preferredStyle: .alert)
             alert.addTextField { $0.keyboardType = .numberPad; $0.text = "101"; $0.accessibilityIdentifier = "simulator.storage.amount" }
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))

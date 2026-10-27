@@ -531,8 +531,10 @@ class CloudStorageViewController: BaseViewController {
         if SimulatorServicesMode.enabled {
             let active = SimulatorSubscriptionStore.shared.presentation(jid: jid).hasActiveEntitlement
             let total = SimulatorSubscriptionStore.shared.storageMegabytes(jid: jid)
+            let hasStorage = SimulatorSubscriptionStore.shared.storagePlan(jid: jid) != nil
+            let label = ByteCountFormatter.string(fromByteCount: Int64(total) * 1024 * 1024, countStyle: .binary)
             datasource.append(Datasource(.text, title: "Simulator test · no charges", children: [
-                Datasource(.button, title: active ? "Storage upgrades · \(total / 1024) GB local allowance" : "Get Premium to add storage", key: "simulator_storage")
+                Datasource(.button, title: active || hasStorage ? "Storage · \(label) local allowance" : "Get Premium to add storage", key: "simulator_storage")
             ]))
         }
         #endif
