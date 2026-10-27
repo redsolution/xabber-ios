@@ -7,7 +7,6 @@ import StoreKit
 /// Only the configured first-party HTTPS origin receives credentials or payments.
 class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDelegate {
     var webView: WKWebView!
-    private var canGoBackObservation: NSKeyValueObservation?
     private var policy: ServicesCabinetPolicy?
     private var sessionOwner = ""
     private let service = ServicesPurchaseService.shared
@@ -41,9 +40,25 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
 
     deinit { authorizationTask?.cancel() }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        updateBackGesture()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+    }
+
+    private func updateBackGesture() {
+        guard navigationController?.topViewController === self else { return }
+        // Nested pages use the cabinet's breadcrumb Back. At the root the
+        // standard navigation gesture may exit to Settings.
+        navigationController?.interactivePopGestureRecognizer?.isEnabled = breadcrumbDepth <= 1
+    }
+
     @objc private func backButtonTapped() {
         if breadcrumbDepth > 1 { webView?.evaluateJavaScript("window.xabberCabinetBack()", completionHandler: nil) }
-        else if webView?.canGoBack == true { webView.goBack() }
         else { navigationController?.popViewController(animated: true) }
     }
 
@@ -75,7 +90,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         let webView = WKWebView(frame: .zero, configuration: config)
         self.webView = webView
         webView.navigationDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
+        webView.allowsBackForwardNavigationGestures = false
         webView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webView)
         NSLayoutConstraint.activate([
@@ -84,9 +99,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        canGoBackObservation = webView.observe(\.canGoBack, options: .new) { [weak self] _, _ in
-            self?.navigationController?.interactivePopGestureRecognizer?.isEnabled = !(self?.webView?.canGoBack ?? false)
-        }
         webView.load(URLRequest(url: policy.launchURL))
     }
 
@@ -118,6 +130,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                 case "breadcrumbs":
                     let breadcrumbs = request["breadcrumbs"] as? [[String: Any]] ?? []
                     self?.breadcrumbDepth = breadcrumbs.count
+                    self?.updateBackGesture()
                     self?.title = ServicesCabinetPresentation.title(for: breadcrumbs.last?["name"] as? String)
                     value = ["status": "updated"]
                 case "embeddedUnauthorized":

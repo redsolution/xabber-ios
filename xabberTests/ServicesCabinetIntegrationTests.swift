@@ -54,6 +54,20 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(ServicesCabinetPresentation.title(for: "  "), "Xabber Account")
     }
 
+    func testRootBackExitsCabinetEvenWhenWebHistoryHasPreviousPages() {
+        let settings = UIViewController()
+        let cabinet = XabberAccountWebViewController()
+        let navigation = UINavigationController(rootViewController: settings)
+        navigation.pushViewController(cabinet, animated: false)
+        let browser = CabinetHistoryWebView()
+        cabinet.webView = browser
+
+        cabinet.perform(NSSelectorFromString("backButtonTapped"))
+
+        XCTAssertTrue(navigation.topViewController === settings)
+        XCTAssertFalse(browser.usedHistoryBack)
+    }
+
     func testNativeAndCabinetEntryPointsShareBusyPurchaseGate() async {
         var resumePurchase: CheckedContinuation<ServicesStoreStatus, Never>?
         var calls = 0
@@ -171,5 +185,15 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
 
     private var product: ServicesStoreProduct {
         .init(productID: "premium", priceID: "monthly", storeProductID: "premium.monthly", name: "Premium", displayPrice: "$4.99", period: "monthly")
+    }
+}
+
+@MainActor
+private final class CabinetHistoryWebView: WKWebView {
+    var usedHistoryBack = false
+    override var canGoBack: Bool { true }
+    override func goBack() -> WKNavigation? {
+        usedHistoryBack = true
+        return nil
     }
 }
