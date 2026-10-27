@@ -54,3 +54,5 @@ The simulator service now mirrors the cabinet’s storage choices: +3 GB ($1/mon
 The ordinary native gallery quota remains real cached/server data. The simulator section and storage upgrade screen explicitly display the separate local allowance. This test does not change real server upload limits or provision a real gallery.
 
 Verification: 24 focused native tests passed, including real local StoreKit Premium → +50 GB → custom +200 GB, matching-cycle enforcement, transaction preservation across custom configuration reload, restore after clearing the local grants, account scoping and reset. Frontend: 57 Node tests and production build passed. Manual UI checks are tracked in docs/tasks/simulator-storage-upgrades.md.
+
+Manual deployed storage acceptance (2026-10-28): fixed a blank native upgrade row with a rendering regression test; all 25 focused tests passed. Native +50 GB purchase showed 53 GB in both surfaces; a cabinet +100 GB upgrade then showed 103 GB in both. All sheets were labelled Xcode/no charges. The separate-group Premium-expiry dependency is an open design issue; combined Premium+storage plans were recommended but are not implemented.

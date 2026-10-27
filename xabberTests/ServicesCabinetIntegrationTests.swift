@@ -1,5 +1,6 @@
 import XCTest
 import WebKit
+import UIKit
 @testable import xabber
 
 @MainActor
@@ -273,6 +274,17 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(store.storageMegabytes(jid: "bob"), 30)
         store.set(jid: "alice", productID: "com_xabber_premium_account.yearly", expires: .distantPast)
         XCTAssertEqual(store.storageMegabytes(jid: "alice"), 30)
+    }
+
+    func testSimulatorStorageEntryRendersAnActionableCell() throws {
+        guard SimulatorServicesMode.enabled else { throw XCTSkip("Run with the Simulator Purchases scheme") }
+        let controller = CloudStorageViewController()
+        controller.rebuildDatasource()
+        let section = try XCTUnwrap(controller.datasource.firstIndex { $0.children.contains { $0.key == "simulator_storage" } })
+        let cell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: section))
+        XCTAssertEqual(cell.accessibilityIdentifier, "cloudStorage.simulatorStorage")
+        XCTAssertFalse((cell.contentConfiguration as? UIListContentConfiguration)?.text?.isEmpty ?? true)
+        XCTAssertEqual(cell.accessoryType, .disclosureIndicator)
     }
 
     func testSimulatorStorageQuoteMatchesWebTiersAndVolumePricing() throws {
