@@ -155,6 +155,9 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     guard SimulatorServicesMode.enabled else { reply(nil, "Simulator mode is disabled."); return }
                     value = try SimulatorServices.shared.api(jid: jid, method: request["method"] as? String ?? "get",
                         path: request["url"] as? String ?? "", params: request["params"] as? [String: Any] ?? [:])
+                case "simulatorStorageQuote":
+                    guard SimulatorServicesMode.enabled, let amount = request["gigabytes"] as? Int else { reply(nil, "Choose a simulator storage amount."); return }
+                    value = try Self.json(await service.simulatorStorageQuote(jid: jid, gigabytes: amount))
                 case "simulatorReset":
                     guard SimulatorServicesMode.enabled else { reply(nil, "Simulator mode is disabled."); return }
                     service.resetSimulator()

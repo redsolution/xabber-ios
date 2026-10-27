@@ -195,6 +195,13 @@ final class ServicesPurchaseService {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    func simulatorStorageQuote(jid: String, gigabytes: Int) async throws -> ServicesStoreProduct {
+        guard SimulatorServicesMode.enabled, !purchasing else { throw ServiceError.catalog }
+        purchasing = true
+        defer { purchasing = false }
+        guard await authorize(jid: jid) != nil else { throw ServiceError.authorization }
+        return try await SimulatorServices.shared.storageQuote(jid: jid, gigabytes: gigabytes)
+    }
     func resetSimulator() {
         guard SimulatorServicesMode.enabled else { return }
         SimulatorServices.shared.reset()

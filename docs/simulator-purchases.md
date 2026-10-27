@@ -39,3 +39,18 @@ Release/device builds cannot enable the simulated service. The StoreKit resource
 - Manual native: Cloud Storage → Premium → yearly Xcode test sheet → “Subscription confirmed” and “You're Premium”.
 
 Real App Store sandbox receipt validation, App Store Server Notifications and actual backend service provisioning still require a physical-device sandbox/TestFlight test later.
+
+## Storage add-ons
+
+The simulator service now mirrors the cabinet’s storage choices: +3 GB ($1/month or $10/year), +50 GB ($2/$20), +100 GB ($4/$40), and a custom whole-GB amount from 101 to 10,000. The custom limit is specific to local testing. Pricing follows the cabinet's graduated priceTotal formula: the first 100 GB costs $0.04/GB/month, the remaining GB $0.03; yearly is ten times the monthly amount. For example +200 GB costs $7/month or $70/year and results in 203 GB total with Premium.
+
+- Native entry: Settings → Cloud storage → **Storage upgrades** in the Simulator test section. Without local Premium, this entry opens the existing Premium purchase screen first. The native storage screen offers fixed tiers, a custom-amount prompt, localized StoreKit prices and an explicit confirmation before the Xcode sheet.
+- Cabinet entry: Cloud storage → Add/Change storage → choose a tier or custom amount → review native price → Subscribe with Apple. Requires frontend branch codex/ios-storekit-cabinet at fa5f17b or newer on port 8084, preserving server main.js hooks.
+- Both entry points use ServicesPurchaseService.shared and the same account-scoped storage record. Premium and storage are stored separately; replacing storage does not remove Premium. The local service rejects storage purchases without Premium or on a different billing cycle. Changing Premium’s cycle while an add-on is active is rejected in the local checkout; reset before testing another cycle.
+- Premium and storage use separate local StoreKit subscription groups. Fixed tiers and custom SKUs are generated into a temporary .storekit configuration using the bundled Premium file as a template. A requested custom amount adds a test SKU and reloads SKTestSession without clearing transactions. Requested amounts persist across launches. No generated SKU is sent to the production API or used in Release builds.
+- Downgrades follow StoreKit’s scheduled-change behavior; an unactivated requested tier remains unresolved until it becomes the active entitlement. Purchases are not automatically repeated.
+- Reset clears both local grants and test transactions. Restore reconstructs Premium and the current storage grant from verified, account-matching Xcode transactions; old/upgraded transactions cannot replace a newer tier.
+
+The ordinary native gallery quota remains real cached/server data. The simulator section and storage upgrade screen explicitly display the separate local allowance. This test does not change real server upload limits or provision a real gallery.
+
+Verification: 24 focused native tests passed, including real local StoreKit Premium → +50 GB → custom +200 GB, matching-cycle enforcement, transaction preservation across custom configuration reload, restore after clearing the local grants, account scoping and reset. Frontend: 57 Node tests and production build passed. Manual UI checks are tracked in docs/tasks/simulator-storage-upgrades.md.

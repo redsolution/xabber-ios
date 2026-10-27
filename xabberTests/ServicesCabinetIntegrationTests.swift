@@ -254,6 +254,74 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertFalse(store.presentation(jid: "local-alice").hasActiveEntitlement)
     }
 
+    func testSimulatorStorageReplacesAddonAndKeepsPremiumAccountScoped() throws {
+        let defaults = UserDefaults(suiteName: "xabber.simulator.storage.unit-tests")!
+        let store = SimulatorSubscriptionStore(defaults: defaults)
+        store.reset()
+        defer { store.reset() }
+        let expiry = Date().addingTimeInterval(3600)
+        store.set(jid: "alice", productID: "com_xabber_premium_account.yearly", expires: expiry)
+        store.set(jid: "alice", productID: "sim.storage.50.yearly", expires: expiry)
+        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 53 * 1024)
+        XCTAssertEqual(store.presentation(jid: "alice").activeProductId, "com_xabber_premium_account.yearly")
+        store.set(jid: "alice", productID: "sim.storage.100.yearly", expires: expiry)
+        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 103 * 1024)
+        let instant = Date()
+        store.set(jid: "alice", productID: "sim.storage.100.yearly", expires: expiry, purchasedAt: instant, transactionID: "20")
+        store.set(jid: "alice", productID: "sim.storage.50.yearly", expires: expiry, purchasedAt: instant, transactionID: "10")
+        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 103 * 1024, "An older restored transaction cannot replace the latest upgrade")
+        XCTAssertEqual(store.storageMegabytes(jid: "bob"), 30)
+        store.set(jid: "alice", productID: "com_xabber_premium_account.yearly", expires: .distantPast)
+        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 30)
+    }
+
+    func testSimulatorStorageQuoteMatchesWebTiersAndVolumePricing() throws {
+        XCTAssertEqual(SimulatorStorageOption.fixed.map(\.gigabytes), [3, 50, 100])
+        XCTAssertEqual(try SimulatorStorageOption(gigabytes: 101).amount(period: "monthly"), 4.03, accuracy: 0.001)
+        XCTAssertEqual(try SimulatorStorageOption(gigabytes: 200).amount(period: "yearly"), 70, accuracy: 0.001)
+        XCTAssertThrowsError(try SimulatorStorageOption(gigabytes: 4))
+        XCTAssertThrowsError(try SimulatorStorageOption(gigabytes: 0))
+        XCTAssertThrowsError(try SimulatorStorageOption(gigabytes: 10001))
+    }
+
+    func testLocalStoreKitStorageUpgradeAndCustomAmount() async throws {
+        guard SimulatorServicesMode.enabled else { throw XCTSkip("Run with the Simulator Purchases scheme") }
+        let local = SimulatorServices.shared
+        try local.prepare()
+        local.session?.disableDialogs = true
+        defer { local.reset(); local.session?.disableDialogs = false }
+        local.reset()
+        let jid = "storage-test@example.invalid"
+        let service = ServicesPurchaseService(dependencies: .simulator)
+        let denied = await service.purchase(productID: "sim.storage.50.monthly", jid: jid)
+        XCTAssertEqual(denied.status, .failed)
+        let premium = await service.purchase(productID: SimulatorServices.productIDs[0], jid: jid)
+        XCTAssertEqual(premium.status, .confirmed)
+        let storage = await service.purchase(productID: "sim.storage.50.monthly", jid: jid)
+        XCTAssertEqual(storage.status, .confirmed)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 53 * 1024)
+        // Reconfiguring a custom StoreKit product must preserve existing transactions.
+        let quote = try await local.storageQuote(jid: jid, gigabytes: 200)
+        XCTAssertEqual(quote.storeProductID, "sim.storage.200.monthly")
+        let custom = await service.purchase(productID: quote.storeProductID, jid: jid)
+        XCTAssertEqual(custom.status, .confirmed)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 203 * 1024)
+        XCTAssertTrue(local.session?.allTransactions().contains { $0.productIdentifier == SimulatorServices.productIDs[0] } == true)
+        // Restore must reconstruct both grants from actual local StoreKit transactions.
+        local.store.reset()
+        let restored = await service.restore(jid: jid)
+        XCTAssertEqual(restored.status, .confirmed)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 203 * 1024)
+        XCTAssertEqual(SimulatorSubscriptionStore(defaults: local.store.defaults).storageMegabytes(jid: jid), 203 * 1024)
+        let reply = try local.api(jid: jid, method: "get", path: "/api/v1/accounts/account-products/", params: [:])
+        let data = try XCTUnwrap(reply["data"] as? [String: Any])
+        XCTAssertEqual((data["results"] as? [[String: Any]])?.count, 2)
+        let wrongPeriod = await service.purchase(productID: "sim.storage.100.yearly", jid: jid)
+        XCTAssertEqual(wrongPeriod.status, .failed)
+        local.reset()
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30)
+    }
+
     func testLocalStoreKitPurchaseActivatesSimulatorService() async throws {
         guard SimulatorServicesMode.enabled else { throw XCTSkip("Run with the Simulator Purchases scheme") }
         let simulator = SimulatorServices.shared
@@ -263,7 +331,7 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         simulator.reset()
         let service = ServicesPurchaseService(dependencies: .simulator)
         let products = try await service.catalog(jid: "local-test@example.invalid")
-        XCTAssertEqual(Set(products.map(\.storeProductID)), Set(SimulatorServices.productIDs))
+        XCTAssertEqual(Set(products.map(\.storeProductID)), Set(simulator.allProductIDs))
         let result = await service.purchase(productID: SimulatorServices.productIDs[0], jid: "local-test@example.invalid")
         XCTAssertEqual(result.status, .confirmed)
         XCTAssertTrue(simulator.store.presentation(jid: "local-test@example.invalid").hasActiveEntitlement)
