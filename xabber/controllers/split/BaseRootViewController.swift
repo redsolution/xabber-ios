@@ -659,7 +659,7 @@ extension UIViewController {
             tableView.backgroundView = nil
         } else if !(tableView.backgroundView is ChatBackgroundBackdropView) {
             let backdrop = ChatBackgroundBackdropView()
-            backdrop.reload(encrypted: false)
+            backdrop.reloadFromSettings()
             NotificationCenter.default.addObserver(
                 backdrop,
                 selector: #selector(ChatBackgroundBackdropView.reloadFromSettings),

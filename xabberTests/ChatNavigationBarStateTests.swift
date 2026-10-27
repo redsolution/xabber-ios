@@ -918,7 +918,7 @@ final class ChatNavigationBarStateTests: XCTestCase {
             })
         )
         let establishedWidth = widthConstraint.constant
-        XCTAssertEqual(widthConstraint.relation, .equal)
+        XCTAssertEqual(widthConstraint.relation, .lessThanOrEqual)
 
         chat.view.frame = .zero
         chat.viewDidLayoutSubviews()

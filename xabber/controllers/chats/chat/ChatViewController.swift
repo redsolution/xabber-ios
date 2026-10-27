@@ -6486,7 +6486,7 @@ class ChatViewController: MessagesViewController {
             return
         }
         let targetWidth = NavigationTitlePillSizing.width(
-            columnWidth: navBarWidth, bottomPillWidth: xabberInputView.composerPillWidth)
+            columnWidth: navBarWidth, bottomPillWidth: xabberInputView?.composerPillWidth ?? 0)
         if navigationTitlePreferredWidthConstraint == nil {
             let preferred = titleButton.widthAnchor.constraint(equalToConstant: targetWidth)
             preferred.priority = UILayoutPriority(998)
