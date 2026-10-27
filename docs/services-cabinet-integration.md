@@ -60,3 +60,9 @@ The simulator is left on Confirm Account Creation. Create account was not presse
 ## Account confirmation follow-up
 
 The user authorized confirming/creating a test Services account. On reopening the cabinet, its API requests initially failed intermittently, then the existing account overview loaded successfully for `igor.boldin@xmppdev01.xabber.com`: Basic plan, 30 MB cloud storage, Safe Link Relay and Basic Support. The live screen shows Cloud storage, Billing, Message history and Recovery email. No Create account action was needed or submitted, no new XMPP identity was created, and no payment was initiated. The iPhone simulator is left on this functioning overview for user testing. This supersedes the earlier observation that the cabinet was left at account confirmation.
+
+## Redeployed iOS header check
+
+Verified the deployed header-only frontend change in the running iPhone simulator. Opened Xabber Account again from Settings and reached Igor's Basic / 30 MB overview. The cabinet's header, hamburger and back arrow are hidden; the native header remains. Opened Billing: native title changed to Billing, no duplicate web header, and native Back returned to Account. No purchases were initiated.
+
+Remaining app navigation defect reproduced: after Account → Billing → native Back → Account, pressing Back at Account follows WKWebView history to Billing instead of returning to Settings. The current root handler falls through to `webView.goBack()` whenever browser history exists. Header hiding does not fix this. Reopening loaded successfully in this run but took tens of seconds; the pre-existing failed-load screen was present at the start, so reopening reliability is not considered resolved. Left the simulator on Account overview. No application code was changed during this verification.
