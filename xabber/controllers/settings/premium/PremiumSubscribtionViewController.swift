@@ -527,6 +527,12 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     }
 
     @objc private func manageSubscriptionTapped() {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled, let scene = view.window?.windowScene {
+            Task { try? await AppStore.showManageSubscriptions(in: scene) }
+            return
+        }
+        #endif
         if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
             UIApplication.shared.open(url)
         }

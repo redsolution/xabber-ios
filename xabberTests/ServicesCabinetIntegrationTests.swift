@@ -242,6 +242,35 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(purchaseCalls, 0)
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    func testSimulatorEntitlementsAreAccountScopedAndResetWithoutRealState() {
+        let defaults = UserDefaults(suiteName: "xabber.simulator.services.unit-tests")!
+        let store = SimulatorSubscriptionStore(defaults: defaults)
+        store.reset()
+        store.set(jid: "local-alice", productID: "com_xabber_premium_account.monthly", expires: Date().addingTimeInterval(3600))
+        XCTAssertTrue(store.presentation(jid: "local-alice").hasActiveEntitlement)
+        XCTAssertFalse(store.presentation(jid: "local-bob").hasActiveEntitlement)
+        store.reset()
+        XCTAssertFalse(store.presentation(jid: "local-alice").hasActiveEntitlement)
+    }
+
+    func testLocalStoreKitPurchaseActivatesSimulatorService() async throws {
+        guard SimulatorServicesMode.enabled else { throw XCTSkip("Run with the Simulator Purchases scheme") }
+        let simulator = SimulatorServices.shared
+        try simulator.prepare()
+        simulator.session?.disableDialogs = true
+        defer { simulator.session?.disableDialogs = false }
+        simulator.reset()
+        let service = ServicesPurchaseService(dependencies: .simulator)
+        let products = try await service.catalog(jid: "local-test@example.invalid")
+        XCTAssertEqual(Set(products.map(\.storeProductID)), Set(SimulatorServices.productIDs))
+        let result = await service.purchase(productID: SimulatorServices.productIDs[0], jid: "local-test@example.invalid")
+        XCTAssertEqual(result.status, .confirmed)
+        XCTAssertTrue(simulator.store.presentation(jid: "local-test@example.invalid").hasActiveEntitlement)
+        simulator.reset()
+    }
+    #endif
+
     func testBackendConfirmationExcludesSharedPlans() throws {
         let plan: [String: Any] = [
             "id": 42, "status": 2, "is_shared": true,

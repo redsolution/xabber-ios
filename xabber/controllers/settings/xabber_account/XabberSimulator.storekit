@@ -1,0 +1,66 @@
+{
+  "identifier": "f0a5c491-4b62-4925-9989-3a7cd0312bf6",
+  "nonRenewingSubscriptions": [],
+  "products": [],
+  "settings": {
+    "_failTransactionsEnabled": false,
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [
+    {
+      "id": "simulator-premium-group",
+      "localizations": [],
+      "name": "Xabber Premium Simulator",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "5.00",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "bb842b90-2040-4072-ade6-e0c4f85d95c8",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Simulator test subscription. No charges.",
+              "displayName": "Premium Plan",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com_xabber_premium_account.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Premium monthly",
+          "subscriptionGroupID": "simulator-premium-group",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "50.00",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "3fdcaa52-f763-4011-bac2-6a15936de5f3",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Simulator test subscription. No charges.",
+              "displayName": "Premium Plan",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com_xabber_premium_account.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Premium yearly",
+          "subscriptionGroupID": "simulator-premium-group",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

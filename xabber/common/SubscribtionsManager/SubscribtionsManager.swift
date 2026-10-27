@@ -1570,6 +1570,22 @@ class SubscribtionsManager: NSObject {
     }
 
     func fetchProducts(jid: String, completion: @escaping (SubscriptionCatalogFetchResult) -> Void) {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled {
+            Task { @MainActor in
+                do {
+                    try SimulatorServices.shared.prepare()
+                    SimulatorServices.shared.register(jid)
+                    self.apiProduct = SimulatorServices.apiProduct
+                    self.products = try await Product.products(for: SimulatorServices.productIDs)
+                    completion(.init(product: self.apiProduct, source: .remote, warningMessage: nil, errorMessage: nil))
+                } catch {
+                    completion(.init(product: nil, source: .empty, warningMessage: nil, errorMessage: "Could not start local StoreKit testing: \(error.localizedDescription)"))
+                }
+            }
+            return
+        }
+        #endif
         guard let apiUrl = SubscribtionsSecretStore.bundle?.api_url else {
             let fallbackIds = SubscribtionsSecretStore.bundle?.product_list ?? []
             let fallbackProduct = Self.apiProductFromFallbackProductIds(fallbackIds)
@@ -1725,6 +1741,16 @@ class SubscribtionsManager: NSObject {
         verifiedProductsCallback: (([AccountProductEntitlement]?) -> Void)? = nil,
         callback: ((Bool) -> Void)? = nil
     ) {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled {
+            Task { @MainActor in
+                let products = SimulatorServices.shared.entitlements(jid: jid)
+                verifiedProductsCallback?(products)
+                callback?(!products.isEmpty)
+            }
+            return
+        }
+        #endif
         logSubscriptionDiagnostic(
             event: .accountProductsRefreshStarted,
             attemptID: diagnosticAttemptID,
@@ -2273,6 +2299,14 @@ class SubscribtionsManager: NSObject {
         diagnosticAttemptID: UUID = UUID(),
         diagnosticSource: SubscriptionDiagnosticEvent.Source = .transactionUpdates
     ) async -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled {
+            return await SimulatorServices.shared.accept(transaction, jid: fallbackJid)
+        }
+        #endif
+        // Xcode-signed transactions are local test artifacts, never server receipts.
+        if #available(iOS 16.0, *), transaction.environment == .xcode { return false }
+
         let transactionId = "\(transaction.id)"
         let expirationState: SubscriptionDiagnosticEvent.ExpirationState
         if let expiration = transaction.expirationDate {
@@ -2493,6 +2527,9 @@ class SubscribtionsManager: NSObject {
     }
 
     func hasActiveSubsription(for jid: String? = nil) -> Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled { return SimulatorSubscriptionStore.shared.presentation(jid: jid).hasActiveEntitlement }
+        #endif
         do {
             let realm = try WRealm.safe()
             realm.refresh()
@@ -2534,6 +2571,10 @@ class SubscribtionsManager: NSObject {
         scheduledProductId: String? = nil,
         scheduledEffectiveDate: Date? = nil
     ) -> SubscriptionPresentationState {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled { return SimulatorSubscriptionStore.shared.presentation(jid: jid) }
+        #endif
+
         do {
             let realm = try WRealm.safe()
             realm.refresh()

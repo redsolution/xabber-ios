@@ -77,7 +77,12 @@ final class ServicesPurchaseService {
         var rememberPhase: (String, String?) -> Void = { _, _ in }
     }
 
-    static let shared = ServicesPurchaseService(dependencies: .live)
+    static let shared: ServicesPurchaseService = {
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled { return ServicesPurchaseService(dependencies: .simulator) }
+        #endif
+        return ServicesPurchaseService(dependencies: .live)
+    }()
     private let dependencies: Dependencies
     private var purchasing = false
     // Retain unresolved transactions so reopening the cabinet cannot charge again.
@@ -188,6 +193,15 @@ final class ServicesPurchaseService {
         phases[jid] = phase
         dependencies.rememberPhase(jid, phase)
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func resetSimulator() {
+        guard SimulatorServicesMode.enabled else { return }
+        SimulatorServices.shared.reset()
+        awaitingConfirmation.removeAll()
+        phases.removeAll()
+    }
+    #endif
 
     private func clearPending(jid: String) {
         rememberPhase(nil, jid: jid)
