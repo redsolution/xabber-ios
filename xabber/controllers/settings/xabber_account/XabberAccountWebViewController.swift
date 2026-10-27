@@ -15,8 +15,8 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     private var bridge: ServicesCabinetBridge?
     private var authorizationTask: Task<Void, Never>?
     private let statusLabel = UILabel()
-    private var hasNativeSession = false
-    private var compatibilityCheck: DispatchWorkItem?
+    private var breadcrumbDepth = 0
+    private var authorizationRenewals = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -39,10 +39,11 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         }
     }
 
-    deinit { authorizationTask?.cancel(); compatibilityCheck?.cancel() }
+    deinit { authorizationTask?.cancel() }
 
     @objc private func backButtonTapped() {
-        if webView?.canGoBack == true { webView.goBack() }
+        if breadcrumbDepth > 1 { webView?.evaluateJavaScript("window.xabberCabinetBack()", completionHandler: nil) }
+        else if webView?.canGoBack == true { webView.goBack() }
         else { navigationController?.popViewController(animated: true) }
     }
 
@@ -67,12 +68,12 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         let bridge = ServicesCabinetBridge(controller: self)
         self.bridge = bridge
         config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "xabberServices")
-        // Credentials are returned only by the versioned session handshake.
-        // An older Stripe-only frontend must never receive an authenticated
-        // session in a native purchase context.
+        guard let script = try? ServicesCabinetEmbed.script(cabinetURL: policy.launchURL) else {
+            showStatus("Couldn’t prepare the Services view."); return
+        }
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let webView = WKWebView(frame: .zero, configuration: config)
         self.webView = webView
-        webView.isHidden = true
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -91,27 +92,49 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     }
 
     fileprivate func handle(_ message: WKScriptMessage, reply: @escaping (Any?, String?) -> Void) {
-        guard message.webView === webView, message.frameInfo.isMainFrame,
-              let url = message.frameInfo.request.url, policy?.allows(url, isMainFrame: true) == true,
-              let currentURL = webView.url, policy?.allows(currentURL, isMainFrame: true) == true,
+        guard message.webView === webView,
+              let url = message.frameInfo.request.url,
+              policy?.allows(url, isMainFrame: message.frameInfo.isMainFrame) == true,
               let request = message.body as? [String: Any],
               let action = request["action"] as? String else {
-            reply(nil, "Untrusted cabinet request.")
-            return
+            reply(nil, "Untrusted cabinet request."); return
         }
         let jid = sessionOwner
         Task { [weak self, service] in
             do {
                 let value: Any
                 switch action {
-                case "session":
+                case "embeddedToken":
                     guard let token = await service.authorize(jid: jid) else { reply(nil, "Authorization unavailable."); return }
-                    self?.hasNativeSession = true
-                    self?.compatibilityCheck?.cancel()
                     self?.statusLabel.removeFromSuperview()
-                    self?.webView.isHidden = false
-                    value = ["version": 1, "jid": jid, "token": token, "platform": "ios", "capabilities": ["storekit"],
-                             "apiBaseURL": CommonConfigManager.shared.config.xabber_account_api_url] as [String: Any]
+                    value = ["token": token, "color": AccountColorManager.shared.colorItem(for: jid).key]
+                case "networkFailure":
+                    #if DEBUG
+                    NSLog("SERVICES_CABINET request_failed http_status=%ld", request["status"] as? Int ?? -1)
+                    #endif
+                    value = ["status": "recorded"]
+                case "embeddedLoaded":
+                    self?.statusLabel.removeFromSuperview()
+                    value = ["status": "loaded"]
+                case "breadcrumbs":
+                    let breadcrumbs = request["breadcrumbs"] as? [[String: Any]] ?? []
+                    self?.breadcrumbDepth = breadcrumbs.count
+                    self?.title = breadcrumbs.last?["name"] as? String ?? "Xabber Services"
+                    value = ["status": "updated"]
+                case "embeddedUnauthorized":
+                    guard let self, self.authorizationRenewals == 0 else { reply(nil, "Authorization rejected."); return }
+                    self.authorizationRenewals += 1
+                    XabberAccountManager.shared.clearToken(for: jid)
+                    guard await service.authorize(jid: jid) != nil else { reply(nil, "Authorization unavailable."); return }
+                    value = ["status": "renewed"]
+                case "embeddedDeleted":
+                    XabberAccountManager.shared.clearToken(for: jid)
+                    self?.navigationController?.popViewController(animated: true)
+                    value = ["status": "closed"]
+                case "embeddedError":
+                    self?.showStatus("Couldn’t authorize Xabber Services. Check your connection and reopen Services.")
+                    self?.webView.isHidden = true
+                    value = ["status": "error"]
                 case "catalog": value = try Self.json(await service.catalog(jid: jid))
                 case "purchase":
                     guard let id = request["productID"] as? String, !id.isEmpty else { reply(nil, "Choose a supported product."); return }
@@ -151,23 +174,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         }
     }
 
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        hasNativeSession = false
-        compatibilityCheck?.cancel()
-        webView.isHidden = true
-        showStatus("Connecting to Xabber Services…")
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard !hasNativeSession else { return }
-        let check = DispatchWorkItem { [weak self] in
-            guard let self, !self.hasNativeSession else { return }
-            self.showStatus("This cabinet deployment needs the iOS integration update. Please update the Services frontend, then reopen it.")
-        }
-        compatibilityCheck = check
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: check)
-    }
-
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
         webView.isHidden = true
@@ -181,5 +187,56 @@ private final class ServicesCabinetBridge: NSObject, WKScriptMessageHandlerWithR
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
         guard let controller else { replyHandler(nil, "Cabinet closed."); return }
         controller.handle(message, reply: replyHandler)
+    }
+}
+
+/// Supplies the opener/parent message exchange expected by the unmodified
+/// cabinet, while keeping the actual cabinet as the top-level HTTPS document.
+enum ServicesCabinetEmbed {
+    static func script(cabinetURL: URL) throws -> String {
+        var origin = URLComponents()
+        origin.scheme = cabinetURL.scheme
+        origin.host = cabinetURL.host
+        if cabinetURL.port != 443 { origin.port = cabinetURL.port }
+        let data = try JSONSerialization.data(withJSONObject: origin.string!, options: .fragmentsAllowed)
+        let originLiteral = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
+        return """
+        (() => {
+          const cabinetOrigin = \(originLiteral);
+          if (window.location.origin !== cabinetOrigin || window.top !== window) return;
+          // The cabinet selects opener first, then parent. A self opener keeps
+          // MessageEvent.source equal to its selected host window.
+          window.opener = window;
+          const send = request => window.webkit.messageHandlers.xabberServices.postMessage(request);
+          const originalOpen = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function(...args) {
+            this.addEventListener('loadend', () => {
+              if (this.status === 0 || this.status >= 400)
+                send({action: 'networkFailure', status: this.status}).catch(() => {});
+            });
+            return originalOpen.apply(this, args);
+          };
+          window.addEventListener('message', async event => {
+            if (event.source !== window || event.origin !== cabinetOrigin) return;
+            const data = event.data;
+            if (!data || typeof data.type !== 'string') return;
+            try {
+              if (data.type === 'REQUEST_TOKEN') {
+                const response = await send({action: 'embeddedToken'});
+                window.postMessage({type: 'TOKEN_RESPONSE', token: response.token,
+                    color: response.color, platform: 'ios'}, cabinetOrigin);
+              } else if (data.type === 'BREADCRUMBS') {
+                await send({action: 'breadcrumbs', breadcrumbs: data.breadcrumbs});
+              } else if (data.type === 'ACCOUNT_UNAUTHORIZED') {
+                await send({action: 'embeddedUnauthorized'});
+                window.location.reload();
+              } else if (data.type === 'ACCOUNT_DELETED') {
+                await send({action: 'embeddedDeleted'});
+              }
+            } catch (_) { await send({action: 'embeddedError'}); }
+          });
+          window.xabberCabinetBack = () => window.postMessage({type: 'BREADCRUMBS_BACK'}, cabinetOrigin);
+        })();
+        """
     }
 }

@@ -17,29 +17,24 @@ The user supplied the test frontend `https://testrun.xabber.com:8084/` and confi
 
 No configuration secrets are committed. Other installations must configure the matching issuer and subscription resource API explicitly. Do not accidentally send DXS authorization tokens to the production Services resource API.
 
-The remote test server is a Vite-served frontend. Its `/src/services/auth.js` did not include the native adapter during verification. The companion branch is in `../xabber-services-ui-integration`, branch `codex/ios-cabinet-integration`. That frontend must be deployed before the cabinet can authorize inside the updated app. No remote deployment or real purchase was performed.
+## Existing cabinet handoff (current implementation)
 
-## Bridge contract, version 1
+The user clarified that the running cabinet must be embedded unchanged. No SSH access, server deployment, or frontend update is required. The earlier companion frontend adapter on `codex/ios-cabinet-integration` is experimental and is not required for opening the cabinet.
 
-`window.webkit.messageHandlers.xabberServices.postMessage(request)` returns a Promise through `WKScriptMessageHandlerWithReply`.
+Reference implementation: `~/Projects/xabber-web/src/accounts.js`, `initServiceAuth`, `openXabberAccountSettings`, `handleServiceMessage`, and `frameBackToMenu`.
 
-| Action | Input | Output |
-| --- | --- | --- |
-| `session` | none | `version`, `jid`, `token`, `platform`, `apiBaseURL`, `capabilities: ['storekit']` |
-| `catalog` | none | supported products with `productID`, `priceID`, `storeProductID`, Apple `name` and `displayPrice`, `period` |
-| `purchase` | `productID` (StoreKit identifier) | `status`, captured `jid`, `productID` |
-| `refresh` | optional StoreKit `productID` | fresh backend confirmation status |
-| `restore` | none | account-scoped restore and backend confirmation status |
-| `manageSubscriptions` | none | Apple subscription management sheet |
-| `unauthorized` | none | invalidate this owner's cached Services token |
+1. Obtain the Services JWT through the existing HTTP code-request / XMPP HTTP-auth IQ / HTTP confirmation flow. Reuse a valid cached token for the captured account.
+2. Load the configured cabinet HTTPS URL in the main WKWebView, with `platform=ios` before the hash.
+3. A document-start, main-frame-only adapter supplies a self opener so the unchanged cabinet can select its host window, just as it selects `window.opener` or `window.parent` in the web client.
+4. Handle `REQUEST_TOKEN` and answer `TOKEN_RESPONSE` with the Services token, account color and platform. Validate the exact configured HTTPS origin (including port), main frame, and message source. Tokens are not injected into localStorage or put in the URL; the cabinet's own auth module stores the response.
+5. Forward `BREADCRUMBS` to the native title/back control and send `BREADCRUMBS_BACK` when navigating within the cabinet.
+6. On `ACCOUNT_UNAUTHORIZED`, clear and renew the captured account's token once and reload. On `ACCOUNT_DELETED`, clear the token and return to settings. Failed renewal cannot loop indefinitely.
 
-The web caller cannot select another JID or supply a StoreKit account token. Requests are limited to the main frame at the exact configured HTTPS origin, including port. Credentials are never embedded in a URL or injected into every document. A weak message proxy avoids retaining the controller through WKWebView. A frontend without the versioned handshake is kept hidden and receives no authenticated session; it cannot silently use its older Stripe-only purchase flow.
-
-Platform metadata does not enable payments. Only the native handshake advertises StoreKit. The Vue app keeps web Stripe checkout when no host exists. In native mode, all existing Stripe charge endpoints are blocked in the API transport; existing subscription cancellation/payment-method management stays separate. Native bearer requests are limited to the configured HTTPS API origin, and account data must match the native session JID.
+The versioned-handshake compatibility gate from the first implementation was removed. The cabinet remains a top-level document to avoid third-party iframe storage restrictions in WebKit. Native message handlers use a weak proxy.
 
 ## Payment semantics and limits
 
-- Native Premium and the cabinet use the same account-bound service.
+- Native Premium uses the account-bound StoreKit service. The currently deployed cabinet retains its existing payment UI; opening/authenticating it does not require a new payment adapter.
 - The catalog is the existing iOS backend catalog intersected with available auto-renewing StoreKit products. Prices come from StoreKit, not Stripe arithmetic.
 - Cancellation, pending approval, failure, an in-progress operation, and backend confirmation are distinct outcomes.
 - Apple success alone is not backend confirmation. Only a fresh successful account-products response, an owned active iOS entitlement, and the exact StoreKit product ID confirm the purchase. Local cached entitlements and shared plans cannot do so.
@@ -53,4 +48,11 @@ Platform metadata does not enable payments. Only the native handshake advertises
 - iPad Pro 11-inch M4 / iOS 26: 39 focused tests passed (cabinet integration, authentication, native close navigation, title glass, glass style).
 - Companion Services UI: Node tests and production Vite build passed; see its `NATIVE_IOS_INTEGRATION.md` for the final web test count and deployment instructions.
 - These test actions compiled and signed the affected iOS targets. Test storage and account auto-connect were isolated.
-- Pending live acceptance: deploy the companion frontend, open the cabinet with a connected Services-capable XMPP account, verify auto-authorization and account display, then validate purchase/cancel/pending/restore with an Apple sandbox account and backend notifications. No charge was authorized or made in this task.
+- Current embed follow-up: 12 focused cabinet/auth policy tests passed and the normal app build succeeded. Live simulator validation is recorded below. No server changes or real payments were performed.
+- Native payment acceptance remains separate: use Apple sandbox to validate purchase/cancel/pending/restore with the matching backend notifications. The existing cabinet is not claimed to have StoreKit purchase buttons merely because it is embedded.
+
+## Existing-cabinet live validation
+
+The normal `xabber.ios` app was built, installed and launched on iPhone 17 Pro / iOS 26 with the saved Igor account. Settings → Xabber Account loaded the unchanged `https://testrun.xabber.com:8084/` frontend. Its native navigation title changed to Account through the breadcrumb exchange; the token response reached the cabinet without a separate web login. After transient account-loading errors, the cabinet routed to **Confirm Account Creation**. HTTP-status-only diagnostics recorded 404 responses; no tokens or response bodies were logged. The public iOS catalog returned 200 and the API preflight allowed the cabinet origin.
+
+The simulator is left on Confirm Account Creation. Create account was not pressed, and no agreement or payment was accepted. The host changes passed 12 focused tests; the final normal simulator app build succeeded. The account color key is forwarded from AccountColorManager, as in the web client's token response. No SSH access or server changes were needed.

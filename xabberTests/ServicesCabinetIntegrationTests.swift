@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import xabber
 
 @MainActor
@@ -25,6 +26,25 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(components.fragment, "/account/")
         XCTAssertEqual(components.queryItems?.filter { $0.name == "platform" }.map(\.value), ["ios"])
         XCTAssertEqual(components.queryItems?.first { $0.name == "color" }?.value, "teal")
+    }
+
+    func testEmbedUsesExistingWebClientTokenAndBreadcrumbMessages() throws {
+        let url = URL(string: "https://testrun.xabber.com:8084/?platform=ios")!
+        let html = try ServicesCabinetEmbed.script(cabinetURL: url)
+        XCTAssertTrue(html.contains("REQUEST_TOKEN"))
+        XCTAssertTrue(html.contains("TOKEN_RESPONSE"))
+        XCTAssertTrue(html.contains("BREADCRUMBS_BACK"))
+        XCTAssertTrue(html.contains("ACCOUNT_UNAUTHORIZED"))
+        XCTAssertFalse(html.contains("localStorage.setItem"))
+        XCTAssertFalse(html.contains("capabilities"))
+    }
+
+    func testTokenShimRequiresExactOriginAndTopLevelMessageSource() throws {
+        let script = try ServicesCabinetEmbed.script(cabinetURL: URL(string: "https://testrun.xabber.com:8084/")!)
+        XCTAssertTrue(script.contains("window.location.origin !== cabinetOrigin"))
+        XCTAssertTrue(script.contains("event.source !== window || event.origin !== cabinetOrigin"))
+        XCTAssertTrue(script.contains("window.opener = window"))
+        XCTAssertFalse(script.contains("postMessage({type: 'TOKEN_RESPONSE'}, '*')"))
     }
 
     func testNoAuthenticationPreventsPurchase() async {
