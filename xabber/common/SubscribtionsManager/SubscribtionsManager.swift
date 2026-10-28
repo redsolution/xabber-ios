@@ -1084,7 +1084,7 @@ class SubscribtionsManager: NSObject {
 
     static func accountProductsRequestParameters() -> Parameters {
         [
-            "status": 2,
+            "status": "active",
             "product__group": "ios"
         ]
     }

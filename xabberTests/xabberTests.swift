@@ -40769,7 +40769,7 @@ final class SubscriptionEntitlementCacheTests: XCTestCase {
     func testAccountProductsRequestParametersFilterActiveIOSProductsOnServer() {
         let parameters = SubscribtionsManager.accountProductsRequestParameters()
 
-        XCTAssertEqual(parameters["status"] as? Int, 2)
+        XCTAssertEqual(parameters["status"] as? String, "active")
         XCTAssertEqual(parameters["product__group"] as? String, "ios")
         XCTAssertEqual(parameters.count, 2)
     }
@@ -41739,9 +41739,9 @@ final class SubscriptionEntitlementCacheTests: XCTestCase {
         XCTAssertEqual(SubscribtionsManager.shared.getState(account: "alice@xabber.com"), .expired)
     }
 
-    func testAccountProductsActiveResponseGrantsAccountScopedPremium() throws {
+    func testAccountProductsLowercaseActiveResponseGrantsAccountScopedPremium() throws {
         let expires = Date(timeIntervalSinceNow: 3600)
-        let products = accountProductsResponse(status: "ACTIVE", expires: expires.XMPPFormattedDate, priceId: "monthly")
+        let products = accountProductsResponse(status: "active", expires: expires.XMPPFormattedDate, priceId: "monthly")
 
         let activeProducts = try XCTUnwrap(SubscribtionsManager.activePremiumAccountProducts(from: products, now: Date()))
         XCTAssertEqual(activeProducts.map { $0.storeKitProductId }, ["com_xabber_premium_account.monthly"])
