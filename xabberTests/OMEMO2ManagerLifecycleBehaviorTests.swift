@@ -19,12 +19,14 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
         private var captured: [DDXMLElement] = []
         var authenticated = false
         var disconnected = false
+        var onSend: ((DDXMLElement) -> Void)?
         override var isAuthenticated: Bool { authenticated }
         override var isDisconnected: Bool { disconnected }
         override func send(_ element: DDXMLElement) {
             lock.lock()
             captured.append(element.copy() as! DDXMLElement)
             lock.unlock()
+            onSend?(element)
         }
         var elements: [DDXMLElement] {
             lock.lock()
@@ -84,6 +86,189 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
         realmKeeper = nil
         if let originalRealm { Realm.Configuration.defaultConfiguration = originalRealm }
         try super.tearDownWithError()
+    }
+
+    func testRepeatedDeviceListPEPUpdatesMembershipWithoutFetchingEveryBundle() throws {
+        let f = try fixture()
+        f.stream.authenticated = true
+        let message = try XMPPMessage(xmlString: "<message xmlns='jabber:client' type='headline' from='\(f.peer)'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='urn:xmpp:omemo:2:devices'><item id='current'><devices xmlns='urn:xmpp:omemo:2'><device id='77'/><device id='78'/></devices></item></items></event></message>")
+
+        for _ in 0..<3 { XCTAssertTrue(f.manager.onContactDeviceListReceiveHeadline(message)) }
+        drainAccount(f)
+
+        XCTAssertTrue(requests(f.stream, node: .bundle).isEmpty)
+        let snapshot = try XCTUnwrap(OMEMO2DeviceListStorageItem.get(in: WRealm.safe(), owner: f.manager.owner, jid: f.peer))
+        XCTAssertEqual(Set(snapshot.deviceIDs), [77, 78])
+        XCTAssertTrue(snapshot.isKnown)
+    }
+
+    func testExplicitSecretChatPreparationFetchesOnlyMissingBundlesWithoutPresencePEP() throws {
+        let f = try fixture()
+        try addIdentity(owner: f.manager.owner, jid: f.peer, id: 77)
+        withUIAction(f) { ui in
+            f.manager.prepareSecretChat(wit: f.peer, success: nil, fail: nil)
+            resumeUIAction(ui, fixture: f)
+        }
+        let id = try XCTUnwrap(requests(f.stream, node: .device).only?.attributeStringValue(forName: "id"))
+        let reply = try deviceListReply(f, id: id, ids: [77, 78])
+
+        XCTAssertTrue(f.manager.read(withIQ: reply))
+        drainAccount(f)
+
+        XCTAssertEqual(try requests(f.stream, node: .bundle).map(requestDeviceID), [78])
+        XCTAssertNil(try WRealm.safe().object(ofType: RosterStorageItem.self,
+            forPrimaryKey: RosterStorageItem.genPrimary(jid: f.peer, owner: f.manager.owner)))
+    }
+
+    func testExplicitChatOpeningUsesKnownDeviceListToFetchOneMissingBundle() throws {
+        let f = try fixture()
+        try knownPeerSnapshot(f, ids: [77, 78])
+        try addIdentity(owner: f.manager.owner, jid: f.peer, id: 77)
+        withUIAction(f) { ui in
+            f.manager.initChat(jid: f.peer)
+            f.manager.initChat(jid: f.peer)
+            resumeUIAction(ui, fixture: f)
+        }
+
+        XCTAssertTrue(requests(f.stream, node: .device).isEmpty)
+        XCTAssertEqual(try requests(f.stream, node: .bundle).map(requestDeviceID), [78])
+    }
+
+    func testPendingExplicitSecretChatDemandCanUseNewerPEPDeviceListWithoutDuplicateFetch() throws {
+        let f = try fixture()
+        withUIAction(f) { ui in
+            f.manager.prepareSecretChat(wit: f.peer, success: nil, fail: nil)
+            resumeUIAction(ui, fixture: f)
+        }
+        let id = try XCTUnwrap(requests(f.stream, node: .device).only?.attributeStringValue(forName: "id"))
+        let message = try XMPPMessage(xmlString: "<message xmlns='jabber:client' type='headline' from='\(f.peer)'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='urn:xmpp:omemo:2:devices'><item id='current'><devices xmlns='urn:xmpp:omemo:2'><device id='77'/></devices></item></items></event></message>")
+
+        XCTAssertTrue(f.manager.onContactDeviceListReceiveHeadline(message))
+        XCTAssertTrue(f.manager.onContactDeviceListReceiveHeadline(message))
+        XCTAssertTrue(f.manager.read(withIQ: try deviceListReply(f, id: id, ids: [77])))
+        drainAccount(f)
+
+        XCTAssertEqual(try requests(f.stream, node: .bundle).map(requestDeviceID), [77])
+    }
+
+    func testSessionResetDiscardsExplicitBundleDemandAndRejectsItsLateDeviceListIQ() throws {
+        let f = try fixture()
+        withUIAction(f) { ui in
+            f.manager.prepareSecretChat(wit: f.peer, success: nil, fail: nil)
+            resumeUIAction(ui, fixture: f)
+        }
+        let id = try XCTUnwrap(requests(f.stream, node: .device).only?.attributeStringValue(forName: "id"))
+
+        f.manager.clearSession()
+
+        XCTAssertFalse(f.manager.read(withIQ: try deviceListReply(f, id: id, ids: [77])))
+        drainAccount(f)
+        XCTAssertFalse(f.manager.queryIds.contains(id))
+        XCTAssertTrue(f.manager.omemo2DeviceListRequests.isEmpty)
+        XCTAssertTrue(requests(f.stream, node: .bundle).isEmpty)
+    }
+
+    func testResetCancelsExplicitBundleDemandAlreadyQueuedOnTheAccount() throws {
+        let f = try fixture()
+        try knownPeerSnapshot(f, ids: [77])
+        f.stream.authenticated = true
+        holdAccountQueue(f) {
+            f.manager.getContactDevices(f.stream, jid: f.peer, requestBundles: true)
+            f.manager.clearSession()
+        }
+        drainAccount(f)
+
+        XCTAssertTrue(requests(f.stream, node: .bundle).isEmpty)
+    }
+
+    func testExpiredDeviceListDemandReleasesItsCorrelationForExplicitRetry() throws {
+        let f = try fixture()
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        f.manager.omemo2MaintenanceNow = { now }
+        withUIAction(f) { ui in
+            f.manager.prepareSecretChat(wit: f.peer, success: nil, fail: nil)
+            resumeUIAction(ui, fixture: f)
+        }
+        let oldID = try XCTUnwrap(requests(f.stream, node: .device).only?.attributeStringValue(forName: "id"))
+        now = now.addingTimeInterval(OmemoManager.omemo2PublicationIQTimeout + 1)
+
+        withUIAction(f) { ui in
+            f.manager.prepareSecretChat(wit: f.peer, success: nil, fail: nil)
+            resumeUIAction(ui, fixture: f)
+        }
+
+        XCTAssertEqual(requests(f.stream, node: .device).count, 2)
+        XCTAssertNil(f.manager.omemo2DeviceListRequests[oldID])
+        XCTAssertFalse(f.manager.queryIds.contains(oldID))
+        XCTAssertEqual(f.manager.omemo2DeviceListRequests.count, 1)
+        XCTAssertFalse(f.manager.read(withIQ: try deviceListReply(f, id: oldID, ids: [77])))
+    }
+
+    func testActualSendDemandPromotesAnAlreadyPendingOrdinaryDeviceListRequest() throws {
+        let f = try fixture()
+        try ownSnapshot(f, ids: [42])
+        f.stream.authenticated = true
+        f.manager.getContactDevices(f.stream, jid: f.peer)
+        let id = try XCTUnwrap(requests(f.stream, node: .device).only?.attributeStringValue(forName: "id"))
+
+        f.manager.requestMissingDeviceLists(jid: f.peer)
+        drainAccount(f)
+        XCTAssertTrue(f.manager.read(withIQ: try deviceListReply(f, id: id, ids: [77])))
+        drainAccount(f)
+
+        XCTAssertEqual(requests(f.stream, node: .device).count, 1)
+        XCTAssertEqual(try requests(f.stream, node: .bundle).map(requestDeviceID), [77])
+    }
+
+    func testActualSendDemandRetriesAnExpiredLostDeviceListRatherThanTreatingItAsLive() throws {
+        let f = try fixture()
+        try ownSnapshot(f, ids: [42])
+        f.stream.authenticated = true
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        f.manager.omemo2MaintenanceNow = { now }
+        f.manager.getContactDevices(f.stream, jid: f.peer)
+        let oldID = try XCTUnwrap(requests(f.stream, node: .device).only?.attributeStringValue(forName: "id"))
+        now = now.addingTimeInterval(OmemoManager.omemo2PublicationIQTimeout + 1)
+
+        f.manager.requestMissingDeviceLists(jid: f.peer)
+        drainAccount(f)
+
+        XCTAssertEqual(requests(f.stream, node: .device).count, 2)
+        XCTAssertNil(f.manager.omemo2DeviceListRequests[oldID])
+        XCTAssertFalse(f.manager.queryIds.contains(oldID))
+        XCTAssertFalse(f.manager.read(withIQ: try deviceListReply(f, id: oldID, ids: [77])))
+    }
+
+    func testBundlePEPBeforeLateExtensionPreparationStillCommitsItsValidatedCache() throws {
+        let f = try fixture()
+        try ownSnapshot(f, ids: [42])
+        let bundle = try peerBundle(owner: f.peer, id: 77)
+
+        XCTAssertTrue(f.manager.onContactDeviceReceiveHeadline(try bundleHeadline(from: f.peer, bundle: bundle)))
+        f.manager.onStreamPrepared(f.stream)
+        drainMainRunLoop()
+        drainAccount(f)
+
+        let identity = try XCTUnwrap(WRealm.safe().object(ofType: SignalIdentityStorageItem.self,
+            forPrimaryKey: SignalIdentityStorageItem.genRpimary(owner: f.manager.owner, jid: f.peer, deviceId: 77)))
+        XCTAssertEqual(identity.identityKey, bundle.identityKey.base64EncodedString())
+    }
+
+    func testActualSessionResetRejectsBundlePEPQueuedBeforeDisconnect() throws {
+        let f = try fixture()
+        let bundle = try peerBundle(owner: f.peer, id: 77)
+
+        XCTAssertTrue(f.manager.onContactDeviceReceiveHeadline(try bundleHeadline(from: f.peer, bundle: bundle)))
+        f.manager.clearSession()
+        drainMainRunLoop()
+
+        XCTAssertNil(try WRealm.safe().object(ofType: SignalIdentityStorageItem.self,
+            forPrimaryKey: SignalIdentityStorageItem.genRpimary(owner: f.manager.owner, jid: f.peer, deviceId: 77)))
+    }
+
+    private func deviceListReply(_ f: Fixture, id: String, ids: [Int]) throws -> XMPPIQ {
+        let devices = ids.map { "<device id='\($0)'/>" }.joined()
+        return try XMPPIQ(xmlString: "<iq xmlns='jabber:client' type='result' id='\(id)' from='\(f.peer)'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='urn:xmpp:omemo:2:devices'><item id='current'><devices xmlns='urn:xmpp:omemo:2'>\(devices)</devices></item></items></pubsub></iq>")
     }
 
     func testDisconnectedPreparedStreamCannotResetRequestsOrStartRegistration() throws {
@@ -711,7 +896,7 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
         try assertXabberBundlePackets(f, count: 1)
         XCTAssertFalse(try ownIdentity(f).isPublicated)
         let requestID = try XCTUnwrap(Array(f.manager.omemo2BundlePublications.keys).only)
-        XCTAssertTrue(f.manager.onOMEMO2PublicationResult(XMPPIQ(iqType: .result, to: nil, elementID: requestID)))
+        XCTAssertTrue(f.manager.onOMEMO2PublicationResult(managedReply(f, id: requestID), on: f.stream))
         XCTAssertTrue(try ownIdentity(f).isPublicated)
         let realm = try WRealm.safe()
         XCTAssertEqual(Array(try XCTUnwrap(OMEMO2DeviceListStorageItem.get(in: realm, owner: f.manager.owner, jid: f.manager.owner)).deviceIDs), [99])
@@ -754,7 +939,7 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
                 : "<\(condition) xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>"
             let error = try XMPPIQ(xmlString: "<iq xmlns='jabber:client' type='error' id='\(requestID)'><error type='wait'>\(errorXML)</error></iq>")
 
-            XCTAssertTrue(f.manager.onOMEMO2PublicationResult(error))
+            XCTAssertTrue(f.manager.onOMEMO2PublicationResult(managedEnvelope(error, fixture: f), on: f.stream))
             XCTAssertNil(f.manager.omemo2BundleConfigurationRequestID)
             XCTAssertTrue(configurations(f.stream).isEmpty)
             XCTAssertFalse(try ownIdentity(f).isPublicated)
@@ -764,7 +949,7 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
             try assertXabberBundlePackets(f, count: 2)
             let retryID = try XCTUnwrap(Array(f.manager.omemo2BundlePublications.keys).only)
             XCTAssertNotEqual(requestID, retryID)
-            XCTAssertTrue(f.manager.onOMEMO2PublicationResult(XMPPIQ(iqType: .result, to: nil, elementID: retryID)))
+            XCTAssertTrue(f.manager.onOMEMO2PublicationResult(managedReply(f, id: retryID), on: f.stream))
             XCTAssertTrue(try ownIdentity(f).isPublicated)
             XCTAssertEqual(try f.storage.localBundle().deviceID, originalID)
             XCTAssertEqual(try f.storage.identity().publicKey, originalIdentity)
@@ -781,7 +966,7 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
         f.manager.omemo2RegistrationStream = nil
         f.stream.authenticated = true
 
-        XCTAssertTrue(f.manager.onOMEMO2PublicationResult(try preconditionError(id: requestID)))
+        XCTAssertTrue(f.manager.onOMEMO2PublicationResult(managedEnvelope(try preconditionError(id: requestID), fixture: f), on: f.stream))
         drainAccount(f)
 
         XCTAssertTrue(configurations(f.stream).isEmpty)
@@ -821,7 +1006,7 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
 
         try f.manager.publicateOwnDevice(f.stream, createNode: true)
 
-        let packet = try XCTUnwrap(f.stream.elements.only)
+        let packet = try XCTUnwrap(f.stream.elements.filter { !isManagedMetadataRequest($0) }.only)
         let wire = try DDXMLElement(xmlString: packet.xmlString)
         let pubsub = try XCTUnwrap(wire.element(forName: "pubsub", xmlns: "http://jabber.org/protocol/pubsub"))
         XCTAssertEqual((pubsub.children ?? []).compactMap { ($0 as? DDXMLElement)?.localName }, ["retract"])
@@ -861,13 +1046,64 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
         let features = DDXMLElement(name: "features")
         features.addChild(DDXMLElement(name: "devices", xmlns: "https://xabber.com/protocol/devices"))
         f.account.devices.setAvailable(features)
+        f.stream.authenticated = true
+        f.account.devices.recordAuthenticatedSession(on: f.stream, deviceID: "managed-test-device", didResume: false)
+        let owner = f.manager.owner
+        f.stream.onSend = { [weak manager = f.manager, weak stream = f.stream] packet in
+            guard let manager, let stream, packet.attributeStringValue(forName: "type") == "get",
+                  let id = packet.attributeStringValue(forName: "id") else { return }
+            let payload: DDXMLElement
+            if packet.element(forName: "query", xmlns: "https://xabber.com/protocol/devices#items") != nil {
+                let query = DDXMLElement(name: "query", xmlns: "https://xabber.com/protocol/devices#items")
+                let device = DDXMLElement(name: "device", xmlns: "https://xabber.com/protocol/devices")
+                device.addAttribute(withName: "id", stringValue: "managed-test-device")
+                device.addChild(DDXMLElement(name: "omemo-id", stringValue: "42")); query.addChild(device)
+                payload = query
+            } else if let items = packet.element(forName: "pubsub")?.element(forName: "items"),
+                      let node = items.attributeStringValue(forName: "node") {
+                if case .confirmation = manager.omemo2ManagedDevicesPublication.pending?.operation { return }
+                let pubsub = DDXMLElement(name: "pubsub", xmlns: OMEMO2DeviceListCodec.pubsub)
+                let resultItems = DDXMLElement(name: "items"); resultItems.addAttribute(withName: "node", stringValue: node)
+                if node == OmemoManager.NodeType.device.rawValue {
+                    let snapshot = try? WRealm.safe().object(ofType: OMEMO2DeviceListStorageItem.self, forPrimaryKey: OMEMO2DeviceListStorageItem.genPrimary(owner: owner, jid: owner))
+                    let item = DDXMLElement(name: "item"); item.addAttribute(withName: "id", stringValue: "current")
+                    item.addChild(try! DDXMLElement(xmlString: snapshot?.devicesXML ?? "<devices xmlns='urn:xmpp:omemo:2'/>"))
+                    resultItems.addChild(item)
+                } else if node == OmemoManager.NodeType.bundle.rawValue, let bundle = try? manager.omemo2Storage?.localBundle() {
+                    let item = DDXMLElement(name: "item"); item.addAttribute(withName: "id", stringValue: String(bundle.deviceID))
+                    let identity = DDXMLElement(name: "bundle", xmlns: "urn:xmpp:omemo:2")
+                    identity.addChild(DDXMLElement(name: "ik", stringValue: bundle.identityKey.base64EncodedString())); item.addChild(identity)
+                    resultItems.addChild(item)
+                }
+                pubsub.addChild(resultItems); payload = pubsub
+            } else { return }
+            let reply = XMPPIQ(iqType: .result, to: stream.myJID, elementID: id, child: payload)
+            reply.addAttribute(withName: "from", stringValue: owner)
+            _ = manager.read(withIQ: try! XMPPIQ(xmlString: reply.xmlString), on: stream)
+        }
         XCTAssertTrue(f.account.devices.isAvailable)
+    }
+
+    private func managedReply(_ f: Fixture, id: String) -> XMPPIQ {
+        managedEnvelope(XMPPIQ(iqType: .result, elementID: id), fixture: f)
+    }
+
+    private func managedEnvelope(_ iq: XMPPIQ, fixture f: Fixture) -> XMPPIQ {
+        iq.addAttribute(withName: "from", stringValue: f.manager.owner)
+        iq.addAttribute(withName: "to", stringValue: f.stream.myJID!.full)
+        return iq
+    }
+
+    private func isManagedMetadataRequest(_ packet: DDXMLElement) -> Bool {
+        packet.attributeStringValue(forName: "type") == "get" &&
+            packet.element(forName: "query", xmlns: "https://xabber.com/protocol/devices#items") != nil
     }
 
     private func assertXabberBundlePackets(_ f: Fixture, count: Int,
                                          file: StaticString = #filePath, line: UInt = #line) throws {
-        XCTAssertEqual(f.stream.elements.count, count, file: file, line: line)
-        for packet in f.stream.elements {
+        let publications = f.stream.elements.filter { $0.attributeStringValue(forName: "type") == "set" }
+        XCTAssertEqual(publications.count, count, file: file, line: line)
+        for packet in publications {
             let wire = try DDXMLElement(xmlString: packet.xmlString)
             XCTAssertEqual(wire.attributeStringValue(forName: "type"), "set", file: file, line: line)
             let pubsub = try XCTUnwrap(wire.element(forName: "pubsub", xmlns: "http://jabber.org/protocol/pubsub"), file: file, line: line)

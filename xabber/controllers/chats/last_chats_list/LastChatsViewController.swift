@@ -1094,7 +1094,7 @@ enum LastChatsRowUpdatePolicy {
         switch item.specialMessageKind {
         case .none:
             return 84
-        case .contact, .invite, .premiumPromotion:
+        case .contact, .invite:
             return 48
         }
     }
@@ -1515,7 +1515,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
         return BottomBarPresentation(
             actions: FloatingBottomBarView.ActionPresentation(
-                isLeftVisible: hasUnreadActions,
+                isLeftVisible: routeSupportsUnreadActions,
                 isCenterVisible: hasUnreadActions && !hasConnectingEnabledAccounts
             ),
             isActionBarHidden: hidesUnderlyingActions || !routeSupportsUnreadActions
@@ -1526,7 +1526,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         case none
         case contact
         case invite
-        case premiumPromotion
 
         var diffKey: String {
             switch self {
@@ -1536,8 +1535,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 return "special-contact"
             case .invite:
                 return "special-invite"
-            case .premiumPromotion:
-                return "special-premium-promotion"
             }
         }
     }
@@ -2016,8 +2013,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     internal var selectedChatIdentity: SelectedChatIdentity? = nil
     internal var voiceMessageStateObserverToken: UUID? = nil
     internal var pinnedVoicePlayerHeightConstraint: NSLayoutConstraint? = nil
-    internal let premiumPromotionSuppressionStore = LastChatsPremiumPromotionSuppressionStore()
-    internal var premiumPromotionEligibilityTimer: Timer?
     
     
     let playerViewToolbar: AudioPlayerBarView = {
@@ -3135,7 +3130,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
     }
     
-    private let navigationTitlePill = NavigationTitlePillView()
+    internal let navigationTitleView = LastChatsNavigationTitleView(frame: .zero)
 
     internal func updateTitle(_ value: Filter) {
         guard !self.isNavigationTransitionActive else {
@@ -3143,15 +3138,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             return
         }
         self.title = "Chats".localizeString(id: "toolbar__menu_item__chats", arguments: [])
-        navigationTitlePill.text = title
-        navigationTitlePill.overrideUserInterfaceStyle = view.window?.traitCollection.userInterfaceStyle
-            ?? view.traitCollection.userInterfaceStyle
-        if #available(iOS 26.0, *) {
-            tableView.topEdgeEffect.isHidden = true
-        }
-        if navigationItem.titleView !== navigationTitlePill {
-            navigationItem.titleView = navigationTitlePill
-        }
+        navigationTitleView.titleLabel.text = self.title
     }
     
     private final func scrollTableViewToTop(animated: Bool) {
@@ -3701,7 +3688,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             case .none:
                 guard let chatCell = cell as? ChatListTableViewCell else { return }
                 self.configureChatCell(chatCell, with: item)
-            case .contact, .invite, .premiumPromotion:
+            case .contact, .invite:
                 guard let specialCell = cell as? SpecialMessageTableViewCell else { return }
                 self.configureSpecialMessageCell(specialCell, with: item)
             }
@@ -3755,7 +3742,17 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         accounts.compactMap { XMPPJID(string: $0)?.domain }
     }
     
-    private final func mapDataset(
+    internal static func makeDatasetReadSnapshot(from realm: Realm) -> Realm {
+        // Account cleanup can commit while the dataset is being materialized,
+        // so every row and linked object must share one immutable read version.
+        if !realm.isFrozen && !realm.isInWriteTransaction {
+            realm.refresh()
+        }
+        return realm.freeze()
+    }
+
+    internal final func mapDataset(
+        in readRealm: Realm? = nil,
         showsSpecialMessageBanners: Bool,
         dismissedInvitePrimaries: Set<String>
     ) -> [Datasource] {
@@ -3796,7 +3793,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             }
         }
         do {
-            let realm = try  WRealm.safe()
+            let realm = Self.makeDatasetReadSnapshot(from: try readRealm ?? WRealm.safe())
             let predicate: NSPredicate
             var pinnedChatsSorting: Bool = false
             let ignoredAccounts = realm.objects(AccountStorageItem.self).filter("enabled == true").toArray().compactMap { $0.jid }
@@ -4089,57 +4086,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     ))
                 }
             }
-            let premiumPurchaseOwner = jids.sorted().first
-            let premiumSuppressedUntil = premiumPromotionSuppressionStore.suppressedUntil
-            let premiumEligibilityNow = Date()
-            let premiumEligibilityCanReachEntitlementCheck =
-                CommonConfigManager.shared.config.support_subscribtions
-                && premiumPurchaseOwner != nil
-                && showsSpecialMessageBanners
-                && (premiumSuppressedUntil.map { $0 <= premiumEligibilityNow } ?? true)
-            let hasActivePremiumInClient = premiumEligibilityCanReachEntitlementCheck
-                ? SubscribtionsManager.shared.hasActiveSubsription()
-                : false
-            if LastChatsPremiumPromotionVisibilityPolicy.shouldShow(
-                subscriptionsEnabled: CommonConfigManager.shared.config.support_subscribtions,
-                hasActivePremiumInClient: hasActivePremiumInClient,
-                hasPurchaseAccount: premiumPurchaseOwner != nil,
-                isRecentChatsFilter: showsSpecialMessageBanners,
-                suppressedUntil: premiumSuppressedUntil,
-                now: premiumEligibilityNow
-            ), let premiumPurchaseOwner {
-                out.append(Datasource(
-                    jid: LastChatsPremiumPromotionContent.key,
-                    owner: premiumPurchaseOwner,
-                    username: LastChatsPremiumPromotionContent.title,
-                    attributedUsername: nil,
-                    message: LastChatsPremiumPromotionContent.subtitle,
-                    date: nil,
-                    state: nil,
-                    isMute: false,
-                    isSynced: true,
-                    status: .offline,
-                    entity: .bot,
-                    conversationType: .regular,
-                    unread: 0,
-                    unreadString: nil,
-                    hasUnreadMention: false,
-                    color: .systemPurple,
-                    isDraft: false,
-                    hasAttachment: false,
-                    userNickname: nil,
-                    isSystemMessage: false,
-                    isPinned: false,
-                    subRequest: false,
-                    isEncrypted: false,
-                    avatarUrl: nil,
-                    hasErrorInChat: false,
-                    updateTS: 0,
-                    isVerificationActionRequired: false,
-                    specialMessageKind: .premiumPromotion,
-                    avatars: []
-                ))
-            }
             let encryptedChatItems = collectionItems.filter { $0.conversationType.isEncrypted }
             let encryptedOwners = Array(Set(encryptedChatItems.map { $0.owner }))
             let encryptedJids = Array(Set(encryptedChatItems.map { $0.jid }))
@@ -4179,7 +4125,14 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 
                 let subscriptionRequest: Bool = item.rosterItem?.isThereSubscriptionRequest() ?? false
                 
-                let primaryResource = item.rosterItem?.getPrimaryResource()
+                let primaryResource = item.rosterItem.flatMap { roster in
+                    realm.objects(ResourceStorageItem.self)
+                        .filter("owner == %@ AND jid == %@", roster.owner, roster.jid)
+                        .sorted(by: [
+                            SortDescriptor(keyPath: "timestamp", ascending: false),
+                            SortDescriptor(keyPath: "priority", ascending: false)
+                        ]).first
+                }
                 
                 let date = item.messageDate == Date(timeIntervalSince1970: 0) ? nil : item.messageDate
                 
@@ -4590,9 +4543,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         self.needsDatasetRefresh = false
         self.isDatasetUpdateInFlight = true
         let oldSections = self.datasourceSections
-        let oldShowsPremiumPromotion = oldSections.contains { section in
-            section.rows.contains { $0.specialMessageKind == .premiumPromotion }
-        }
         let oldShowsSkeleton = self.datasourceShowsSkeleton
         let newShowsSkeleton = self.showSkeleton.value
         let showsSpecialMessageBanners =
@@ -4622,9 +4572,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 from: newDataset,
                 showsSkeleton: newShowsSkeleton
             )
-            let newShowsPremiumPromotion = newDataset.contains {
-                $0.specialMessageKind == .premiumPromotion
-            }
             let indexPaths = Self.sectionedChanges(
                 oldSections: oldSections,
                 newSections: newSections
@@ -4643,15 +4590,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     )
                     return
                 }
-                let animatesPremiumPromotionInsertion =
-                    LastChatsPremiumPromotionAnimationPolicy.shouldAnimateInsertion(
-                        wasVisible: oldShowsPremiumPromotion,
-                        isVisible: newShowsPremiumPromotion,
-                        hasCompletedCurrentAppearance: self.hasCompletedCurrentAppearance,
-                        isQuietModeActive: self.isLeftMenuFirstPresentationQuietModeActive
-                    )
-                let shouldAnimateMutation = shouldAnimate || animatesPremiumPromotionInsertion
-                if !shouldAnimateMutation {
+                if !shouldAnimate {
                     UIView.performWithoutAnimation {
                         self.apply(
                             changes: indexPaths,
@@ -4669,7 +4608,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         + indexPaths.deletes.count
                         + indexPaths.inserts.count
                         + indexPaths.moves.count
-                    if updatesCount < 4 || animatesPremiumPromotionInsertion {
+                    if updatesCount < 4 {
                         self.apply(
                             changes: indexPaths,
                             oldSections: oldSections,
@@ -4697,7 +4636,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 let visibleRowCount = self.tableView.window == nil
                     ? 0
                     : self.tableView.indexPathsForVisibleRows?.count ?? 0
-                DDLogDebug("LAST_CHATS_BOOTSTRAP_TRACE event=datasetUpdateFinish pressureActive=\(pressureActive) rows=\(newDataset.count) visibleRows=\(visibleRowCount) durationMs=\(durationMs) animated=\(shouldAnimateMutation)")
+                DDLogDebug("LAST_CHATS_BOOTSTRAP_TRACE event=datasetUpdateFinish pressureActive=\(pressureActive) rows=\(newDataset.count) visibleRows=\(visibleRowCount) durationMs=\(durationMs) animated=\(shouldAnimate)")
             }
         }
     }
@@ -4810,6 +4749,17 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         if self.deferDatasetMutationForNavigationTransitionIfNeeded() {
             return
         }
+        if oldShowsSkeleton && !newShowsSkeleton {
+            UIView.performWithoutAnimation {
+                prepare()
+                self.tableView.reloadData()
+                if self.tableView.window != nil {
+                    self.tableView.layoutIfNeeded()
+                }
+            }
+            self.finishDatasetUpdateCycle()
+            return
+        }
         if LastChatsDatasourceApplyPolicy.resolve(
             isTableAttachedToWindow: self.tableView.window != nil
         ) == .detachedSnapshot {
@@ -4874,7 +4824,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         )
 
         let tableAnimation = LeftMenuFirstPresentationPolicy.rowAnimation(
-            requested: LastChatsPremiumPromotionAnimationPolicy.rowAnimation,
+            requested: .automatic,
             isQuietModeActive: isLeftMenuFirstPresentationQuietModeActive
         )
         LeftMenuFirstPresentationPolicy.performWithoutAnimationsIfNeeded(
@@ -5029,7 +4979,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 self.updateBottomTitle()
                 self.configureBarsAfterFilterChange()
                 self.updateUnreadChatsCounter()
-                self.schedulePremiumPromotionEligibilityRefresh()
             })
             .disposed(by: bag)
         
@@ -5336,12 +5285,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                          selector: #selector(willEnterForeground),
                          name: UIApplication.willEnterForegroundNotification,
                          object: UIApplication.shared)
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(premiumPromotionEligibilityDidChange(_:)),
-            name: .premiumEntitlementDidChange,
-            object: nil
-        )
     }
     
     
@@ -5352,7 +5295,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         guard isAppeared else { return }
         canUpdateDataset = true
         runDatasetUpdateTask()
-        schedulePremiumPromotionEligibilityRefresh()
     }
 
     private final func setupFloatingToolbar() {
@@ -5488,6 +5430,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
         self.floatingBottomBarView.updateLeftButton(imageName: imageName, isActive: isUnreadFilterActive)
         self.floatingBottomBarView.applyActionPresentation(presentation.actions)
+        self.floatingBottomBarFilterButton.isEnabled =
+            presentation.actions.isLeftVisible && self.unreadChatsCount > 0
         self.floatingBottomBarView.isHidden = presentation.isActionBarHidden
         self.floatingBottomBarView.refreshAppearance()
     }
@@ -5611,7 +5555,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             if self.splitViewController?.isShowing(.primary) ?? false {
                 self.splitViewController?.hide(.primary)
             } else {
-                self.splitViewController?.showXabberSidebar()
+                self.splitViewController?.show(.primary)
             }
         } else {
             if isPrimaryShow {
@@ -5619,7 +5563,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 self.splitViewController?.hide(.primary)
             } else {
                 isPrimaryShow = true
-                self.splitViewController?.showXabberSidebar()
+                self.splitViewController?.show(.primary)
             }
         }
     }
@@ -5640,6 +5584,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             isTransitionActive: self.isNavigationTransitionActive
         )
         self.updateTitle(self.filter.value)
+        if navigationItem.titleView !== navigationTitleView {
+            navigationItem.titleView = navigationTitleView
+        }
 
         securityButton.target = self
         securityButton.action = #selector(onRegisterYubikey)
@@ -5823,9 +5770,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         configureChatBackground()
-        let columnWidth = navigationController?.navigationBar.bounds.width ?? view.bounds.width
-        navigationTitlePill.preferredPillWidth = NavigationTitlePillSizing.width(
-            columnWidth: columnWidth, bottomPillWidth: floatingBottomBarView.centerEffectView.bounds.width)
         self.updateTableInsetsForFloatingToolbar()
     }
     
@@ -5883,7 +5827,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }) {
             self.showPlayerViewIfNeeded()
         }
-        schedulePremiumPromotionEligibilityRefresh()
     }
     
     override func viewDidAppear(_ animated: Bool) {
@@ -5918,7 +5861,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             }
         }
         completeLeftMenuFirstPresentationQuietModeAfterFirstStableFrame()
-        schedulePremiumPromotionEligibilityRefresh()
     }
 
     private var shouldRequestNotificationAuthorizationPrompt: Bool {
@@ -5954,7 +5896,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         super.viewDidDisappear(animated)
         completePendingBottomSearchDismissalAfterRoute()
         endLeftMenuFirstPresentationQuietMode()
-        invalidatePremiumPromotionEligibilityRefresh()
         unsubscribe()
     }
     
@@ -5965,7 +5906,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     deinit {
         NotificationCenter.default.removeObserver(chatBackgroundBackdropView)
         stopExpandedSplitAccountRegistryMutationObservation()
-        invalidatePremiumPromotionEligibilityRefresh()
         unsubscribe()
     }
 }

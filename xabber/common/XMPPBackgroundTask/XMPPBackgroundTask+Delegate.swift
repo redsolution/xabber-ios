@@ -251,21 +251,8 @@ extension XMPPBackgroundTask: XMPPStreamDelegate {
             details: ["streamError": self.streamErrorName(error)],
             rawXML: error.prettyXMLString ?? error.xmlString
         )
-        print(#function, error)
         authenticationCounterTracker.authenticationDidFail()
         let credentialsItem = CredentialsManager.shared.getItem(for: jid)
-        if let failure = XMPPAuthenticationFailure(element: error) {
-            let resolution = XMPPAuthenticationFailureResolution.resolve(
-                failure: failure,
-                credentialKind: credentialsItem.kind,
-                source: .secondaryStream
-            )
-            if resolution.shouldLogRawFailure {
-                DDLogDebug("XMPP background auth failure for \(jid): \(failure.rawXML)")
-            }
-        } else {
-            DDLogDebug("XMPP background auth failure for \(jid): \(error.xmlString)")
-        }
         credentialsItem.release(.authFailedRecoverable)
         self.disconnect()
         self.endBackgroundUpdateTask()
@@ -323,10 +310,13 @@ extension XMPPBackgroundTask: XMPPStreamDelegate {
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
             return
         }
+        let archiveDisposition = self.mam.observeOriginalArchiveResult(message, from: sender)
+        if case .excludedRegularProjection = archiveDisposition { return }
+        let didObserveArchiveResult: Bool
+        if case .tracked = archiveDisposition { didObserveArchiveResult = true }
+        else { didObserveArchiveResult = false }
         let omemoCleanup = AccountManager.shared.find(for: sender.myJID?.bare ?? jid)?.omemo.omemo2PreKeyCleanup
         let omemoIngress = omemoCleanup?.beginIngress()
-        let didObserveArchiveResult =
-            self.mam.recordDeferredArchiveResultDelivery(message)
         var didRouteArchiveResultToPersistence = false
         var didIntentionallyConsumeArchiveResult = false
         defer {

@@ -309,33 +309,18 @@ extension LastChatsViewController: UITableViewDelegate {
                 self.leftMenuSelectRootCategoryDelegate?.selectRootScreenAndCategory(screen: "contacts", category: "show_all_contacts")
             case .invite:
                 self.leftMenuSelectRootCategoryDelegate?.selectRootScreenAndCategory(screen: "groups", category: "show_all_invites")
-            case .premiumPromotion:
-                SubscribtionsPresenter().present(
-                    animated: true,
-                    owner: item.owner,
-                    parent: self,
-                    modalPresentationStyle: .pageSheet
-                )
             case .none:
-                let openMessageRequest = item.conversationType == .group
-                    ? self.unreadMentionOpenRequest(
-                        owner: item.owner,
-                        jid: item.jid,
-                        conversationType: item.conversationType
-                    )
-                    : nil
 #if DEBUG || CHAT_PERFORMANCE_LAB
                 self.performanceChatRowSelectionObserver?(
                     item,
                     indexPath,
-                    openMessageRequest
+                    nil
                 )
 #endif
                 self.stackNewChat(
                     owner: item.owner,
                     jid: item.jid,
-                    conversationType: item.conversationType,
-                    openMessageRequest: openMessageRequest
+                    conversationType: item.conversationType
                 )
         }
     }

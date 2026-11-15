@@ -9,7 +9,6 @@
 import Foundation
 import UIKit
 import QuartzCore
-import CoreImage
 import ObjectiveC
 import MaterialComponents.MDCPalettes
 import CocoaLumberjack
@@ -18,70 +17,6 @@ import RealmSwift
 import RxSwift
 import RxCocoa
 import RxRealm
-
-/// Geometry uses the current column bounds, including iPad multitasking windows.
-enum LeftMenuFloatingLayout {
-    static func frame(in bounds: CGRect, safeArea: UIEdgeInsets, contentHeight: CGFloat,
-                      fillsColumn: Bool = false) -> CGRect {
-        if fillsColumn { return bounds }
-        let available = bounds.inset(by: safeArea).insetBy(dx: 16, dy: 16)
-        return CGRect(x: available.minX, y: available.minY,
-                      width: max(0, min(350, available.width, bounds.width * 0.84)),
-                      height: max(0, min(contentHeight, available.height)))
-    }
-}
-
-/// A transient on-screen capture keeps compact split navigation intact while the
-/// menu visually overlays the screen it replaced. Nothing is persisted to disk.
-final class LeftMenuCompactBackdropView: UIView {
-    private static let imageContext = CIContext()
-
-    static func blurredImage(_ image: UIImage) -> UIImage? {
-        guard let input = CIImage(image: image) else { return nil }
-        let output = input.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [
-            kCIInputRadiusKey: 14 * image.scale
-        ])
-        guard let result = imageContext.createCGImage(output, from: input.extent) else { return nil }
-        return UIImage(cgImage: result, scale: image.scale, orientation: image.imageOrientation)
-    }
-    private var capturedView: UIView?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        accessibilityElementsHidden = true
-        isHidden = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func show(_ capture: UIView?) {
-        capturedView?.removeFromSuperview()
-        capturedView = capture
-        if let capture {
-            // Blend the softened screen with the active wallpaper, keeping white
-            // chat cards recognizable without turning the whole screen gray.
-            capture.alpha = 0.5
-            addSubview(capture)
-        }
-        isHidden = capture == nil
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        capturedView?.frame = bounds
-    }
-}
-
-extension UISplitViewController {
-    func showXabberSidebar() {
-        if let menu = viewController(for: .primary) as? LeftMenuViewController {
-            menu.captureCompactBackdrop(in: self)
-        }
-        show(.primary)
-    }
-}
 
 enum LeftMenuSurfaceEffectFactory {
     static var fallbackBlurStyle: UIBlurEffect.Style {
@@ -102,11 +37,6 @@ enum LeftMenuSurfaceEffectFactory {
             interactive: false,
             prefersNativeGlass: prefersNativeGlass
         )
-    }
-
-    /// Expanded split sidebars already receive their glass surface from UIKit.
-    static func makeEffect(fillsColumn: Bool) -> UIVisualEffect? {
-        fillsColumn ? nil : makeEffect()
     }
 
     static func surfaceBackgroundColor(prefersNativeGlass: Bool = true) -> UIColor {
@@ -587,16 +517,13 @@ class LeftMenuViewController: UIViewController {
     internal var chatNavigationRouteResolver: (UIViewController) -> StackedNavigationRoute = {
         stackedNavigationRoute(for: $0)
     }
-    private let menuBackdropView = ChatBackgroundBackdropView()
-    private let compactContentBackdropView = LeftMenuCompactBackdropView()
-    private let dismissMenuControl = UIControl()
-    private let premiumButton = UIButton(type: .system)
-    private var wasNavigationBarHidden = false
-
-    private var floatingRowHeight: CGFloat {
-        let height: CGFloat = surfaceFillsColumn == true ? 54 : 62
-        return max(height, UIFontMetrics(forTextStyle: .body).scaledValue(for: height))
+    private enum ExperimentLayout {
+        static let menuSurfaceHorizontalInset: CGFloat = 16
+        static let tableHeaderHeight: CGFloat = 112
+        static let titleSafeAreaTopOffset: CGFloat = 8
+        static let titleHorizontalInset: CGFloat = 16
     }
+
 
     class AccountView: UIView {
         
@@ -738,9 +665,7 @@ class LeftMenuViewController: UIViewController {
         var showTriangle: Bool
     }
     
-    var datasource: [[Datasource]] = [] {
-        didSet { if isViewLoaded { view.setNeedsLayout() } }
-    }
+    var datasource: [[Datasource]] = []
     
     var chatsVc: LastChatsViewController? = nil
     var archivedVc: LastChatsViewController? = nil
@@ -760,40 +685,37 @@ class LeftMenuViewController: UIViewController {
         LastChatsViewController?
     
     internal let tableView: UITableView = {
-        let view = UITableView(frame: .zero, style: .plain)
-        view.register(MenuItemTableCell.self, forCellReuseIdentifier: MenuItemTableCell.cellName)
+        let view = LeftMenuTableView(frame: .zero, style: .insetGrouped)
+        view.register(LeftMenuGlassTableViewCell.self, forCellReuseIdentifier: LeftMenuGlassTableViewCell.cellName)
+        view.register(LeftMenuGlassTableViewCell.self, forCellReuseIdentifier: LeftMenuGlassTableViewCell.premiumCellName)
         view.backgroundColor = .clear
         view.isOpaque = false
         view.separatorStyle = .none
-        view.contentInsetAdjustmentBehavior = .never
+        view.estimatedRowHeight = 56
         view.sectionHeaderTopPadding = 0
-        view.showsVerticalScrollIndicator = false
+        view.isScrollEnabled = true
         view.alwaysBounceVertical = false
+
         return view
     }()
 
-    private var surfaceFillsColumn: Bool?
-
     private let menuSurfaceView: UIVisualEffectView = {
-        let view = UIVisualEffectView(effect: LeftMenuSurfaceEffectFactory.makeEffect())
-
+        let view = UIVisualEffectView(effect: nil)
+        XabberGlassStyle.applySurface(
+            to: view, role: .leftMenuSurface, cornerStyle: .capsule, interactive: false
+        )
         view.backgroundColor = LeftMenuSurfaceEffectFactory.surfaceBackgroundColor()
-        view.layer.cornerRadius = 30
-        view.layer.cornerCurve = .continuous
-        view.clipsToBounds = true
-        view.isUserInteractionEnabled = true
-        view.accessibilityIdentifier = "left_menu_glass_surface"
-
+        view.isUserInteractionEnabled = false
         return view
     }()
 
     private let menuTitleLabel: UILabel = {
         let label = UILabel()
-        let font = UIFont.systemFont(ofSize: 30, weight: .bold)
+        let font = UIFont.systemFont(ofSize: 20, weight: .semibold)
 
         label.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: font)
         label.adjustsFontForContentSizeCategory = true
-        label.textAlignment = .natural
+        label.textAlignment = .center
         label.textColor = .label
         label.backgroundColor = .clear
         label.isUserInteractionEnabled = false
@@ -815,10 +737,9 @@ class LeftMenuViewController: UIViewController {
     
     var previousSelectedKey: String? = "chat"
 
-    private var isPremiumActive: Bool = false
+    private let menuBackgroundBackdropView = ChatBackgroundBackdropView()
 
     private func loadDatasource() {
-        isPremiumActive = SubscribtionsManager.shared.hasActiveSubsription()
         do {
             let realm = try WRealm.safe()
             let accounts = realm.objects(AccountStorageItem.self).filter("enabled == true").sorted(byKeyPath: "order")
@@ -862,10 +783,11 @@ class LeftMenuViewController: UIViewController {
                 if let savedItem {
                     mainItems.append(savedItem)
                 }
-                self.datasource = [mainItems, [
-                   Datasource(title: L10n.text("navigation__destination__settings", fallback: "Settings"), icon: "gearshape", key: "settings", category: "", subtitle: "0", showTriangle: false),
-                ]
-               ]
+                mainItems.append(Datasource(
+                    title: L10n.text("navigation__destination__settings", fallback: "Settings"),
+                    icon: "gearshape", key: "settings", category: "", subtitle: "0", showTriangle: false
+                ))
+                self.datasource = [mainItems]
             } else {
                 var mainItems = [
                     Datasource(title: L10n.text("navigation__destination__chats", fallback: "Chats"), icon: "custom.bubble", key: "chat", category: "", subtitle: "\(chats)", showTriangle: false),
@@ -877,12 +799,16 @@ class LeftMenuViewController: UIViewController {
                 if let savedItem {
                     mainItems.append(savedItem)
                 }
-                self.datasource = [mainItems, [
-                   Datasource(title: L10n.text("navigation__destination__settings", fallback: "Settings"), icon: "gearshape", key: "settings", category: "", subtitle: "0", showTriangle: false),
-                ]
-               ]
+                mainItems.append(Datasource(
+                    title: L10n.text("navigation__destination__settings", fallback: "Settings"),
+                    icon: "gearshape", key: "settings", category: "", subtitle: "0", showTriangle: false
+                ))
+                self.datasource = [mainItems]
             }
             
+            if CommonConfigManager.shared.config.support_subscribtions {
+                datasource.append([LeftMenuPremiumContent.menuItem])
+            }
         } catch {
             DDLogDebug("LeftMenuViewController: \(#function). \(error.localizedDescription)")
         }
@@ -1170,108 +1096,135 @@ class LeftMenuViewController: UIViewController {
 //    }()
     
     public func configure() {
-        title = nil
-        navigationItem.title = nil
-        menuTitleLabel.text = CommonConfigManager.shared.config.app_name.capitalized
-        view.backgroundColor = .clear
-        view.isOpaque = false
-        view.addSubview(menuBackdropView)
-        view.addSubview(compactContentBackdropView)
-        view.addSubview(dismissMenuControl)
-        dismissMenuControl.addTarget(self, action: #selector(onTableViewEmptySpaceTap), for: .touchUpInside)
-        view.addSubview(menuSurfaceView)
-        menuSurfaceView.contentView.addSubview(tableView)
-        menuSurfaceView.contentView.addSubview(menuTitleLabel)
-        menuSurfaceView.contentView.addSubview(premiumButton)
-        premiumButton.accessibilityLabel = L10n.text("settings__title__premium", fallback: "Premium")
-        premiumButton.addTarget(self, action: #selector(onPremiumButton), for: .touchUpInside)
+        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
+
+        navigationItem.largeTitleDisplayMode = .automatic
+        navigationController?.navigationBar.prefersLargeTitles = true
         self.navigationItem.backButtonDisplayMode = .minimal
+//        if CommonConfigManager.shared.config.use_large_title {
+//            navigationItem.largeTitleDisplayMode = .automatic
+//        } else {
+//            navigationItem.largeTitleDisplayMode = .never
+//        }
+//        navigationController?.navigationBar.prefersLargeTitles = CommonConfigManager.shared.config.use_large_title
+
+        view.addSubview(tableView)
+        tableView.fillSuperview()
+        configureMenuBackground()
+        configureMenuHeader()
         tableView.delegate = self
         tableView.dataSource = self
         loadDatasource()
-        updatePremiumBarButton()
 
+        let tapGesture = UITapGestureRecognizer(target: self, action: #selector(onTableViewEmptySpaceTap))
+        tapGesture.cancelsTouchesInView = false
+//        tableView.addGestureRecognizer(tapGesture)
 
     }
 
-    private func layoutFloatingMenu() {
-        menuBackdropView.frame = view.bounds
-        compactContentBackdropView.frame = view.bounds
-        dismissMenuControl.frame = view.bounds
-        // On iPad the root backdrop spans all columns; phones need a local wallpaper.
-        let sharedBackdrop = ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop
-        menuBackdropView.isHidden = sharedBackdrop
-        let fillsColumn = splitViewController.map { split in
-            LeftMenuSelectionPresentationPolicy.action(
-                isSplitCollapsed: split.isCollapsed,
-                splitHorizontalSizeClass: split.traitCollection.horizontalSizeClass,
-                windowHorizontalSizeClass: view.window?.traitCollection.horizontalSizeClass ?? .unspecified,
-                viewHorizontalSizeClass: traitCollection.horizontalSizeClass
-            ).hidesPrimary
-        } ?? false
-        if fillsColumn {
-            compactContentBackdropView.show(nil)
+    private func configureMenuHeader() {
+        let usesSharedBackdrop = ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop
+        menuSurfaceView.isHidden = !usesSharedBackdrop
+        let appTitle = CommonConfigManager.shared.config.app_name.capitalized
+        if usesSharedBackdrop {
+            if title != nil { title = nil }
+            if navigationItem.title != nil { navigationItem.title = nil }
+            menuTitleLabel.text = appTitle
+            configureMenuSurfaceIfNeeded()
+            configureExperimentTitleIfNeeded()
+            configureExperimentTableHeaderIfNeeded()
+            layoutMenuSurfaceIfNeeded()
+            layoutMenuTitleIfNeeded()
+        } else {
+            if title != appTitle { title = appTitle }
+            if tableView.tableHeaderView != nil { tableView.tableHeaderView = nil }
         }
-        if surfaceFillsColumn != fillsColumn {
-            surfaceFillsColumn = fillsColumn
-            menuSurfaceView.effect = LeftMenuSurfaceEffectFactory.makeEffect(fillsColumn: fillsColumn)
-            menuSurfaceView.backgroundColor = fillsColumn ? .clear : LeftMenuSurfaceEffectFactory.surfaceBackgroundColor()
-            menuSurfaceView.layer.cornerRadius = fillsColumn ? 0 : 30
-            if #available(iOS 26.0, *) {
-                menuSurfaceView.cornerConfiguration = .uniformCorners(radius: .fixed(fillsColumn ? 0 : 30))
-            }
+    }
+
+    private func configureMenuSurfaceIfNeeded() {
+        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
+        guard menuSurfaceView.superview == nil else { return }
+
+        view.insertSubview(menuSurfaceView, at: 0)
+        configureExperimentTableHeaderIfNeeded()
+        layoutMenuSurfaceIfNeeded()
+    }
+
+    private func configureExperimentTitleIfNeeded() {
+        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
+        guard menuTitleLabel.superview == nil else {
+            view.bringSubviewToFront(menuSurfaceView)
+            return
         }
-        let headerHeight = max(84, menuTitleLabel.font.lineHeight + 40)
-        let sectionSpacing = CGFloat(max(0, datasource.count - 1)) * 16
-        let contentHeight = headerHeight + CGFloat(datasource.flatMap { $0 }.count) * floatingRowHeight + sectionSpacing + 12
-        menuSurfaceView.frame = LeftMenuFloatingLayout.frame(in: view.bounds,
-                                                            safeArea: view.safeAreaInsets,
-                                                            contentHeight: contentHeight,
-                                                            fillsColumn: fillsColumn)
-        let bounds = fillsColumn
-            ? menuSurfaceView.bounds.inset(by: view.safeAreaInsets)
-            : menuSurfaceView.bounds
-        let showsPremium = !premiumButton.isHidden
-        let titleWidth = max(0, bounds.width - 44 - (showsPremium ? 54 : 0))
-        menuTitleLabel.frame = CGRect(x: bounds.minX + 22, y: bounds.minY + 20, width: titleWidth, height: headerHeight - 40)
-        premiumButton.frame = CGRect(x: bounds.maxX - 66, y: bounds.minY + (headerHeight - 44) / 2, width: 44, height: 44)
-        tableView.frame = CGRect(x: bounds.minX + 12, y: bounds.minY + headerHeight, width: max(0, bounds.width - 24),
-                                 height: max(0, bounds.height - headerHeight - 12))
-        tableView.isScrollEnabled = contentHeight > bounds.height
+
+        menuSurfaceView.contentView.addSubview(menuTitleLabel)
+        view.bringSubviewToFront(menuSurfaceView)
+        layoutMenuTitleIfNeeded()
     }
 
-    fileprivate func captureCompactBackdrop(in split: UISplitViewController) {
-        guard selectionPresentationAction(for: split) == .compactRevealSupplementary,
-              split.isViewLoaded else { return }
-        if #available(iOS 26.0, *), split.isShowing(.primary) { return }
-        // Capture before UIKit replaces the compact content column with primary.
-        let source = split.view!
-        guard source.bounds.width > 0, source.bounds.height > 0 else { return }
-        let image = UIGraphicsImageRenderer(bounds: source.bounds).image { _ in
-            source.drawHierarchy(in: source.bounds, afterScreenUpdates: false)
+    private func configureExperimentTableHeaderIfNeeded() {
+        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
+        let headerFrame = CGRect(
+            x: 0,
+            y: 0,
+            width: max(tableView.bounds.width, view.bounds.width),
+            height: ExperimentLayout.tableHeaderHeight
+        )
+
+        if let headerView = tableView.tableHeaderView {
+            guard headerView.frame != headerFrame else { return }
+            headerView.frame = headerFrame
+            tableView.tableHeaderView = headerView
+            return
         }
-        let capture = UIImageView(image: LeftMenuCompactBackdropView.blurredImage(image) ?? image)
-        capture.contentMode = .scaleToFill
-        loadViewIfNeeded()
-        compactContentBackdropView.show(capture)
-        view.setNeedsLayout()
+
+        let headerView = UIView(frame: headerFrame)
+        headerView.backgroundColor = .clear
+        headerView.isUserInteractionEnabled = false
+        tableView.tableHeaderView = headerView
     }
 
-    private func updatePremiumBarButton() {
-        let iconName = isPremiumActive ? "star.fill" : "star"
-        XabberGlassStyle.applyDetachedIconButtonStyle(to: premiumButton,
-            tintColor: isPremiumActive ? .systemYellow : .label, image: UIImage(systemName: iconName))
-        premiumButton.isHidden = !CommonConfigManager.shared.config.support_subscribtions
-        view.setNeedsLayout()
+    private func configureMenuBackground() {
+        tableView.backgroundColor = .clear
+        tableView.isOpaque = false
+        if ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop {
+            tableView.backgroundView = nil
+        } else if tableView.backgroundView !== menuBackgroundBackdropView {
+            menuBackgroundBackdropView.reloadFromSettings()
+            tableView.backgroundView = menuBackgroundBackdropView
+        }
     }
 
-    @objc
-    private func onPremiumButton() {
-        let vc = PremiumSubscribtionViewController()
-        vc.jid = AccountManager.shared.users.first?.jid ?? ""
-        vc.owner = AccountManager.shared.users.first?.jid ?? ""
-        showModal(vc, parent: self, dismissalHandler: makeModalDismissalRecoveryHandler())
-        revealSelectedContentColumn()
+    private func layoutMenuSurfaceIfNeeded() {
+        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
+        let topSafeAreaInset = view.window?.safeAreaInsets.top ?? view.safeAreaInsets.top
+        menuSurfaceView.frame = CGRect(
+            x: ExperimentLayout.menuSurfaceHorizontalInset,
+            y: topSafeAreaInset + ExperimentLayout.titleSafeAreaTopOffset,
+            width: max(0, view.bounds.width - ExperimentLayout.menuSurfaceHorizontalInset * 2),
+            height: XabberGlassStyle.minimumHeight
+        )
+        view.bringSubviewToFront(menuSurfaceView)
+    }
+
+    private func layoutMenuTitleIfNeeded() {
+        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
+        menuTitleLabel.frame = menuSurfaceView.bounds.insetBy(
+            dx: ExperimentLayout.titleHorizontalInset, dy: 0
+        )
+    }
+
+    @discardableResult
+    internal func presentPremiumPurchase() -> Bool {
+        guard CommonConfigManager.shared.config.support_subscribtions else { return false }
+        let didPresent = SubscribtionsPresenter().present(
+            animated: true,
+            owner: AccountManager.shared.users.first?.jid,
+            parent: self,
+            dismissalHandler: makeModalDismissalRecoveryHandler()
+        )
+        if didPresent { revealSelectedContentColumn() }
+        return didPresent
     }
     
     @objc
@@ -1296,9 +1249,12 @@ class LeftMenuViewController: UIViewController {
     }
 
     private func observer() {
-        NotificationCenter.default.addObserver(menuBackdropView,
+        NotificationCenter.default.addObserver(
+            menuBackgroundBackdropView,
             selector: #selector(ChatBackgroundBackdropView.reloadFromSettings),
-            name: .chatBackgroundChanged, object: nil)
+            name: .chatBackgroundChanged,
+            object: nil
+        )
         NotificationCenter
             .default
             .addObserver(self,
@@ -1309,7 +1265,7 @@ class LeftMenuViewController: UIViewController {
 
     private func removeNotificationObserer() {
         NotificationCenter.default.removeObserver(self)
-        NotificationCenter.default.removeObserver(menuBackdropView)
+        NotificationCenter.default.removeObserver(menuBackgroundBackdropView)
     }
 
     deinit {
@@ -1317,46 +1273,19 @@ class LeftMenuViewController: UIViewController {
         removeNotificationObserer()
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        wasNavigationBarHidden = navigationController?.isNavigationBarHidden ?? false
-        navigationController?.setNavigationBarHidden(true, animated: false)
-        menuBackdropView.reloadFromSettings()
-        tableView.reloadData()
-        view.setNeedsLayout()
-        let newPremiumState = SubscribtionsManager.shared.hasActiveSubsription()
-        if newPremiumState != isPremiumActive {
-            isPremiumActive = newPremiumState
-            updatePremiumBarButton()
-        }
-    }
-
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         LeftMenuSplitColumnInstaller.restorePrimaryAccessibility(for: self)
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            tableView.reloadData()
-            view.setNeedsLayout()
-        }
-    }
-
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        layoutFloatingMenu()
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        navigationController?.setNavigationBarHidden(wasNavigationBarHidden, animated: false)
+        configureMenuHeader()
+        configureMenuBackground()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        compactContentBackdropView.show(nil)
     }
 }
 
@@ -1372,34 +1301,16 @@ extension LeftMenuViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        guard let cell = tableView.dequeueReusableCell(withIdentifier: MenuItemTableCell.cellName, for: indexPath) as? MenuItemTableCell else {
-            fatalError()
-        }
         let item = datasource[indexPath.section][indexPath.row]
-        
-        cell.configure(
-            title: item.title,
-            badge: item.subtitle,
-            icon: item.icon,
-            isImportant: true,
-            accessibilityIdentifier: "left_menu_\(item.key)_row"
-        )
-        if item.key == "archive" {
-            cell.badgeView.backgroundColor = .systemGray
-        } else {
-            cell.badgeView.backgroundColor = UIColor(red: 0.2196, green: 0.5569, blue: 0.2353, alpha: 1.0)
+        let reuseIdentifier = item.key == LeftMenuPremiumContent.key
+            ? LeftMenuGlassTableViewCell.premiumCellName
+            : LeftMenuGlassTableViewCell.cellName
+        guard let cell = tableView.dequeueReusableCell(
+            withIdentifier: reuseIdentifier, for: indexPath
+        ) as? LeftMenuGlassTableViewCell else {
+            fatalError("Unexpected sidebar cell type")
         }
-        cell.backgroundConfiguration = .clear()
-        cell.backgroundColor = .clear
-        cell.contentView.backgroundColor = item.key == previousSelectedKey
-            ? UIColor.systemGreen.withAlphaComponent(0.16) : .clear
-        cell.contentView.layer.cornerRadius = 17
-        cell.contentView.layer.cornerCurve = .continuous
-        cell.layer.cornerRadius = 17
-        cell.titleLabel.font = .preferredFont(forTextStyle: .body)
-        cell.titleLabel.adjustsFontForContentSizeCategory = true
-        if item.key == previousSelectedKey { cell.accessibilityTraits.insert(.selected) }
-        cell.selectionStyle = .none
+        cell.configure(item: item)
         return cell
     }
     
@@ -1724,7 +1635,7 @@ class MenuItemTableCell: UITableViewCell {
 
 extension LeftMenuViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        return floatingRowHeight
+        return UITableView.automaticDimension
     }
     
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
@@ -1740,7 +1651,7 @@ extension LeftMenuViewController: UITableViewDelegate {
     }
     
     func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        return section == 0 ? 0 : 16
+        return section == 0 ? .leastNormalMagnitude : 12
     }
     
     private func selectionPresentationAction(for splitVC: UISplitViewController) -> LeftMenuSelectionPresentationPolicy.PresentationAction {
@@ -2716,6 +2627,11 @@ extension LeftMenuViewController: UITableViewDelegate {
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let key = self.datasource[indexPath.section][indexPath.row].key
+        if key == LeftMenuPremiumContent.key {
+            tableView.deselectRow(at: indexPath, animated: true)
+            presentPremiumPurchase()
+            return
+        }
         if key == "settings" {
             let vc = SettingsViewController()
             vc.jid = AccountManager.shared.users.first?.jid ?? ""
@@ -3260,5 +3176,11 @@ extension LeftMenuSelectRootScreenDelegate {
                 : .standard,
             configure: configure
         )
+    }
+}
+
+extension UISplitViewController {
+    func showXabberSidebar() {
+        show(.primary)
     }
 }

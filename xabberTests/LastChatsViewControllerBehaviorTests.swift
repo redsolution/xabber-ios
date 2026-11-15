@@ -56,6 +56,79 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         super.tearDown()
     }
 
+    func testNormalGroupRowSelectionWithMentionOpensFirstServerUnread() throws {
+        let request = try normalGroupRowSelectionRequest(syncUnreadCount: 4)
+
+        XCTAssertEqual(request?.source, .initialUnreadBoundary)
+        XCTAssertEqual(request?.targetResolution, .firstIncomingAfterBoundary("read-boundary"))
+        XCTAssertEqual(request?.anchor.archivedId, "read-boundary")
+        XCTAssertFalse(request?.markReadOnVisible ?? true)
+    }
+
+    func testNormalReadGroupRowSelectionIgnoresOldMentionAndOpensLatest() throws {
+        let request = try normalGroupRowSelectionRequest(syncUnreadCount: 0)
+
+        XCTAssertNil(request, "A mention badge must not turn a normal chat-row tap into an exact message route")
+    }
+
+    func testExplicitGroupMentionRouteStillOverridesNormalUnreadOpening() throws {
+        _ = try normalGroupRowSelectionRequest(syncUnreadCount: 4)
+        let realm = try WRealm.safe()
+        let explicit = try XCTUnwrap(LastChatsViewController.unreadMentionOpenRequest(
+            owner: "group-open-owner@example.com",
+            jid: "group-open@example.com",
+            conversationType: .group,
+            in: realm
+        ))
+
+        let request = LastChatsViewController.initialOpenRequest(
+            owner: explicit.owner,
+            jid: explicit.chatJid,
+            conversationType: .group,
+            explicitOpenMessageRequest: explicit,
+            in: realm
+        )
+
+        XCTAssertEqual(request, explicit)
+        XCTAssertEqual(request?.source, .mentionNotification)
+        XCTAssertEqual(request?.anchor.archivedId, "old-mention")
+    }
+
+    private func normalGroupRowSelectionRequest(syncUnreadCount: Int) throws -> ChatOpenMessageRequest? {
+        let owner = "group-open-owner@example.com"
+        let jid = "group-open@example.com"
+        let chat = LastChatsStorageItem()
+        chat.primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group)
+        chat.owner = owner
+        chat.jid = jid
+        chat.conversationType = .group
+        chat.unread = syncUnreadCount
+        chat.syncUnreadCount = syncUnreadCount
+        chat.syncUnreadAfterId = "read-boundary"
+        chat.mentionId = "old-mention"
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(chat, update: .modified) }
+
+        let controller = LastChatsViewController()
+        controller.showSkeleton.accept(false)
+        controller.datasourceSections = [.init(kind: .chats, rows: [
+            makeDatasource(jid: jid, owner: owner, conversationType: .group)
+        ])]
+        var selections: [ChatOpenMessageRequest?] = []
+        controller.performanceChatRowSelectionObserver = { _, _, request in selections.append(request) }
+
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+
+        XCTAssertEqual(selections.count, 1)
+        return LastChatsViewController.initialOpenRequest(
+            owner: owner,
+            jid: jid,
+            conversationType: .group,
+            explicitOpenMessageRequest: selections.first ?? nil,
+            in: realm
+        )
+    }
+
     func testConfigureBarsTabsWithNoSecurityShowsOnlyAddButton() {
         withInterfaceType(.tabs, useYubikey: false) {
             let controller = LastChatsViewController()
@@ -144,7 +217,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         )
     }
 
-    func testZeroUnreadHidesUnreadActionsWithoutMovingSearchButton() {
+    func testZeroUnreadKeepsDisabledFilterVisibleWithoutMovingSearchButton() {
         let controller = LastChatsViewController()
         controller.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
         controller.loadViewIfNeeded()
@@ -164,9 +237,25 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
             to: controller.view
         )
 
-        XCTAssertTrue(controller.floatingBottomBarFilterButton.isHidden)
+        XCTAssertFalse(controller.floatingBottomBarFilterButton.isHidden)
+        XCTAssertFalse(controller.floatingBottomBarFilterButton.isEnabled)
         XCTAssertTrue(controller.markAllReadButton.isHidden)
         XCTAssertEqual(searchFrameWithoutActions, searchFrameWithActions)
+    }
+
+    func testUnreadFilterAvailabilityChangesEnabledStateWithoutHidingTheButton() {
+        let controller = LastChatsViewController()
+        AccountManager.shared.connectingUsers.accept([])
+
+        for unreadCount in [0, 3, 0, 1] {
+            controller.updateUnreadChatsCounter(count: unreadCount)
+            controller.updateFloatingToolbarFilterButtonState()
+
+            XCTAssertFalse(controller.floatingBottomBarFilterButton.isHidden)
+            XCTAssertEqual(controller.floatingBottomBarFilterButton.isEnabled, unreadCount > 0)
+            XCTAssertTrue(controller.floatingBottomBarFilterButton.isAccessibilityElement)
+            XCTAssertEqual(controller.markAllReadButton.isHidden, unreadCount == 0)
+        }
     }
 
     func testUnreadChatsShowFilterAndMarkAllActions() {
@@ -216,7 +305,8 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
 
         XCTAssertEqual(controller.filter.value, .chats)
         XCTAssertEqual(controller.normalState, .chats)
-        XCTAssertTrue(controller.floatingBottomBarFilterButton.isHidden)
+        XCTAssertFalse(controller.floatingBottomBarFilterButton.isHidden)
+        XCTAssertFalse(controller.floatingBottomBarFilterButton.isEnabled)
         XCTAssertTrue(controller.markAllReadButton.isHidden)
     }
 
@@ -229,7 +319,8 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         controller.onTitleBarButtonTapped()
 
         XCTAssertEqual(controller.filter.value, .chats)
-        XCTAssertTrue(controller.floatingBottomBarFilterButton.isHidden)
+        XCTAssertFalse(controller.floatingBottomBarFilterButton.isHidden)
+        XCTAssertFalse(controller.floatingBottomBarFilterButton.isEnabled)
         XCTAssertTrue(controller.markAllReadButton.isHidden)
     }
 
@@ -804,6 +895,67 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertFalse(row.isSystemMessage)
         XCTAssertEqual(row.unread, 94)
         XCTAssertTrue(fixture.chat.isFreshNotEmptyEncryptedChat, "Presentation must repair no persisted state.")
+    }
+
+    func testLogoutDeletionCannotInvalidateAnInFlightLastChatsDatasetSnapshot() throws {
+        let fixture = try makeStaleFreshEncryptedPreviewFixture(linkMessage: true)
+        let realm = try WRealm.safe()
+        let owner = fixture.chat.owner
+        let jid = fixture.chat.jid
+        let expectedBody = fixture.message.body
+        let account = AccountStorageItem()
+        account.jid = owner
+        let roster = RosterStorageItem()
+        roster.primary = RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        roster.owner = owner
+        roster.jid = jid
+        roster.username = "Logout snapshot peer"
+        let resource = ResourceStorageItem()
+        resource.primary = "logout-snapshot-resource"
+        resource.owner = owner
+        resource.jid = jid
+        resource.status_ = ResourceStatus.online.rawValue
+        try realm.write {
+            realm.add(account)
+            realm.add(roster)
+            realm.add(resource)
+            fixture.chat.rosterItem = roster
+        }
+        let controller = LastChatsViewController()
+        controller.enabledAccounts.accept([owner])
+        controller.showSkeleton.accept(false)
+        let snapshot = LastChatsViewController.makeDatasetReadSnapshot(from: realm)
+        let retainedChat = try XCTUnwrap(snapshot.objects(LastChatsStorageItem.self).first)
+
+        // Account cleanup commits after rows have been materialized. The
+        // shared entitlement-cache lookup refreshes the live Realm.
+        try realm.write {
+            realm.delete(fixture.chat)
+            realm.delete(fixture.message)
+            realm.delete(roster)
+            realm.delete(resource)
+            realm.delete(account)
+        }
+        _ = SubscribtionsManager.shared.hasActiveSubsription()
+
+        XCTAssertTrue(fixture.chat.isInvalidated)
+        XCTAssertFalse(retainedChat.isInvalidated)
+        let rows = controller.mapDataset(
+            in: snapshot,
+            showsSpecialMessageBanners: false,
+            dismissedInvitePrimaries: []
+        )
+        let row = try XCTUnwrap(rows.first { $0.jid == jid })
+        XCTAssertEqual(row.message, expectedBody)
+        XCTAssertEqual(row.username, "Logout snapshot peer")
+        XCTAssertEqual(row.status, .online,
+                       "Linked presence must come from the same stable snapshot")
+
+        let afterLogout = controller.mapDataset(
+            showsSpecialMessageBanners: false,
+            dismissedInvitePrimaries: []
+        )
+        XCTAssertFalse(afterLogout.contains { $0.owner == owner })
     }
 
     func testStaleFreshEncryptedFlagCannotReplaceColdMaterializedRecentMessage() throws {

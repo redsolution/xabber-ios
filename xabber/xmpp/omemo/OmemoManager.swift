@@ -58,7 +58,19 @@ open class OmemoManager: AbstractXMPPManager {
     
     internal var deviceName: String = [[UIDevice.modelName, ","].joined(),  "iOS", UIDevice.current.systemVersion].joined(separator: " ")
     
-    internal var isOmemoPrepared: Bool
+    private var localOMEMO2Prepared: Bool
+    internal var isOmemoPrepared: Bool {
+        get {
+            omemo2MaintenanceLock.lock()
+            defer { omemo2MaintenanceLock.unlock() }
+            return localOMEMO2Prepared && (!usesServerManagedOMEMO2Nodes || isManagedDevicesReady)
+        }
+        set {
+            omemo2MaintenanceLock.lock()
+            localOMEMO2Prepared = newValue
+            omemo2MaintenanceLock.unlock()
+        }
+    }
     
     internal var omemo2Storage: XabberOMEMO2Storage?
     private let omemo2CleanupInitializationLock = NSLock()
@@ -90,16 +102,23 @@ open class OmemoManager: AbstractXMPPManager {
     internal var omemo2DeviceListRequests: [String: OMEMO2DeviceListRequest] = [:]
     private let omemo2BundleRequestLock = NSLock()
     private var omemo2BundleRequestStorage: [String: OMEMO2BundleRequest] = [:]
+    private var omemo2BundleRequestStartedAt: [String: Date] = [:]
+    private var omemo2BundleRequestTimeouts: [String: DispatchWorkItem] = [:]
+    private var omemo2BundleForcedRequestIDs = Set<String>()
+    private var omemo2BundleProjectingRequestIDs = Set<String>()
+    private static let maximumOrdinaryBundleRequests = 256
     internal var omemo2BundleRequests: [String: OMEMO2BundleRequest] {
         omemo2BundleRequestLock.lock()
         defer { omemo2BundleRequestLock.unlock() }
         return omemo2BundleRequestStorage
     }
     private var omemo2BundleRequestGeneration: UInt64 = 0
+    private var omemo2BundlePEPGeneration: UInt64 = 0
     internal var omemo2DeviceListRequester: ((String) -> Void)?
     internal var omemo2FreshDeviceIDGenerator: (() -> Int)?
     internal weak var omemo2RegistrationStream: XMPPStream?
     internal var omemo2FreshRegistrationPending = false
+    internal let omemo2ManagedDevicesPublication = OMEMO2ManagedDevicesPublication()
     internal var omemo2BundlePublications: [String: Data] = [:]
     internal var omemo2BundlePublicationStartedAt: [String: Date] = [:]
     internal var omemo2PublicationReconfigured = false
@@ -124,7 +143,7 @@ open class OmemoManager: AbstractXMPPManager {
     override init(withOwner owner: String) {
         self.omemo2Storage = try? XabberOMEMO2Storage(owner: owner)
         self.localStore = XabberAxolotlStorage(withOwner: owner)
-        self.isOmemoPrepared = (try? self.omemo2Storage?.localBundle()) != nil
+        self.localOMEMO2Prepared = (try? self.omemo2Storage?.localBundle()) != nil
         super.init(withOwner: owner)
     }
     
@@ -132,16 +151,33 @@ open class OmemoManager: AbstractXMPPManager {
         if stream.isDisconnected {
             return
         }
-        clearSession()
+        // Extension preparation follows initial presence and may run after
+        // complete PEP bundles have already queued their cache projection.
+        resetBundleRequestOwnership(invalidatePEP: false)
         beginOMEMO2Registration(stream)
     }
 
     override func clearSession() {
+        omemo2MaintenanceLock.lock()
+        resetManagedDevicesPublication()
+        omemo2MaintenanceLock.unlock()
         super.clearSession()
+        resetBundleRequestOwnership(invalidatePEP: true)
+    }
+
+    private func resetBundleRequestOwnership(invalidatePEP: Bool) {
         omemo2BundleRequestLock.lock()
         let ids = Array(omemo2BundleRequestStorage.keys)
+            + (invalidatePEP ? Array(omemo2DeviceListRequests.keys) : [])
+        if invalidatePEP { omemo2DeviceListRequests.removeAll() }
+        for timeout in omemo2BundleRequestTimeouts.values { timeout.cancel() }
         omemo2BundleRequestStorage.removeAll()
+        omemo2BundleRequestStartedAt.removeAll()
+        omemo2BundleRequestTimeouts.removeAll()
+        omemo2BundleForcedRequestIDs.removeAll()
+        omemo2BundleProjectingRequestIDs.removeAll()
         omemo2BundleRequestGeneration &+= 1
+        if invalidatePEP { omemo2BundlePEPGeneration &+= 1 }
         omemo2BundleRequestLock.unlock()
         // SynchronizedArray enters its own queue. Never enter that queue,
         // transport, Realm or protected storage while holding this lock.
@@ -150,6 +186,10 @@ open class OmemoManager: AbstractXMPPManager {
 
     internal func beginOMEMO2Registration(_ stream: XMPPStream) {
         omemo2RegistrationStream = stream
+        if usesServerManagedOMEMO2Nodes {
+            beginManagedDevicesRegistration(on: stream)
+            return
+        }
         do {
             if let existingID = try existingOMEMO2DeviceID() {
                 omemo2FreshRegistrationPending = false
@@ -173,6 +213,10 @@ open class OmemoManager: AbstractXMPPManager {
         var maintenanceLocked = true
         defer { if maintenanceLocked { omemo2MaintenanceLock.unlock() } }
         do {
+            if usesServerManagedOMEMO2Nodes && !consumeManagedDevicesSetup(on: stream, localSID: deviceId) {
+                beginManagedDevicesRegistration(on: stream)
+                return
+            }
             guard try existingOMEMO2DeviceID() != nil else {
                 beginOMEMO2Registration(stream)
                 return
@@ -189,14 +233,25 @@ open class OmemoManager: AbstractXMPPManager {
             let bundle = try storage.localBundle()
             guard bundle.deviceID == deviceId else { throw OMEMO2StorageError.invalidDeviceID }
             try self.localStore.bindExistingDevice(deviceID: bundle.deviceID)
-            _ = try storage.prepare(deviceID: bundle.deviceID)
-            _ = try self.ensureOMEMO2Prepared(attemptPublication: false)
+            let managed = usesServerManagedOMEMO2Nodes
+            _ = try storage.prepare(deviceID: bundle.deviceID, isCurrent: { [weak self, weak stream] in
+                guard managed else { return true }
+                guard let self, let stream else { return false }
+                return self.managedDevicesSetupStateIsCurrent(on: stream)
+            })
+            if managed { self.reconcileLocalOMEMO2Metadata() }
+            else { _ = try self.ensureOMEMO2Prepared(attemptPublication: false) }
+            if managed {
+                guard managedDevicesSetupStateIsCurrent(on: stream) else { throw OMEMO2StorageError.staleRegistration }
+                omemo2ManagedDevicesPublication.setupAuthorization = nil
+            }
             // The server device-registration mirror follows committed native
             // state, including a fresh cutover from an earlier device ID.
             if CredentialsManager.shared.getDeviceId(for: owner) != deviceId {
                 CredentialsManager.shared.setDeviceId(deviceId, for: owner)
             }
             self.isOmemoPrepared = true
+            if !usesServerManagedOMEMO2Nodes { self.resetManagedDevicesPublication() }
             self.omemo2PublicationReconfigured = false
             for requestID in self.omemo2BundlePublications.keys { self.queryIds.remove(requestID) }
             self.omemo2BundlePublications.removeAll()
@@ -210,7 +265,8 @@ open class OmemoManager: AbstractXMPPManager {
             self.omemo2MaintenanceWorkDeadline = nil
             self.omemo2MaintenanceWorkID = nil
             self.shouldPublicate = true
-            self.updateMyDevice(stream)
+            if usesServerManagedOMEMO2Nodes { try self.publicateOwnDevice(stream, createNode: false) }
+            else { self.updateMyDevice(stream) }
             // Control preparation enters sessionQueue before acquiring this
             // lock. Preserve that order when registration finishes.
             omemo2MaintenanceLock.unlock()
@@ -218,8 +274,10 @@ open class OmemoManager: AbstractXMPPManager {
             if isOwnOMEMOEnabled, stream.isAuthenticated {
                 omemo2PreKeyCleanup.retryEligibleCleanup()
             }
-            self.flushOMEMO2Controls()
-            AccountManager.shared.find(for: self.owner)?.trustSharingManager.publicOwnTrustedDevices(publisherDeviceId: String(deviceId))
+            if !usesServerManagedOMEMO2Nodes {
+                self.flushOMEMO2Controls()
+                AccountManager.shared.find(for: self.owner)?.trustSharingManager.publicOwnTrustedDevices(publisherDeviceId: String(deviceId))
+            }
         } catch {
             self.isOmemoPrepared = false
             DDLogDebug("OmemoManager: \(#function). \(error.localizedDescription)")
@@ -242,6 +300,11 @@ open class OmemoManager: AbstractXMPPManager {
     }
     
     internal func checkInfo() {
+        if let account = AccountManager.shared.find(for: owner),
+           account.deferWorkUntilStartupSynchronizationCompletes(
+            key: "omemo.check-info",
+            work: { user, _ in user.omemo.checkInfo() }
+           ) { return }
         // XMPP session registration and OMEMO SID creation may complete in
         // either order, and a server list may omit the current omemo-id.
         reconcileLocalOMEMO2Metadata()
@@ -252,10 +315,10 @@ open class OmemoManager: AbstractXMPPManager {
  
     public final func prepareSecretChat(wit jid: String, success: (() -> Void)?, fail: (() -> Void)?) {
         XMPPUIActionManager.shared.performRequest(owner: self.owner) { stream, _ in
-            self.getContactDevices(stream, jid: jid, force: true)
+            self.getContactDevices(stream, jid: jid, force: true, requestBundles: true)
         } fail: {
             AccountManager.shared.find(for: self.owner)?.action({ user, stream in
-                user.omemo.getContactDevices(stream, jid: jid, force: true)
+                user.omemo.getContactDevices(stream, jid: jid, force: true, requestBundles: true)
             })
         }
     }
@@ -279,10 +342,10 @@ open class OmemoManager: AbstractXMPPManager {
                 }
             }
             XMPPUIActionManager.shared.performRequest(owner: self.owner) { stream, _ in
-                AccountManager.shared.find(for: self.owner)?.omemo.getContactDevices(stream, jid: jid)
+                AccountManager.shared.find(for: self.owner)?.omemo.getContactDevices(stream, jid: jid, requestBundles: true)
             } fail: {
                 AccountManager.shared.find(for: self.owner)?.action({ user, stream in
-                    user.omemo.getContactDevices(stream, jid: jid)
+                    user.omemo.getContactDevices(stream, jid: jid, requestBundles: true)
                 })
             }
 
@@ -291,13 +354,13 @@ open class OmemoManager: AbstractXMPPManager {
         }
     }
     
+    internal func read(withIQ iq: XMPPIQ, on stream: XMPPStream) -> Bool {
+        if handleManagedDevicesPublicationReply(iq, on: stream) { return true }
+        if onOMEMO2PublicationResult(iq, on: stream) { return true }
+        return read(withIQ: iq)
+    }
+
     override func read(withIQ iq: XMPPIQ) -> Bool {
-        let request = iq.elementID.flatMap { bundleRequest($0) }
-        let node = iq.element(forName: "pubsub", xmlns: "http://jabber.org/protocol/pubsub")?
-            .element(forName: "items")?.attributeStringValue(forName: "node")
-        if node == NodeType.bundle.rawValue || request != nil {
-            logOMEMO2BundleStanza(iq, jid: request?.jid ?? iq.from?.bare ?? owner, source: "received")
-        }
         switch true {
         case handleOMEMO2FreshBundleResponse(iq): return true
         case onOMEMO2PublicationResult(iq): return true
@@ -346,45 +409,51 @@ open class OmemoManager: AbstractXMPPManager {
     
     static func remove(for owner: String, commitTransaction: Bool) {
         do {
-            let realm = try WRealm.safe()
-            let identitys = realm.objects(SignalIdentityStorageItem.self).filter("owner == %@", owner)
-            let devices = realm.objects(SignalDeviceStorageItem.self).filter("owner == %@", owner)
-            let preKeys = realm.objects(SignalPreKeysStorageItem.self).filter("owner == %@", owner)
-            let sessions = realm.objects(SessionRecordStorageItem.self).filter("owner == %@", owner)
-            let deviceLists = realm.objects(OMEMO2DeviceListStorageItem.self).filter("owner == %@", owner)
-            let optOutDecisions = realm.objects(OMEMO2OptOutStorageItem.self).filter("owner == %@", owner)
-            let trustedIdentity = realm.objects(SignalTrustedIdentityStoreageItem.self).filter("owner == %@", owner)
-            let senderKeys = realm.objects(SignalSenderKeyStoreageItem.self).filter("owner == %@", owner)
-            try CredentialsManager.shared.removeOMEMO2State(for: owner)
-            CredentialsManager.shared.removeIdentityKey(for: owner)
-            CredentialsManager.shared.removeDeviceId(for: owner)
-            preKeys.forEach {
-                CredentialsManager.shared.removePreKey(for: owner, id: $0.pkId)
-            }
-            CredentialsManager.shared.removeSignedPreKey(for: owner, id: 1)
-            if commitTransaction {
-                try realm.write {
-                    identitys.forEach { realm.delete($0) }
-                    deviceLists.forEach { realm.delete($0) }
-                    optOutDecisions.forEach { realm.delete($0) }
-                    devices.forEach { realm.delete($0) }
-                    preKeys.forEach { realm.delete($0) }
-                    sessions.forEach { realm.delete($0) }
-                    trustedIdentity.forEach { realm.delete($0) }
-                    senderKeys.forEach { realm.delete($0) }
-                }
-            } else {
-                identitys.forEach { realm.delete($0) }
-                deviceLists.forEach { realm.delete($0) }
-                optOutDecisions.forEach { realm.delete($0) }
-                devices.forEach { realm.delete($0) }
-                preKeys.forEach { realm.delete($0) }
-                sessions.forEach { realm.delete($0) }
-                trustedIdentity.forEach { realm.delete($0) }
-                senderKeys.forEach { realm.delete($0) }
-            }
+            try removeAccountData(for: owner, commitTransaction: commitTransaction)
         } catch {
             DDLogDebug("OmemoManager: \(#function). \(error.localizedDescription)")
+        }
+    }
+
+    /// Account deletion must propagate protected-store failures so its Realm
+    /// transaction can roll back and the UI cannot report successful cleanup.
+    static func removeAccountData(
+        for owner: String,
+        commitTransaction: Bool,
+        removeProtectedState: (String) throws -> Void = {
+            try CredentialsManager.shared.removeOMEMO2State(for: $0)
+        }
+    ) throws {
+        let realm = try WRealm.safe()
+        let identitys = realm.objects(SignalIdentityStorageItem.self).filter("owner == %@", owner)
+        let devices = realm.objects(SignalDeviceStorageItem.self).filter("owner == %@", owner)
+        let preKeys = realm.objects(SignalPreKeysStorageItem.self).filter("owner == %@", owner)
+        let sessions = realm.objects(SessionRecordStorageItem.self).filter("owner == %@", owner)
+        let deviceLists = realm.objects(OMEMO2DeviceListStorageItem.self).filter("owner == %@", owner)
+        let optOutDecisions = realm.objects(OMEMO2OptOutStorageItem.self).filter("owner == %@", owner)
+        let trustedIdentity = realm.objects(SignalTrustedIdentityStoreageItem.self).filter("owner == %@", owner)
+        let senderKeys = realm.objects(SignalSenderKeyStoreageItem.self).filter("owner == %@", owner)
+        try removeProtectedState(owner)
+        CredentialsManager.shared.removeIdentityKey(for: owner)
+        CredentialsManager.shared.removeDeviceId(for: owner)
+        preKeys.forEach {
+            CredentialsManager.shared.removePreKey(for: owner, id: $0.pkId)
+        }
+        CredentialsManager.shared.removeSignedPreKey(for: owner, id: 1)
+        let removeRows = {
+            identitys.forEach { realm.delete($0) }
+            deviceLists.forEach { realm.delete($0) }
+            optOutDecisions.forEach { realm.delete($0) }
+            devices.forEach { realm.delete($0) }
+            preKeys.forEach { realm.delete($0) }
+            sessions.forEach { realm.delete($0) }
+            trustedIdentity.forEach { realm.delete($0) }
+            senderKeys.forEach { realm.delete($0) }
+        }
+        if commitTransaction {
+            try realm.write { removeRows() }
+        } else {
+            removeRows()
         }
     }
 }
@@ -434,47 +503,94 @@ extension OmemoManager {
         }
     }
     
-    public func getContactBundle(_ xmppStream: XMPPStream, jid: String, deviceId: Int, force: Bool = false, requestID: String? = nil) {
-        guard let targetJID = XMPPJID(string: jid)?.bare else { return }
-        let elementId = requestID ?? xmppStream.generateUUID
-        if !force {
-            do {
-                let realm = try WRealm.safe()
-                if let cached = realm.object(ofType: SignalIdentityStorageItem.self,
-                                             forPrimaryKey: SignalIdentityStorageItem.genRpimary(owner: self.owner, jid: targetJID, deviceId: deviceId)),
-                   cached.protocolProfile == OMEMO2BundleCodec.namespace,
-                   cached.identityKey.flatMap({ Data(base64Encoded: $0) })?.count == 32 {
-                    return
-                }
-            } catch {
-                DDLogDebug("OmemoManager: \(#function). \(error.localizedDescription)")
+    internal func requestContactBundles(jid: String, ids: [Int], force: Bool) {
+        omemo2BundleRequestLock.lock()
+        let generation = omemo2BundlePEPGeneration
+        omemo2BundleRequestLock.unlock()
+        for id in ids {
+            AccountManager.shared.find(for: owner)?.action { user, stream in
+                user.omemo.omemo2BundleRequestLock.lock()
+                let isCurrentDemand = user.omemo.omemo2BundlePEPGeneration == generation
+                user.omemo.omemo2BundleRequestLock.unlock()
+                guard isCurrentDemand else { return }
+                user.omemo.getContactBundle(stream, jid: jid, deviceId: id, force: force)
             }
         }
-        
+    }
+
+    public func getContactBundle(_ xmppStream: XMPPStream, jid: String, deviceId: Int, force: Bool = false, requestID: String? = nil) {
+        guard let targetJID = XMPPJID(string: jid)?.bare, deviceId > 0 else { return }
+        if !force && hasCachedBundleIdentity(jid: targetJID, deviceID: deviceId) { return }
+
+        let elementID = requestID ?? xmppStream.generateUUID
+        let request: OMEMO2BundleRequest?
+        if requestID == nil {
+            // Reserve before either queueing or sending. Repeated PEP/device
+            // activity and callers on other streams share the same ownership.
+            guard let reserved = recordBundleRequest(elementID, jid: targetJID, deviceID: deviceId,
+                isOwnLocalDevice: targetJID == owner && localStore.localDeviceId() == deviceId, force: force) else { return }
+            request = reserved
+        } else {
+            // Session reset/recovery owns a separate, freshly correlated IQ.
+            request = nil
+        }
+        if let account = AccountManager.shared.find(for: owner),
+           account.xmppStream === xmppStream,
+           account.deferWorkUntilStartupSynchronizationCompletes(
+            key: "omemo.bundle.\(targetJID).\(deviceId).\(requestID ?? "ordinary")",
+            onCancel: { [weak self] in
+                if let request { _ = self?.consumeBundleRequest(elementID, expected: request) }
+            },
+            work: { user, currentStream in
+                user.omemo.sendBundleRequest(currentStream, jid: targetJID, deviceID: deviceId,
+                                             elementID: elementID, ordinaryRequest: request)
+            }
+           ) { return }
+        sendBundleRequest(xmppStream, jid: targetJID, deviceID: deviceId,
+                          elementID: elementID, ordinaryRequest: request)
+    }
+
+    private func hasCachedBundleIdentity(jid: String, deviceID: Int) -> Bool {
+        do {
+            let realm = try WRealm.safe()
+            guard let cached = realm.object(ofType: SignalIdentityStorageItem.self,
+                forPrimaryKey: SignalIdentityStorageItem.genRpimary(owner: owner, jid: jid, deviceId: deviceID)) else { return false }
+            return cached.protocolProfile == OMEMO2BundleCodec.namespace
+                && cached.identityKey.flatMap({ Data(base64Encoded: $0) })?.count == 32
+        } catch {
+            DDLogDebug("OmemoManager: \(#function). \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private func sendBundleRequest(_ stream: XMPPStream, jid: String, deviceID: Int,
+                                   elementID: String, ordinaryRequest: OMEMO2BundleRequest?) {
+        if let request = ordinaryRequest {
+            guard bundleRequest(elementID) == request else { return }
+            omemo2BundleRequestLock.lock()
+            let forced = omemo2BundleForcedRequestIDs.contains(elementID)
+            omemo2BundleRequestLock.unlock()
+            // PEP may have supplied the complete item while startup work waited.
+            if !forced && hasCachedBundleIdentity(jid: jid, deviceID: deviceID) {
+                _ = consumeBundleRequest(elementID, expected: request)
+                return
+            }
+            queryIds.append(elementID)
+            guard bundleRequest(elementID) == request else {
+                queryIds.remove(elementID)
+                return
+            }
+        }
         let pubsub = DDXMLElement(name: "pubsub", xmlns: "http://jabber.org/protocol/pubsub")
         let items = DDXMLElement(name: "items")
         items.addAttribute(withName: "node", stringValue: NodeType.bundle.rawValue)
         let item = DDXMLElement(name: "item")
-        item.addAttribute(withName: "id", integerValue: deviceId)
+        item.addAttribute(withName: "id", integerValue: deviceID)
         items.addChild(item)
         pubsub.addChild(items)
-        let iq = XMPPIQ(iqType: .get, to: targetJID == owner ? nil : XMPPJID(string: targetJID), elementID: elementId, child: pubsub)
-        if requestID == nil {
-            // Record ownership before send, including streams that can deliver
-            // the response immediately. Fresh session recovery owns its IDs.
-            let isOwnDevice = targetJID == owner && self.localStore.localDeviceId() == deviceId
-            let request = recordBundleRequest(elementId, jid: targetJID, deviceID: deviceId, isOwnLocalDevice: isOwnDevice)
-            self.queryIds.append(elementId)
-            // A reset between the metadata write and the queue-safe ID append
-            // must not leave an orphan query token or send an old request.
-            guard bundleRequest(elementId) == request else {
-                self.queryIds.remove(elementId)
-                return
-            }
-        }
-        xmppStream.send(iq)
+        stream.send(XMPPIQ(iqType: .get, to: jid == owner ? nil : XMPPJID(string: jid), elementID: elementID, child: pubsub))
     }
-    
+
     public final func onEncryptionUpdateReceiveHeadline(_ message: XMPPMessage) -> Bool {
         guard let jid = message.from?.bare,
               let event = message.element(forName: "event", xmlns: "http://jabber.org/protocol/pubsub#event"),
@@ -540,13 +656,58 @@ extension OmemoManager {
         return iq.attributeStringValue(forName: "from") == nil && request.jid == owner
     }
 
-    private func recordBundleRequest(_ id: String, jid: String, deviceID: Int, isOwnLocalDevice: Bool) -> OMEMO2BundleRequest {
+    private func recordBundleRequest(_ id: String, jid: String, deviceID: Int,
+                                     isOwnLocalDevice: Bool, force: Bool) -> OMEMO2BundleRequest? {
+        let now = omemo2MaintenanceNow()
         omemo2BundleRequestLock.lock()
-        defer { omemo2BundleRequestLock.unlock() }
+        let expired = omemo2BundleRequestStartedAt.compactMap { id, startedAt in
+            now.timeIntervalSince(startedAt) >= Self.omemo2PublicationIQTimeout ? id : nil
+        }
+        for id in expired { removeBundleRequestLocked(id) }
+        if let existing = omemo2BundleRequestStorage.first(where: { $0.value.jid == jid && $0.value.deviceID == deviceID }) {
+            if force { omemo2BundleForcedRequestIDs.insert(existing.key) }
+            omemo2BundleRequestLock.unlock()
+            for id in expired { queryIds.remove(id) }
+            return nil
+        }
+        guard omemo2BundleRequestStorage.count < Self.maximumOrdinaryBundleRequests else {
+            omemo2BundleRequestLock.unlock()
+            for id in expired { queryIds.remove(id) }
+            return nil
+        }
         let request = OMEMO2BundleRequest(jid: jid, deviceID: deviceID, generation: omemo2BundleRequestGeneration,
                                         isOwnLocalDevice: isOwnLocalDevice)
+        let timeout = DispatchWorkItem { [weak self] in
+            _ = self?.consumeBundleRequest(id, expected: request)
+        }
         omemo2BundleRequestStorage[id] = request
+        omemo2BundleRequestStartedAt[id] = now
+        omemo2BundleRequestTimeouts[id] = timeout
+        if force { omemo2BundleForcedRequestIDs.insert(id) }
+        omemo2BundleRequestLock.unlock()
+        for id in expired { queryIds.remove(id) }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.omemo2PublicationIQTimeout, execute: timeout)
         return request
+    }
+
+    // The caller owns omemo2BundleRequestLock. Queue/Realm/transport work must
+    // stay outside it, including SynchronizedArray query-token removal.
+    private func removeBundleRequestLocked(_ id: String) {
+        omemo2BundleRequestStorage.removeValue(forKey: id)
+        omemo2BundleRequestStartedAt.removeValue(forKey: id)
+        omemo2BundleRequestTimeouts.removeValue(forKey: id)?.cancel()
+        omemo2BundleForcedRequestIDs.remove(id)
+        omemo2BundleProjectingRequestIDs.remove(id)
+    }
+
+    private func claimBundleProjection(_ id: String, expected: OMEMO2BundleRequest) -> Bool {
+        omemo2BundleRequestLock.lock()
+        defer { omemo2BundleRequestLock.unlock() }
+        guard omemo2BundleRequestStorage[id] == expected,
+              omemo2BundleRequestGeneration == expected.generation,
+              !omemo2BundleProjectingRequestIDs.contains(id) else { return false }
+        omemo2BundleProjectingRequestIDs.insert(id)
+        return true
     }
 
     private func bundleRequest(_ id: String) -> OMEMO2BundleRequest? {
@@ -562,7 +723,7 @@ extension OmemoManager {
             omemo2BundleRequestLock.unlock()
             return false
         }
-        omemo2BundleRequestStorage.removeValue(forKey: id)
+        removeBundleRequestLocked(id)
         omemo2BundleRequestLock.unlock()
         queryIds.remove(id)
         return true
@@ -651,10 +812,12 @@ extension OmemoManager {
         }
         guard items.elements(forName: "item").count == 1,
               (try? OMEMO2BundleCodec.keyID(item.attributeStringValue(forName: "id"))).map(Int.init) == request.deviceID else { return false }
-        guard consumeBundleRequest(elementId, expected: request) else { return false }
+        guard claimBundleProjection(elementId, expected: request) else { return false }
 
         RunLoop.main.perform {
-            guard self.beginBundleProjection(generation: request.generation) else { return }
+            defer { _ = self.consumeBundleRequest(elementId, expected: request) }
+            guard self.bundleRequest(elementId) == request,
+                  self.beginBundleProjection(generation: request.generation) else { return }
             do {
                 try _ = self.onContactBundleReceive(items: items, jid: request.jid)
             } catch {
@@ -669,24 +832,33 @@ extension OmemoManager {
         guard let from = message.from?.bare,
               let event = message.element(forName: "event", xmlns: "http://jabber.org/protocol/pubsub#event"),
               let items = event.element(forName: "items"),
-              items.attributeStringValue(forName: "node") == NodeType.bundle.rawValue else {
-                  return false
-              }
-        logOMEMO2BundleStanza(message, jid: from, source: "headline")
-        guard let item = items.element(forName: "item") else {
-            return false
-        }
+              items.attributeStringValue(forName: "node") == NodeType.bundle.rawValue else { return false }
+        let entries = items.elements(forName: "item")
+        guard !entries.isEmpty else { return false }
+        omemo2BundleRequestLock.lock()
+        let generation = omemo2BundlePEPGeneration
+        omemo2BundleRequestLock.unlock()
         RunLoop.main.perform {
-            do {
-                try _ = self.onContactBundleReceive(items: items, jid: from)
-            } catch {
-                DDLogDebug("OmemoManager: rejected OMEMO2 bundle publication \(OMEMO2BundleCodec.rejectionDiagnostics(item: item, error: error))")
+            self.omemo2BundleRequestLock.lock()
+            let isCurrentPublication = self.omemo2BundlePEPGeneration == generation
+            self.omemo2BundleRequestLock.unlock()
+            guard isCurrentPublication else { return }
+            // A PEP delivery can contain several device bundles. Validate each
+            // independently so an incompatible item cannot hide valid siblings.
+            for item in entries {
+                let publication = DDXMLElement(name: "items", xmlns: "http://jabber.org/protocol/pubsub#event")
+                publication.addAttribute(withName: "node", stringValue: NodeType.bundle.rawValue)
+                publication.addChild(item.copy() as! DDXMLElement)
+                do {
+                    try _ = self.onContactBundleReceive(items: publication, jid: from)
+                } catch {
+                    DDLogDebug("OmemoManager: rejected OMEMO2 bundle publication \(OMEMO2BundleCodec.rejectionDiagnostics(item: item, error: error))")
+                }
             }
         }
-        
         return true
     }
-    
+
     internal final func onContactBundleReceive(items: DDXMLElement, jid: String) throws -> Bool {
         guard items.attributeStringValue(forName: "node") == OMEMO2BundleCodec.namespace + ":bundles",
               let item = items.element(forName: "item") else { throw OmemoManagerError.bundleNotFound }
@@ -810,15 +982,6 @@ extension OmemoManager {
         }
         AccountManager.shared.find(for: owner)?.trustSharingManager.didCommitContactBundle(jid: jid, deviceID: cDeviceId)
         return true
-    }
-
-    /// Print the original complete stanza before codec validation or projection.
-    internal func logOMEMO2BundleStanza(_ stanza: DDXMLElement, jid: String, source: String) {
-        let record = OMEMO2BundleDiagnostics.record(stanza: stanza, jid: jid)
-        DDLogDebug("OMEMO_BUNDLE source=\(source) \(record.summary)")
-        if let xml = record.rawXML {
-            DDLogDebug("OMEMO_BUNDLE_XML source=\(source) \(record.summary) xml=\(xml)")
-        }
     }
 
     func prepareSyncConversations(_ query: DDXMLElement, serverContext: OMEMOReceiveServerContext = .unverified) -> [ClientSyncConversationValue] {
@@ -1248,7 +1411,7 @@ extension OmemoManager {
         guard headers.count == 1 else { throw OmemoManagerError.invalidEncryptedPayload }
         let header = headers[0]
         let sid = Int(try OMEMO2BundleCodec.keyID(header.attributeStringValue(forName: "sid")))
-        let storage = try ensureOMEMO2Prepared()
+        let storage = try retainedOMEMO2StorageForReceive()
         let localID = try storage.localBundle().deviceID
         let keyGroups = children(header, "keys").filter { $0.attributeStringValue(forName: "jid") == owner }
         guard keyGroups.count <= 1 else { throw OmemoManagerError.invalidEncryptedPayload }

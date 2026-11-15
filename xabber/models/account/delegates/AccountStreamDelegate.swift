@@ -24,6 +24,38 @@ import UserNotifications
 import Alamofire
 import CocoaAsyncSocket
 
+/// The framework's registration callbacks omit their sender. A per-attempt
+/// delegate captures the actual raw stream instead of substituting whatever
+/// stream happens to be Account.xmppStream when an asynchronous callback runs.
+internal final class DevicesRegistrationStreamDelegate: NSObject, XMPPStreamDelegate {
+    private weak var account: Account?
+    internal weak var stream: XMPPStream?
+    private let authenticationGeneration: UInt64
+
+    init(account: Account, stream: XMPPStream, authenticationGeneration: UInt64) {
+        self.account = account
+        self.stream = stream
+        self.authenticationGeneration = authenticationGeneration
+        super.init()
+    }
+
+    func xmppStreamRequestDeviceRegistration(_ elementId: String) {
+        guard let account, let stream, stream === account.xmppStream else { return }
+        account.logConnectionDiagnostics(event: "device_registration_requested", details: ["id": elementId])
+        account.devices.beginDeviceRegistration(on: stream, requestID: elementId,
+            authenticationGeneration: authenticationGeneration)
+    }
+
+    func xmppStreamResponseDeviceRegistration(_ iq: XMPPIQ) {
+        guard let account, let stream, stream === account.xmppStream else { return }
+        // Registration frames contain credentials and are never diagnostic XML.
+        account.logConnectionDiagnostics(event: "device_registration_response",
+            details: ["id": iq.elementID ?? "none", "type": iq.type ?? "none"])
+        _ = account.devices.acceptDeviceRegistration(iq, on: stream,
+            authenticationGeneration: authenticationGeneration)
+    }
+}
+
 extension Account: XMPPStreamDelegate {
 
     private func streamErrorName(_ error: DDXMLElement) -> String {
@@ -141,6 +173,9 @@ extension Account: XMPPStreamDelegate {
             self.tokenShouldUpdate()
         }
         cancelDelayedConnectTimer()
+        self.authenticationCounterTracker.authenticationDidFail()
+        self.devices.beginAuthentication(on: stream)
+        self.installDevicesRegistrationDelegate(on: stream)
         self.connectionGate.markAuthenticating()
         self.sendReadiness.markAuthenticating()
 //        DispatchQueue.main.async {
@@ -154,12 +189,13 @@ extension Account: XMPPStreamDelegate {
                 details: [
                     "credentialKind": "password",
                     "supportsHOTP": stream.supportsHOTPAuthentication,
+                    "supportsOCRA": stream.supportsOCRAAuthentication,
                     "supportsXToken": stream.supportsXTokenAuthentication
                 ]
             )
             do {
                 if let password = creditionalsItem.creditionalString {
-                    if stream.supportsHOTPAuthentication {
+                    if stream.supportsOCRAAuthentication || stream.supportsHOTPAuthentication {
                         if let secret = creditionalsItem.getSecret() {
 //                            if let deviceId = self.devices.deviceId {
 //                                stream.xabberDeviceId = deviceId
@@ -309,6 +345,13 @@ extension Account: XMPPStreamDelegate {
             ],
             rawXML: resumeResponse?.prettyXMLString ?? resumeResponse?.xmlString
         )
+        // Capture the UUID actually used by this successful OCRA attempt, or
+        // the exact acknowledged pre-bind registration, before clearing the
+        // authentication counter reservation. Cached device UUID is no proof.
+        let authenticatedDeviceID = self.authenticationCounterTracker.pendingDevicesDeviceID
+            ?? self.devices.registeredDeviceID(on: sender)
+        self.devices.recordAuthenticatedSession(on: sender, deviceID: authenticatedDeviceID,
+            didResume: didResume, legacyHOTP: self.authenticationCounterTracker.pendingUsesLegacyHOTP)
         self.syncManager.prepareForAuthenticatedStream(didResume: didResume)
         self.primaryStreamAckRequestCoordinator.reset()
         let ackedIds = (resumedStanzaIds as? [Any])?.compactMap { $0 as? String } ?? []
@@ -389,6 +432,7 @@ extension Account: XMPPStreamDelegate {
             return
         }
         DDLogDebug("primary stream didNotAuthenticate jid=\(self.jid) error=\(self.streamErrorName(error)) phase=\(self.connectionGate.snapshot().phase.rawValue)")
+        self.devices.clearSession()
         self.logConnectionDiagnostics(
             event: "authentication_failed",
             details: ["streamError": self.streamErrorName(error)],
@@ -439,30 +483,30 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didSendCustomElement element: DDXMLElement) {
-        guard sender === self.xmppStream,
-              element.localName == "a",
-              element.uri == "urn:xmpp:sm:3" || element.uri == "urn:xmpp:sm:2",
-              let rawCount = element.attributeStringValue(forName: "h"),
-              let handledCount = UInt32(rawCount) else { return }
+        guard sender === self.xmppStream else { return }
         self.logConnectionDiagnostics(
-            event: "stream_management_ack_sent",
-            details: ["handledCount": handledCount]
+            event: "stanza_send_custom",
+            details: ["element": element.localName ?? "unknown"],
+            rawXML: element.prettyXMLString ?? element.xmlString
         )
     }
 
     func xmppStream(_ sender: XMPPStream, didReceiveCustomElement element: DDXMLElement) {
         guard sender === self.xmppStream,
-              element.name == "a",
-              let namespace = element.xmlns(),
+              element.localName == "a" || element.localName == "r",
+              let namespace = element.uri,
               namespace == "urn:xmpp:sm:3" || namespace == "urn:xmpp:sm:2" else {
             return
         }
-        self.primaryStreamAckRequestCoordinator.noteRawAck()
-        self.connectionResilience.noteStreamManagementAck()
         self.logConnectionDiagnostics(
-            event: "stream_management_raw_ack_received",
-            details: ["handledCount": element.attributeStringValue(forName: "h") ?? "none"]
+            event: "stanza_receive_custom",
+            details: ["element": element.localName ?? "unknown"],
+            rawXML: element.prettyXMLString ?? element.xmlString
         )
+        if element.localName == "a" {
+            self.primaryStreamAckRequestCoordinator.noteRawAck()
+            self.connectionResilience.noteStreamManagementAck()
+        }
     }
     
     func xmppStreamDidDisconnect(_ sender: XMPPStream, withError error: Error?) {
@@ -472,6 +516,7 @@ extension Account: XMPPStreamDelegate {
         }
         self.cancelPendingGracefulDisconnect()
         DDLogDebug("primary stream didDisconnect jid=\(self.jid) error=\(self.disconnectErrorDescription(error)) phase=\(self.connectionGate.snapshot().phase.rawValue)")
+        self.cancelStartupTrafficOrdering()
         self.logConnectionDiagnostics(
             event: "tcp_disconnected",
             details: ["disconnectError": self.disconnectErrorDescription(error)],
@@ -597,7 +642,8 @@ extension Account: XMPPStreamDelegate {
                 break
             case sender === self.xmppStream && self.push.read(withIQ: iq):
                 break
-            case self.devices.read(withIQ: iq):
+            case self.omemo.read(withIQ: iq, on: sender): break
+            case self.devices.read(withIQ: iq, on: sender):
                 self.omemo.checkInfo()
                 break
             case XabberAccountManager.shared.read(sender, with: iq): break
@@ -617,7 +663,6 @@ extension Account: XMPPStreamDelegate {
             case self.disco.read(withIQ: iq):
                 AccountManager.shared.markAsConnected(jid: jid)
                 break
-            case self.omemo.read(withIQ: iq): break
             case self.notifications.read(withIQ: iq): break
             case self.x509Manager.read(withIQ: iq): break
             case self.trustSharingManager.read(withIQ: iq): break
@@ -682,6 +727,7 @@ extension Account: XMPPStreamDelegate {
             DDLogInfo("S. presence: to \(presence.to?.bare ?? "none"), from \(presence.from?.bare ?? "none")")
         }
         self.gracefulDisconnectPresenceCompleted(presence, stream: sender, sent: true)
+        self.startupPresenceDidSend(presence)
     }
     
     func xmppStream(_ sender: XMPPStream, willReceive message: XMPPMessage) -> XMPPMessage? {
@@ -713,10 +759,13 @@ extension Account: XMPPStreamDelegate {
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
             return
         }
+        let archiveDisposition = self.mam.observeOriginalArchiveResult(message, from: sender)
+        if case .excludedRegularProjection = archiveDisposition { return }
+        let didObserveArchiveResult: Bool
+        if case .tracked = archiveDisposition { didObserveArchiveResult = true }
+        else { didObserveArchiveResult = false }
         let omemoCleanup = self.omemo.omemo2PreKeyCleanup
         let omemoIngress = omemoCleanup.beginIngress()
-        let didObserveArchiveResult =
-            self.mam.recordDeferredArchiveResultDelivery(message)
         var didRouteArchiveResultToPersistence = false
         var didIntentionallyConsumeArchiveResult = false
         defer {
@@ -1038,6 +1087,7 @@ extension Account: XMPPStreamDelegate {
             error: error
         )
         self.gracefulDisconnectPresenceCompleted(presence, stream: sender, sent: false)
+        self.startupPresenceDidFail(presence)
     }
 
     func xmppStreamWasTold(toAbortConnect sender: XMPPStream) {
@@ -1126,22 +1176,21 @@ extension Account: XMPPStreamDelegate {
         _ = self.xTokens.read(withIQ: iq)
     }
     
-    func xmppStreamRequestDeviceRegistration(_ elementId: String) {
-        self.logConnectionDiagnostics(
-            event: "device_registration_requested",
-            details: ["id": elementId]
-        )
-        self.devices.queryIds.insert(elementId)
+    internal func installDevicesRegistrationDelegate(on stream: XMPPStream) {
+        if let previous = devicesRegistrationDelegate, let previousStream = previous.stream {
+            previousStream.removeDelegate(previous, delegateQueue: queue)
+        }
+        guard stream === xmppStream,
+              let generation = devices.authenticationAttemptGeneration(on: stream) else {
+            devicesRegistrationDelegate = nil
+            return
+        }
+        let delegate = DevicesRegistrationStreamDelegate(account: self, stream: stream,
+            authenticationGeneration: generation)
+        devicesRegistrationDelegate = delegate
+        stream.addDelegate(delegate, delegateQueue: queue)
     }
-    
-    func xmppStreamResponseDeviceRegistration(_ iq: XMPPIQ) {
-        self.logConnectionDiagnostics(
-            event: "device_registration_response",
-            details: ["id": iq.elementID ?? "none"],
-            rawXML: iq.prettyXMLString ?? iq.xmlString
-        )
-        _ = self.devices.read(withIQ: iq)
-    }
+
 }
 
 

@@ -27,6 +27,7 @@ import RxCocoa
 import SwiftKeychainWrapper
 import UIKit
 import MaterialComponents.MaterialPalettes
+import CocoaLumberjack
 
 /// An account-local scheduling gate owned by one or more visible archive
 /// presentations. While active it admits only interactive scheduler work;
@@ -431,14 +432,18 @@ final class AccountXMPPTaskScheduler {
     }
 
     private func nextRunnableTaskIndexLocked() -> Int? {
+        let startupSynchronizationIsPending = initialListSynchronizationInProgress()
         let onlyInteractiveWorkMayStart = interactiveChatOpenGate() ||
-            initialListSynchronizationInProgress()
+            startupSynchronizationIsPending
         return pendingTasks
             .enumerated()
             .filter { _, task in
                 !delayedResources.contains(task.resource)
                     && runningCountByResource[task.resource, default: 0] < configuration.maxConcurrent(for: task.resource)
                     && (!onlyInteractiveWorkMayStart || task.priority == .interactive)
+                    // MAM transactions arm their timeout when admitted. Keep
+                    // restored visible intents here, before request creation.
+                    && (!startupSynchronizationIsPending || task.resource != .mamArchive)
                     && (
                         !task.requiresAuthenticatedStream ||
                         account == nil ||
@@ -3125,11 +3130,96 @@ final class ConnectionDiagnosticsTimeline {
     }
 }
 
+/// Applied to both OS and file loggers so XMPPFramework's own wire logger
+/// cannot bypass the app-level credential-frame policy. Wrapping the existing
+/// file formatter retains its timestamp and other public diagnostic formatting.
+final class XMPPPrivatePayloadLogFormatter: NSObject, DDLogFormatter {
+    private let wrapped: DDLogFormatter?
+    private let lock = NSLock()
+    private var privateRegistrationIDs: [String] = []
+
+    init(wrapping wrapped: DDLogFormatter? = nil) {
+        self.wrapped = wrapped
+        super.init()
+    }
+
+    func format(message logMessage: DDLogMessage) -> String? {
+        let value: String
+        if let wrapped {
+            guard let formatted = wrapped.format(message: logMessage) else { return nil }
+            value = formatted
+        } else { value = logMessage.message }
+        // Remember a bounded history so raw registration errors and duplicate
+        // responses are omitted even when they contain no credential child.
+        // Framework wire records are post-parser complete frames and each sink
+        // receives the outgoing registration before its incoming response.
+        let probe = value.replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+        let idPattern = #"(?i)<(?:[a-z_][a-z0-9_.-]*:)?iq\b[^>]*\bid\s*=\s*(?:"([^"]+)"|'([^']+)')"#
+        if let regex = try? NSRegularExpression(pattern: idPattern),
+           let match = regex.firstMatch(in: probe, range: NSRange(probe.startIndex..., in: probe)) {
+            let capture = match.range(at: 1).location == NSNotFound ? match.range(at: 2) : match.range(at: 1)
+            if let range = Range(capture, in: probe) {
+                let id = String(probe[range])
+                lock.lock()
+                if probe.range(of: #"(?i)<(?:[a-z_][a-z0-9_.-]*:)?register(?=[\s/>])"#, options: .regularExpression) != nil,
+                   !privateRegistrationIDs.contains(id) {
+                    privateRegistrationIDs.append(id)
+                    if privateRegistrationIDs.count > 256 { privateRegistrationIDs.removeFirst() }
+                }
+                let isPrivate = privateRegistrationIDs.contains(id)
+                lock.unlock()
+                if isPrivate {
+                    let start = value.range(of: "<")?.lowerBound ?? value.range(of: "&lt;")?.lowerBound ?? value.startIndex
+                    return String(value[..<start]) + "[private XMPP payload omitted]"
+                }
+            }
+        }
+        return ConnectionDiagnosticsLogger.sanitizedXMLPayload(in: value)
+    }
+}
+
 struct ConnectionDiagnosticsLogger {
     static let prefix = "CONNECTION_DIAGNOSTICS"
 
-    // Stream XML is logged in full, without redaction or string escaping.
+    // Public protocol XML remains available; credential-bearing frames and
+    // private verification material are omitted before reaching any sink.
     static let rawXMLLoggingEnabled = true
+
+    // These observations repeat information already present in each wire stanza.
+    // Keep lifecycle/failure events, and never filter a record carrying actual XML.
+    private static let routineEvents: Set<String> = [
+        "resilience_activity_observed",
+        "resilience_outbound_stanza_observed",
+        "primary_stream_iq_response_correlated",
+        "primary_stream_iq_response_stanza_observed",
+        "primary_stream_liveness_probe_stanza_observed",
+        "primary_stream_bootstrap_sync_stanza_observed",
+        "primary_stream_long_running_background_stanza_observed",
+        "primary_stream_non_health_stanza_observed",
+        "stream_management_ack_requested",
+        "stream_management_raw_ack_received",
+        "stream_management_ack_received",
+        "stream_management_ack_sent"
+    ]
+
+    static func shouldLog(
+        event: String,
+        details: [String: Any?],
+        rawXML: String?,
+        error: Error?
+    ) -> Bool {
+        if rawXML != nil || error != nil { return true }
+        if event == "connection_health_snapshot" {
+            return details["isSuspectedStale"] as? Bool == true
+        }
+        if event == "resilience_primary_stream_ack_timeout",
+           details["action"] as? String == "diagnosticOnly" {
+            return false
+        }
+        return !routineEvents.contains(event)
+    }
 
     static func log(
         event: String,
@@ -3144,6 +3234,7 @@ struct ConnectionDiagnosticsLogger {
         error: Error? = nil,
         includeRawXML: Bool = rawXMLLoggingEnabled
     ) {
+        guard shouldLog(event: event, details: details, rawXML: rawXML, error: error) else { return }
         let timing = attemptID.map {
             ConnectionDiagnosticsTimeline.shared.record(
                 stream: stream,
@@ -3228,9 +3319,45 @@ struct ConnectionDiagnosticsLogger {
 
         let header = parts.joined(separator: " ")
         if includeRawXML, let rawXML {
-            return header + "\n" + rawXML
+            return sanitizedXMLPayload(in: header + "\n" + rawXML)
         }
-        return header
+        return sanitizedXMLPayload(in: header)
+    }
+
+    /// Registration replies are omitted as a whole frame, not serialized with
+    /// individual fields replaced. This also protects the framework's separate
+    /// raw SEND/RECV logger and escaped/partial XML in failure diagnostics.
+    static func sanitizedXMLPayload(in message: String) -> String {
+        var probe = message
+        for _ in 0..<2 {
+            probe = probe.replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'")
+                .replacingOccurrences(of: "&amp;", with: "&")
+        }
+        let secretTag = #"(?i)<(?:[a-z_][a-z0-9_.-]*:)?(?:auth|register|secret|validation[-_]?key|password|token|private[-_]?key|verification[-_]?code|encryption[-_]?key)(?=[\s/>])"#
+        let secretAttribute = #"(?i)\b(?:device[-_]?secret|validation[-_]?key|encryption[-_]?key|private[-_]?key|verification[-_]?code|access[-_]?token|refresh[-_]?token|password|jwt|authorization)\s*[:=]"#
+        let directDeviceReply = #"(?is)<(?:[a-z_][a-z0-9_.-]*:)?iq\b[^>]*>\s*<(?:[a-z_][a-z0-9_.-]*:)?device\b[^>]*https://xabber\.com/protocol/devices"#
+        let containsPrivateMaterial = probe.contains("urn:ietf:params:xml:ns:xmpp-sasl")
+            || probe.range(of: secretTag, options: .regularExpression) != nil
+            || probe.range(of: secretAttribute, options: .regularExpression) != nil
+            || probe.range(of: directDeviceReply, options: .regularExpression) != nil
+            || (probe.contains("https://xabber.com/protocol/push")
+                && probe.range(of: #"(?i)<(?:[a-z_][a-z0-9_.-]*:)?key(?=[\s/>])"#, options: .regularExpression) != nil)
+            || probe.contains("PRIVATE KEY-----")
+        guard containsPrivateMaterial else { return message }
+        let xmlStart = [message.range(of: "<")?.lowerBound,
+                        message.range(of: "&lt;")?.lowerBound].compactMap { $0 }.min()
+        // Preserve only safe connection metadata preceding the XML. Plain-text
+        // credential/PEM records have no safe payload prefix to retain.
+        if let xmlStart, probe.range(of: secretAttribute, options: .regularExpression) == nil {
+            return String(message[..<xmlStart]) + "[private XMPP payload omitted]"
+        }
+        if let xmlStart, let newline = message[..<xmlStart].lastIndex(of: "\n") {
+            return String(message[...newline]) + "[private XMPP payload omitted]"
+        }
+        return "[private XMPP payload omitted]"
     }
 
     static func stateDescription(for stream: XMPPStream) -> String {
@@ -3308,6 +3435,7 @@ final class Account: NSObject {
 //  XMPPFramework params
     var queue: DispatchQueue
     var xmppStream: XMPPStream
+    internal var devicesRegistrationDelegate: DevicesRegistrationStreamDelegate?
     private struct GracefulDisconnectAttempt {
         let requestID: UUID
         let stream: XMPPStream
@@ -3340,9 +3468,22 @@ final class Account: NSObject {
             self?.interactiveChatOpenGate.isActive ?? false
         },
         initialListSynchronizationInProgress: { [weak self] in
-            self?.syncManager.isInitialListSynchronizationTrafficGateActive() ?? false
+            self?.isStartupBackgroundTrafficBlocked ?? false
         }
     )
+    private let startupWorkLock = NSRecursiveLock()
+    private let startupStanzaQueue = AccountPrimaryStreamBootstrapSendGate()
+    private var startupWorkGeneration: UInt64 = 0
+    private var startupBackgroundTrafficPending = false
+    private var startupPresenceSubmissionInProgress = false
+    private var startupPresenceTransmitted = false
+    private var startupBackgroundReleased = false
+    private var startupRosterWasReady = false
+    private var startupSyncRetryAttempt = 0
+    private var startupSyncRetryScheduled = false
+    private var startupWorkOrder: [String] = []
+    private var startupWork: [String: (Account, XMPPStream) -> Void] = [:]
+    private var startupWorkCancellation: [String: () -> Void] = [:]
     let authenticationCounterTracker = XMPPAuthenticationCounterTracker()
     let connectionGate = AccountStreamLifecycleGate()
     let sendReadiness = AccountSendReadinessCoordinator()
@@ -3649,6 +3790,13 @@ final class Account: NSObject {
                 ]
             )
             if snapshot.canFlushApplicationStanzas {
+                let stream = self.xmppStream
+                self.queue.async { [weak self, weak stream] in
+                    guard let self, let stream, self.xmppStream === stream else { return }
+                    self.startStartupSynchronizationIfReady()
+                    self.releaseStartupBackgroundIfReady()
+                    self.sendStartupPresenceIfReady()
+                }
                 self.flushPendingPresenceSends()
                 self.sendCoordinator.accountDidBecomeSendReady()
             }
@@ -3705,6 +3853,257 @@ final class Account: NSObject {
         }
     }
 
+    var isStartupBackgroundTrafficBlocked: Bool {
+        startupWorkLock.lock()
+        defer { startupWorkLock.unlock() }
+        return syncManager.isAvailable &&
+            (startupBackgroundTrafficPending || syncManager.isStartupSynchronizationPending())
+    }
+
+    func prepareStartupTrafficOrdering(didResume: Bool) {
+        startupWorkLock.lock()
+        var cancelled: [() -> Void] = []
+        if !didResume {
+            startupWorkGeneration &+= 1
+            startupStanzaQueue.removeAll()
+            startupWorkOrder.removeAll()
+            startupWork.removeAll()
+            cancelled = Array(startupWorkCancellation.values)
+            startupWorkCancellation.removeAll()
+            startupBackgroundTrafficPending = syncManager.isAvailable
+            startupPresenceSubmissionInProgress = false
+            startupPresenceTransmitted = false
+            startupBackgroundReleased = false
+            startupRosterWasReady = false
+            startupSyncRetryAttempt = 0
+            startupSyncRetryScheduled = false
+        } else if syncManager.isAvailable && !startupBackgroundReleased {
+            startupBackgroundTrafficPending = true
+            if !startupPresenceTransmitted { syncManager.rearmUntransmittedStartupPresence() }
+        }
+        startupWorkLock.unlock()
+        cancelled.forEach { $0() }
+        xmppTaskScheduler.initialListSynchronizationDidChange()
+    }
+
+    func cancelStartupTrafficOrdering() {
+        startupWorkLock.lock()
+        startupWorkGeneration &+= 1
+        startupBackgroundTrafficPending = false
+        startupPresenceSubmissionInProgress = false
+        startupSyncRetryScheduled = false
+        startupWorkOrder.removeAll()
+        startupWork.removeAll()
+        let cancelled = Array(startupWorkCancellation.values)
+        startupWorkCancellation.removeAll()
+        startupStanzaQueue.removeAll()
+        startupWorkLock.unlock()
+        cancelled.forEach { $0() }
+    }
+
+    /// Keep request creation and its timeout together, after the list baseline.
+    /// Callers continue normally when false; retained work runs on account.queue.
+    @discardableResult
+    func deferWorkUntilStartupSynchronizationCompletes(
+        key: String,
+        onCancel: (() -> Void)? = nil,
+        work: @escaping (Account, XMPPStream) -> Void
+    ) -> Bool {
+        startupWorkLock.lock()
+        defer { startupWorkLock.unlock() }
+        guard isStartupBackgroundTrafficBlocked else { return false }
+        if startupWork[key] == nil { startupWorkOrder.append(key) }
+        startupWork[key] = work
+        startupWorkCancellation[key] = onCancel
+        logConnectionDiagnostics(event: "startup_work_deferred", details: ["key": key])
+        return true
+    }
+
+    func startStartupSynchronizationIfReady() {
+        guard syncManager.isStartupSynchronizationPending(),
+              sendReadiness.snapshot.canFlushApplicationStanzas,
+              xmppStream.isAuthenticated else { return }
+        _ = syncManager.sync(xmppStream)
+    }
+
+    func scheduleStartupSynchronizationRetry() {
+        startupWorkLock.lock()
+        guard syncManager.isStartupSynchronizationPending(), !startupSyncRetryScheduled else {
+            startupWorkLock.unlock()
+            return
+        }
+        startupSyncRetryScheduled = true
+        let generation = startupWorkGeneration
+        let stream = xmppStream
+        let delay = min(30.0, pow(2.0, Double(min(startupSyncRetryAttempt, 5))))
+        startupSyncRetryAttempt += 1
+        startupWorkLock.unlock()
+        logConnectionDiagnostics(event: "startup_sync_retry_scheduled", details: ["delaySeconds": delay])
+        queue.asyncAfter(deadline: .now() + delay) { [weak self, weak stream] in
+            guard let self, let stream else { return }
+            self.startupWorkLock.lock()
+            guard self.startupWorkGeneration == generation, self.xmppStream === stream else {
+                self.startupWorkLock.unlock()
+                return
+            }
+            self.startupSyncRetryScheduled = false
+            self.startupWorkLock.unlock()
+            self.startStartupSynchronizationIfReady()
+        }
+    }
+
+    func startupSynchronizationDidComplete(generation: UInt64) {
+        let stream = xmppStream
+        queue.async { [weak self, weak stream] in
+            guard let self, let stream, self.xmppStream === stream,
+                  self.syncManager.isCurrentStartupSynchronizationGeneration(generation),
+                  !self.syncManager.isStartupSynchronizationPending() else { return }
+            self.sendStartupPresenceIfReady()
+        }
+    }
+
+    func sendStartupPresenceIfReady() {
+        startupWorkLock.lock()
+        if roster.isInitialRosterReceived { startupRosterWasReady = true }
+        guard startupRosterWasReady, !startupPresenceSubmissionInProgress,
+              !syncManager.isStartupSynchronizationPending(),
+              sendReadiness.snapshot.canFlushApplicationStanzas,
+              xmppStream.isAuthenticated else {
+            startupWorkLock.unlock()
+            return
+        }
+        startupPresenceSubmissionInProgress = true
+        startupWorkLock.unlock()
+        shouldSendBroadcastPresenceWhenReady = false
+        _ = syncManager.sendInitialPresenceIfNeeded()
+    }
+
+    private var canSubmitPresenceDuringStartup: Bool {
+        startupWorkLock.lock()
+        defer { startupWorkLock.unlock() }
+        return !isStartupBackgroundTrafficBlocked || startupPresenceSubmissionInProgress
+    }
+
+    /// The did-send boundary establishes presence-before-background on the wire.
+    func startupPresenceDidSend(_ presence: XMPPPresence) {
+        guard presence.to == nil,
+              [nil, "", "available"].contains(presence.type),
+              !syncManager.isStartupSynchronizationPending() else { return }
+        startupWorkLock.lock()
+        guard startupBackgroundTrafficPending, startupPresenceSubmissionInProgress else {
+            startupWorkLock.unlock()
+            return
+        }
+        startupPresenceTransmitted = true
+        startupPresenceSubmissionInProgress = false
+        let generation = startupWorkGeneration
+        let stream = xmppStream
+        startupWorkLock.unlock()
+        queue.async { [weak self, weak stream] in
+            guard let self, let stream, self.xmppStream === stream else { return }
+            self.startupWorkLock.lock()
+            let isCurrent = self.startupWorkGeneration == generation
+            self.startupWorkLock.unlock()
+            if isCurrent { self.releaseStartupBackgroundIfReady() }
+        }
+    }
+
+    func startupPresenceDidFail(_ presence: XMPPPresence) {
+        guard presence.to == nil, [nil, "", "available"].contains(presence.type) else { return }
+        startupWorkLock.lock()
+        guard startupBackgroundTrafficPending, !startupPresenceTransmitted else {
+            startupWorkLock.unlock()
+            return
+        }
+        startupPresenceSubmissionInProgress = false
+        let generation = startupWorkGeneration
+        let stream = xmppStream
+        startupWorkLock.unlock()
+        syncManager.rearmUntransmittedStartupPresence()
+        queue.asyncAfter(deadline: .now() + 1) { [weak self, weak stream] in
+            guard let self, let stream, self.xmppStream === stream else { return }
+            self.startupWorkLock.lock()
+            let isCurrent = self.startupWorkGeneration == generation
+            self.startupWorkLock.unlock()
+            if isCurrent { self.sendStartupPresenceIfReady() }
+        }
+    }
+
+    private func releaseStartupBackgroundIfReady() {
+        guard xmppStream.isAuthenticated,
+              sendReadiness.snapshot.canFlushApplicationStanzas,
+              !syncManager.isStartupSynchronizationPending() else { return }
+        startupWorkLock.lock()
+        guard startupBackgroundTrafficPending, startupPresenceTransmitted else {
+            startupWorkLock.unlock()
+            return
+        }
+        startupBackgroundTrafficPending = false
+        let stream = xmppStream
+        let generation = startupWorkGeneration
+        let work = startupWorkOrder
+            .filter { $0 != "configureExtensions" && $0 != "updateExtensions" }
+            .compactMap { startupWork[$0] }
+        startupWorkOrder.removeAll()
+        startupWork.removeAll()
+        startupWorkCancellation.removeAll()
+        let queued = startupStanzaQueue.drainQueuedStanzas()
+        startupWorkLock.unlock()
+        logConnectionDiagnostics(event: "startup_background_released", details: ["queuedStanzas": queued.count, "operations": work.count])
+        configureExtensions()
+        startupWorkLock.lock()
+        let canPrepareModules = startupWorkGeneration == generation && xmppStream === stream
+        startupWorkLock.unlock()
+        guard canPrepareModules else { return }
+        updateExtensions()
+        for operation in work {
+            startupWorkLock.lock()
+            let isCurrent = startupWorkGeneration == generation && xmppStream === stream
+            startupWorkLock.unlock()
+            guard isCurrent else { return }
+            operation(self, stream)
+        }
+        for record in queued {
+            startupWorkLock.lock()
+            let isCurrent = startupWorkGeneration == generation && xmppStream === stream
+            startupWorkLock.unlock()
+            guard isCurrent else { return }
+            guard let stanza = record.makeElement() else { continue }
+            // One current initial broadcast replaces any older retained status.
+            if stanza.name == "presence", stanza.attributeStringValue(forName: "to") == nil,
+               stanza.attributeStringValue(forName: "type") != "unavailable" { continue }
+            _ = sendPrimaryStanza(stanza, replayPolicy: record.replayPolicy)
+        }
+        xmppTaskScheduler.initialListSynchronizationDidChange()
+        flushPendingPresenceSends()
+        startupWorkLock.lock()
+        if startupWorkGeneration == generation { startupBackgroundReleased = true }
+        startupWorkLock.unlock()
+    }
+
+    private func deferStartupStanzaIfNeeded(
+        _ stanza: XMPPElement,
+        replayPolicy: PrimaryStreamReplayPolicy
+    ) -> AccountPrimaryStreamBootstrapSendGate.Decision {
+        startupWorkLock.lock()
+        defer { startupWorkLock.unlock() }
+        // Only the initial broadcast may open the background lane after sync.
+        if startupPresenceSubmissionInProgress,
+           !syncManager.isStartupSynchronizationPending(),
+           stanza.name == "presence", stanza.attributeStringValue(forName: "to") == nil {
+            return .allowed
+        }
+        let decision = startupStanzaQueue.prepareForSend(
+            stanza, replayPolicy: replayPolicy,
+            isBootstrapActive: isStartupBackgroundTrafficBlocked,
+            ownerBareJID: jid
+        )
+        if case .queued(let id) = decision {
+            logConnectionDiagnostics(event: "startup_stanza_deferred", details: ["id": id, "kind": stanza.name])
+        }
+        return decision
+    }
+
     @discardableResult
     func sendPrimaryStanza(
         _ stanza: XMPPElement,
@@ -3720,6 +4119,9 @@ final class Account: NSObject {
         }
         let stanzaId = PrimaryStreamStanzaIdentifier.ensureID(on: stanza)
         let effectiveReplayPolicy = primaryStreamReplayPolicy(for: stanza, requestedPolicy: replayPolicy)
+        if case .queued(let id) = deferStartupStanzaIfNeeded(stanza, replayPolicy: effectiveReplayPolicy) {
+            return .queued(stanzaId: id)
+        }
         if shouldTrackPrimaryStreamStanza {
             let result = primaryStreamStanzaTracker.track(
                 stanzaId: stanzaId,
@@ -3761,7 +4163,11 @@ final class Account: NSObject {
             outgoingStanzaWasBlocked(stanza, reason: .recipientChanged, queuedAttempt: finalDelegate)
             return false
         }
-        let effectiveReplayPolicy = primaryStreamReplayPolicy(for: stanza, requestedPolicy: replayPolicy)
+        let effectiveReplayPolicy = primaryStreamStanzaTracker.trackedStanza(stanzaId: stanza.elementID)?.replayPolicy
+            ?? primaryStreamReplayPolicy(for: stanza, requestedPolicy: replayPolicy)
+        if case .queued = deferStartupStanzaIfNeeded(stanza, replayPolicy: effectiveReplayPolicy) {
+            return false
+        }
         guard shouldTrackPrimaryStreamStanza else { return true }
 
         let stanzaId = PrimaryStreamStanzaIdentifier.ensureID(on: stanza)
@@ -3963,6 +4369,7 @@ final class Account: NSObject {
     }
     
     func resetStream() {
+        self.cancelStartupTrafficOrdering()
         self.cancelPendingGracefulDisconnect()
         self.logConnectionDiagnostics(event: "reset_stream_requested")
         self.disconnectCanonicalGroupTransport()
@@ -4023,6 +4430,7 @@ final class Account: NSObject {
     }
     
     public final func registerRegularPushForAccount() {
+        if deferWorkUntilStartupSynchronizationCompletes(key: "registerRegularPush", work: { user, _ in user.registerRegularPushForAccount() }) { return }
         if !self.isRegularPushRequestSended {
             self.isRegularPushRequestSended = true
             DispatchQueue.global(qos: .background).async {
@@ -4037,6 +4445,7 @@ final class Account: NSObject {
     }
     
     public final func registerVoIPPushForAccount() {
+        if deferWorkUntilStartupSynchronizationCompletes(key: "registerVoIPPush", work: { user, _ in user.registerVoIPPushForAccount() }) { return }
         if !self.isVoIPPushRequestSended {
             self.isVoIPPushRequestSended = true
             DispatchQueue.global(qos: .background).async {
@@ -4098,6 +4507,7 @@ final class Account: NSObject {
  *    enables XMPP features: message carbons, push notifications
  **/
     func configureExtensions() {
+        if deferWorkUntilStartupSynchronizationCompletes(key: "configureExtensions", work: { user, _ in user.configureExtensions() }) { return }
         self.carbons.set(xmppStream, to: .enabled)
         self.requestPushRegistration(refreshHTTPGrant: false)
         
@@ -4134,6 +4544,7 @@ final class Account: NSObject {
     }
 
     private func requestPushRegistration(refreshHTTPGrant: Bool) {
+        if deferWorkUntilStartupSynchronizationCompletes(key: "pushRegistration", work: { user, _ in user.requestPushRegistration(refreshHTTPGrant: refreshHTTPGrant) }) { return }
         let completion: (Bool) -> Void = { [weak self] _ in
             guard let self else { return }
             // A failed refresh leaves an acknowledged registration enabled.
@@ -4147,6 +4558,7 @@ final class Account: NSObject {
     }
     
     func updateExtensions() {
+        if deferWorkUntilStartupSynchronizationCompletes(key: "updateExtensions", work: { user, _ in user.updateExtensions() }) { return }
         if self.xmppStream.isDisconnected {
             
         }
@@ -4611,6 +5023,9 @@ final class Account: NSObject {
         rawXML: String? = nil,
         error: Error? = nil
     ) {
+        guard ConnectionDiagnosticsLogger.shouldLog(
+            event: event, details: details, rawXML: rawXML, error: error
+        ) else { return }
         let snapshot = self.connectionGate.snapshot()
         ConnectionDiagnosticsLogger.log(
             event: event,
@@ -4973,7 +5388,9 @@ final class Account: NSObject {
     }
 
     func presence(_ opponentJid: XMPPJID? = nil) {
-        guard self.sendReadiness.snapshot.canFlushApplicationStanzas else {
+        guard self.sendReadiness.snapshot.canFlushApplicationStanzas,
+              !self.syncManager.isStartupSynchronizationPending(),
+              canSubmitPresenceDuringStartup else {
             deferPresenceUntilReady(opponentJid)
             return
         }
@@ -5030,7 +5447,8 @@ final class Account: NSObject {
             if newStatus == .offline {
                 return
             } else {
-                if self.sendReadiness.snapshot.canFlushApplicationStanzas {
+                if self.sendReadiness.snapshot.canFlushApplicationStanzas,
+                   !self.syncManager.isStartupSynchronizationPending(), canSubmitPresenceDuringStartup {
                     if newMessage == nil {
                         self.statusMessage.accept(RosterUtils.shared.convertStatus(newStatus))
                     } else {
@@ -5102,7 +5520,8 @@ final class Account: NSObject {
  *    sets modules to initial state
  *    calls after any kind of disconnect
  **/
-    func resetModules() {
+    func resetModules(preservingDeviceBindingForResume: Bool = false) {
+        self.cancelStartupTrafficOrdering()
 //        self.statusMessage.accept("Waiting for network")
         self.statusMessage.accept(L10n.text("account_state_offline", fallback: "Offline"))
         self.notifications.invalidateNotificationSyncSession()
@@ -5127,7 +5546,11 @@ final class Account: NSObject {
         )
         self.presences.didResetState()
         self.msgDeleteManager.clearSession()
-        self.devices.clearSession()
+        if preservingDeviceBindingForResume {
+            self.devices.suspendSessionForReconnect()
+        } else {
+            self.devices.clearSession()
+        }
         self.roster.clearInitialRosterSession()
         self.syncManager.suspendInitialPresenceUntilAuthenticatedStream()
         self.syncManager.reset()
@@ -5521,7 +5944,7 @@ extension Account: XMPPReconnectDelegate {
             event: "reconnect_detected_accidental_disconnect",
             details: ["connectionFlags": UInt32(connectionFlags)]
         )
-        self.resetModules()
+        self.resetModules(preservingDeviceBindingForResume: true)
         self.statusMessage.accept(L10n.text("account_state_offline", fallback: "Offline"))
         self.showReconnectStatus(connectionFlags: connectionFlags)
         AccountManager.shared.markAsConnecting(jid: self.jid)

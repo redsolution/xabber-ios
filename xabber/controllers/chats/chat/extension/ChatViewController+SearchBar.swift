@@ -164,8 +164,12 @@ enum ChatInitialPositionPolicy {
            chat.unread == 0,
            let savedPosition = chat.savedPosition,
            savedPosition.hasAnchor,
-           chat.savedAtLastMessageId == chat.lastMessageId,
-           chat.savedAtSnapshotLastArchiveId == chat.syncSnapshotLastArchiveId {
+           let lastMessageId = normalizedId(chat.lastMessageId),
+           let savedLastMessageId = normalizedId(chat.savedAtLastMessageId),
+           let snapshotLastArchiveId = normalizedId(chat.syncSnapshotLastArchiveId),
+           let savedSnapshotLastArchiveId = normalizedId(chat.savedAtSnapshotLastArchiveId),
+           savedLastMessageId == lastMessageId,
+           savedSnapshotLastArchiveId == snapshotLastArchiveId {
             return .open(
                 ChatOpenMessageRequest(
                     chatJid: chat.jid,
@@ -194,7 +198,7 @@ enum ChatInitialPositionPolicy {
     }
 
     static func normalizedId(_ value: String?) -> String? {
-        guard let value, value.isNotEmpty else { return nil }
+        guard let value, value.trimmingCharacters(in: .whitespacesAndNewlines).isNotEmpty else { return nil }
         return value
     }
 
@@ -555,9 +559,18 @@ enum ChatLoadedMessageNavigationPolicy {
         in items: [ChatViewController.Datasource],
         for request: ChatOpenMessageRequest
     ) -> Int? {
-        if case .firstIncomingAfterBoundary(let boundaryArchivedId) = request.targetResolution,
-           let target = firstIncomingAfterBoundaryIndex(in: items, boundaryArchivedId: boundaryArchivedId) {
-            return target
+        if case .firstIncomingAfterBoundary(let boundaryArchivedId) = request.targetResolution {
+            return firstIncomingAfterBoundaryIndex(in: items, boundaryArchivedId: boundaryArchivedId)
+        }
+
+        if request.source == .search, let cursor = request.anchor.archiveCursor {
+            // Search responses may synthesize a logical primary shared by
+            // distinct archive records. An explicit MAM cursor cannot fall
+            // back to that primary, a protocol alias or a nearby date.
+            let matches = items.enumerated().filter { _, item in
+                isAnchorable(item) && item.mamArchiveId.flatMap(ArchiveCursor.init(rawValue:)) == cursor
+            }
+            return matches.count == 1 ? matches.first?.offset : nil
         }
 
         if request.source == .search,
@@ -1234,6 +1247,21 @@ extension ChatViewController {
         openSearchResult(at: targetIndex, direction: direction)
     }
 
+    private func durableSearchAnchorPrimary(_ primary: String?, archiveCursor: ArchiveCursor?) -> String? {
+        guard let primary, primary.isNotEmpty else { return nil }
+        guard let archiveCursor else { return primary }
+        // Detached archive-search rows construct a base logical primary; only
+        // an existing durable row with the exact scoped MAM identity may add
+        // a primary constraint to that cursor. This lookup grants no coverage.
+        guard let realm = try? WRealm.safe(),
+              let stored = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+              stored.owner.utf8.elementsEqual(owner.utf8),
+              stored.opponent.utf8.elementsEqual(jid.utf8),
+              stored.conversationType_.utf8.elementsEqual(conversationType.rawValue.utf8),
+              ArchiveCursor(rawValue: stored.mamArchiveId) == archiveCursor else { return nil }
+        return primary
+    }
+
     internal func makeSearchResultOpenMessageRequest(at index: Int) -> ChatOpenMessageRequest? {
         guard searchMessagesQueue.indices.contains(index) else {
             return nil
@@ -1255,10 +1283,8 @@ extension ChatViewController {
             let archiveCursor = result.anchor.archiveCursorID.flatMap {
                 ArchiveCursor(rawValue: $0)
             }
-            let primary = result.anchor.primary.isNotEmpty
-                ? result.anchor.primary
-                : nil
-            guard archivedId != nil || primary != nil else {
+            let primary = durableSearchAnchorPrimary(result.anchor.primary, archiveCursor: archiveCursor)
+            guard archivedId != nil || primary != nil || archiveCursor != nil else {
                 return nil
             }
 
@@ -1289,10 +1315,8 @@ extension ChatViewController {
             ? legacyItem.archivedId
             : nil
         let archiveCursor = ArchiveCursor(rawValue: legacyItem.mamArchiveId)
-        let primary = legacyItem.primary.isNotEmpty
-            ? legacyItem.primary
-            : nil
-        guard archivedId != nil || primary != nil else { return nil }
+        let primary = durableSearchAnchorPrimary(legacyItem.primary, archiveCursor: archiveCursor)
+        guard archivedId != nil || primary != nil || archiveCursor != nil else { return nil }
         return ChatOpenMessageRequest(
             chatJid: jid,
             owner: owner,
@@ -3496,7 +3520,7 @@ extension ChatViewController {
         let candidates = self.visiblePositionPersistenceCandidates()
         let residentSnapshot = self.timelineSession?.snapshot
         let viewportCenterY = self.messagesCollectionView.contentOffset.y + (self.messagesCollectionView.bounds.height / 2)
-        let isLiveBottom = ChatVisiblePositionPersistencePolicy.isLiveBottom(
+        let isLiveBottom = residentSnapshot?.state.isResidentAtLiveTail == true && ChatVisiblePositionPersistencePolicy.isLiveBottom(
             isNearBottom: self.isNearBottom(),
             lastRealDatasourcePrimary: self.lastRealDatasourceMessagePrimary(),
             residentPrimaryPositions: residentSnapshot?.residentIndex.primaryIndexByID ?? [:],
@@ -4098,11 +4122,6 @@ extension ChatViewController {
         _ boundaryArchivedId: String
     ) -> MessageStorageItem? {
         self.timelineSession?.firstIncoming(afterArchiveBoundaryId: boundaryArchivedId)
-            ?? self.timelineSession?.resolvedMessage(
-                primary: nil,
-                archivedId: boundaryArchivedId,
-                messageId: nil
-            )
     }
 
     private func resolvedTargetAfterContextPrefetch(
@@ -4473,9 +4492,7 @@ extension ChatViewController {
         guard let request = self.pendingOpenMessageRequest else {
             return false
         }
-        let requestedTarget = ChatAnchorArchiveLocatorPolicy.locator(
-            for: request.anchor
-        )
+        let requestedTarget = self.resolvedArchiveLocator(for: request)
         let action = ChatAuthoritativeEmptyPendingTargetPolicy.action(
             emptyTarget: target,
             requestedTarget: requestedTarget
@@ -5308,7 +5325,7 @@ extension ChatViewController {
                 owner: self.owner,
                 conversationType: self.conversationType,
                 anchor: ChatMessageAnchorRef(
-                    messagePrimary: item.primary.isNotEmpty ? item.primary : nil,
+                    messagePrimary: durableSearchAnchorPrimary(item.primary, archiveCursor: archiveCursor),
                     archivedId: archivedId,
                     archiveCursor: archiveCursor,
                     messageId: item.messageId.isNotEmpty ? item.messageId : nil,
