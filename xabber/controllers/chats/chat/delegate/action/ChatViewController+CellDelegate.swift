@@ -41,6 +41,8 @@ extension ChatViewController {
         mediaOpenGeneration = UUID()
         mediaOpenTasks.forEach { $0.cancel() }
         mediaOpenTasks.removeAll()
+        mediaDownloadTask?.cancel()
+        mediaDownloadTask = nil
     }
 
     private func boundMediaReference(url: URL, primary: String? = nil) -> ChatBoundMediaReference? {
@@ -84,24 +86,68 @@ extension ChatViewController {
                 chat.boundMediaReference(url: source, primary: binding.primary)?.descriptor == binding.descriptor
             }
         }
-        var resolved = requested
+        var resolved: [URL?] = requested.map { $0 }
         var remaining = bindings.filter { $0.descriptor.requiresAuthentication }.count
-        guard remaining > 0 else { presentBoundMedia(kind: kind, urls: resolved, url: resolved[selectedIndex], referencePrimary: bindings[selectedIndex].primary); return }
+        guard remaining > 0 else {
+            if kind == .video, !url.isFileURL, PrivacyProxyMediaRouter.shared.restrictsRedirects(owner: capturedOwner) {
+                mediaDownloadTask = Task { [weak self] in
+                    do {
+                        let local = try await PrivacyProxyMediaRouter.shared.download(url, owner: capturedOwner)
+                        guard let self, !Task.isCancelled, current(self) else { return }
+                        self.mediaDownloadTask = nil
+                        self.presentBoundMedia(kind: kind, urls: [local], url: local, referencePrimary: bindings[selectedIndex].primary)
+                    } catch {
+                        guard let self, !Task.isCancelled, current(self) else { return }
+                        self.mediaDownloadTask = nil
+                        self.view.makeToast(L10n.text("chat_attachment_status_file_transfer_unavailable_title", fallback: "File transfer unavailable"))
+                    }
+                }
+            } else {
+                presentBoundMedia(kind: kind, urls: requested, url: url, referencePrimary: bindings[selectedIndex].primary)
+            }
+            return
+        }
         for (index, binding) in bindings.enumerated() where binding.descriptor.requiresAuthentication {
             guard mediaOpenGeneration == generation else { break }
-            let task = mediaAttachmentReceive(binding.descriptor) { [weak self] result in
+            let completion: (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void = { [weak self] result in
                 guard let self, self.mediaOpenGeneration == generation else { return }
                 guard current(self) else { self.cancelMediaOpening(); return }
-                guard case let .success(file) = result, file.fileURL.isFileURL, file.cacheIdentity == binding.descriptor.cacheIdentity else {
+                switch result {
+                case .success(let file) where file.fileURL.isFileURL && file.cacheIdentity == binding.descriptor.cacheIdentity:
+                    resolved[index] = file.fileURL
+                case .failure(.downloadFailed) where kind == .photo && index != selectedIndex:
+                    // A neighboring photo may be unavailable without a proxy or consent.
+                    resolved[index] = nil
+                case .failure(.downloadFailed) where kind == .photo:
+                    self.cancelMediaOpening()
+                    let consentGeneration = self.mediaOpenGeneration
+                    guard let source = binding.descriptor.sourceURL, let view = self.viewIfLoaded else { return }
+                    ExternalImageConsent.present(for: source, owner: capturedOwner, from: view, shouldGrant: { [weak self] in
+                        guard let self else { return false }
+                        return self.mediaOpenGeneration == consentGeneration &&
+                            self.owner == capturedOwner && self.jid == capturedJid && self.conversationType == capturedType &&
+                            self.boundMediaReference(url: url, primary: binding.primary)?.descriptor == binding.descriptor
+                    }) { [weak self] in
+                        self?.openBoundMedia(kind: kind, url: url, urls: urls, referencePrimary: referencePrimary, messagePrimary: messagePrimary)
+                    }
+                    return
+                default:
                     self.cancelMediaOpening()
                     return
                 }
-                resolved[index] = file.fileURL
                 remaining -= 1
-                guard remaining == 0 else { return }
+                guard remaining == 0, let selectedURL = resolved[selectedIndex] else { return }
                 self.mediaOpenTasks.removeAll()
                 self.mediaOpenGeneration = UUID()
-                self.presentBoundMedia(kind: kind, urls: resolved, url: resolved[selectedIndex], referencePrimary: bindings[selectedIndex].primary)
+                self.presentBoundMedia(kind: kind, urls: resolved.compactMap { $0 }, url: selectedURL, referencePrimary: bindings[selectedIndex].primary)
+            }
+            let task: ChatEncryptedAttachmentReceiveTask
+            if let mediaAttachmentReceive {
+                task = mediaAttachmentReceive(binding.descriptor, completion)
+            } else if kind == .photo {
+                task = ChatEncryptedAttachmentReceiver.shared.receiveImage(binding.descriptor, allowsConsent: index == selectedIndex, completion: completion)
+            } else {
+                task = ChatEncryptedAttachmentReceiver.shared.receive(binding.descriptor, completion: completion)
             }
             if mediaOpenGeneration == generation { mediaOpenTasks.append(task) } else { task.cancel() }
         }
@@ -125,7 +171,7 @@ extension ChatViewController {
                 preview.view.accessibilityIdentifier = "chat.media.file.viewer.\(referencePrimary.map { Data($0.utf8).base64EncodedString() } ?? "unbound")"
                 preview.dataSource = self
                 present(preview, animated: true)
-            } else { openUnencryptedFile(url) }
+            } else { openUnencryptedFile(url, referencePrimary: referencePrimary) }
         }
     }
 }
@@ -857,6 +903,7 @@ extension ChatViewController: MessageCellDelegate {
     
     func showGallery(urls: [URL], from url: URL, referencePrimary: String? = nil) {
         let gallery = PhotoGallery(urls: urls, from: url)
+        gallery.mediaOwner = owner
         gallery.representedReferencePrimary = referencePrimary
         gallery.chatVCDelegate = self
         
@@ -1056,14 +1103,31 @@ extension ChatViewController: MessageCellDelegate {
         openBoundMedia(kind: .file, url: url, urls: [url])
     }
 
-    internal func openUnencryptedFile(_ url: URL?) {
+    internal func openUnencryptedFile(_ url: URL?, referencePrimary: String? = nil) {
         guard let url = url,
             UIApplication.shared.canOpenURL(url) else {
                 return
         }
-        YesNoPresenter().present(in: self, title: L10n.text("open_file_message", fallback: "Open this file"), message: url.lastPathComponent, yesText: L10n.text("common__action__open", fallback: "Open"), noText: L10n.text("common__action__cancel", fallback: "Cancel"), animated: true) { (value) in
-            if value {
-                UIApplication.shared.open(url, options: [:]) { (_) in }
+        let generation = mediaOpenGeneration
+        let owner = self.owner
+        YesNoPresenter().present(in: self, title: L10n.text("open_file_message", fallback: "Open this file"), message: url.lastPathComponent, yesText: L10n.text("common__action__open", fallback: "Open"), noText: L10n.text("common__action__cancel", fallback: "Cancel"), animated: true, confirmAfterDismissal: true) { [weak self] confirmed in
+            guard confirmed, let self, self.owner == owner, self.mediaOpenGeneration == generation else { return }
+            guard PrivacyProxyMediaRouter.shared.restrictsRedirects(owner: owner) else {
+                UIApplication.shared.open(url, options: [:])
+                return
+            }
+            self.mediaDownloadTask = Task { [weak self] in
+                do {
+                    let local = try await PrivacyProxyMediaRouter.shared.download(url, owner: owner)
+                    guard let self, !Task.isCancelled, self.owner == owner, self.mediaOpenGeneration == generation,
+                          self.boundMediaReference(url: url, primary: referencePrimary)?.descriptor.state == .plaintext else { return }
+                    self.mediaDownloadTask = nil
+                    self.presentBoundMedia(kind: .file, urls: [local], url: local, referencePrimary: referencePrimary)
+                } catch {
+                    guard let self, !Task.isCancelled, self.owner == owner, self.mediaOpenGeneration == generation else { return }
+                    self.mediaDownloadTask = nil
+                    self.view.makeToast(L10n.text("chat_attachment_status_file_transfer_unavailable_title", fallback: "File transfer unavailable"))
+                }
             }
         }
     }

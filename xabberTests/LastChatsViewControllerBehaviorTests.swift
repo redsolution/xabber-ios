@@ -972,6 +972,47 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertNil(fixture.chat.lastMessage)
     }
 
+    func testConnectingWithoutStartupSyncShowsCachedRecents() throws {
+        let fixture = try makeStaleFreshEncryptedPreviewFixture(linkMessage: true)
+        let owner = fixture.chat.owner
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.enabled = true
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(account) }
+        AccountManager.shared.connectingUsers.accept([owner])
+        let controller = LastChatsViewController()
+        defer { controller.unsubscribe() }
+
+        XCTAssertFalse(controller.showSkeleton.value)
+        controller.subscribe()
+
+        XCTAssertTrue(waitForLastChatsDataset(controller, containing: fixture.chat.jid))
+        XCTAssertFalse(controller.datasourceShowsSkeleton)
+    }
+
+    func testCompletedColdResumeShowsCachedRecentsWhenTheViewLoadsLater() throws {
+        let fixture = try makeStaleFreshEncryptedPreviewFixture(linkMessage: true)
+        let owner = fixture.chat.owner
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.enabled = true
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(account) }
+        let presentation = LastChatsStartupPresentation()
+        presentation.begin(owners: [owner])
+        let controller = LastChatsViewController()
+        defer { controller.unsubscribe() }
+        controller.startupRecentsPresentation = presentation
+        controller.startupRecentsSyncPendingForTesting = { _ in false }
+
+        controller.loadViewIfNeeded()
+        XCTAssertFalse(controller.datasourceShowsSkeleton)
+        controller.subscribe()
+        XCTAssertTrue(waitForLastChatsDataset(controller, containing: fixture.chat.jid))
+        XCTAssertFalse(controller.datasourceShowsSkeleton)
+    }
+
     func testStaleFreshEncryptedFlagCannotReplaceShareTargetMessage() throws {
         let fixture = try makeStaleFreshEncryptedPreviewFixture(linkMessage: true)
         let controller = ShareDialogController()

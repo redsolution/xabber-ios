@@ -25,7 +25,12 @@ final class PushNotificationAvatarResolver {
         self.diagnostics = diagnostics
     }
 
-    static func live(diagnostics: ((String) -> Void)? = nil) -> PushNotificationAvatarResolver {
+    static func live(
+        owner: String,
+        diagnostics: ((String) -> Void)? = nil
+    ) -> PushNotificationAvatarResolver {
+        let routing = PrivacyProxyPushRouting.live
+        let proxyPolicy = CommonConfigManager.shared.config.privacyProxyPolicy
         let loader = RichNotificationAttachmentLoader(
             limits: .init(
                 maximumAttachmentCount: 1,
@@ -56,7 +61,11 @@ final class PushNotificationAvatarResolver {
                     jid: identity.entityJid
                 ).avatarOriginalUrl].compactMap { $0 }
             },
-            download: { await loader.avatarImageData(from: $0) },
+            download: { source in
+                await loader.avatarImageData(from: source, route: { url in
+                    routing.routeImage(url, owner: owner, policy: proxyPolicy)
+                })
+            },
             diagnostics: diagnostics
         )
     }

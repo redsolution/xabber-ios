@@ -58,69 +58,106 @@ class PhotosMediaCollectionCell: UICollectionViewCell {
         return view
     }()
     
+    private var imageGeneration = UUID()
+    private var networkImageTask: KingfisherChatThumbnailLoadTask?
+    private lazy var showExternalImageButton = ExternalImageConsentButton(in: contentView)
+
     override func prepareForReuse() {
         super.prepareForReuse()
+        cancelImageLoad()
+        selectedImageView.isHidden = true
         imageView.image = nil
         errorImageView.removeFromSuperview()
         selectedImageView.removeFromSuperview()
     }
     
-    internal func setup(photoUrls urls: (thumb: String?, url: String)) {
-        addSubview(imageView)
+    internal func setup(photoUrls urls: (thumb: String?, url: String), owner: String) {
+        if imageView.superview == nil {
+            contentView.insertSubview(imageView, at: 0)
+            makeConstraints()
+        }
         imageView.addSubview(selectedImageView)
         selectedImageView.frame = CGRect(x: contentView.frame.width - 28, y: 4, width: 22, height: 22)
         selectedImageView.layer.cornerRadius = selectedImageView.frame.height / 2
-        contentView.bringSubviewToFront(selectedImageView)
-        makeConstraints()
         imageView.layer.cornerRadius = 3
-        addImage(urls: (thumb: urls.thumb, url: urls.url))
+        addImage(urls: (thumb: urls.thumb, url: urls.url), owner: owner)
     }
     
     
     internal func makeConstraints() {
         NSLayoutConstraint.activate([
-            imageView.leftAnchor.constraint(equalTo: self.leftAnchor),
-            imageView.topAnchor.constraint(equalTo: self.topAnchor),
-            imageView.rightAnchor.constraint(equalTo: self.rightAnchor),
-            imageView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
+            imageView.leftAnchor.constraint(equalTo: contentView.leftAnchor),
+            imageView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            imageView.rightAnchor.constraint(equalTo: contentView.rightAnchor),
+            imageView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
         ])
     }
     
-    internal func addImage(urls: (thumb: String?, url: String)) {
-        func setImageWithKf(url: URL, originalUrl: URL = URL(fileURLWithPath: "")) {
-            imageView.kf.setImage(with: url, placeholder: nil, options: []) { result in
-                switch result {
-                case .success(_):
-                    break
-                case .failure(let value):
-                    if url.absoluteString.contains("thumb") {
-                        setImageWithKf(url: originalUrl)
-                    } else {
-                        self.activateErrorImage()
-                        self.infoScreenDelegate?.passCellToFooter(cell: self)
-                        DDLogDebug("PhotosMediaCollectionCell: \(#function). \(value.localizedDescription)")
-                    }
+    private func cancelImageLoad() {
+        imageGeneration = UUID()
+        networkImageTask?.cancel()
+        networkImageTask = nil
+        imageView.kf.cancelDownloadTask()
+        showExternalImageButton.reset()
+    }
+
+    private func addImage(urls: (thumb: String?, url: String), owner: String) {
+        cancelImageLoad()
+        errorImageView.removeFromSuperview()
+        let generation = imageGeneration
+        let original = URL(string: urls.url)
+        let thumbnail = urls.thumb.flatMap(URL.init(string:))
+        guard let source = thumbnail ?? original else {
+            activateErrorImage()
+            return
+        }
+        let fallback = thumbnail != nil && thumbnail != original ? original : nil
+        loadImage(source, fallback: fallback, owner: owner, generation: generation)
+    }
+
+    private func loadImage(_ source: URL, fallback: URL?, owner: String, generation: UUID, previous: URL? = nil) {
+        let task = KingfisherChatThumbnailLoadTask()
+        networkImageTask = task
+        let modifier = PrivacyProxyImageRequestModifier(
+            owner: owner,
+            onResolution: task.updateResolution,
+            onDownloadTaskStarted: task.update
+        )
+        imageView.kf.setImage(with: source, options: modifier.options) { [weak self] result in
+            guard let self, !task.isCancelled, self.imageGeneration == generation else { return }
+            self.networkImageTask = nil
+            if case .failure = result {
+                if let fallback {
+                    self.loadImage(fallback, fallback: nil, owner: owner, generation: generation, previous: source)
+                } else if let candidate = [source, previous].compactMap({ $0 }).first(where: {
+                    PrivacyProxyMediaRouter.shared.canRequestDirectImage($0, owner: owner)
+                }) {
+                    self.offerExternalImageConsent(candidate, owner: owner, generation: generation)
+                } else {
+                    self.activateErrorImage()
+                    self.infoScreenDelegate?.passCellToFooter(cell: self)
                 }
             }
         }
-        
-        guard let downloadUrl = URL(string: urls.url) else {
-            guard let thumbUrl = URL(string: urls.thumb ?? "") else {
-                activateErrorImage()
-                return
-            }
-            setImageWithKf(url: thumbUrl)
-            return
-        }
-        
-        //Checks whether thumb url is valid; if not, uses original image url
-        guard let thumbUrl = URL(string: urls.thumb ?? "") else {
-            setImageWithKf(url: downloadUrl)
-            return
-        }
-        setImageWithKf(url: thumbUrl, originalUrl: downloadUrl)
     }
-    
+
+    private func offerExternalImageConsent(_ url: URL, owner: String, generation: UUID) {
+        showExternalImageButton.isHidden = !selectedImageView.isHidden
+        let retry: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.cancelImageLoad()
+            self.loadImage(url, fallback: nil, owner: owner, generation: self.imageGeneration)
+        }
+        showExternalImageButton.retryWhenProxyRecovers(for: owner, retry: retry)
+        showExternalImageButton.onTap = { [weak self] in
+            guard let self else { return }
+            ExternalImageConsent.present(for: url, owner: owner, from: self, shouldGrant: { [weak self] in
+                guard let self else { return false }
+                return self.window != nil && self.imageGeneration == generation && self.selectedImageView.isHidden
+            }, onGranted: retry)
+        }
+    }
+
     func activateErrorImage() {
         imageView.addSubview(errorImageView)
         errorImageView.image = imageLiteral("badge-blocked")?.withRenderingMode(.alwaysTemplate)
@@ -134,10 +171,12 @@ class PhotosMediaCollectionCell: UICollectionViewCell {
     
     func editModeEnabled() {
         selectedImageView.isHidden = false
+        showExternalImageButton.isHidden = true
     }
     
     func editModeDisabled() {
         selectedImageView.isHidden = true
+        showExternalImageButton.isHidden = showExternalImageButton.onTap == nil
         deselect()
     }
     

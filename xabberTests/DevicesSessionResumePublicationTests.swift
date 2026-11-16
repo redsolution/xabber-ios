@@ -5,7 +5,7 @@ import XMPPFramework
 @testable import xabber
 
 /// Runs the real Account authentication/resumption callback and native OMEMO
-/// preparation. Only accepted SM response and network I/O are supplied by fakes.
+/// preparation. The SM response and network I/O are supplied by fakes.
 final class DevicesSessionResumePublicationTests: XCTestCase {
     private final class Memory: OMEMO2StatePersistence {
         var data: Data?
@@ -14,19 +14,33 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         func remove(owner: String) throws { data = nil }
     }
     private final class Stream: XMPPStream {
-        var packets: [DDXMLElement] = []
+        private let packetLock = NSLock()
+        private var sentPackets: [DDXMLElement] = []
+        var packets: [DDXMLElement] {
+            packetLock.lock()
+            defer { packetLock.unlock() }
+            return sentPackets
+        }
         override var isAuthenticated: Bool { true }
         override var isConnected: Bool { true }
         override var isDisconnected: Bool { false }
-        override func send(_ element: DDXMLElement) { packets.append(element.copy() as! DDXMLElement) }
+        override func send(_ element: DDXMLElement) {
+            let packet = element.copy() as! DDXMLElement
+            packetLock.lock()
+            sentPackets.append(packet)
+            packetLock.unlock()
+        }
     }
-    private final class ResumedSM: XMPPStreamManagement {
-        override var didResume: Bool { true }
+    private final class AuthenticationSM: XMPPStreamManagement {
+        var resumeAccepted = true
+        var usedCheckpoint = false
+        override var didResume: Bool { resumeAccepted }
+        override var didResumeFromCheckpoint: Bool { usedCheckpoint }
         override func didResume(withAckedStanzaIds stanzaIdsPtr: AutoreleasingUnsafeMutablePointer<NSArray?>?,
             serverResponse responsePtr: AutoreleasingUnsafeMutablePointer<DDXMLElement?>?) -> Bool {
             stanzaIdsPtr?.pointee = []
-            responsePtr?.pointee = DDXMLElement(name: "resumed", xmlns: "urn:xmpp:sm:3")
-            return true
+            responsePtr?.pointee = DDXMLElement(name: resumeAccepted ? "resumed" : "failed", xmlns: "urn:xmpp:sm:3")
+            return resumeAccepted
         }
     }
     private struct Fixture {
@@ -58,7 +72,8 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         guard previousRealm != nil else { return }
         for f in fixtures {
             f.account.syncManager.waitForPendingSnapshotApplies()
-            f.account.queue.sync {}; f.account.cancelStartupTrafficOrdering(); f.account.cancelDelayedConnectTimer()
+            waitForAccountQueue(f.account)
+            f.account.cancelStartupTrafficOrdering(); f.account.cancelDelayedConnectTimer()
             f.manager.omemo2MaintenanceWorkItem?.cancel(); f.manager.clearSession()
             f.account.xmppTaskScheduler.reset(); f.account.messages.updateSendingMessagesTimer?.invalidate()
             CredentialsManager.shared.getItem(for: f.owner).release(.authFailedRecoverable)
@@ -73,11 +88,15 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         Realm.Configuration.defaultConfiguration = previousRealm
         try super.tearDownWithError()
     }
-    private func fixture() throws -> Fixture {
+    private func fixture(
+        withReadinessCallbacks: Bool = false,
+        prepareRealm: (String) throws -> Void = { _ in }
+    ) throws -> Fixture {
         let owner = "devices-resume-\(UUID().uuidString.lowercased())@example.test"
         let row = AccountStorageItem(); row.jid = owner; row.isEncryptionEnabled = true
         row.deviceUuid = "current-device"
         try keeper.write { keeper.add(row) }
+        try prepareRealm(owner)
         let memory = Memory(), storage = try XabberOMEMO2Storage(owner: owner, persistence: memory)
         _ = try storage.prepare(deviceID: 42, preKeyCount: 2)
         let account = Account(jid: owner, queue: DispatchQueue(label: owner))
@@ -89,7 +108,7 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         account.devices.recordAuthenticatedSession(on: wire, deviceID: "current-device", didResume: false)
         account.syncManager.isAvailable = false
         account.isRegularPushRequestSended = true; account.isVoIPPushRequestSended = true
-        account.sendReadiness.onReadinessChanged = nil
+        if !withReadinessCallbacks { account.sendReadiness.onReadinessChanged = nil }
         CredentialsManager.shared.getItem(for: owner).storePassword("fixture-password")
         let f = Fixture(account: account, wire: wire, storage: storage, memory: memory)
         fixtures.append(f); AccountManager.shared.users = previousUsers + fixtures.map(\.account)
@@ -99,11 +118,23 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         let body = condition.map { "<error type='cancel'><\($0) xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>" } ?? payload
         return try XMPPIQ(xmlString: "<iq type='\(condition == nil ? "result" : "error")' id='\(id)' from='\(f.owner)' to='\(f.wire.myJID!.full)'>\(body)</iq>")
     }
+    private func emptySyncPage(_ f: Fixture, id: String) throws -> XMPPIQ {
+        try response(f, id: id, payload: """
+        <query xmlns='https://xabber.com/protocol/synchronization' stamp='1793185595284531'>
+          <set xmlns='http://jabber.org/protocol/rsm'><first index='0'>empty</first><last>empty</last><count>0</count></set>
+        </query>
+        """)
+    }
     private func metadataCount(_ f: Fixture) -> Int {
         f.wire.packets.filter { $0.element(forName: "query", xmlns: devicesNS) != nil }.count
     }
     private func publicationCount(_ f: Fixture) -> Int {
         f.wire.packets.filter { $0.element(forName: "pubsub")?.element(forName: "publish")?.attributeStringValue(forName: "node") == OmemoManager.NodeType.bundle.rawValue }.count
+    }
+    private func syncQueries(_ f: Fixture) -> [DDXMLElement] {
+        f.wire.packets.filter {
+            $0.element(forName: "query", xmlns: "https://xabber.com/protocol/synchronization") != nil
+        }
     }
     private func driveToReady(_ f: Fixture, handled: inout Set<String>) throws {
         for _ in 0..<40 {
@@ -130,9 +161,180 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         }
     }
     private func resume(_ f: Fixture) {
-        f.account.sm = ResumedSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
+        f.account.sm = AuthenticationSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
         f.account.xmppStreamDidAuthenticate(f.wire)
     }
+
+    func testResumeRetriesUnfinishedProxyDiscoveryEvenWhenGalleryIsUnsupported() throws {
+        let config = CommonConfigManager.shared
+        let original = config.config
+        let data = try PropertyListEncoder().encode(original)
+        var values = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        func setPolicy(_ policy: String) throws {
+            values["privacy_proxy_policy"] = policy
+            let data = try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
+            config.config = try PropertyListDecoder().decode(CommonConfigManager.CommonConfig.self, from: data)
+        }
+        defer { config.config = original }
+
+        let f = try fixture()
+        let rootQueries = {
+            f.wire.packets.compactMap { $0 as? XMPPIQ }.filter {
+                $0.to?.full == "example.test"
+                    && $0.element(forName: "query", xmlns: "http://jabber.org/protocol/disco#info") != nil
+            }
+        }
+        f.account.cloudStorage.availabilityRelay.accept(.unsupported)
+
+        try setPolicy("never")
+        resume(f)
+        XCTAssertTrue(rootQueries().isEmpty)
+
+        try setPolicy("manual")
+        resume(f)
+        let first = try XCTUnwrap(rootQueries().first?.elementID)
+        XCTAssertEqual(rootQueries().count, 1)
+        resume(f)
+        XCTAssertEqual(rootQueries().count, 1, "An in-flight query must be shared")
+
+        f.account.disco.cancelCloudDiscoveryForDisconnect()
+        f.account.cloudStorage.availabilityRelay.accept(.unsupported)
+        resume(f)
+        let retry = try XCTUnwrap(rootQueries().last?.elementID)
+        XCTAssertNotEqual(first, retry)
+        XCTAssertEqual(rootQueries().count, 2)
+
+        let stale = try XMPPIQ(xmlString: "<iq type='result' from='example.test' id='\(first)'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>")
+        _ = f.account.xmppStream(f.wire, didReceive: stale)
+        XCTAssertEqual(f.account.disco.privacyProxyDiscovery, .unknown)
+
+        let result = try XMPPIQ(xmlString: "<iq type='result' from='example.test' id='\(retry)'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>")
+        XCTAssertTrue(f.account.xmppStream(f.wire, didReceive: result))
+        XCTAssertEqual(f.account.disco.privacyProxyDiscovery, .notAdvertised)
+        resume(f)
+        XCTAssertEqual(rootQueries().count, 2)
+    }
+    private func waitForAccountQueue(_ account: Account) {
+        let drained = expectation(description: "account queue fence")
+        account.queue.async { drained.fulfill() }
+        // A queued Realm write may wait for a writer on the main run loop.
+        wait(for: [drained], timeout: 5)
+    }
+    private let contact = "cached-contact@example.test"
+
+    private func fixtureWithCachedContactPresence() throws -> Fixture {
+        try fixture { owner in
+            let roster = RosterStorageItem()
+            roster.owner = owner
+            roster.jid = contact
+            roster.primary = RosterStorageItem.genPrimary(jid: contact, owner: owner)
+            roster.subscribtion = .both
+            let mobile = makeResource(jid: contact, owner: owner, resource: "current", status: .away)
+            let desktop = makeResource(jid: contact, owner: owner, resource: "desktop", status: .chat)
+            mobile.timestamp = Date(timeIntervalSince1970: 1)
+            desktop.timestamp = Date(timeIntervalSince1970: 2)
+            try keeper.write {
+                keeper.add(roster)
+                keeper.add([mobile, desktop])
+            }
+        }
+    }
+
+    private func makeResource(
+        jid: String, owner: String, resource: String, status: ResourceStatus
+    ) -> ResourceStorageItem {
+        let item = ResourceStorageItem()
+        item.jid = jid
+        item.owner = owner
+        item.resource = resource
+        item.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: resource)
+        item.status = status
+        return item
+    }
+
+    private func contactResources(owner: String) -> [String: ResourceStatus] {
+        keeper.refresh()
+        let resources = keeper.objects(ResourceStorageItem.self).filter("owner == %@ AND jid == %@", owner, contact)
+        return Dictionary(uniqueKeysWithValues: resources.map { ($0.resource, $0.status) })
+    }
+
+    private func primaryContactStatus(owner: String) -> ResourceStatus? {
+        keeper.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: contact, owner: owner))?
+            .getPrimaryResource()?.status
+    }
+
+    private func drainStartupRealmWork() {
+        let scheduled = expectation(description: "scheduled main-run-loop startup work")
+        RunLoop.main.perform { scheduled.fulfill() }
+        wait(for: [scheduled], timeout: 2)
+        let deadline = Date().addingTimeInterval(2)
+        while keeper.isPerformingAsynchronousWriteOperations && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertFalse(keeper.isPerformingAsynchronousWriteOperations)
+    }
+
+    func testAccountStartupKeepsCachedContactPresenceWhileResumeOutcomeIsUnknown() throws {
+        let f = try fixtureWithCachedContactPresence()
+
+        drainStartupRealmWork()
+
+        XCTAssertEqual(contactResources(owner: f.owner), ["current": .away, "desktop": .chat])
+        XCTAssertEqual(primaryContactStatus(owner: f.owner), .chat)
+    }
+
+    func testAcceptedColdResumePreservesCachedContactPresence() throws {
+        let f = try fixtureWithCachedContactPresence()
+        let sm = AuthenticationSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
+        sm.usedCheckpoint = true
+        f.account.sm = sm
+
+        f.account.xmppStreamDidAuthenticate(f.wire)
+        drainStartupRealmWork()
+        waitForAccountQueue(f.account)
+
+        XCTAssertEqual(contactResources(owner: f.owner), ["current": .away, "desktop": .chat])
+        XCTAssertEqual(primaryContactStatus(owner: f.owner), .chat)
+    }
+
+    func testFreshSessionClearsOnlyItsStaleContactResourcesAndKeepsIncomingPresence() throws {
+        let f = try fixtureWithCachedContactPresence()
+        f.account.resource = try XCTUnwrap(f.wire.myJID?.resource)
+        let group = makeResource(jid: "group@example.test", owner: f.owner, resource: "group", status: .online)
+        group.entity = .groupchat
+        let ownResource = makeResource(jid: f.owner, owner: f.owner, resource: f.account.resource, status: .online)
+        let otherOwner = makeResource(jid: contact, owner: "other@example.test", resource: "desktop", status: .away)
+        try keeper.write { keeper.add([group, ownResource, otherOwner]) }
+        let sm = AuthenticationSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
+        sm.resumeAccepted = false
+        f.account.sm = sm
+
+        drainStartupRealmWork()
+        XCTAssertEqual(contactResources(owner: f.owner), ["current": .away, "desktop": .chat])
+
+        f.account.xmppStreamDidAuthenticate(f.wire)
+
+        XCTAssertTrue(contactResources(owner: f.owner).isEmpty, "A fresh session must clear the old contacts before new presence arrives")
+        XCTAssertNil(primaryContactStatus(owner: f.owner))
+        XCTAssertFalse(group.isInvalidated)
+        XCTAssertFalse(ownResource.isInvalidated)
+        XCTAssertEqual(contactResources(owner: otherOwner.owner), ["desktop": .away])
+
+        let persisted = expectation(description: "incoming presence reaches storage")
+        f.account.presences.presencePersistenceAttemptObserver = { persisted.fulfill() }
+        defer { f.account.presences.presencePersistenceAttemptObserver = nil }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from="\(contact)/current" to="\(f.owner)/current"><show>dnd</show></presence>
+        """))
+        f.account.xmppStream(f.wire, didReceive: presence)
+        wait(for: [persisted], timeout: 2)
+        waitForAccountQueue(f.account)
+        drainStartupRealmWork()
+
+        XCTAssertEqual(contactResources(owner: f.owner), ["current": .dnd])
+        XCTAssertEqual(primaryContactStatus(owner: f.owner), .dnd)
+    }
+
     func testActualSMResumeRepreparesManagedOMEMOAfterAccidentalReset() throws {
         let f = try fixture(); var handled = Set<String>()
         f.manager.beginOMEMO2Registration(f.wire)
@@ -160,32 +362,32 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         f.account.sendReadiness.markStreamManagementResumeSucceeded()
         f.account.roster.isInitialRosterReceived = true
         XCTAssertTrue(f.account.syncManager.sync(f.wire))
-        let syncRequest = try XCTUnwrap(f.wire.packets.last {
-            $0.element(forName: "query", xmlns: "https://xabber.com/protocol/synchronization") != nil
-        })
-        let syncID = try XCTUnwrap(syncRequest.attributeStringValue(forName: "id"))
-        let emptyPage = try response(f, id: syncID, payload: "<query xmlns='https://xabber.com/protocol/synchronization' stamp='1793185595284531'><set xmlns='http://jabber.org/protocol/rsm'><first index='0'>empty</first><last>empty</last><count>0</count></set></query>")
-        XCTAssertTrue(f.account.syncManager.read(withIQ: emptyPage))
+        let syncID = try XCTUnwrap(syncQueries(f).last?.attributeStringValue(forName: "id"))
+        XCTAssertTrue(f.account.syncManager.read(withIQ: try emptySyncPage(f, id: syncID)))
         f.account.syncManager.waitForPendingSnapshotApplies()
-        f.account.queue.sync {}
+        waitForAccountQueue(f.account)
         f.account.sendStartupPresenceIfReady()
-        f.account.queue.sync {}
+        waitForAccountQueue(f.account)
         let presence = try XCTUnwrap(f.wire.packets.compactMap { $0 as? XMPPPresence }.last {
             $0.to == nil && [nil, "", "available"].contains($0.type)
         })
         f.account.xmppStream(f.wire, didSend: presence)
-        f.account.queue.sync {}
+        waitForAccountQueue(f.account)
         XCTAssertFalse(f.account.isStartupBackgroundTrafficBlocked,
             "Complete the real sync/presence release before testing a resumed completed startup")
         try driveToReady(f, handled: &handled)
         XCTAssertTrue(f.manager.isOmemoPrepared)
         let generation = try XCTUnwrap(f.account.devices.authenticatedSessionGeneration(on: f.wire))
         let before = publicationCount(f)
+        let syncCount = syncQueries(f).count
         f.account.resetModules(preservingDeviceBindingForResume: true)
 
         resume(f)
+        waitForAccountQueue(f.account)
 
         XCTAssertFalse(f.account.isStartupBackgroundTrafficBlocked)
+        XCTAssertEqual(syncQueries(f).count, syncCount, "Warm SM resume must not start another chat-list sync")
+        XCTAssertFalse(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
         XCTAssertEqual(f.account.devices.authenticatedSessionGeneration(on: f.wire), generation)
         XCTAssertNotNil(f.manager.omemo2ManagedDevicesPublication.pending)
         try driveToReady(f, handled: &handled)
@@ -211,17 +413,94 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         XCTAssertFalse(f.manager.isOmemoPrepared)
         XCTAssertNotNil(f.manager.omemo2ManagedDevicesPublication.blocked)
     }
-    func testActualSMResumeDoesNotBypassPendingInitialSynchronization() throws {
+    func testActualSMResumeRestartsAnInterruptedInitialSynchronization() throws {
         let f = try fixture()
         f.account.syncManager.isAvailable = true
-        f.account.prepareStartupTrafficOrdering(didResume: false)
+        f.account.syncManager.prepareForAuthenticatedStream(didResume: false)
+        XCTAssertTrue(f.account.syncManager.sync(f.wire))
+        let interruptedID = try XCTUnwrap(syncQueries(f).first?.attributeStringValue(forName: "id"))
+        XCTAssertTrue(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
         f.account.resetModules(preservingDeviceBindingForResume: true)
+        XCTAssertFalse(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
 
         resume(f)
+        waitForAccountQueue(f.account)
 
         XCTAssertTrue(f.account.isStartupBackgroundTrafficBlocked)
+        XCTAssertTrue(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
+        XCTAssertFalse(f.account.syncManager.isStartupRecentsReady(),
+                       "Resuming an interrupted fallback sync still requires its first page")
+        let syncs = syncQueries(f)
+        XCTAssertEqual(syncs.count, 2)
+        XCTAssertNotEqual(syncs.last?.attributeStringValue(forName: "id"), interruptedID)
         XCTAssertEqual(metadataCount(f), 0)
         XCTAssertEqual(publicationCount(f), 0)
+    }
+
+    func testColdSMResumeSkipsChatListSyncAndKeepsServerPresence() throws {
+        let f = try fixture(withReadinessCallbacks: true)
+        f.account.devices.clearSession()
+        f.account.syncManager.isAvailable = true
+        let sm = AuthenticationSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
+        sm.usedCheckpoint = true
+        f.account.sm = sm
+        XCTAssertFalse(f.account.syncManager.isStartupRecentsReady())
+
+        f.account.xmppStreamDidAuthenticate(f.wire)
+        XCTAssertTrue(f.account.syncManager.isStartupRecentsReady(),
+                      "The accepted resume releases Recents without a sync response")
+        waitForAccountQueue(f.account)
+
+        XCTAssertFalse(f.account.isStartupBackgroundTrafficBlocked)
+        XCTAssertFalse(f.account.syncManager.isStartupSynchronizationPending())
+        XCTAssertFalse(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
+        XCTAssertTrue(syncQueries(f).isEmpty)
+        XCTAssertGreaterThan(metadataCount(f), 0, "Devices should be prepared when the checkpoint restores presence")
+        XCTAssertNil(f.account.devices.authenticatedSessionGeneration(on: f.wire),
+                     "A cached device ID is not a live Devices authentication proof")
+        XCTAssertFalse(f.wire.packets.contains { $0.name == "presence" && $0.attributeStringValue(forName: "to") == nil })
+    }
+
+    func testRejectedSMResumeStillStartsChatListSyncAfterBindingAndSMEnable() throws {
+        let f = try fixture(withReadinessCallbacks: true)
+        f.account.syncManager.isAvailable = true
+        let sm = AuthenticationSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
+        sm.resumeAccepted = false
+        f.account.sm = sm
+
+        f.account.xmppStreamDidAuthenticate(f.wire)
+
+        XCTAssertTrue(f.account.syncManager.isStartupSynchronizationPending())
+        XCTAssertFalse(f.account.syncManager.isStartupRecentsReady())
+        XCTAssertFalse(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
+        XCTAssertTrue(syncQueries(f).isEmpty)
+
+        f.account.xmppStreamManagement(sm, wasEnabled: DDXMLElement(name: "enabled", xmlns: "urn:xmpp:sm:3"))
+        waitForAccountQueue(f.account)
+
+        XCTAssertEqual(syncQueries(f).count, 1)
+        XCTAssertTrue(f.account.isStartupBackgroundTrafficBlocked)
+        XCTAssertTrue(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
+        XCTAssertFalse(f.account.syncManager.isStartupRecentsReady())
+
+        let syncID = try XCTUnwrap(syncQueries(f).first?.attributeStringValue(forName: "id"))
+        XCTAssertTrue(f.account.syncManager.read(withIQ: try emptySyncPage(f, id: syncID)))
+        f.account.syncManager.waitForPendingSnapshotApplies()
+
+        XCTAssertFalse(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
+        XCTAssertTrue(f.account.syncManager.isStartupRecentsReady())
+    }
+
+    func testLegacyRosterRequestDoesNotMarkRecentsAsWaitingForSync() throws {
+        let f = try fixture()
+        let sm = AuthenticationSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
+        sm.resumeAccepted = false
+        f.account.sm = sm
+
+        f.account.xmppStreamDidAuthenticate(f.wire)
+
+        XCTAssertTrue(f.wire.packets.contains { $0.element(forName: "query", xmlns: "jabber:iq:roster") != nil })
+        XCTAssertFalse(f.account.syncManager.isAwaitingStartupRecentsSyncResponse())
     }
     private func driveUntilPublication(_ f: Fixture, handled: inout Set<String>) throws {
         for _ in 0..<30 {

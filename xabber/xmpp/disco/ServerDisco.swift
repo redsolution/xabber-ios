@@ -25,9 +25,16 @@ import XMPPFramework
 
 extension Notification.Name {
     static let groupServiceDiscoveryDidChange = Notification.Name("groupServiceDiscoveryDidChange")
+    static let privacyProxyAvailabilityDidChange = Notification.Name("privacyProxyAvailabilityDidChange")
 }
 
 class ServerDiscoManager: AbstractXMPPManager {
+
+    enum PrivacyProxyDiscovery: Equatable {
+        case unknown
+        case notAdvertised
+        case advertised(URL)
+    }
 
     enum CloudDiscoveryTerminalKind: Equatable {
         case response
@@ -86,6 +93,19 @@ class ServerDiscoManager: AbstractXMPPManager {
     private var groupServiceCandidateRanks: [String: Int] = [:]
     private var discoveredGroupServiceRank: Int?
     private var activeCloudDiscoveryQuery: ActiveCloudDiscoveryQuery?
+    private var discoveredPrivacyProxy: PrivacyProxyDiscovery = .unknown
+    @MainActor private lazy var privacyProxyReachability = PrivacyProxyReachability(
+        probe: PrivacyProxyHTTPProbe.check,
+        onChange: { [owner = self.owner] availability in
+            if case .reachable = availability,
+               PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: owner) {
+                PrivacyProxyMediaRouter.shared.clearImageConsent(owner: owner)
+            }
+            NotificationCenter.default.post(
+                name: .privacyProxyAvailabilityDidChange, object: nil, userInfo: ["owner": owner]
+            )
+        }
+    )
     private var accountOwnerCapabilityGeneration: UInt64 = 0
     private var accountOwnerCapabilityDiscovery: AccountOwnerCapabilityDiscovery?
     private weak var accountOwnerCapabilityStream: XMPPStream?
@@ -96,6 +116,16 @@ class ServerDiscoManager: AbstractXMPPManager {
         groupServiceLock.lock()
         defer { groupServiceLock.unlock() }
         return discoveredGroupServiceJID
+    }
+
+    var privacyProxyDiscovery: PrivacyProxyDiscovery {
+        cloudDiscoveryLock.lock()
+        defer { cloudDiscoveryLock.unlock() }
+        return discoveredPrivacyProxy
+    }
+
+    @MainActor var privacyProxyAvailability: PrivacyProxyReachability.Availability {
+        privacyProxyReachability.availability(for: privacyProxyDiscovery)
     }
 
     var activeCloudDiscoveryQueryIDForTesting: String? {
@@ -197,6 +227,7 @@ class ServerDiscoManager: AbstractXMPPManager {
     }
 
     func requestServerFeatures(_ xmppStream: XMPPStream) {
+        guard let serverJID = XMPPJID(string: owner)?.domainJID else { return }
         let elementId = xmppStream.generateUUID
         cloudDiscoveryLock.lock()
         guard activeCloudDiscoveryQuery == nil else {
@@ -246,14 +277,25 @@ class ServerDiscoManager: AbstractXMPPManager {
             execute: timeoutWorkItem
         )
         xmppStream.send(XMPPIQ(iqType: .get,
-                               to: xmppStream.myJID?.domainJID,
+                               to: serverJID,
                                elementID: elementId,
                                child: DDXMLElement(name: "query", xmlns: "http://jabber.org/protocol/disco#info")))
         cloudDiscoveryLock.unlock()
     }
 
+    func privacyProxyStreamDidConnect() {
+        guard CommonConfigManager.shared.config.privacyProxyPolicy != .never else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.privacyProxyReachability.connect(discovery: self.privacyProxyDiscovery)
+        }
+    }
+
     @discardableResult
     func cancelCloudDiscoveryForDisconnect() -> Bool {
+        if CommonConfigManager.shared.config.privacyProxyPolicy != .never {
+            DispatchQueue.main.async { [weak self] in self?.privacyProxyReachability.disconnect() }
+        }
         resetGroupServiceDiscovery()
         cloudDiscoveryLock.lock()
         accountOwnerCapabilityStream = nil
@@ -331,11 +373,12 @@ class ServerDiscoManager: AbstractXMPPManager {
             return true
         }
 
-        guard let activeDiscovery = consumeActiveCloudDiscovery(
-            elementID: elementID,
-            terminal: .error,
-            requiresRegisteredQuery: true
-        ) else {
+        guard isRootServerSender(iq.from),
+              let activeDiscovery = consumeActiveCloudDiscovery(
+                elementID: elementID,
+                terminal: .error,
+                requiresRegisteredQuery: true
+              ) else {
             return false
         }
         AccountManager.shared.find(for: owner)?.cloudStorage.markAvailabilityRetryableFailure(stage: .discovery)
@@ -354,22 +397,24 @@ class ServerDiscoManager: AbstractXMPPManager {
         let activeServerDiscovery: ActiveCloudDiscoveryQuery?
         let accountOwnerCapabilityGeneration: UInt64?
         let accountOwnerResponseStream: XMPPStream?
-        if query.xmlns() == "http://jabber.org/protocol/disco#info" {
+        let isDiscoInfo = query.xmlns() == "http://jabber.org/protocol/disco#info"
+        if isDiscoInfo,
+           isRootServerSender(iq.from),
+           (query.attributeStringValue(forName: "node") ?? "").isEmpty {
             activeServerDiscovery = consumeActiveCloudDiscovery(
                 elementID: elementId,
                 terminal: .response,
-                requiresRegisteredQuery: true
+                requiresRegisteredQuery: true,
+                serverInfo: query
             )
-            if activeServerDiscovery == nil {
-                let claim = claimAccountOwnerCapabilityQuery(elementID: elementId, sender: iq.from)
-                accountOwnerCapabilityGeneration = claim?.generation
-                accountOwnerResponseStream = claim?.stream
-            } else {
-                accountOwnerCapabilityGeneration = nil
-                accountOwnerResponseStream = nil
-            }
         } else {
             activeServerDiscovery = nil
+        }
+        if activeServerDiscovery == nil, isDiscoInfo {
+            let claim = claimAccountOwnerCapabilityQuery(elementID: elementId, sender: iq.from)
+            accountOwnerCapabilityGeneration = claim?.generation
+            accountOwnerResponseStream = claim?.stream
+        } else {
             accountOwnerCapabilityGeneration = nil
             accountOwnerResponseStream = nil
         }
@@ -395,6 +440,7 @@ class ServerDiscoManager: AbstractXMPPManager {
             if isServerFeatureResponse, let account = AccountManager.shared.find(for: owner) {
                 let resolveGallery: (Account, XMPPStream) -> Void = { user, _ in
                     user.cloudStorage.resolveAuthoritativeDiscovery(endpoint: discoveredGalleryEndpoint)
+                    PrivacyProxyMediaRouter.shared.publishPushRouting(owner: user.jid)
                 }
                 if !account.deferWorkUntilStartupSynchronizationCompletes(
                     key: "gallery.discovery",
@@ -542,6 +588,39 @@ class ServerDiscoManager: AbstractXMPPManager {
         }
     }
 
+    private func isRootServerSender(_ sender: XMPPJID?) -> Bool {
+        guard let domain = XMPPJID(string: owner)?.domain else { return false }
+        return sender?.full == domain
+    }
+
+    private static func parsePrivacyProxyEndpoint(_ query: DDXMLElement) -> URL? {
+        for form in query.elements(forLocalName: "x", uri: "jabber:x:data")
+        where form.attributeStringValue(forName: "type") == "result" {
+            let fields = form.elements(forLocalName: "field", uri: "jabber:x:data")
+            func value(for fieldName: String) -> String? {
+                fields.first { $0.attributeStringValue(forName: "var") == fieldName }?
+                    .elements(forLocalName: "value", uri: "jabber:x:data").first?.stringValue
+            }
+            guard value(for: "FORM_TYPE") == "urn:xabber:http:url",
+                  let rawURL = value(for: "urn:xabber:http:url:privacyproxy") else {
+                continue
+            }
+            let baseURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard var components = URLComponents(string: baseURL),
+                  components.scheme?.lowercased() == "https",
+                  let host = components.host, !host.isEmpty,
+                  components.user == nil, components.password == nil,
+                  components.query == nil, components.fragment == nil else {
+                continue
+            }
+            if !components.percentEncodedPath.hasSuffix("/") {
+                components.percentEncodedPath += "/"
+            }
+            return components.url
+        }
+        return nil
+    }
+
     @discardableResult
     private func parseAndStoreUrls(
         query: DDXMLElement,
@@ -640,7 +719,8 @@ class ServerDiscoManager: AbstractXMPPManager {
     private func consumeActiveCloudDiscovery(
         elementID: String?,
         terminal: CloudDiscoveryTerminalKind,
-        requiresRegisteredQuery: Bool
+        requiresRegisteredQuery: Bool,
+        serverInfo: DDXMLElement? = nil
     ) -> ActiveCloudDiscoveryQuery? {
         cloudDiscoveryLock.lock()
         guard let activeQuery = activeCloudDiscoveryQuery,
@@ -649,11 +729,26 @@ class ServerDiscoManager: AbstractXMPPManager {
             cloudDiscoveryLock.unlock()
             return nil
         }
+        let previousPrivacyProxy = discoveredPrivacyProxy
+        if let serverInfo {
+            discoveredPrivacyProxy = Self.parsePrivacyProxyEndpoint(serverInfo)
+                .map(PrivacyProxyDiscovery.advertised) ?? .notAdvertised
+        }
+        let didChangePrivacyProxy = previousPrivacyProxy != discoveredPrivacyProxy
         activeCloudDiscoveryQuery = nil
         cloudDiscoveryLock.unlock()
 
         activeQuery.timeoutWorkItem?.cancel()
         Self.cloudDiscoveryDidConsumeTerminalTestingHandler?(terminal)
+        if didChangePrivacyProxy {
+            PrivacyProxyMediaRouter.shared.publishPushRouting(owner: owner)
+            if CommonConfigManager.shared.config.privacyProxyPolicy != .never {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.privacyProxyReachability.updateDiscovery(self.privacyProxyDiscovery)
+                }
+            }
+        }
         return activeQuery
     }
 

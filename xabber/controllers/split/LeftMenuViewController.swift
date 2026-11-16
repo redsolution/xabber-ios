@@ -520,6 +520,8 @@ class LeftMenuViewController: UIViewController {
     private enum ExperimentLayout {
         static let menuSurfaceHorizontalInset: CGFloat = 16
         static let tableHeaderHeight: CGFloat = 112
+        // Match the first section of the neighboring inset-grouped Chats table.
+        static let iPadTableHeaderHeight: CGFloat = 35
         static let titleSafeAreaTopOffset: CGFloat = 8
         static let titleHorizontalInset: CGFloat = 16
     }
@@ -685,7 +687,7 @@ class LeftMenuViewController: UIViewController {
         LastChatsViewController?
     
     internal let tableView: UITableView = {
-        let view = LeftMenuTableView(frame: .zero, style: .insetGrouped)
+        let view = UITableView(frame: .zero, style: .insetGrouped)
         view.register(LeftMenuGlassTableViewCell.self, forCellReuseIdentifier: LeftMenuGlassTableViewCell.cellName)
         view.register(LeftMenuGlassTableViewCell.self, forCellReuseIdentifier: LeftMenuGlassTableViewCell.premiumCellName)
         view.backgroundColor = .clear
@@ -720,6 +722,17 @@ class LeftMenuViewController: UIViewController {
         label.backgroundColor = .clear
         label.isUserInteractionEnabled = false
 
+        return label
+    }()
+
+    private let iPadMenuTitleLabel: UILabel = {
+        let label = UILabel()
+        let font = UIFont.systemFont(ofSize: 34, weight: .bold)
+        label.font = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: font)
+        label.adjustsFontForContentSizeCategory = true
+        label.textAlignment = .natural
+        label.textColor = .label
+        label.accessibilityTraits.insert(.header)
         return label
     }()
 
@@ -777,7 +790,7 @@ class LeftMenuViewController: UIViewController {
                     Datasource(title: L10n.text("navigation__destination__calls", fallback: "Calls"), icon: "phone", key: "calls", category: "", subtitle: "\(calls.count)", showTriangle: false),
                     Datasource(title: L10n.text("navigation__destination__notifications", fallback: "Notifications"), icon: "bell", key: "notifications", category: "", subtitle: "\(notificationsCount)", showTriangle: false),
                     Datasource(title: L10n.text("navigation__destination__contacts", fallback: "Contacts"), icon: "person", key: "contacts", category: "contacts", subtitle: "\(contacts.count)", showTriangle: false),
-                    Datasource(title: L10n.text("navigation__destination__groups", fallback: "Groups"), icon: "person.2", key: "groups", category: "public", subtitle: "\(invitations.count)", showTriangle: false),
+                    Datasource(title: L10n.text("navigation__destination__groups", fallback: "Groups"), icon: "person.2", key: "groups", category: "all", subtitle: "\(invitations.count)", showTriangle: false),
                     Datasource(title: L10n.text("navigation__destination__archive", fallback: "Archive"), icon: "archivebox", key: "archive", category: "", subtitle: "\(archived)", showTriangle: false),
                 ]
                 if let savedItem {
@@ -1124,51 +1137,57 @@ class LeftMenuViewController: UIViewController {
 
     private func configureMenuHeader() {
         let usesSharedBackdrop = ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop
-        menuSurfaceView.isHidden = !usesSharedBackdrop
+        let usesIPadLayout = usesSharedBackdrop && traitCollection.userInterfaceIdiom == .pad
+        menuSurfaceView.isHidden = !usesSharedBackdrop || usesIPadLayout
+        iPadMenuTitleLabel.isHidden = !usesIPadLayout
         let appTitle = CommonConfigManager.shared.config.app_name.capitalized
-        if usesSharedBackdrop {
-            if title != nil { title = nil }
-            if navigationItem.title != nil { navigationItem.title = nil }
-            menuTitleLabel.text = appTitle
-            configureMenuSurfaceIfNeeded()
-            configureExperimentTitleIfNeeded()
-            configureExperimentTableHeaderIfNeeded()
-            layoutMenuSurfaceIfNeeded()
-            layoutMenuTitleIfNeeded()
-        } else {
+        guard usesSharedBackdrop else {
             if title != appTitle { title = appTitle }
             if tableView.tableHeaderView != nil { tableView.tableHeaderView = nil }
-        }
-    }
-
-    private func configureMenuSurfaceIfNeeded() {
-        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
-        guard menuSurfaceView.superview == nil else { return }
-
-        view.insertSubview(menuSurfaceView, at: 0)
-        configureExperimentTableHeaderIfNeeded()
-        layoutMenuSurfaceIfNeeded()
-    }
-
-    private func configureExperimentTitleIfNeeded() {
-        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
-        guard menuTitleLabel.superview == nil else {
-            view.bringSubviewToFront(menuSurfaceView)
             return
         }
 
-        menuSurfaceView.contentView.addSubview(menuTitleLabel)
-        view.bringSubviewToFront(menuSurfaceView)
-        layoutMenuTitleIfNeeded()
+        if title != nil { title = nil }
+        if navigationItem.title != nil { navigationItem.title = nil }
+        if usesIPadLayout {
+            configureExperimentTableHeaderIfNeeded(height: ExperimentLayout.iPadTableHeaderHeight)
+            layoutIPadMenuTitle(appTitle)
+            return
+        }
+
+        menuTitleLabel.text = appTitle
+        if menuSurfaceView.superview == nil {
+            view.addSubview(menuSurfaceView)
+            menuSurfaceView.contentView.addSubview(menuTitleLabel)
+        }
+        configureExperimentTableHeaderIfNeeded(height: ExperimentLayout.tableHeaderHeight)
+        layoutMenuSurfaceIfNeeded()
+        menuTitleLabel.frame = menuSurfaceView.bounds.insetBy(dx: ExperimentLayout.titleHorizontalInset, dy: 0)
     }
 
-    private func configureExperimentTableHeaderIfNeeded() {
-        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
+    private func layoutIPadMenuTitle(_ title: String) {
+        if iPadMenuTitleLabel.superview == nil {
+            view.addSubview(iPadMenuTitleLabel)
+        }
+        iPadMenuTitleLabel.text = title
+        let safeAreaTop = view.window.map {
+            view.convert($0.safeAreaLayoutGuide.layoutFrame, from: $0).minY
+        } ?? view.safeAreaInsets.top
+        let inset = ExperimentLayout.titleHorizontalInset
+        iPadMenuTitleLabel.frame = CGRect(
+            x: inset,
+            y: max(view.bounds.minY, safeAreaTop) + ExperimentLayout.titleSafeAreaTopOffset,
+            width: max(0, view.bounds.width - inset * 2),
+            height: iPadMenuTitleLabel.intrinsicContentSize.height
+        )
+    }
+
+    private func configureExperimentTableHeaderIfNeeded(height: CGFloat) {
         let headerFrame = CGRect(
             x: 0,
             y: 0,
             width: max(tableView.bounds.width, view.bounds.width),
-            height: ExperimentLayout.tableHeaderHeight
+            height: height
         )
 
         if let headerView = tableView.tableHeaderView {
@@ -1196,7 +1215,6 @@ class LeftMenuViewController: UIViewController {
     }
 
     private func layoutMenuSurfaceIfNeeded() {
-        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
         let topSafeAreaInset = view.window?.safeAreaInsets.top ?? view.safeAreaInsets.top
         menuSurfaceView.frame = CGRect(
             x: ExperimentLayout.menuSurfaceHorizontalInset,
@@ -1205,13 +1223,6 @@ class LeftMenuViewController: UIViewController {
             height: XabberGlassStyle.minimumHeight
         )
         view.bringSubviewToFront(menuSurfaceView)
-    }
-
-    private func layoutMenuTitleIfNeeded() {
-        guard ContinuousSplitBackgroundExperiment.mode(for: self) == .sharedBackdrop else { return }
-        menuTitleLabel.frame = menuSurfaceView.bounds.insetBy(
-            dx: ExperimentLayout.titleHorizontalInset, dy: 0
-        )
     }
 
     @discardableResult
@@ -2633,6 +2644,7 @@ extension LeftMenuViewController: UITableViewDelegate {
             return
         }
         if key == "settings" {
+            chatsVc?.cancelPendingRootChatActivation()
             let vc = SettingsViewController()
             vc.jid = AccountManager.shared.users.first?.jid ?? ""
             vc.owner = AccountManager.shared.users.first?.jid ?? ""
@@ -2649,6 +2661,7 @@ extension LeftMenuViewController: LeftMenuSelectRootScreenDelegate {
     
     @discardableResult
     func didSelectRootScreenBy(key: String, category: String? = nil) -> Bool {
+        chatsVc?.cancelPendingRootChatActivation()
         if key != "saved" {
             cancelPendingSavedMessagesDirectActivation()
         }
@@ -3068,6 +3081,7 @@ extension LeftMenuViewController: LeftMenuSelectRootScreenDelegate {
             jid: jid,
             conversationType: conversationType
         )
+        chatsVc?.cancelPendingRootChatActivation()
         invalidateSavedMessagesDirectActivationForReplacementOpen(
             target: target
         )
@@ -3115,6 +3129,29 @@ extension LeftMenuViewController: LeftMenuSelectRootScreenDelegate {
             self.previousSelectedKey = "chat"
         } else {
             return false
+        }
+        let expectedNavigationController = vc.navigationController
+        if vc.deferRootChatActivationIfNeeded(target: target, activate: {
+            [weak self, weak vc, weak expectedNavigationController] in
+            guard let self, let vc, let expectedNavigationController,
+                  self.previousSelectedKey == "chat",
+                  self.isInstalledChatListController(vc),
+                  vc.navigationController === expectedNavigationController else { return }
+            _ = vc.stackNewChat(
+                owner: owner,
+                jid: jid,
+                conversationType: conversationType,
+                openMessageRequest: openMessageRequest,
+                navigationSource: navigationSource,
+                configure: configure
+            )
+        }) {
+            return LastChatsChatOpenAcknowledgementPolicy.shouldAcknowledge(
+                navigationSource: navigationSource,
+                request: openMessageRequest,
+                isStableVisibleDestination: false,
+                hasStableTargetAcknowledgement: false
+            )
         }
         return vc.stackNewChat(
             owner: owner,

@@ -171,6 +171,51 @@ final class ContactsListAppearanceTests: XCTestCase {
         )
     }
 
+    private func addGroupRosterItem(
+        owner: String,
+        jid: String,
+        entity: RosterItemEntity? = nil,
+        subscription: RosterStorageItem.Subsccribtion = .both,
+        in realm: Realm
+    ) throws {
+        addRosterItem(owner: owner, jid: jid, subscription: subscription)
+        guard let entity else { return }
+        let resource = ResourceStorageItem()
+        resource.owner = owner
+        resource.jid = jid
+        resource.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: resource.resource)
+        resource.entity = entity
+        try realm.write { realm.add(resource, update: .modified) }
+    }
+
+    private func addSyncedChatProjection(
+        owner: String,
+        jid: String,
+        conversationType: ClientSynchronizationManager.ConversationType = .group,
+        in realm: Realm
+    ) throws {
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = jid
+        chat.conversationType = conversationType
+        chat.primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: conversationType)
+        try realm.write { realm.add(chat, update: .modified) }
+    }
+
+    private func loadGroupsRows(in controller: ContactsViewController) async -> [ContactsViewController.Datasource] {
+        controller.isGroup = true
+        controller.loadViewIfNeeded()
+        let didApplyDataset = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            controller.currentSnapshotIsResolved
+        }, object: nil)
+        await fulfillment(of: [didApplyDataset], timeout: 3)
+        return groupRows(in: controller)
+    }
+
+    private func groupRows(in controller: ContactsViewController) -> [ContactsViewController.Datasource] {
+        controller.datasource.flatMap { $0 }.filter { !$0.isHeader && !$0.isButton }
+    }
+
     private func deriveContactsState(
         category: String?,
         filteredAccounts: Set<String> = [],
@@ -320,7 +365,7 @@ final class ContactsListAppearanceTests: XCTestCase {
             navigationController.viewControllers.forEach(applyContinuousSplitAppearanceAfterAttach)
         }
         if let contactsController = viewController as? ContactsViewController {
-            contactsController.applyChatWallpaper(to: contactsController.tableView)
+            contactsController.viewDidLayoutSubviews()
         }
         if let categoryController = viewController as? ContactsCategoryViewController {
             categoryController.applyChatWallpaper(to: categoryController.tableView)
@@ -473,10 +518,17 @@ final class ContactsListAppearanceTests: XCTestCase {
         XCTAssertEqual(controller.tableView.style, .insetGrouped)
         XCTAssertNil(controller.tableView.tableHeaderView)
         XCTAssertNil(controller.tableView.tableFooterView)
+        XCTAssertNil(controller.tableView.backgroundView)
         XCTAssertEqual(controller.tableView.backgroundColor, .clear)
         XCTAssertFalse(controller.tableView.isOpaque)
         XCTAssertEqual(controller.view.backgroundColor, .clear)
         XCTAssertFalse(controller.view.isOpaque)
+        XCTAssertEqual(controller.emptyView.backgroundColor, .clear)
+        XCTAssertFalse(controller.emptyView.isOpaque)
+        XCTAssertEqual(
+            (controller.navigationItem.titleView as? ListNavigationTitleView)?.titleLabel.text,
+            L10n.text("contacts", fallback: "Contacts")
+        )
         XCTAssertNil(controller.navigationItem.searchController)
         XCTAssertTrue(controller.bottomSearchHostView.superview === controller.view)
         XCTAssertFalse(controller.bottomSearchHostView.isExpanded)
@@ -486,21 +538,19 @@ final class ContactsListAppearanceTests: XCTestCase {
         XCTAssertFalse(controller.searchController.definesPresentationContext)
     }
 
-    func testContactsListUsesWallpaperAndBottomSearchInCompactSplitWidth() {
+    func testContactsListKeepsChatWallpaperAndBottomSearchInCompactSplitWidth() throws {
         let controller = ContactsViewController()
         let navigationController = UINavigationController(rootViewController: controller)
         let container = embedInTraitContainer(navigationController, horizontalSizeClass: .compact)
 
         container.loadViewIfNeeded()
+        let backdrop = try XCTUnwrap(controller.tableView.backgroundView as? ChatBackgroundBackdropView)
+        controller.viewDidLayoutSubviews()
 
         XCTAssertEqual(controller.tableView.style, .insetGrouped)
         XCTAssertNil(controller.tableView.tableHeaderView)
         XCTAssertNil(controller.tableView.tableFooterView)
-        XCTAssertEqual(controller.tableView.backgroundColor, .clear)
-        XCTAssertNotNil(controller.tableView.backgroundView as? ChatBackgroundBackdropView)
-        XCTAssertFalse(controller.tableView.isOpaque)
-        XCTAssertTrue(controller.view.backgroundColor?.isEqual(UIColor.systemBackground) == true)
-        XCTAssertTrue(controller.view.isOpaque)
+        assertLocalWallpaper(on: controller, backdrop: backdrop)
         XCTAssertNil(controller.navigationItem.searchController)
         XCTAssertTrue(controller.bottomSearchHostView.superview === controller.view)
         XCTAssertFalse(controller.bottomSearchHostView.isExpanded)
@@ -510,6 +560,42 @@ final class ContactsListAppearanceTests: XCTestCase {
             controller.contactsCompactBottomBarCenterTitle,
             "Add Contact".localizeString(id: "contacts_empty_add_contact", arguments: [])
         )
+    }
+
+    func testContactsAndGroupsRefreshExistingChatWallpaperInTabs() throws {
+        CommonConfigManager.shared.config.interface_type = CommonConfigManager.InterfaceType.tabs.rawValue
+        let previewColor = try XCTUnwrap(AppearanceColor(hex: "#123456"))
+        var preview = AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
+        preview.profile.wallpaper = .gradient(stops: [previewColor], pattern: nil, intensity: 0)
+
+        for isGroup in [false, true] {
+            let controller = ContactsViewController()
+            controller.isGroup = isGroup
+            controller.loadViewIfNeeded()
+            let backdrop = try XCTUnwrap(controller.tableView.backgroundView as? ChatBackgroundBackdropView)
+            backdrop.configure(document: preview)
+            XCTAssertEqual(backdrop.representedWallpaper, preview.profile.wallpaper)
+
+            NotificationCenter.default.post(name: .chatBackgroundChanged, object: nil)
+
+            assertLocalWallpaper(on: controller, backdrop: backdrop)
+        }
+    }
+
+    private func assertLocalWallpaper(
+        on controller: ContactsViewController,
+        backdrop: ChatBackgroundBackdropView,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let activeWallpaper = AppearanceSettingsStore()?.load().profile.wallpaper
+            ?? AppearanceProfile.default(accent: .systemBlue).wallpaper
+        XCTAssertTrue(controller.tableView.backgroundView === backdrop, file: file, line: line)
+        XCTAssertEqual(backdrop.representedWallpaper, activeWallpaper, file: file, line: line)
+        XCTAssertEqual(controller.tableView.backgroundColor, .clear, file: file, line: line)
+        XCTAssertFalse(controller.tableView.isOpaque, file: file, line: line)
+        XCTAssertEqual(controller.emptyView.backgroundColor, .clear, file: file, line: line)
+        XCTAssertFalse(controller.emptyView.isOpaque, file: file, line: line)
     }
 
     func testContactsUsesGeometryBasedBottomOverlayInsetCoordinator() {
@@ -654,27 +740,32 @@ final class ContactsListAppearanceTests: XCTestCase {
         XCTAssertEqual(controller.tableView.style, .insetGrouped)
         XCTAssertNil(controller.tableView.tableHeaderView)
         XCTAssertNil(controller.tableView.tableFooterView)
+        XCTAssertNil(controller.tableView.backgroundView)
         XCTAssertEqual(controller.tableView.backgroundColor, .clear)
         XCTAssertFalse(controller.tableView.isOpaque)
         XCTAssertEqual(controller.view.backgroundColor, .clear)
         XCTAssertFalse(controller.view.isOpaque)
+        XCTAssertEqual(controller.emptyView.backgroundColor, .clear)
+        XCTAssertFalse(controller.emptyView.isOpaque)
+        XCTAssertEqual(
+            (controller.navigationItem.titleView as? ListNavigationTitleView)?.titleLabel.text,
+            L10n.text("contacts__list__groups", fallback: "Groups")
+        )
     }
 
-    func testGroupsListUsesWallpaperInCompactSplitWidth() {
+    func testGroupsListKeepsChatWallpaperInCompactSplitWidth() throws {
         let controller = ContactsViewController()
         controller.isGroup = true
         let container = embedInTraitContainer(controller, horizontalSizeClass: .compact)
 
         container.loadViewIfNeeded()
+        let backdrop = try XCTUnwrap(controller.tableView.backgroundView as? ChatBackgroundBackdropView)
+        controller.viewDidLayoutSubviews()
 
         XCTAssertEqual(controller.tableView.style, .insetGrouped)
         XCTAssertNil(controller.tableView.tableHeaderView)
         XCTAssertNil(controller.tableView.tableFooterView)
-        XCTAssertEqual(controller.tableView.backgroundColor, .clear)
-        XCTAssertNotNil(controller.tableView.backgroundView as? ChatBackgroundBackdropView)
-        XCTAssertFalse(controller.tableView.isOpaque)
-        XCTAssertTrue(controller.view.backgroundColor?.isEqual(UIColor.systemBackground) == true)
-        XCTAssertTrue(controller.view.isOpaque)
+        assertLocalWallpaper(on: controller, backdrop: backdrop)
         XCTAssertFalse(controller.isContactsCompactBottomBarHidden)
         XCTAssertEqual(
             controller.contactsCompactBottomBarCenterTitle,
@@ -722,6 +813,163 @@ final class ContactsListAppearanceTests: XCTestCase {
         if #available(iOS 15.0, *) {
             XCTAssertNil(controller.navigationItem.compactScrollEdgeAppearance)
         }
+    }
+
+    func testContactsFirstLoadShowsCachedRowsForSelectedAccountAndCircle() throws {
+        let realm = try WRealm.safe()
+        defer { withExtendedLifetime(realm) {} }
+        let owner = "first-frame-contacts@example.com"
+        let otherOwner = "other-contacts@example.com"
+        let expected = "included@example.com"
+        addEnabledAccount(owner: owner)
+        addEnabledAccount(owner: otherOwner)
+        addRosterItem(owner: owner, jid: expected, groups: ["Friends"])
+        addRosterItem(owner: owner, jid: "other-circle@example.com", groups: ["Work"])
+        addRosterItem(owner: otherOwner, jid: "other-account@example.com", groups: ["Friends"])
+
+        let controller = ContactsViewController()
+        controller.filteredAccounts = [owner]
+        controller.filteredGroups = ["Friends"]
+        controller.loadViewIfNeeded()
+
+        XCTAssertEqual(controller.datasource.flatMap { $0 }.map(\.jid), [expected])
+        let table = controller.tableView
+        XCTAssertEqual((0..<table.numberOfSections).map { table.numberOfRows(inSection: $0) }, [1])
+        XCTAssertTrue(controller.emptyView.isHidden)
+    }
+
+    func testGroupsFirstLoadShowsMutualRosterRowsForSelectedCategory() throws {
+        let realm = try WRealm.safe()
+        let owner = "first-frame-groups@example.com"
+        let expected = "incognito@groups.example.com"
+        addEnabledAccount(owner: owner)
+        try addGroupRosterItem(owner: owner, jid: expected, entity: .incognitoChat, in: realm)
+        try addGroupRosterItem(owner: owner, jid: "public@groups.example.com", entity: .groupchat, in: realm)
+
+        let controller = ContactsViewController()
+        controller.isGroup = true
+        controller.category = "incognito"
+        controller.loadViewIfNeeded()
+
+        XCTAssertEqual(controller.category, "incognito")
+        XCTAssertEqual(groupRows(in: controller).map(\.jid), [expected])
+        let table = controller.tableView
+        XCTAssertEqual((0..<table.numberOfSections).map { table.numberOfRows(inSection: $0) }, [1, 1])
+        XCTAssertTrue(controller.emptyView.isHidden)
+        withExtendedLifetime(realm) {}
+    }
+
+    func testReopeningGroupsShowsTheNewCategoryBeforeAppearanceCompletes() async throws {
+        let realm = try WRealm.safe()
+        let owner = "reopen-groups@example.com"
+        let publicGroup = "public@groups.example.com"
+        let incognitoGroup = "incognito@groups.example.com"
+        addEnabledAccount(owner: owner)
+        try addGroupRosterItem(owner: owner, jid: publicGroup, entity: .groupchat, in: realm)
+        try addGroupRosterItem(owner: owner, jid: incognitoGroup, entity: .incognitoChat, in: realm)
+        let controller = ContactsViewController()
+        controller.category = "public"
+        let initialRows = await loadGroupsRows(in: controller)
+        XCTAssertEqual(initialRows.map(\.jid), [publicGroup])
+
+        controller.selectSpecialCategory("all")
+        controller.beginAppearanceTransition(true, animated: false)
+        defer {
+            controller.endAppearanceTransition()
+            controller.beginAppearanceTransition(false, animated: false)
+            controller.endAppearanceTransition()
+            controller.unsubscribe()
+        }
+
+        XCTAssertEqual(controller.category, "all")
+        XCTAssertEqual(groupRows(in: controller).map(\.jid).sorted(), [incognitoGroup, publicGroup])
+        XCTAssertTrue(controller.emptyView.isHidden)
+        withExtendedLifetime(realm) {}
+    }
+
+    func testFirstLoadShowsResolvedEmptyStateForEnabledAccount() throws {
+        let realm = try WRealm.safe()
+        defer { withExtendedLifetime(realm) {} }
+        addEnabledAccount(owner: "first-frame-empty@example.com")
+
+        for isGroup in [false, true] {
+            let controller = ContactsViewController()
+            controller.isGroup = isGroup
+            controller.loadViewIfNeeded()
+
+            XCTAssertTrue(controller.currentSnapshotIsResolved)
+            XCTAssertTrue(ContactsViewController.visibleDatasourceIsEmpty(controller.datasource))
+            XCTAssertFalse(controller.emptyView.isHidden)
+            XCTAssertEqual(controller.emptyView.accessibilityIdentifier, isGroup ? "groups_empty_view" : "contacts_empty_view")
+        }
+    }
+
+    func testOpenContactsRefreshesVisiblePresenceWhenResourcesAreReplaced() async throws {
+        let owner = "presence-owner@example.test"
+        let jid = "presence-contact@example.test"
+        let realm = try WRealm.safe()
+        addEnabledAccount(owner: owner)
+        addRosterItem(owner: owner, jid: jid)
+
+        let roster = try XCTUnwrap(realm.object(
+            ofType: RosterStorageItem.self,
+            forPrimaryKey: RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        ))
+        let resource = ResourceStorageItem()
+        resource.owner = owner
+        resource.jid = jid
+        resource.resource = "desktop"
+        resource.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: resource.resource)
+        resource.status = .online
+        try realm.write { realm.add(resource) }
+
+        let controller = ContactsViewController()
+        let container = embedInTraitContainer(controller, horizontalSizeClass: .regular)
+        controller.view.frame = container.view.bounds
+        controller.unsubscribe()
+        defer { controller.unsubscribe() }
+        let indexPath = IndexPath(row: 0, section: 0)
+        func visibleContact() -> ContactsViewController.ContactCell? {
+            controller.view.layoutIfNeeded()
+            return controller.tableView.cellForRow(at: indexPath) as? ContactsViewController.ContactCell
+        }
+        let initialOnline = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleContact()?.statusIndicator.color.isEqual(UIColor.clear) == false
+        }, object: nil)
+        await fulfillment(of: [initialOnline], timeout: 3)
+
+        // Wait for the first subscription refresh as well as viewDidLoad's
+        // initial mapping, so neither can accidentally publish the deletion.
+        let subscribedTitle = "Observed contact"
+        try realm.write { roster.username = subscribedTitle }
+        controller.subscribe()
+        let initialObservation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleContact()?.titleLabel.text == subscribedTitle
+        }, object: nil)
+        await fulfillment(of: [initialObservation], timeout: 3)
+
+        try realm.write { realm.delete(resource) }
+
+        let offline = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleContact()?.statusIndicator.color.isEqual(UIColor.clear) == true
+        }, object: nil)
+        await fulfillment(of: [offline], timeout: 3)
+        XCTAssertEqual(visibleContact()?.titleLabel.text, subscribedTitle)
+        XCTAssertEqual(controller.datasource.first?.first?.status, .offline)
+
+        let freshResource = ResourceStorageItem()
+        freshResource.owner = owner
+        freshResource.jid = jid
+        freshResource.resource = "mobile"
+        freshResource.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: freshResource.resource)
+        freshResource.status = .away
+        try realm.write { realm.add(freshResource) }
+
+        let freshPresence = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleContact()?.statusIndicator.color.isEqual(UIColor.clear) == false
+                && controller.datasource.first?.first?.status == .away
+        }, object: nil)
+        await fulfillment(of: [freshPresence], timeout: 3)
     }
 
     func testContactRowsUsePlainSystemBackgroundWithoutGlass() {
@@ -917,8 +1165,13 @@ final class ContactsListAppearanceTests: XCTestCase {
         let controller = ContactsCategoryViewController()
         controller.isGroup = true
         controller.loadViewIfNeeded()
-        controller.filterDidSelect(category: "public")
+        let groups = ContactsViewController()
+        groups.isGroup = true
+        groups.categoryDelegate = controller
+        groups.loadViewIfNeeded()
 
+        XCTAssertEqual(controller.filterCategory, "all")
+        XCTAssertEqual(controller.datasource[1].map(\.key), ["all", "public", "incognito", "private"])
         XCTAssertTrue(controller.tableView.indexPathsForSelectedRows?.isEmpty ?? true)
 
         let selectedCell = controller.tableView(
@@ -931,6 +1184,10 @@ final class ContactsListAppearanceTests: XCTestCase {
         )
         XCTAssertNil(selectedCell.backgroundConfiguration?.visualEffect)
         assertNoSelectionOutline(in: selectedCell)
+
+        controller.filterDidSelect(category: "public")
+        let publicCell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 1, section: 1))
+        XCTAssertEqual(publicCell.backgroundColor, AccountColorManager.shared.palette(for: owner).tint50)
     }
 
     func testGroupsCategoryIntroHeaderIsInformationalOnly() {
@@ -964,7 +1221,7 @@ final class ContactsListAppearanceTests: XCTestCase {
         XCTAssertTrue(controller.tableView(controller.tableView, shouldHighlightRowAt: categoryIndexPath))
         XCTAssertEqual(controller.tableView(controller.tableView, willSelectRowAt: categoryIndexPath), categoryIndexPath)
         controller.tableView(controller.tableView, didSelectRowAt: categoryIndexPath)
-        XCTAssertEqual(spy.categoryFilters, ["public"])
+        XCTAssertEqual(spy.categoryFilters, ["all"])
     }
 
     func testContactsOnlineFilterHiddenWhenCurrentUnfilteredScopeHasNoRosterRows() {
@@ -1047,6 +1304,122 @@ final class ContactsListAppearanceTests: XCTestCase {
         let derivedState = deriveContactsState(category: "public", isGroup: true)
 
         XCTAssertEqual(derivedState.filterablePresenceRowCount, 0)
+    }
+
+    func testDefaultGroupsShowsMutuallySubscribedGroupRosterEntriesWithoutDuplicates() async throws {
+        let realm = try WRealm.safe()
+        let owner = "groups-roster-owner@example.com"
+        let rosterOnly = "roster-only@groups.example.com"
+        let rosterAndSync = "roster-and-sync@groups.example.com"
+        let rosterAndSnapshot = "roster-and-snapshot@groups.example.com"
+        let otherOwner = "other-owner@example.com"
+        let crossAccount = "other-account@groups.example.com"
+        let confirmed = "confirmed@groups.example.com"
+        let pending = "pending@groups.example.com"
+        let syncOnly = "sync-only@groups.example.com"
+        let left = "left@groups.example.com"
+        let contact = "contact@example.com"
+        addEnabledAccount(owner: owner)
+        addEnabledAccount(owner: otherOwner)
+        try addGroupRosterItem(owner: owner, jid: rosterOnly, entity: .groupchat, in: realm)
+        try addGroupRosterItem(owner: owner, jid: rosterAndSync.uppercased(), in: realm)
+        try addSyncedChatProjection(owner: owner, jid: rosterAndSync, in: realm)
+        try addGroupRosterItem(owner: owner, jid: rosterAndSnapshot, in: realm)
+        try GroupRepository(realm: realm).applySnapshot(
+            GroupSnapshot(jid: rosterAndSnapshot, privacy: .incognito, info: GroupInfo(name: "Cached group name")),
+            owner: owner,
+            groupJID: rosterAndSnapshot
+        )
+        try addGroupRosterItem(owner: owner, jid: crossAccount, in: realm)
+        try addSyncedChatProjection(owner: otherOwner, jid: crossAccount, in: realm)
+        addJoinedGroup(owner: owner, jid: confirmed)
+        try addSyncedChatProjection(owner: owner, jid: confirmed, in: realm)
+        try addGroupRosterItem(owner: owner, jid: pending, entity: .groupchat, subscription: .to, in: realm)
+        try addSyncedChatProjection(owner: owner, jid: pending, in: realm)
+        try addSyncedChatProjection(owner: owner, jid: syncOnly, in: realm)
+        try addGroupRosterItem(owner: owner, jid: left, entity: .groupchat, in: realm)
+        try addSyncedChatProjection(owner: owner, jid: left, in: realm)
+        try GroupRepository(realm: realm).setSelfMembership(.none, memberID: nil, owner: owner, groupJID: left)
+        addRosterItem(owner: owner, jid: contact)
+        try addSyncedChatProjection(owner: owner, jid: contact, conversationType: .regular, in: realm)
+
+        let controller = ContactsViewController()
+        let rows = await loadGroupsRows(in: controller)
+
+        XCTAssertEqual(controller.category, "all")
+        XCTAssertEqual(rows.map(\.jid).sorted(), [confirmed, rosterAndSnapshot, rosterAndSync, rosterOnly].sorted())
+        XCTAssertEqual(rows.first(where: { $0.jid == rosterAndSnapshot })?.title, "Cached group name")
+        XCTAssertTrue(rows.allSatisfy { $0.conversationType == .group })
+        withExtendedLifetime(realm) {}
+    }
+
+    func testGroupPrivacyFiltersUseKnownPrivacyAndKeepUnknownGroupsInAll() async throws {
+        let realm = try WRealm.safe()
+        let owner = "groups-privacy-owner@example.com"
+        let publicGroup = "public@groups.example.com"
+        let incognitoGroup = "incognito@groups.example.com"
+        let unknownGroup = "unknown@groups.example.com"
+        addEnabledAccount(owner: owner)
+        try addGroupRosterItem(owner: owner, jid: publicGroup, entity: .groupchat, in: realm)
+        try addGroupRosterItem(owner: owner, jid: incognitoGroup, entity: .incognitoChat, in: realm)
+        try addGroupRosterItem(owner: owner, jid: unknownGroup, in: realm)
+        try addSyncedChatProjection(owner: owner, jid: unknownGroup, in: realm)
+
+        for (category, expected) in [
+            ("all", [publicGroup, incognitoGroup, unknownGroup]),
+            ("public", [publicGroup]),
+            ("incognito", [incognitoGroup])
+        ] {
+            let controller = ContactsViewController()
+            controller.category = category
+            let rows = await loadGroupsRows(in: controller)
+
+            XCTAssertEqual(rows.map(\.jid).sorted(), expected.sorted(), "Category: \(category)")
+        }
+        withExtendedLifetime(realm) {}
+    }
+
+    func testOpenGroupsUpdatesWhenChatKindAndRosterMembershipChange() async throws {
+        let realm = try WRealm.safe()
+        let owner = "live-groups-owner@example.com"
+        let known = "known@groups.example.com"
+        let late = "late@groups.example.com"
+        addEnabledAccount(owner: owner)
+        try addGroupRosterItem(owner: owner, jid: known, entity: .groupchat, subscription: .to, in: realm)
+        try addGroupRosterItem(owner: owner, jid: late, in: realm)
+        let knownRoster = try XCTUnwrap(realm.object(
+            ofType: RosterStorageItem.self,
+            forPrimaryKey: RosterStorageItem.genPrimary(jid: known, owner: owner)
+        ))
+        let lateRoster = try XCTUnwrap(realm.object(
+            ofType: RosterStorageItem.self,
+            forPrimaryKey: RosterStorageItem.genPrimary(jid: late, owner: owner)
+        ))
+        let controller = ContactsViewController()
+        controller.category = "all"
+        let initialRows = await loadGroupsRows(in: controller)
+        XCTAssertTrue(initialRows.isEmpty)
+
+        func waitForRows(_ expected: [String]) async {
+            let expected = expected.sorted()
+            let didPublishRows = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                self.groupRows(in: controller).map(\.jid).sorted() == expected
+            }, object: nil)
+            await fulfillment(of: [didPublishRows], timeout: 3)
+            XCTAssertEqual(groupRows(in: controller).map(\.jid).sorted(), expected)
+        }
+
+        controller.subscribe()
+        defer { controller.unsubscribe() }
+        try realm.write { knownRoster.subscribtion = .both }
+        // Observe a completed subscription refresh before inserting the new chat.
+        await waitForRows([known])
+
+        try addSyncedChatProjection(owner: owner, jid: late, in: realm)
+        await waitForRows([known, late])
+
+        try realm.write { lateRoster.subscribtion = .none }
+        await waitForRows([known])
     }
 
     func testGroupsInvitationOnlyScopeDoesNotCountAsOnlineFilterData() {
@@ -1217,6 +1590,12 @@ final class ContactsListAppearanceTests: XCTestCase {
     }
 
     func testContactsCompactBottomFilterReceivesHitWhenSearchHostIsCollapsed() {
+        let realm = try! WRealm.safe()
+        defer { withExtendedLifetime(realm) {} }
+        let owner = "owner@example.com"
+        addEnabledAccount(owner: owner)
+        addRosterItem(owner: owner, jid: "contact@example.com")
+
         let controller = ContactsViewController()
         let navigationController = UINavigationController(rootViewController: controller)
         let container = embedInTraitContainer(navigationController, horizontalSizeClass: .compact)
@@ -1286,19 +1665,19 @@ final class ContactsListAppearanceTests: XCTestCase {
 
         container.loadViewIfNeeded()
 
-        XCTAssertEqual(controller.category, "public")
+        XCTAssertEqual(controller.category, "all")
         XCTAssertTrue(controller.showOffline)
         XCTAssertFalse(controller.isContactsCompactOnlineFilterActive)
 
         controller.contactsCompactBottomBarFilterButton.sendActions(for: .touchUpInside)
 
-        XCTAssertEqual(controller.category, "public")
+        XCTAssertEqual(controller.category, "all")
         XCTAssertFalse(controller.showOffline)
         XCTAssertTrue(controller.isContactsCompactOnlineFilterActive)
 
         controller.contactsCompactBottomBarFilterButton.sendActions(for: .touchUpInside)
 
-        XCTAssertEqual(controller.category, "public")
+        XCTAssertEqual(controller.category, "all")
         XCTAssertTrue(controller.showOffline)
         XCTAssertFalse(controller.isContactsCompactOnlineFilterActive)
     }
@@ -1319,10 +1698,13 @@ final class ContactsListAppearanceTests: XCTestCase {
         controller.traitCollectionDidChange(UITraitCollection(horizontalSizeClass: .compact))
 
         XCTAssertTrue(controller.isContactsCompactBottomBarHidden)
-        XCTAssertEqual(controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier), [
-            "contacts_filter_menu_button",
-            "contacts_add_button"
-        ])
+        let expectedActionIdentifiers = UIDevice.current.userInterfaceIdiom == .pad
+            ? ["contacts_add_button"]
+            : ["contacts_filter_menu_button", "contacts_add_button"]
+        XCTAssertEqual(
+            controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier),
+            expectedActionIdentifiers
+        )
     }
 
     func testContactsCompactTitleSurvivesRepeatedBarConfiguration() {
@@ -1339,13 +1721,14 @@ final class ContactsListAppearanceTests: XCTestCase {
     func testGroupsCompactTitleSurvivesRepeatedBarConfiguration() {
         let controller = ContactsViewController()
         controller.isGroup = true
+        let groups = L10n.text("contacts__list__groups", fallback: "Groups")
 
         controller.loadViewIfNeeded()
-        XCTAssertEqual(controller.title, "Public groups")
+        XCTAssertEqual(controller.title, groups)
 
         controller.configureBars(animated: false)
 
-        XCTAssertEqual(controller.title, "Public groups")
+        XCTAssertEqual(controller.title, groups)
     }
 
     func testContactsAndGroupsCompactTitlesSurviveAccountFilterBarRefresh() {
@@ -1362,24 +1745,35 @@ final class ContactsListAppearanceTests: XCTestCase {
 
         groupsController.shouldFilterBy(account: "owner@example.com")
 
-        XCTAssertEqual(groupsController.title, "Public groups")
+        XCTAssertEqual(groupsController.title, L10n.text("contacts__list__groups", fallback: "Groups"))
     }
 
-    func testContactsAndGroupsCompactCategoryTitlesStillUpdate() {
+    func testContactsAndGroupsCompactCategoryTitlesUpdateInStableSharedCapsules() throws {
         let contactsController = ContactsViewController()
         contactsController.loadViewIfNeeded()
+        let contactsTitle = try XCTUnwrap(contactsController.navigationItem.titleView as? ListNavigationTitleView)
+        XCTAssertTrue(contactsTitle.titleLabel.accessibilityTraits.contains(.header))
+        XCTAssertFalse(contactsTitle.isUserInteractionEnabled)
+        XCTAssertEqual(contactsTitle.intrinsicContentSize.height, 44)
 
         contactsController.shouldFilterBy(category: "online")
 
-        XCTAssertEqual(contactsController.title, "Online contacts")
+        let onlineTitle = L10n.text("contacts__list__online_contacts", fallback: "Online contacts")
+        XCTAssertTrue(contactsController.navigationItem.titleView === contactsTitle)
+        XCTAssertEqual(contactsController.title, onlineTitle)
+        XCTAssertEqual(contactsTitle.titleLabel.text, onlineTitle)
 
         let groupsController = ContactsViewController()
         groupsController.isGroup = true
         groupsController.loadViewIfNeeded()
+        let groupsTitle = try XCTUnwrap(groupsController.navigationItem.titleView as? ListNavigationTitleView)
 
         groupsController.shouldFilterBy(category: "private")
 
-        XCTAssertEqual(groupsController.title, "Private groups")
+        let privateTitle = L10n.text("contacts__list__private_groups", fallback: "Private groups")
+        XCTAssertTrue(groupsController.navigationItem.titleView === groupsTitle)
+        XCTAssertEqual(groupsController.title, privateTitle)
+        XCTAssertEqual(groupsTitle.titleLabel.text, privateTitle)
     }
 
     func testContactsAndGroupsRowsDoNotUseUIKitFocusOutline() {

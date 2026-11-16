@@ -42,6 +42,17 @@ struct ContactsFilterState: Equatable {
     let showOffline: Bool
     let isGroup: Bool
     let searchQuery: String?
+
+    var presenceAvailabilityScope: Self {
+        Self(
+            category: category,
+            filteredAccounts: filteredAccounts,
+            filteredGroups: filteredGroups,
+            showOffline: true,
+            isGroup: isGroup,
+            searchQuery: nil
+        )
+    }
 }
 
 /// Immutable presentation values derived only from the canonical invite row.
@@ -139,6 +150,7 @@ struct CanonicalGroupListPresentation: Equatable, Sendable {
     let status: String?
     let lifecycleState: GroupLifecycleState?
     let members: [CanonicalGroupMemberListPresentation]
+    private let rosterEntity: RosterItemEntity?
 
     init(
         primary: String,
@@ -162,10 +174,37 @@ struct CanonicalGroupListPresentation: Equatable, Sendable {
         status = Self.nonEmpty(snapshot.info?.status)
         lifecycleState = snapshot.settings?.state
         members = projection.state.members.map(CanonicalGroupMemberListPresentation.init)
+        rosterEntity = nil
+    }
+
+    init(
+        roster: RosterStorageItem,
+        snapshot: GroupSnapshot?,
+        entity: RosterItemEntity?
+    ) {
+        owner = GroupStorageKey.bareJID(roster.owner)
+        groupJID = GroupStorageKey.bareJID(roster.jid)
+        primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: groupJID)
+        title = Self.nonEmpty(snapshot?.info?.name)
+            ?? Self.nonEmpty(roster.customUsername)
+            ?? Self.nonEmpty(roster.username)
+            ?? Self.nonEmpty(snapshot?.localpart)
+            ?? groupJID
+        subtitle = Self.nonEmpty(snapshot?.info?.description) ?? ""
+        avatarURL = Self.nonEmpty(snapshot?.info?.avatar?.url) ?? roster.avatarUrl
+        privacy = snapshot?.privacy
+            ?? (entity == .groupchat ? .publicGroup : entity == .incognitoChat ? .incognito : nil)
+        parentJID = snapshot?.parentJID.map(GroupStorageKey.bareJID)
+        memberCount = snapshot?.memberCount
+        presentCount = snapshot?.presentCount
+        status = Self.nonEmpty(snapshot?.info?.status)
+        lifecycleState = snapshot?.settings?.state
+        members = []
+        rosterEntity = entity
     }
 
     var isPeerToPeer: Bool {
-        parentJID != nil
+        parentJID != nil || rosterEntity == .privateChat
     }
 
     var statusDisplayed: ResourceStatus {
@@ -189,6 +228,8 @@ struct CanonicalGroupListPresentation: Equatable, Sendable {
 }
 
 enum CanonicalGroupListUIQuery {
+    static let groupResourceTypes: [RosterItemEntity] = [.groupchat, .incognitoChat, .privateChat]
+
     static func active(
         in realm: Realm,
         owners: [String]
@@ -209,6 +250,72 @@ enum CanonicalGroupListUIQuery {
                 )
             }
     }
+
+    /// The roster answers who participates for the list. Cached group data
+    /// identifies the address and supplies display metadata, without admitting
+    /// it to the chat timeline or deriving any group permissions.
+    static func joined(
+        in realm: Realm,
+        owners: [String],
+        rosterItems: [RosterStorageItem]
+    ) -> [CanonicalGroupListPresentation] {
+        var groups = active(in: realm, owners: owners)
+        var shown = Set(groups.map(\.primary))
+        let candidates = rosterItems.filter { $0.subscribtion == .both }
+        guard !candidates.isEmpty else { return groups }
+
+        let groupChats = realm.objects(LastChatsStorageItem.self)
+            .filter("owner IN %@ AND conversationType_ == %@", owners, ClientSynchronizationManager.ConversationType.group.rawValue)
+        let groupChatKeys = Set(groupChats.map {
+            GroupStorageKey.groupPrimary(owner: $0.owner, groupJID: $0.jid)
+        })
+        let resources = realm.objects(ResourceStorageItem.self)
+            .filter("owner IN %@ AND statusExt IN %@", owners, groupResourceTypes.map(\.rawValue))
+            .sorted(by: [
+                SortDescriptor(keyPath: "timestamp", ascending: false),
+                SortDescriptor(keyPath: "priority", ascending: false)
+            ])
+        var groupEntities: [String: RosterItemEntity] = [:]
+        for resource in resources {
+            let key = GroupStorageKey.groupPrimary(owner: resource.owner, groupJID: resource.jid)
+            if groupEntities[key] == nil {
+                groupEntities[key] = resource.entity
+            }
+        }
+
+        let repository = GroupRepository(realm: realm)
+        for roster in candidates {
+            let key = GroupStorageKey.groupPrimary(owner: roster.owner, groupJID: roster.jid)
+            guard !shown.contains(key),
+                  let metadata = try? repository.rosterListMetadata(owner: roster.owner, groupJID: roster.jid),
+                  !metadata.isTerminal else { continue }
+            let entity = groupEntities[key]
+            // Older builds marked group roster entries as non-contacts.
+            guard metadata.snapshot != nil || entity != nil || groupChatKeys.contains(key) || !roster.isContact else {
+                continue
+            }
+            groups.append(CanonicalGroupListPresentation(roster: roster, snapshot: metadata.snapshot, entity: entity))
+            shown.insert(key)
+        }
+        return groups
+    }
+
+    static func changes(in realm: Realm) -> Observable<Void> {
+        let groupChats = realm.objects(LastChatsStorageItem.self)
+            .filter("conversationType_ == %@", ClientSynchronizationManager.ConversationType.group.rawValue)
+        let resources = realm.objects(ResourceStorageItem.self)
+            .filter("statusExt IN %@", groupResourceTypes.map(\.rawValue))
+        let metadata = Observable<Void>.create { observer in
+            let tokens = GroupRepository(realm: realm).observeRosterListMetadata { observer.onNext(()) }
+            return Disposables.create { tokens.forEach { $0.invalidate() } }
+        }
+
+        return Observable.merge([
+            Observable.collection(from: groupChats, keyPaths: ["owner", "jid", "conversationType_"]).map { _ in () },
+            Observable.collection(from: resources, keyPaths: ["owner", "jid", "status_", "statusExt", "isTemporary", "timestamp", "priority"]).map { _ in () },
+            metadata
+        ])
+    }
 }
 
 struct ContactsListCoordinator {
@@ -222,14 +329,6 @@ struct ContactsListCoordinator {
 
     static func deriveState(realm: Realm, state: ContactsFilterState, datasourceBuilder: (ContactsFilterState, ContactsListSupport.Context) -> [[ContactsViewController.Datasource]]) -> DerivedState {
         let context = ContactsListSupport.makeContext(realm: realm, state: state)
-        let filterablePresenceState = ContactsFilterState(
-            category: state.category,
-            filteredAccounts: state.filteredAccounts,
-            filteredGroups: state.filteredGroups,
-            showOffline: true,
-            isGroup: state.isGroup,
-            searchQuery: nil
-        )
         return DerivedState(
             context: context,
             datasource: datasourceBuilder(state, context),
@@ -237,7 +336,7 @@ struct ContactsListCoordinator {
             circleCounts: ContactsListSupport.circleCounts(context: context),
             filterablePresenceRowCount: ContactsListSupport.filterablePresenceRowCount(
                 context: context,
-                state: filterablePresenceState
+                state: state.presenceAvailabilityScope
             )
         )
     }
@@ -259,8 +358,8 @@ enum ContactsListSupport {
         let ignoredJids: [String]
         let contactRosterItems: [RosterStorageItem]
         let joinedContactRosterItems: [RosterStorageItem]
-        let rosterItemsByPrimary: [String: RosterStorageItem]
-        let canonicalGroups: [CanonicalGroupListPresentation]
+        let groupRosterItemsByKey: [String: RosterStorageItem]
+        let joinedGroups: [CanonicalGroupListPresentation]
         let invites: [GroupInviteRecord]
         let groups: [RosterGroupStorageItem]
         let contactJids: Set<String>
@@ -278,16 +377,19 @@ enum ContactsListSupport {
             ["both", "from", "to"].contains($0.subscription_)
         }
 
-        let allRosterItems = realm
-            .objects(RosterStorageItem.self)
-            .filter("owner IN %@ AND isHidden == false AND removed == false AND NOT (jid IN %@)", accountJids, ignoredJids)
-            .toArray()
-        let rosterItemsByPrimary = Dictionary(uniqueKeysWithValues: allRosterItems.map { ($0.primary, $0) })
-
-        let canonicalGroups = CanonicalGroupListUIQuery.active(
-            in: realm,
-            owners: accountJids
+        let groupRosterItems = state.isGroup
+            ? realm.objects(RosterStorageItem.self)
+                .filter("owner IN %@ AND isHidden == false AND removed == false AND NOT (jid IN %@)", accountJids, ignoredJids)
+                .toArray()
+            : []
+        let groupRosterItemsByKey = Dictionary(
+            groupRosterItems.map { (GroupStorageKey.groupPrimary(owner: $0.owner, groupJID: $0.jid), $0) },
+            uniquingKeysWith: { $0.subscribtion == .both ? $0 : $1 }
         )
+
+        let joinedGroups = state.isGroup
+            ? CanonicalGroupListUIQuery.joined(in: realm, owners: accountJids, rosterItems: Array(groupRosterItemsByKey.values))
+            : []
 
         let invites = (try? CanonicalGroupInviteUIQuery.incoming(
             in: realm,
@@ -312,8 +414,8 @@ enum ContactsListSupport {
             ignoredJids: ignoredJids,
             contactRosterItems: contactRosterItems,
             joinedContactRosterItems: joinedContactRosterItems,
-            rosterItemsByPrimary: rosterItemsByPrimary,
-            canonicalGroups: canonicalGroups,
+            groupRosterItemsByKey: groupRosterItemsByKey,
+            joinedGroups: joinedGroups,
             invites: invites,
             groups: groups,
             contactJids: visibleContactJids
@@ -348,8 +450,8 @@ enum ContactsListSupport {
     }
 
     static func hasAnyGroupAreaContent(context: Context) -> Bool {
-        visibleJoinedGroups(context: context).isNotEmpty ||
-        context.invites.isNotEmpty
+        context.joinedGroups.contains { !context.ignoredJids.contains($0.groupJID) } ||
+            context.invites.isNotEmpty
     }
 
     static func filterablePresenceRowCount(
@@ -361,14 +463,14 @@ enum ContactsListSupport {
                 return 0
             }
 
-            return context.canonicalGroups.reduce(into: 0) { count, group in
+            return context.joinedGroups.reduce(into: 0) { count, group in
                 let rosterItem = rosterItem(
                     for: group.groupJID,
                     owner: group.owner,
                     context: context
                 )
                 guard !context.ignoredJids.contains(group.groupJID),
-                      groupMatchesPresenceCategory(group, category: state.category),
+                      groupMatchesCategory(group, category: state.category),
                       includeGroup(group, contact: rosterItem, state: state) else {
                     return
                 }
@@ -510,7 +612,7 @@ enum ContactsListSupport {
     }
 
     static func rosterItem(for jid: String, owner: String, context: Context) -> RosterStorageItem? {
-        context.rosterItemsByPrimary[RosterStorageItem.genPrimary(jid: jid, owner: owner)]
+        context.groupRosterItemsByKey[GroupStorageKey.groupPrimary(owner: owner, groupJID: jid)]
     }
 
     private static func selectedAccountJids(realm: Realm, state: ContactsFilterState) -> [String] {
@@ -563,6 +665,7 @@ enum ContactsListSupport {
 
     private static func groupCategoryDatasource(context: Context) -> [[ContactsCategoryViewController.Datasource]] {
         let visibleGroups = visibleJoinedGroups(context: context)
+        let allCount = visibleGroups.filter { groupMatchesCategory($0, category: "all") }.count
         let publicCount = visibleGroups.filter {
             $0.privacy == .publicGroup && !$0.isPeerToPeer
         }.count
@@ -592,6 +695,7 @@ enum ContactsListSupport {
                 ContactsCategoryViewController.Datasource(title: L10n.text("contacts__list__groups", fallback: "Groups"), icon: "person.2.fill", key: "all", subtitle: L10n.text("contacts__list__text_about_groups_incognito_groups_and_private_chats", fallback: "Public groups, incognito groups, and private chats"), color: .tintColor, isImportant: false, value: 0, isHeader: true, isSelectable: false),
             ],
             [
+                ContactsCategoryViewController.Datasource(title: L10n.text("contacts__list__groups", fallback: "Groups"), icon: "person.2.fill", key: "all", subtitle: "\(allCount)", color: .tintColor, isImportant: false, value: allCount, isHeader: false),
                 ContactsCategoryViewController.Datasource(title: L10n.text("contacts__list__public_groups", fallback: "Public Groups"), icon: "person.2", key: "public", subtitle: "\(publicCount)", color: .tintColor, isImportant: false, value: publicCount, isHeader: false),
                 ContactsCategoryViewController.Datasource(title: L10n.text("contacts__list__incognito_groups", fallback: "Incognito Groups"), icon: "xabber.incognito.variant", key: "incognito", subtitle: "\(incognitoCount)", color: .tintColor, isImportant: false, value: incognitoCount, isHeader: false),
                 ContactsCategoryViewController.Datasource(title: L10n.text("contacts__list__private_chats", fallback: "Private Chats"), icon: "bubble", key: "private", subtitle: "\(privateCount)", color: .tintColor, isImportant: false, value: privateCount, isHeader: false)
@@ -604,7 +708,7 @@ enum ContactsListSupport {
     }
 
     private static func visibleJoinedGroupRosterItems(context: Context) -> [RosterStorageItem] {
-        context.canonicalGroups.compactMap { group in
+        context.joinedGroups.compactMap { group in
             guard let rosterItem = rosterItem(
                 for: group.groupJID,
                 owner: group.owner,
@@ -622,7 +726,8 @@ enum ContactsListSupport {
     private static func visibleJoinedGroups(
         context: Context
     ) -> [CanonicalGroupListPresentation] {
-        context.canonicalGroups.filter { group in
+        context.joinedGroups.filter { group in
+            guard !context.ignoredJids.contains(group.groupJID) else { return false }
             let rosterItem = rosterItem(
                 for: group.groupJID,
                 owner: group.owner,
@@ -632,7 +737,7 @@ enum ContactsListSupport {
         }
     }
 
-    private static func groupMatchesPresenceCategory(
+    static func groupMatchesCategory(
         _ group: CanonicalGroupListPresentation,
         category: String?
     ) -> Bool {
@@ -771,7 +876,11 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
             return a.owner == b.owner &&
             a.jid == b.jid &&
             a.title == b.title &&
+            a.subtitle == b.subtitle &&
+            a.bottomLine == b.bottomLine &&
             a.avatarUrl == b.avatarUrl &&
+            a.status == b.status &&
+            a.entity == b.entity &&
             a.groups.sorted().joined() == b.groups.sorted().joined()
         }
         
@@ -844,7 +953,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         view.register(MenuItemHeaderTableCell.self, forCellReuseIdentifier: MenuItemHeaderTableCell.cellName)
         
         view.separatorStyle = .singleLine
-        view.applyContinuousSplitInsetGroupedAppearance()
         
         return view
     }()
@@ -854,6 +962,11 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         
         return view
     }()
+
+    private let chatBackgroundBackdropView = ChatBackgroundBackdropView()
+    private lazy var navigationTitleView = ListNavigationTitleView(
+        accessibilityIdentifier: "\(contactsNavigationPrefix).navigation.title"
+    )
     
     internal var isCellTapped: Bool = false
     
@@ -870,6 +983,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
     
     internal var datasource: [[Datasource]] = []
     internal var datasetGeneration: Int = 0
+    private var appliedDatasetFilterState: ContactsFilterState?
     internal var currentFeatureHasAnyContent: Bool = false
     internal var currentSnapshotIsResolved: Bool = false
     internal var currentFilterablePresenceRowCount: Int?
@@ -930,15 +1044,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         return button
     }()
     
-    internal let customTitleLabel: UILabel = {
-        let label = UILabel()
-        
-        label.textAlignment = .center
-        label.font = UIFont.systemFont(ofSize: 18, weight: UIFont.Weight.medium)
-        
-        return label
-    }()
-    
     override func resetState() {
         super.resetState()
         self.filteredGroups.removeAll()
@@ -986,8 +1091,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
     //        }
     //    }
     
-    var hasContactsRequestSection: Bool = false
-
     internal var contactsSearchPlaceholderText: String {
         isGroup
             ? "Search groups".localizeString(id: "groups_search_hint", arguments: [])
@@ -1078,6 +1181,9 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
 
     internal static func emptyStateTitle(isGroup: Bool, category: String?, filteredGroups: Set<String>) -> String {
         let groupsString = filteredGroups.sorted().joined(separator: ", ")
+        if isGroup, category == nil || category == "all" {
+            return filteredGroups.isNotEmpty ? L10n.format("contacts__empty_state__no_groups_found_for_groups_format", fallback: "No groups found for %1$@", arguments: [groupsString]) : L10n.text("contacts__empty_state__no_groups_found", fallback: "No groups found")
+        }
         switch category {
         case "all":
             return filteredGroups.isNotEmpty ? L10n.format("contacts__empty_state__no_contacts_found_for_groups_format", fallback: "No contacts found for %1$@", arguments: [String(describing: groupsString)]) : L10n.text("application_state_nobody_by_filter", fallback: "No contacts found")
@@ -1117,7 +1223,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
     }
     
     private final func mapDatasetContacts(state: ContactsFilterState, context: ContactsListSupport.Context) throws -> [[Datasource]] {
-        hasContactsRequestSection = false
         var categoryHeader: [Datasource] = []
         var out: [Datasource] = []
         
@@ -1126,7 +1231,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         
         if state.category == nil && state.filteredGroups.isEmpty {
             if requests.isNotEmpty {
-                hasContactsRequestSection = true
                 out.append(Datasource(
                     owner: "",
                     title: L10n.text("contacts__list__contact_requests", fallback: "Contact Requests"),
@@ -1211,8 +1315,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                     guard ContactsListSupport.includeContact(contact, state: state) else {
                         return nil
                     }
-                    let status = contact.getPrimaryResource()?.status ?? .offline
-                    let entity = contact.getPrimaryResource()?.entity ?? .contact
+                    let resource = contact.getPrimaryResource()
                     return Datasource(
                         owner: contact.owner,
                         title: contact.displayName,
@@ -1222,8 +1325,8 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         groups: Array(Set((contact.groups).toArray())).sorted(),
                         conversationType: ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular,
                         isSubscribtionRequest: false,
-                        status: status,
-                        entity: entity
+                        status: resource?.status ?? .offline,
+                        entity: resource?.entity ?? .contact
                     )
                 }))
         }
@@ -1239,9 +1342,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
     }
     
     private final func mapDatasetGroups(state: ContactsFilterState, context: ContactsListSupport.Context) throws -> [[Datasource]] {
-//        public incognito private invitations
-        hasContactsRequestSection = false
-        
         var categoryHeader: [Datasource] = []
         var out: [Datasource] = []
         
@@ -1249,7 +1349,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         
         if state.category == nil && state.filteredGroups.isEmpty {
             if requests.isNotEmpty {
-                hasContactsRequestSection = true
                 out.append(Datasource(
                     owner: "",
                     title: L10n.text("contacts__list__invites", fallback: "Invites"),
@@ -1283,10 +1382,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                 .map(makeInviteDatasource))
         }
         if state.category == "public" {
-            let groups = context.canonicalGroups.filter {
-                $0.privacy == .publicGroup && !$0.isPeerToPeer &&
-                !context.ignoredJids.contains($0.groupJID)
-            }
             categoryHeader.append(Datasource(
                 owner: "",
                 title: L10n.text("contacts__list__public_groups", fallback: "Public Groups"),
@@ -1297,24 +1392,8 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                 isHeader: true,
                 icon: "custom.person.2.square.fill"
             ))
-            out.append(contentsOf: groups
-                .sorted(by: { $0.groupJID > $1.groupJID })
-                .compactMap {
-                    makeCanonicalGroupDatasource(
-                        $0,
-                        state: state,
-                        context: context,
-                        usesRosterStatus: true,
-                        usesRosterEntity: true
-                    )
-                }
-            )
         }
         if state.category == "incognito" {
-            let groups = context.canonicalGroups.filter {
-                $0.privacy == .incognito && !$0.isPeerToPeer &&
-                !context.ignoredJids.contains($0.groupJID)
-            }
             categoryHeader.append(Datasource(
                 owner: "",
                 title: L10n.text("contacts__list__incognito_groups", fallback: "Incognito Groups"),
@@ -1325,23 +1404,8 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                 isHeader: true,
                 icon: "xabber.incognito.square.fill"
             ))
-            out.append(contentsOf: groups
-                .sorted(by: { $0.groupJID > $1.groupJID })
-                .compactMap {
-                    makeCanonicalGroupDatasource(
-                        $0,
-                        state: state,
-                        context: context,
-                        usesRosterStatus: true,
-                        usesRosterEntity: true
-                    )
-                }
-            )
         }
         if state.category == "private" {
-            let groups = context.canonicalGroups.filter {
-                $0.isPeerToPeer && !context.ignoredJids.contains($0.groupJID)
-            }
             categoryHeader.append(Datasource(
                 owner: "",
                 title: L10n.text("contacts__list__private_chats", fallback: "Private Chats"),
@@ -1352,35 +1416,20 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                 isHeader: true,
                 icon: "custom.bubble.square.fill"
             ))
-            out.append(contentsOf: groups
-                .sorted(by: { $0.groupJID > $1.groupJID })
-                .compactMap {
-                    makeCanonicalGroupDatasource(
-                        $0,
-                        state: state,
-                        context: context,
-                        usesRosterStatus: false,
-                        usesRosterEntity: false
-                    )
-                }
-            )
         }
-        if state.category == nil || state.category == "all" {
-            let groups = context.canonicalGroups.filter {
-                !$0.isPeerToPeer && !context.ignoredJids.contains($0.groupJID)
+        let groups = context.joinedGroups.filter {
+            !context.ignoredJids.contains($0.groupJID) &&
+                ContactsListSupport.groupMatchesCategory($0, category: state.category)
+        }
+        let isAll = state.category == nil || state.category == "all"
+        out.append(contentsOf: groups
+            .sorted {
+                if isAll, $0.title != $1.title { return $0.title < $1.title }
+                return ($0.groupJID, $0.owner) > ($1.groupJID, $1.owner)
             }
-            
-            out.append(contentsOf: groups.sorted(by: { $0.title < $1.title })
-                .compactMap {
-                    makeCanonicalGroupDatasource(
-                        $0,
-                        state: state,
-                        context: context,
-                        usesRosterStatus: true,
-                        usesRosterEntity: false
-                    )
-                })
-        }
+            .compactMap {
+                makeGroupDatasource($0, state: state, context: context)
+            })
         out = out.sorted(by: { $0.isHeader == true && $0.status.statusToSortedItem() > $1.status.statusToSortedItem() })
         if categoryHeader.isNotEmpty {
             if ContactsListSupport.hasSearchQuery(state.searchQuery) {
@@ -1392,12 +1441,10 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         }
     }
 
-    private func makeCanonicalGroupDatasource(
+    private func makeGroupDatasource(
         _ group: CanonicalGroupListPresentation,
         state: ContactsFilterState,
-        context: ContactsListSupport.Context,
-        usesRosterStatus: Bool,
-        usesRosterEntity: Bool
+        context: ContactsListSupport.Context
     ) -> Datasource? {
         let contact = ContactsListSupport.rosterItem(
             for: group.groupJID,
@@ -1434,16 +1481,13 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
             avatarUrl: group.avatarURL ?? contact?.avatarUrl,
             groups: contact.map { Array(Set($0.groups.toArray())).sorted() } ?? [],
             conversationType: .group,
-            bottomLine: String.membersAndContactsString(
-                members: memberStats.members,
-                contacts: memberStats.contacts
-            ),
-            status: usesRosterStatus
+            bottomLine: group.memberCount != nil || !group.members.isEmpty
+                ? String.membersAndContactsString(members: memberStats.members, contacts: memberStats.contacts)
+                : nil,
+            status: !group.isPeerToPeer
                 ? (resource?.status ?? group.statusDisplayed)
                 : group.statusDisplayed,
-            entity: usesRosterEntity
-                ? (resource?.entity ?? canonicalEntity)
-                : canonicalEntity
+            entity: canonicalEntity
         )
     }
 
@@ -1487,10 +1531,69 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         )
     }
     
-    public final func initializeDataset() {
-        
+    private struct DatasetSnapshot {
+        let rows: [[Datasource]]
+        let featureHasAnyContent: Bool
+        let hasResolvedSnapshot: Bool
+        let filterablePresenceRowCount: Int
     }
 
+    private func makeDatasetSnapshot(state: ContactsFilterState) -> DatasetSnapshot {
+        guard let realm = try? WRealm.safe() else {
+            return DatasetSnapshot(rows: [[]], featureHasAnyContent: false, hasResolvedSnapshot: false, filterablePresenceRowCount: 0)
+        }
+
+        let context = ContactsListSupport.makeContext(realm: realm, state: state)
+        let featureContext: ContactsListSupport.Context
+        if state.filteredAccounts.isEmpty {
+            featureContext = context
+        } else {
+            let unfilteredState = ContactsFilterState(
+                category: nil,
+                filteredAccounts: [],
+                filteredGroups: [],
+                showOffline: true,
+                isGroup: state.isGroup,
+                searchQuery: nil
+            )
+            featureContext = ContactsListSupport.makeContext(realm: realm, state: unfilteredState)
+        }
+
+        return DatasetSnapshot(
+            rows: mapDataset(state: state, context: context),
+            featureHasAnyContent: state.isGroup
+                ? ContactsListSupport.hasAnyGroupAreaContent(context: featureContext)
+                : ContactsListSupport.hasAnyContactAreaContent(context: featureContext),
+            hasResolvedSnapshot: context.accountJids.isNotEmpty || featureContext.accountJids.isNotEmpty,
+            filterablePresenceRowCount: ContactsListSupport.filterablePresenceRowCount(
+                context: context,
+                state: state.presenceAvailabilityScope
+            )
+        )
+    }
+
+    private func publishDatasetSnapshot(_ snapshot: DatasetSnapshot, state: ContactsFilterState, force: Bool) {
+        appliedDatasetFilterState = state
+        applyMappedDataset(
+            snapshot.rows,
+            featureHasAnyContent: snapshot.featureHasAnyContent,
+            hasResolvedSnapshot: snapshot.hasResolvedSnapshot,
+            filterablePresenceRowCount: snapshot.filterablePresenceRowCount,
+            forceFullReload: force
+        )
+    }
+
+    private func prepareDatasetForPresentation() {
+        let state = currentFilterState()
+        guard state != appliedDatasetFilterState else { return }
+        // The first visible frame needs rows or a resolved empty state. Realm
+        // observations continue to map subsequent changes on the worker queue.
+        datasetGeneration += 1
+        let snapshot = makeDatasetSnapshot(state: state)
+        UIView.performWithoutAnimation {
+            publishDatasetSnapshot(snapshot, state: state, force: true)
+        }
+    }
     
     public final func runDatasetUpdateTask(force: Bool = false) {
         let generation = datasetGeneration + 1
@@ -1499,50 +1602,11 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         
         updateQueue.async { [weak self] in
             guard let self = self else { return }
-            let realm = try? WRealm.safe()
-            let result: (datasource: [[Datasource]], featureHasAnyContent: Bool, hasResolvedSnapshot: Bool, filterablePresenceRowCount: Int) = realm.map {
-                let derivedState = ContactsListCoordinator.deriveState(
-                    realm: $0,
-                    state: state,
-                    datasourceBuilder: self.mapDataset(state:context:)
-                )
-                let featureState = ContactsFilterState(
-                    category: nil,
-                    filteredAccounts: [],
-                    filteredGroups: [],
-                    showOffline: true,
-                    isGroup: state.isGroup,
-                    searchQuery: nil
-                )
-                let featureContext = ContactsListSupport.makeContext(realm: $0, state: featureState)
-                let featureHasAnyContent = state.isGroup
-                    ? ContactsListSupport.hasAnyGroupAreaContent(context: featureContext)
-                    : ContactsListSupport.hasAnyContactAreaContent(context: featureContext)
-                let hasResolvedSnapshot = derivedState.context.accountJids.isNotEmpty || featureContext.accountJids.isNotEmpty
-
-                return (
-                    datasource: derivedState.datasource,
-                    featureHasAnyContent: featureHasAnyContent,
-                    hasResolvedSnapshot: hasResolvedSnapshot,
-                    filterablePresenceRowCount: derivedState.filterablePresenceRowCount
-                )
-            } ?? (
-                datasource: [[]],
-                featureHasAnyContent: false,
-                hasResolvedSnapshot: false,
-                filterablePresenceRowCount: 0
-            )
+            let snapshot = self.makeDatasetSnapshot(state: state)
             
             DispatchQueue.main.async {
                 guard self.datasetGeneration == generation else { return }
-                self.applyMappedDataset(
-                    result.datasource,
-                    featureHasAnyContent: result.featureHasAnyContent,
-                    hasResolvedSnapshot: result.hasResolvedSnapshot,
-                    filterablePresenceRowCount: result.filterablePresenceRowCount,
-                    forceFullReload: force
-                )
-                self.postprocessDataset()
+                self.publishDatasetSnapshot(snapshot, state: state, force: force)
             }
         }
     }
@@ -1730,10 +1794,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         }
     }
     
-    private final func postprocessDataset() {
-        
-    }
-    
     private final func convertChangeset(changes: [Change<Datasource>], section: Int) -> ChangesWithIndexPath {
         let inserts =  changes.compactMap { return $0.insert?.index }.compactMap({ return IndexPath(row:$0, section:  section)})
         let deletes =  changes.compactMap { return $0.delete?.index }.compactMap({ return IndexPath(row:$0, section:  section )})
@@ -1764,18 +1824,21 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
             let accountsCollection = realm.objects(AccountStorageItem.self).filter("enabled == true")
             let rosterCollection = realm.objects(RosterStorageItem.self)
             let groupsCollection = realm.objects(RosterGroupStorageItem.self).filter("isSystemGroup == false")
+            let contactResources = realm.objects(ResourceStorageItem.self)
+                .filter("statusExt == %@", RosterItemEntity.contact.rawValue)
             
             var invalidations: [Observable<Void>] = [
                 Observable.collection(from: accountsCollection).map { _ in () },
                 Observable.collection(from: rosterCollection).map { _ in () },
-                Observable.collection(from: groupsCollection).map { _ in () }
+                Observable.collection(from: groupsCollection).map { _ in () },
+                Observable.collection(
+                    from: contactResources,
+                    keyPaths: ["status_", "statusExt", "timestamp", "priority"]
+                ).map { _ in () }
             ]
             
-            let groupStateChanges: PublishSubject<GroupRepositoryListState>? = isGroup
-                ? PublishSubject<GroupRepositoryListState>()
-                : nil
-            if let groupStateChanges {
-                invalidations.append(groupStateChanges.map { _ in () })
+            if isGroup {
+                invalidations.append(CanonicalGroupListUIQuery.changes(in: realm))
             }
             
             Observable.merge(invalidations)
@@ -1785,13 +1848,6 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                 })
                 .disposed(by: self.bag)
 
-            if let groupStateChanges {
-                let observation = try GroupRepository(realm: realm).observeList { state in
-                    groupStateChanges.onNext(state)
-                }
-                Disposables.create { observation.invalidate() }
-                    .disposed(by: bag)
-            }
         } catch {
             DDLogDebug("ContactsViewController: \(#function). \(error.localizedDescription)")
         }
@@ -2141,12 +2197,19 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
             childs = [
                 UIMenu(title: "", subtitle: nil, image: nil, identifier: nil, options: .displayInline, children: [
                     UIAction(
+                        title: L10n.text("contacts__list__groups", fallback: "Groups"),
+                        image: imageLiteral("person.2.fill"),
+                        state: category == nil || category == "all" ? .on : .off,
+                        handler: { [weak self] _ in
+                            self?.shouldFilterBy(category: "all")
+                        }),
+                    UIAction(
                         title: L10n.text("groupchat_privacy_type_public", fallback: "Public"),
                         image: imageLiteral("person.2"),
                         identifier: .none,
                         discoverabilityTitle: L10n.text("contacts__discoverability_title__show_all_contacts", fallback: "Show all contacts"),
                         attributes: [],
-                        state: filter.value == .all ? .on : .off,
+                        state: category == "public" ? .on : .off,
                         handler: { action in
                             self.shouldFilterBy(category: "public")
                         }),
@@ -2156,7 +2219,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         identifier: .none,
                         discoverabilityTitle: L10n.text("contacts__discoverability_title__show_only_online", fallback: "Show only online"),
                         attributes: [],
-                        state: filter.value == .online ? .on : .off,
+                        state: category == "incognito" ? .on : .off,
                         handler: { action in
                             self.shouldFilterBy(category: "incognito")
                         }),
@@ -2166,7 +2229,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         identifier: .none,
                         discoverabilityTitle: L10n.text("contacts__discoverability_title__show_only_online", fallback: "Show only online"),
                         attributes: [],
-                        state: filter.value == .online ? .on : .off,
+                        state: category == "private" ? .on : .off,
                         handler: { action in
                             self.shouldFilterBy(category: "private")
                         })
@@ -2178,7 +2241,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         identifier: .none,
                         discoverabilityTitle: L10n.text("contacts__discoverability_title__show_contact_requests", fallback: "Show contact requests"),
                         attributes: [],
-                        state: filter.value == .subscribtions ? .on : .off,
+                        state: category == "invitations" ? .on : .off,
                         handler: { action in
                             self.shouldFilterBy(category: "invitations")
                         })
@@ -2276,67 +2339,38 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                     childs = []
                 }
         }
-        do {
-            let realm = try WRealm.safe()
-            let derivedState = ContactsListCoordinator.deriveState(
-                realm: realm,
-                state: currentFilterState(),
-                datasourceBuilder: self.mapDataset(state:context:)
-            )
-            let accounts: [UIMenuElement] = realm
-                .objects(AccountStorageItem.self)
-                .filter("enabled == true")
-                .toArray()
-                .compactMap ({
-                    item in
-                    return UIAction(
-                        title: item.username,
-                        image: imageLiteral("person.crop.circle"),
-                        identifier: .none,
-                        discoverabilityTitle: nil,
-                        attributes: [],
-                        state: filteredAccounts.contains(item.jid) ? .on : .off,
-                        handler: { action in
-                            self.shouldFilterBy(account: item.jid)
-                            action.state = self.filteredAccounts.contains(item.jid) ? .on : .off
-                        }
-                    )
-                })
-            
-            
-//            if accounts.count > 1 {
-//                childs.append(UIMenu(title: "Accounts", subtitle: " ", image: nil, identifier: nil, options: .displayInline, children: accounts))
-//            }
-            
-            
-            
-            if !(CommonConfigManager.shared.interfaceType == .split && UIDevice.current.userInterfaceIdiom == .pad) {
-                let groups : [UIMenuElement] = derivedState.circleCounts.compactMap({
-                    group in
-                    return UIAction(
+        if !shouldUseContactsCompactBottomBar &&
+            !(CommonConfigManager.shared.interfaceType == .split && UIDevice.current.userInterfaceIdiom == .pad) {
+            do {
+                let realm = try WRealm.safe()
+                let context = ContactsListSupport.makeContext(realm: realm, state: currentFilterState())
+                let groups = ContactsListSupport.circleCounts(context: context).map { group in
+                    UIAction(
                         title: group.name,
                         subtitle: "\(group.count)",
                         image: imageLiteral("tag"),
-                        identifier: .none,
                         discoverabilityTitle: group.name,
-                        attributes: [],
-                        state: self.filteredGroups.contains(group.name) ? .on : .off,
-                        handler: { action in
-                            if self.filteredGroups.contains(group.name) {
-                                self.filteredGroups.remove(group.name)
-                            } else {
-                                self.filteredGroups.insert(group.name)
-                            }
-                            self.shouldFilterBy(groups: Array(self.filteredGroups))
+                        state: filteredGroups.contains(group.name) ? .on : .off
+                    ) { [weak self] _ in
+                        guard let self else { return }
+                        var selected = self.filteredGroups
+                        if selected.remove(group.name) == nil {
+                            selected.insert(group.name)
                         }
-                    )
-                })
-                childs.append(UIMenu(title: L10n.text("contact_circle", fallback: "Circles"), subtitle: " ", image: nil, identifier: nil, options: .displayInline, children: groups))
+                        self.shouldFilterBy(groups: Array(selected))
+                    }
+                }
+                childs.append(UIMenu(
+                    title: L10n.text("contact_circle", fallback: "Circles"),
+                    subtitle: " ",
+                    options: .displayInline,
+                    children: groups
+                ))
+            } catch {
+                DDLogDebug("ContactsViewController: \(#function). \(error.localizedDescription)")
             }
-        } catch {
-            DDLogDebug("NotificationsListViewController: \(#function). \(error.localizedDescription)")
         }
-        
+
         filterMenu = UIMenu(options: [.singleSelection], children: childs)
         button.menu = filterMenu
 
@@ -2417,68 +2451,64 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        applyChatWallpaper(to: tableView, emptyView: emptyView)
+        configureContactsBackground()
         updateTableInsetsForBottomSearch()
+    }
+
+    private func configureContactsBackground() {
+        chatBackgroundBackdropView.applyListBackground(to: tableView, emptyView: emptyView, in: self)
+    }
+
+    @objc private func reloadContactsBackground() {
+        chatBackgroundBackdropView.reloadFromSettings()
     }
     
     internal func updateTitle() {
-//        if AccountManager.shared.connectingUsers.value.isNotEmpty {
-//            customTitleLabel.text = "Connecting...".localizeString(id: "account_state_connecting", arguments: [])
-//            customTitleLabel.sizeToFit()
-//            customTitleLabel.layoutIfNeeded()
-//            return
-//        }
-//        customTitleLabel.text = "Contacts".localizeString(id: "contacts", arguments: [])
-//        
-//        customTitleLabel.sizeToFit()
-//        customTitleLabel.layoutIfNeeded()
-        
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            self.title = nil
-        } else {
-            switch self.category ?? "" {
-                
-                case "all":
-                  self.title = L10n.text("contacts", fallback: "Contacts")
-                case "online":
-                  self.title = L10n.text("contacts__list__online_contacts", fallback: "Online contacts")
-                case "subscribtions":
-                  self.title = L10n.text("contacts__list__contact_requests", fallback: "Contact Requests")
-                case "requests":
-                  self.title = L10n.text("contacts__list__outgoing_requests", fallback: "Outgoing Requests")
-                case "public":
-                  self.title = L10n.text("contacts__list__public_groups", fallback: "Public Groups")
-                case "incognito":
-                  self.title = L10n.text("contacts__list__incognito_groups", fallback: "Incognito Groups")
-                case "private":
-                  self.title = L10n.text("contacts__list__private_groups", fallback: "Private groups")
-                case "invitations":
-                  self.title = L10n.text("contacts__list__group_invitations", fallback: "Group invitations")
-                default:
-                    if isGroup {
-                        self.title = L10n.text("contacts__list__public_groups", fallback: "Public Groups")
-                    } else {
-                        self.title = L10n.text("contacts", fallback: "Contacts")
-                    }
-            }
+        let listTitle: String
+        switch category ?? "" {
+        case "all" where isGroup:
+            listTitle = L10n.text("contacts__list__groups", fallback: "Groups")
+        case "all":
+            listTitle = L10n.text("contacts", fallback: "Contacts")
+        case "online":
+            listTitle = L10n.text("contacts__list__online_contacts", fallback: "Online contacts")
+        case "subscribtions":
+            listTitle = L10n.text("contacts__list__contact_requests", fallback: "Contact Requests")
+        case "requests":
+            listTitle = L10n.text("contacts__list__outgoing_requests", fallback: "Outgoing Requests")
+        case "public":
+            listTitle = L10n.text("contacts__list__public_groups", fallback: "Public Groups")
+        case "incognito":
+            listTitle = L10n.text("contacts__list__incognito_groups", fallback: "Incognito Groups")
+        case "private":
+            listTitle = L10n.text("contacts__list__private_groups", fallback: "Private groups")
+        case "invitations":
+            listTitle = L10n.text("contacts__list__group_invitations", fallback: "Group invitations")
+        default:
+            listTitle = isGroup
+                ? L10n.text("contacts__list__groups", fallback: "Groups")
+                : L10n.text("contacts", fallback: "Contacts")
         }
-        
+
+        title = listTitle
+        navigationTitleView.titleLabel.text = listTitle
+        if navigationItem.titleView !== navigationTitleView {
+            navigationItem.titleView = navigationTitleView
+        }
     }
-    
+
     internal func configure() {
         ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
         NavigationLargeTitlePolicy.apply(to: self)
         view.addSubview(tableView)
         tableView.fillSuperview()
-        applyChatWallpaper(to: tableView, emptyView: emptyView)
+        configureContactsBackground()
         tableView.dataSource = self
         tableView.delegate = self
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 92
         
         emptyView.isHidden = true
-        emptyView.backgroundColor = .clear
-        emptyView.isOpaque = false
         view.addSubview(emptyView)
         emptyView.fillSuperview()
         view.bringSubviewToFront(emptyView)
@@ -2497,17 +2527,18 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                                                selector: #selector(reloadDatasource),
                                                name: .appearanceDidChange,
                                                object: nil)
-        configureBars(animated: false)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(reloadContactsBackground),
+            name: .chatBackgroundChanged,
+            object: nil
+        )
         if self.category == nil {
-            if isGroup {
-                self.category = "public"
-                self.categoryDelegate?.filterDidSelect(category: "public")
-            } else {
-                self.category = "all"
-                self.categoryDelegate?.filterDidSelect(category: "all")
-            }
+            self.category = "all"
+            self.categoryDelegate?.filterDidSelect(category: "all")
         }
-        self.runDatasetUpdateTask(force: true)
+        prepareDatasetForPresentation()
+        configureBars(animated: false)
         self.updateTitle()
     }
     
@@ -2517,11 +2548,10 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        prepareDatasetForPresentation()
         ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
-        applyChatWallpaper(to: tableView, emptyView: emptyView)
+        configureContactsBackground()
         NavigationLargeTitlePolicy.apply(to: self)
-        emptyView.backgroundColor = .clear
-        emptyView.isOpaque = false
         let updateNavigationItems = !isSearchHostNavigationTransitionActive
         configureBars(animated: false, updateNavigationItems: updateNavigationItems)
         if !updateNavigationItems {

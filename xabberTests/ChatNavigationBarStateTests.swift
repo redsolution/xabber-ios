@@ -8,10 +8,56 @@
 
 import XCTest
 import UIKit
+import Kingfisher
 @testable import xabber
 
 @MainActor
 final class ChatNavigationBarStateTests: XCTestCase {
+    func testAvatarCacheHitDoesNotResolveRemoteURL() async throws {
+        let cache = ImageCache(name: "avatar-routing-\(UUID())")
+        let originalURL = try XCTUnwrap(URL(string: "https://avatars.example.net/photo.png"))
+        let key = originalURL.absoluteString
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 10, height: 10)).image { _ in }
+        cache.store(image, forKey: key, options: KingfisherParsedOptionsInfo([]), toDisk: false)
+        let loaded = expectation(description: "cached avatar delivered")
+
+        let load = AvatarHTTPImageLoad(
+            url: originalURL, cacheKey: key, owner: "alice@example.com", options: [.targetCache(cache)],
+            resolve: { _, _ in
+                XCTFail("A cached avatar must not resolve a network URL")
+                throw URLError(.cannotConnectToHost)
+            },
+            completion: { result in
+                XCTAssertTrue(result === image)
+                loaded.fulfill()
+            }
+        )
+        await fulfillment(of: [loaded], timeout: 1)
+        load.cancel()
+    }
+
+    func testAvatarRouteFailureCompletesWithFallback() async throws {
+        let cache = ImageCache(name: "avatar-routing-\(UUID())")
+        let originalURL = try XCTUnwrap(URL(string: "https://avatars.example.net/photo.png"))
+        let failed = expectation(description: "avatar returned fallback")
+
+        let load = AvatarHTTPImageLoad(
+            url: originalURL, cacheKey: originalURL.absoluteString, owner: "alice@example.com",
+            options: [.targetCache(cache)],
+            resolve: { url, owner in
+                XCTAssertEqual(url, originalURL)
+                XCTAssertEqual(owner, "alice@example.com")
+                throw URLError(.cannotConnectToHost)
+            },
+            completion: { result in
+                XCTAssertNil(result)
+                failed.fulfill()
+            }
+        )
+        await fulfillment(of: [failed], timeout: 1)
+        load.cancel()
+    }
+
     private final class TraitWindow: UIWindow {
         private let horizontalSizeClass: UIUserInterfaceSizeClass
 
@@ -842,94 +888,30 @@ final class ChatNavigationBarStateTests: XCTestCase {
     @objc
     private func legacyBackAction() {}
 
-    func testNarrowChatTitleUsesStableFixedWidthConstraintWithoutChurn() throws {
-        let rootViewController = UIViewController()
-        let chat = ChatViewController()
-        let navigationController = UINavigationController(rootViewController: rootViewController)
-        navigationController.pushViewController(chat, animated: false)
-        navigationController.view.frame = CGRect(x: 0, y: 0, width: 240, height: 844)
-        chat.loadViewIfNeeded()
-        chat.configureNavbar()
-        navigationController.view.layoutIfNeeded()
-        navigationController.navigationBar.layoutIfNeeded()
-
-        let widthConstraint = try XCTUnwrap(
-            chat.titleButton.constraints.first(where: {
-                $0.firstItem === chat.titleButton && $0.firstAttribute == .width
-            })
-        )
-        XCTAssertEqual(widthConstraint.relation, .lessThanOrEqual)
-        XCTAssertLessThanOrEqual(widthConstraint.constant, 128.5)
-        let initialConstraintIdentity = ObjectIdentifier(widthConstraint)
-        let initialConstant = widthConstraint.constant
-
-        chat.viewDidLayoutSubviews()
-        chat.viewDidLayoutSubviews()
-
-        let finalWidthConstraint = try XCTUnwrap(
-            chat.titleButton.constraints.first(where: {
-                $0.firstItem === chat.titleButton && $0.firstAttribute == .width
-            })
-        )
-        XCTAssertEqual(ObjectIdentifier(finalWidthConstraint), initialConstraintIdentity)
-        XCTAssertEqual(finalWidthConstraint.constant, initialConstant, accuracy: 0.001)
-    }
-
-    func testRegularWidthChatTitleFillsSafeCenterWithFixedWidth() throws {
-        let rootViewController = UIViewController()
-        let chat = ChatViewController()
-        let navigationController = UINavigationController(rootViewController: rootViewController)
-        navigationController.pushViewController(chat, animated: false)
-        navigationController.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
-        chat.loadViewIfNeeded()
-        chat.configureNavbar()
-        navigationController.view.layoutIfNeeded()
-        navigationController.navigationBar.layoutIfNeeded()
-        chat.viewDidLayoutSubviews()
-
-        let widthConstraint = try XCTUnwrap(
-            chat.titleButton.constraints.first(where: {
-                $0.firstItem === chat.titleButton && $0.firstAttribute == .width
-            })
-        )
-        let expectedSafeCenterWidth = navigationController.navigationBar.bounds.width - 112
-
-        XCTAssertEqual(widthConstraint.relation, .lessThanOrEqual)
-        XCTAssertLessThanOrEqual(widthConstraint.constant, expectedSafeCenterWidth + 0.5)
-        let composerWidth = chat.xabberInputView.composerPillWidth
-        if composerWidth > 0, composerWidth <= expectedSafeCenterWidth {
-            XCTAssertEqual(widthConstraint.constant, composerWidth, accuracy: 0.5)
-        }
-        XCTAssertGreaterThan(
-            widthConstraint.constant,
-            140,
-            "a regular-width chat title should not keep the legacy fixed cap when navbar space is free"
-        )
-    }
-
-    func testChatTitleKeepsLastFixedWidthWhenNavigationGeometryIsUnavailable() throws {
+    func testTitlePreparedBeforePushAppearsWithTheSameAvatarAndNativeBack() throws {
         let chat = ChatViewController()
         chat.loadViewIfNeeded()
-        chat.configureNavbar()
-
-        let widthConstraint = try XCTUnwrap(
-            chat.titleButton.constraints.first(where: {
-                $0.firstItem === chat.titleButton && $0.firstAttribute == .width
-            })
-        )
-        let establishedWidth = widthConstraint.constant
-        XCTAssertEqual(widthConstraint.relation, .lessThanOrEqual)
-
         chat.view.frame = .zero
-        chat.viewDidLayoutSubviews()
+        chat.configureNavbar()
+        let preparedTitle = try XCTUnwrap(chat.navigationItem.titleView)
+        let preparedAvatar = try XCTUnwrap(chat.navigationItem.rightBarButtonItem)
 
-        XCTAssertEqual(
-            widthConstraint.constant,
-            establishedWidth,
-            accuracy: 0.001,
-            "a transient zero-width layout must not collapse the last safe title width"
-        )
-        XCTAssertGreaterThan(establishedWidth, 0)
+        let root = UIViewController()
+        root.navigationItem.title = "Chats"
+        root.navigationItem.backButtonDisplayMode = .minimal
+        let navigationController = UINavigationController(rootViewController: root)
+        let window = TraitWindow(horizontalSizeClass: .compact)
+        window.rootViewController = navigationController
+        window.makeKeyAndVisible()
+        retainedTraitWindows.append(window)
+        navigationController.pushViewController(chat, animated: false)
+        chat.configureNavbar()
+        settleNavigationLifecycle(navigationController)
+
+        XCTAssertTrue(chat.navigationItem.titleView === preparedTitle)
+        XCTAssertTrue(chat.navigationItem.rightBarButtonItem === preparedAvatar)
+        XCTAssertTrue(navigationController.navigationBar.backItem === root.navigationItem)
+        XCTAssertTrue(isEffectivelyVisible(preparedTitle, in: navigationController.navigationBar))
     }
 
     func testCancelledInteractivePopKeepsChatChromeAndHiddenLastChatsFrozen() throws {

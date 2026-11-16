@@ -337,13 +337,26 @@ extension Account: XMPPStreamDelegate {
         var resumedStanzaIds: NSArray?
         var resumeResponse: DDXMLElement?
         let didResume = self.sm.didResume(withAckedStanzaIds: &resumedStanzaIds, serverResponse: &resumeResponse)
+        let usedCheckpoint = didResume && self.sm.didResumeFromCheckpoint
+        let resumedCurrentStream = self.consumeSameProcessSMCheckpointMarker()
+        let restoredSMCheckpoint = usedCheckpoint && !resumedCurrentStream
+        if !didResume {
+            // Also retire the old record when the server skipped custom binding.
+            PrimaryStreamManagementCheckpointStore.shared.invalidate(forOwner: jid)
+            // A new session will receive fresh presence. Drop the previous
+            // session's resources before its stanzas reach this account queue.
+            self.presences.resetResourcesForNewSession(
+                keepingCurrentResource: sender.myJID?.resource ?? self.resource
+            )
+        }
         self.logConnectionDiagnostics(
             event: didResume ? "stream_management_resume_succeeded" : "stream_management_resume_not_used",
             details: [
                 "ackedCount": resumedStanzaIds?.count ?? 0,
-                "response": resumeResponse?.name ?? "none"
-            ],
-            rawXML: resumeResponse?.prettyXMLString ?? resumeResponse?.xmlString
+                "response": resumeResponse?.name ?? "none",
+                "restoredCheckpoint": usedCheckpoint,
+                "coldResume": restoredSMCheckpoint
+            ]
         )
         // Capture the UUID actually used by this successful OCRA attempt, or
         // the exact acknowledged pre-bind registration, before clearing the
@@ -351,8 +364,9 @@ extension Account: XMPPStreamDelegate {
         let authenticatedDeviceID = self.authenticationCounterTracker.pendingDevicesDeviceID
             ?? self.devices.registeredDeviceID(on: sender)
         self.devices.recordAuthenticatedSession(on: sender, deviceID: authenticatedDeviceID,
-            didResume: didResume, legacyHOTP: self.authenticationCounterTracker.pendingUsesLegacyHOTP)
-        self.syncManager.prepareForAuthenticatedStream(didResume: didResume)
+            didResume: didResume && !restoredSMCheckpoint,
+            legacyHOTP: self.authenticationCounterTracker.pendingUsesLegacyHOTP)
+        self.syncManager.prepareForAuthenticatedStream(didResume: didResume, restoredCheckpoint: restoredSMCheckpoint)
         self.primaryStreamAckRequestCoordinator.reset()
         let ackedIds = (resumedStanzaIds as? [Any])?.compactMap { $0 as? String } ?? []
         if didResume {
@@ -366,7 +380,7 @@ extension Account: XMPPStreamDelegate {
         self.connectionGate.markPostAuthSetup()
         self.connectionResilience.streamDidLeaveBinding(reason: "authenticated")
         self.logConnectionDiagnostics(event: "post_auth_setup_started")
-        self.didAuthenticate()
+        self.didAuthenticate(restoredSMCheckpoint: restoredSMCheckpoint)
         if let resource = sender.myJID?.resource {
             self.devices.updateMyDevice(resource: resource)
         }
@@ -395,8 +409,7 @@ extension Account: XMPPStreamDelegate {
                 "startTLS": hasStartTLS,
                 "bind": hasBind,
                 "devices": hasDevices
-            ],
-            rawXML: features.prettyXMLString ?? features.xmlString
+            ]
         )
         if hasStartTLS {
             self.connectionGate.markTLSNegotiating()
@@ -435,8 +448,7 @@ extension Account: XMPPStreamDelegate {
         self.devices.clearSession()
         self.logConnectionDiagnostics(
             event: "authentication_failed",
-            details: ["streamError": self.streamErrorName(error)],
-            rawXML: error.prettyXMLString ?? error.xmlString
+            details: ["streamError": self.streamErrorName(error)]
         )
         self.didReceiveError(error)
         self.connectionResilience.streamDidLeaveBinding(reason: "authentication-failed")
@@ -474,8 +486,7 @@ extension Account: XMPPStreamDelegate {
         DDLogDebug("primary stream received error jid=\(self.jid) error=\(self.streamErrorName(error)) phase=\(self.connectionGate.snapshot().phase.rawValue)")
         self.logConnectionDiagnostics(
             event: "xmpp_stream_error",
-            details: ["streamError": self.streamErrorName(error)],
-            rawXML: error.prettyXMLString ?? error.xmlString
+            details: ["streamError": self.streamErrorName(error)]
         )
         self.didReceiveError(error)
         self.connectionResilience.streamDidLeaveBinding(reason: "stream-error")
@@ -486,8 +497,7 @@ extension Account: XMPPStreamDelegate {
         guard sender === self.xmppStream else { return }
         self.logConnectionDiagnostics(
             event: "stanza_send_custom",
-            details: ["element": element.localName ?? "unknown"],
-            rawXML: element.prettyXMLString ?? element.xmlString
+            details: ["element": element.localName ?? "unknown"]
         )
     }
 
@@ -500,8 +510,7 @@ extension Account: XMPPStreamDelegate {
         }
         self.logConnectionDiagnostics(
             event: "stanza_receive_custom",
-            details: ["element": element.localName ?? "unknown"],
-            rawXML: element.prettyXMLString ?? element.xmlString
+            details: ["element": element.localName ?? "unknown"]
         )
         if element.localName == "a" {
             self.primaryStreamAckRequestCoordinator.noteRawAck()
@@ -514,6 +523,7 @@ extension Account: XMPPStreamDelegate {
             DDLogDebug("ignore stale primary stream disconnect jid=\(self.jid)")
             return
         }
+        PrivacyProxyClient.shared.streamDidDisconnect(sender, owner: self.jid)
         self.cancelPendingGracefulDisconnect()
         DDLogDebug("primary stream didDisconnect jid=\(self.jid) error=\(self.disconnectErrorDescription(error)) phase=\(self.connectionGate.snapshot().phase.rawValue)")
         self.cancelStartupTrafficOrdering()
@@ -585,8 +595,7 @@ extension Account: XMPPStreamDelegate {
                 "type": iq.type ?? "none",
                 "to": iq.to?.bare ?? "none",
                 "from": iq.from?.bare ?? "none"
-            ],
-            rawXML: iq.prettyXMLString ?? iq.xmlString
+            ]
         )
         if SettingManager.logEnabled {
             DDLogInfo("S. IQ: to \(iq.to?.bare ?? "none"), from \(iq.from?.bare ?? "none"), type \(iq.element(forName: "query")?.xmlns() ?? iq.children?.first?.name ?? "none")")
@@ -614,8 +623,7 @@ extension Account: XMPPStreamDelegate {
                 "type": iq.type ?? "none",
                 "to": iq.to?.bare ?? "none",
                 "from": iq.from?.bare ?? "none"
-            ],
-            rawXML: iq.prettyXMLString ?? iq.xmlString
+            ]
         )
         let isTrackedPingResult = self.ping.isTrackedResult(iq)
         if !isTrackedPingResult {
@@ -646,6 +654,7 @@ extension Account: XMPPStreamDelegate {
             case self.devices.read(withIQ: iq, on: sender):
                 self.omemo.checkInfo()
                 break
+            case sender === self.xmppStream && PrivacyProxyClient.shared.read(iq, from: sender, owner: self.jid): break
             case XabberAccountManager.shared.read(sender, with: iq): break
             case self.cloudStorage.read(withIQ: iq): break
             case self.xTokens.read(withIQ: iq): break
@@ -672,6 +681,7 @@ extension Account: XMPPStreamDelegate {
     }
     
     func xmppStream(_ sender: XMPPStream, didReceive presence: XMPPPresence) {
+        guard sender === self.xmppStream else { return }
         self.logConnectionDiagnostics(
             event: "stanza_receive_presence",
             details: [
@@ -679,8 +689,7 @@ extension Account: XMPPStreamDelegate {
                 "type": presence.type ?? "available",
                 "to": presence.to?.bare ?? "none",
                 "from": presence.from?.bare ?? "none"
-            ],
-            rawXML: presence.prettyXMLString ?? presence.xmlString
+            ]
         )
         self.connectionResilience.noteInboundActivity("presence")
         if presence.from?.bare == sender.myJID?.bare {
@@ -719,8 +728,7 @@ extension Account: XMPPStreamDelegate {
                 "type": presence.type ?? "available",
                 "to": presence.to?.bare ?? "none",
                 "from": presence.from?.bare ?? "none"
-            ],
-            rawXML: presence.prettyXMLString ?? presence.xmlString
+            ]
         )
         //self.presences.read(outgoingPresence: presence)
         if SettingManager.logEnabled {
@@ -748,8 +756,7 @@ extension Account: XMPPStreamDelegate {
                 "type": message.type ?? "chat",
                 "to": message.to?.bare ?? "none",
                 "from": message.from?.bare ?? "none"
-            ],
-            rawXML: message.prettyXMLString ?? message.xmlString
+            ]
         )
         self.connectionResilience.noteInboundActivity("message")
         if SettingManager.logEnabled {
@@ -1035,8 +1042,7 @@ extension Account: XMPPStreamDelegate {
                 "type": message.type ?? "chat",
                 "to": message.to?.bare ?? "none",
                 "from": message.from?.bare ?? "none"
-            ],
-            rawXML: message.prettyXMLString ?? message.xmlString
+            ]
         )
         if SettingManager.logEnabled {
             DDLogInfo("S. message: to \(message.to?.bare ?? "none"), from \(message.from?.bare ?? "none"), id \(message.elementID ?? "none")")
@@ -1051,7 +1057,6 @@ extension Account: XMPPStreamDelegate {
                 "id": message.elementID ?? "none",
                 "type": message.type ?? "chat"
             ],
-            rawXML: message.prettyXMLString ?? message.xmlString,
             error: error
         )
 //        self.messages.changeMessageState(message, to: .error)
@@ -1069,7 +1074,6 @@ extension Account: XMPPStreamDelegate {
                 "id": iq.elementID ?? "none",
                 "type": iq.type ?? "none"
             ],
-            rawXML: iq.prettyXMLString ?? iq.xmlString,
             error: error
         )
     }
@@ -1083,7 +1087,6 @@ extension Account: XMPPStreamDelegate {
                 "id": presence.elementID ?? "none",
                 "type": presence.type ?? "available"
             ],
-            rawXML: presence.prettyXMLString ?? presence.xmlString,
             error: error
         )
         self.gracefulDisconnectPresenceCompleted(presence, stream: sender, sent: false)
@@ -1170,8 +1173,7 @@ extension Account: XMPPStreamDelegate {
     func xmppStreamResponseXToken(_ iq: XMPPIQ) {
         self.logConnectionDiagnostics(
             event: "xtoken_response",
-            details: ["id": iq.elementID ?? "none"],
-            rawXML: iq.prettyXMLString ?? iq.xmlString
+            details: ["id": iq.elementID ?? "none"]
         )
         _ = self.xTokens.read(withIQ: iq)
     }
@@ -1195,12 +1197,16 @@ extension Account: XMPPStreamDelegate {
 
 
 extension Account: XMPPStreamManagementDelegate {
+
+    func xmppStreamManagement(_ sender: XMPPStreamManagement, didPrepare checkpoint: XMPPStreamManagementResumeCheckpoint) {
+        guard sender === sm else { return }
+        savePrimarySMCheckpoint(checkpoint)
+    }
     
     func xmppStreamManagement(_ sender: XMPPStreamManagement, wasEnabled enabled: DDXMLElement) {
         self.primaryStreamAckRequestCoordinator.reset()
         self.logConnectionDiagnostics(
-            event: "stream_management_enabled",
-            rawXML: enabled.prettyXMLString ?? enabled.xmlString
+            event: "stream_management_enabled"
         )
         self.sendReadiness.markStreamManagementEnabled()
         self.connectionResilience.noteInboundActivity("stream-management-enabled")
@@ -1209,8 +1215,7 @@ extension Account: XMPPStreamManagementDelegate {
     func xmppStreamManagement(_ sender: XMPPStreamManagement, wasNotEnabled failed: DDXMLElement) {
         self.primaryStreamAckRequestCoordinator.reset()
         self.logConnectionDiagnostics(
-            event: "stream_management_not_enabled",
-            rawXML: failed.prettyXMLString ?? failed.xmlString
+            event: "stream_management_not_enabled"
         )
         self.sendReadiness.markStreamManagementEnableFailed(reason: failed.name)
 //        AccountManager.shared.markAsConnecting(jid: self.jid)

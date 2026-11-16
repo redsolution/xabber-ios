@@ -104,15 +104,28 @@ private final class ChatEncryptedAttachmentToken: ChatEncryptedAttachmentReceive
 /// never finishes. Per-task delegation retains the injected session's policy.
 private final class ChatBoundedAttachmentTransfer: NSObject, URLSessionDataDelegate {
     private let maximumBytes: Int
+    private let restrictsRedirects: Bool
     private let completion: (Result<Data, ChatEncryptedAttachmentReceiveError>) -> Void
     private let lock = NSLock()
     private var data = Data()
     private var acceptedResponse = false
     private var finished = false
 
-    init(maximumBytes: Int, completion: @escaping (Result<Data, ChatEncryptedAttachmentReceiveError>) -> Void) {
+    init(maximumBytes: Int, restrictsRedirects: Bool, completion: @escaping (Result<Data, ChatEncryptedAttachmentReceiveError>) -> Void) {
         self.maximumBytes = maximumBytes
+        self.restrictsRedirects = restrictsRedirects
         self.completion = completion
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard restrictsRedirects else { completionHandler(request); return }
+        guard let from = response.url, let to = request.url,
+              PrivacyProxyMediaRouter.allowsRedirect(from: from, to: to) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
@@ -170,10 +183,23 @@ final class ChatEncryptedAttachmentReceiver {
     }
     private final class Work {
         let descriptor: ChatEncryptedAttachmentDescriptor
+        let identity: WorkIdentity
         var subscribers: [UUID: Delivery]
         var task: URLSessionDataTask?
-        init(descriptor: ChatEncryptedAttachmentDescriptor, subscriber: UUID, delivery: Delivery) { self.descriptor = descriptor; subscribers = [subscriber: delivery] }
+        var resolution: Task<Void, Never>?
+        init(descriptor: ChatEncryptedAttachmentDescriptor, identity: WorkIdentity, subscriber: UUID, delivery: Delivery) {
+            self.descriptor = descriptor
+            self.identity = identity
+            subscribers = [subscriber: delivery]
+        }
         var hasActiveSubscribers: Bool { subscribers.values.contains { !$0.token.isCancelled } }
+    }
+    private struct WorkIdentity: Hashable {
+        let cacheKey: String
+        let route: Route
+    }
+    private enum Route: Hashable {
+        case media, image, automaticImage
     }
     private struct CacheRecord: Codable {
         let version: Int
@@ -185,10 +211,23 @@ final class ChatEncryptedAttachmentReceiver {
     private let session: URLSession
     private let cacheDirectory: URL
     private let maximumCiphertextBytes: Int
+    private let resolveMediaURL: (URL, String) async throws -> URL
+    private let resolveImageURL: (URL, String) async throws -> URL
+    private let resolveAutomaticImageURL: (URL, String) async throws -> URL
     private let queue = DispatchQueue(label: "com.xabber.authenticated-attachment-receiver", qos: .userInitiated)
-    private var workByIdentity: [String: Work] = [:]
+    private var workByIdentity: [WorkIdentity: Work] = [:]
 
-    init(session: URLSession? = nil, cacheDirectory: URL? = nil, maximumCiphertextBytes: Int = 512 * 1_024 * 1_024) {
+    init(session: URLSession? = nil, cacheDirectory: URL? = nil, maximumCiphertextBytes: Int = 512 * 1_024 * 1_024,
+         resolveMediaURL: @escaping (URL, String) async throws -> URL = { url, owner in
+             try await PrivacyProxyMediaRouter.shared.resolve(url, owner: owner)
+         }, resolveImageURL: @escaping (URL, String) async throws -> URL = { url, owner in
+             try await PrivacyProxyMediaRouter.shared.resolveImage(url, owner: owner)
+         }, resolveAutomaticImageURL: @escaping (URL, String) async throws -> URL = { url, owner in
+             try await PrivacyProxyMediaRouter.shared.resolveAutomaticImage(url, owner: owner)
+         }) {
+        self.resolveMediaURL = resolveMediaURL
+        self.resolveImageURL = resolveImageURL
+        self.resolveAutomaticImageURL = resolveAutomaticImageURL
         if let session { self.session = session } else {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.urlCache = nil; configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false
@@ -201,44 +240,79 @@ final class ChatEncryptedAttachmentReceiver {
 
     @discardableResult
     func receive(_ descriptor: ChatEncryptedAttachmentDescriptor, completion: @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
+        receive(descriptor, route: .media, completion: completion)
+    }
+
+    @discardableResult
+    func receiveImage(_ descriptor: ChatEncryptedAttachmentDescriptor, allowsConsent: Bool = true, completion: @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
+        receive(descriptor, route: allowsConsent ? .image : .automaticImage, completion: completion)
+    }
+
+    private func receive(_ descriptor: ChatEncryptedAttachmentDescriptor, route: Route, completion: @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
         let subscriber = UUID()
-        let token = ChatEncryptedAttachmentToken { [weak self] in self?.queue.async { [weak self] in self?.cancel(identity: descriptor.cacheIdentity, subscriber: subscriber) } }
+        let identity = WorkIdentity(cacheKey: descriptor.cacheIdentity, route: route)
+        let token = ChatEncryptedAttachmentToken { [weak self] in self?.queue.async { [weak self] in self?.cancel(identity: identity, subscriber: subscriber) } }
         let delivery = Delivery(token: token, completion: completion)
         queue.async { [weak self] in
             guard let self, !token.isCancelled else { return }
             guard descriptor.state == .encrypted, let url = descriptor.sourceURL, let size = descriptor.originalSize else { return self.deliver(.failure(.invalidMetadata), to: delivery) }
             guard size <= self.maximumCiphertextBytes - 16 else { return self.deliver(.failure(.tooLarge), to: delivery) }
-            if let existing = self.workByIdentity[descriptor.cacheIdentity] { existing.subscribers[subscriber] = delivery; return }
-            let work = Work(descriptor: descriptor, subscriber: subscriber, delivery: delivery)
-            self.workByIdentity[descriptor.cacheIdentity] = work
+            if let existing = self.workByIdentity[identity] { existing.subscribers[subscriber] = delivery; return }
+            let work = Work(descriptor: descriptor, identity: identity, subscriber: subscriber, delivery: delivery)
+            self.workByIdentity[identity] = work
             if let file = self.readCache(descriptor) { self.finish(work, result: .success(file)); return }
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-            request.httpShouldHandleCookies = false
-            let transfer = ChatBoundedAttachmentTransfer(maximumBytes: self.maximumCiphertextBytes) { [weak self, weak work] result in
+            work.resolution = Task { [weak self, weak work] in
                 guard let self, let work else { return }
+                let restrictsRedirects = route != .media || PrivacyProxyMediaRouter.shared.restrictsRedirects(owner: descriptor.owner)
+                let resolve: (URL, String) async throws -> URL
+                switch route {
+                case .media: resolve = self.resolveMediaURL
+                case .image: resolve = self.resolveImageURL
+                case .automaticImage: resolve = self.resolveAutomaticImageURL
+                }
+                let resolved = try? await resolve(url, descriptor.owner)
+                guard !Task.isCancelled else { return }
                 self.queue.async {
-                    guard self.workByIdentity[descriptor.cacheIdentity] === work else { return }
-                    guard work.hasActiveSubscribers else { self.workByIdentity.removeValue(forKey: descriptor.cacheIdentity); return }
-                    let data: Data
-                    switch result {
-                    case .success(let value): data = value
-                    case .failure(let error): self.finish(work, result: .failure(error)); return
-                    }
-                    do {
-                        let plaintext = try self.authenticate(data, descriptor: descriptor)
-                        guard work.hasActiveSubscribers else { self.workByIdentity.removeValue(forKey: descriptor.cacheIdentity); return }
-                        let file = try self.writeCache(plaintext, descriptor: descriptor)
-                        guard work.hasActiveSubscribers else { self.removeCache(descriptor); self.workByIdentity.removeValue(forKey: descriptor.cacheIdentity); return }
-                        self.finish(work, result: .success(file))
-                    } catch let error as ChatEncryptedAttachmentReceiveError { self.finish(work, result: .failure(error)) }
-                    catch { self.finish(work, result: .failure(.cacheFailure)) }
+                    guard self.workByIdentity[identity] === work, work.hasActiveSubscribers else { return }
+                    work.resolution = nil
+                    guard let resolved else { self.finish(work, result: .failure(.downloadFailed)); return }
+                    self.transfer(work, url: resolved, restrictsRedirects: restrictsRedirects || url != resolved)
                 }
             }
-            work.task = self.session.dataTask(with: request)
-            work.task?.delegate = transfer
-            work.task?.resume()
         }
         return token
+    }
+
+    private func transfer(_ work: Work, url: URL, restrictsRedirects: Bool) {
+        let descriptor = work.descriptor
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpShouldHandleCookies = false
+        let transfer = ChatBoundedAttachmentTransfer(
+            maximumBytes: self.maximumCiphertextBytes,
+            restrictsRedirects: restrictsRedirects
+        ) { [weak self, weak work] result in
+            guard let self, let work else { return }
+            self.queue.async {
+                guard self.workByIdentity[work.identity] === work else { return }
+                guard work.hasActiveSubscribers else { self.workByIdentity.removeValue(forKey: work.identity); return }
+                let data: Data
+                switch result {
+                case .success(let value): data = value
+                case .failure(let error): self.finish(work, result: .failure(error)); return
+                }
+                do {
+                    let plaintext = try self.authenticate(data, descriptor: descriptor)
+                    guard work.hasActiveSubscribers else { self.workByIdentity.removeValue(forKey: work.identity); return }
+                    let file = try self.writeCache(plaintext, descriptor: descriptor)
+                    guard work.hasActiveSubscribers else { self.removeCache(descriptor); self.workByIdentity.removeValue(forKey: work.identity); return }
+                    self.finish(work, result: .success(file))
+                } catch let error as ChatEncryptedAttachmentReceiveError { self.finish(work, result: .failure(error)) }
+                catch { self.finish(work, result: .failure(.cacheFailure)) }
+            }
+        }
+        work.task = self.session.dataTask(with: request)
+        work.task?.delegate = transfer
+        work.task?.resume()
     }
 
     private func authenticate(_ ciphertext: Data, descriptor: ChatEncryptedAttachmentDescriptor) throws -> Data {
@@ -252,17 +326,21 @@ final class ChatEncryptedAttachmentReceiver {
         guard plaintext.count == originalSize else { throw ChatEncryptedAttachmentReceiveError.plaintextSizeMismatch }
         return plaintext
     }
-    private func cancel(identity: String, subscriber: UUID) {
+    private func cancel(identity: WorkIdentity, subscriber: UUID) {
         guard let work = workByIdentity[identity] else { return }
         work.subscribers.removeValue(forKey: subscriber)
-        if !work.hasActiveSubscribers { work.task?.cancel(); workByIdentity.removeValue(forKey: identity) }
+        if !work.hasActiveSubscribers {
+            work.resolution?.cancel()
+            work.task?.cancel()
+            workByIdentity.removeValue(forKey: identity)
+        }
     }
     private func deliver(_ result: Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>, to delivery: Delivery) {
         DispatchQueue.main.async { guard !delivery.token.isCancelled else { return }; delivery.completion(result) }
     }
     private func finish(_ work: Work, result: Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) {
-        guard workByIdentity[work.descriptor.cacheIdentity] === work else { return }
-        workByIdentity.removeValue(forKey: work.descriptor.cacheIdentity)
+        guard workByIdentity[work.identity] === work else { return }
+        workByIdentity.removeValue(forKey: work.identity)
         work.subscribers.values.forEach { deliver(result, to: $0) }
     }
     private func paths(_ descriptor: ChatEncryptedAttachmentDescriptor) -> (file: URL, record: URL) {

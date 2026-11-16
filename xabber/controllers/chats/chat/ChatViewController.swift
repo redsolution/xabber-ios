@@ -31,6 +31,16 @@ import CocoaLumberjack
 import AVFoundation
 import XMPPFramework.XMPPJID
 
+private final class ChatNavigationTitleButton: UIButton {
+    override var intrinsicContentSize: CGSize {
+        NativeGlassBarStyle.navigationTitleIntrinsicSize
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        NativeGlassBarStyle.navigationTitleSizeThatFits(size)
+    }
+}
+
 /// In-memory UI-intent identity. Exact anchors that share the same MAM
 /// transport target (`latest`) must still own different open generations.
 /// This value is never emitted, exported, or persisted.
@@ -2623,6 +2633,8 @@ class ChatViewController: MessagesViewController {
     var archiveEnginePresentationDemandTask: Task<Void, Never>?
     var archiveEnginePresentationDemandConversation: ArchiveConversationKey?
     var archiveEnginePresentationDemandEngine: AccountArchiveEngine?
+    var archivePreparedOpenIntent: ArchiveWindowIntent?
+    var archivePreparedOpenRequest: ChatOpenMessageRequest?
     var archiveWindowState: ArchiveWindowState?
     var archiveWindowActivity: ArchiveWindowActivity = .idle
     var archiveWindowIntent: ArchiveWindowIntent?
@@ -2637,6 +2649,7 @@ class ChatViewController: MessagesViewController {
     var archiveWindowBoundaryLoadingTarget: ArchiveWindowLocator?
     var archiveWindowBoundaryPresentationAnchor: ChatArchiveBoundaryPresentationAnchor?
     var timelineBoundaryRequest: ChatTimelineBoundaryRequestContext?
+    var archiveTerminalBoundaryFailure: ArchiveBoundaryTerminalOutcome?
     var committedTimelineLocalPresentationToken:
         ChatCommittedTimelineLocalPresentationToken?
     var committedTimelineSensitiveRevealRemapPending = false
@@ -2650,6 +2663,7 @@ class ChatViewController: MessagesViewController {
     var archiveOpeningWaitExpired = false
     var archiveHistoryFailureFallbackRequestID: UUID?
     var archiveHistoryFailureFallbackIsVisible = false
+    var savedPositionCachePresentationContext: ChatSavedPositionCachePresentationContext?
     var archiveReferenceResolutionID: UUID?
     var archiveReferenceResolutionTask: Task<Void, Never>?
     var archiveWindowTargetOpenRequest: ChatOpenMessageRequest?
@@ -2745,12 +2759,11 @@ class ChatViewController: MessagesViewController {
     
 // attachments
     var chatAttachmentFlowCoordinator: ChatAttachmentFlowCoordinating? = nil
-    internal var mediaAttachmentReceive: (ChatEncryptedAttachmentDescriptor, @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask = { descriptor, completion in
-        ChatEncryptedAttachmentReceiver.shared.receive(descriptor, completion: completion)
-    }
+    internal var mediaAttachmentReceive: ((ChatEncryptedAttachmentDescriptor, @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask)?
     internal var mediaPresentationForTesting: ((ChatMediaOpeningKind, [URL], URL) -> Void)?
     internal var mediaOpenTasks: [ChatEncryptedAttachmentReceiveTask] = []
     internal var mediaOpenGeneration = UUID()
+    internal var mediaDownloadTask: Task<Void, Never>?
     internal var documentPreviewURL: URL?
 
 #if DEBUG
@@ -2790,8 +2803,6 @@ class ChatViewController: MessagesViewController {
     internal var navigationAvatarItem: UIBarButtonItem? = nil
     internal var savedMessagesSearchNavigationItem: UIBarButtonItem? = nil
     private var splitChatCloseNavigationItem: UIBarButtonItem?
-    private var navigationTitleWidthConstraint: NSLayoutConstraint? = nil
-    private var navigationTitleHeightConstraint: NSLayoutConstraint? = nil
 
 // Pin message bar
     internal var groupProjectionObserver: ChatGroupProjectionObserver? = nil
@@ -3174,6 +3185,60 @@ class ChatViewController: MessagesViewController {
         self.chatOpenPerformanceTraceLifecycle.currentContext
     }
 
+    #if DEBUG
+    private var chatOpenCachedContentDiagnosticContext: ChatOpenPerformanceTraceContext?
+    private var chatOpenFreshContentDiagnosticContext: ChatOpenPerformanceTraceContext?
+    #endif
+
+    /// Cache transaction receipts and verified history completion are separate
+    /// clocks. Actual first onscreen content requires video/display evidence.
+    /// This diagnostic observes existing authority; it never creates a scope.
+    internal func recordChatOpenVisibleContentIfNeeded(
+        context: ChatOpenPerformanceTraceContext?, allowsFreshReceipt: Bool = true
+    ) {
+        #if DEBUG
+        guard DeviceQADiagnostics.shared.isEnabled, let context,
+              self.chatOpenPerformanceTraceLifecycle.isCurrent(context),
+              !self.showSkeletonObserver.value,
+              self.datasource.contains(where: { !$0.isFakeMessage }) else { return }
+        let phase: DeviceQADiagnostics.ChatPhase
+        if self.archiveWindowCommittedCoverageGeneration != nil,
+           self.committedTimelineScope() != nil {
+            guard allowsFreshReceipt else { return }
+            guard self.chatOpenFreshContentDiagnosticContext != context else { return }
+            self.chatOpenFreshContentDiagnosticContext = context
+            phase = .content
+        } else if self.archiveHistoryFailureFallbackIsVisible {
+            guard self.chatOpenCachedContentDiagnosticContext != context else { return }
+            self.chatOpenCachedContentDiagnosticContext = context
+            phase = .cachedContent
+        } else {
+            return
+        }
+        DeviceQADiagnostics.shared.recordChat(phase,
+            conversation: self.archiveEngineConversationKey,
+            contextCode: context.traceID, purposeCode: Int(context.purposeCode))
+        #endif
+    }
+
+    internal func performCachedChatOpenPresentationTransaction(updates: () -> Void) {
+        #if DEBUG
+        guard DeviceQADiagnostics.shared.isEnabled else {
+            updates()
+            return
+        }
+        let context = self.chatOpenPerformanceTraceContext
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            self?.recordChatOpenVisibleContentIfNeeded(context: context, allowsFreshReceipt: false)
+        }
+        updates()
+        CATransaction.commit()
+        #else
+        updates()
+        #endif
+    }
+
     /// Route acceptance is the sole creator of an open-performance generation.
     @discardableResult
     internal func acceptChatOpenPerformanceTrace(
@@ -3207,6 +3272,13 @@ class ChatViewController: MessagesViewController {
             context: context,
             emitsOpenRequest: true
         )
+        #if DEBUG
+        DeviceQADiagnostics.shared.recordChatOpen(
+            conversation: self.archiveEngineConversationKey,
+            contextCode: context.traceID,
+            purposeCode: Int(context.purposeCode)
+        )
+        #endif
         self.chatOpenPerformanceTraceConversationKey = conversationKey
         self.chatOpenPerformanceTraceTargetFingerprint =
             semanticTargetFingerprint
@@ -3288,12 +3360,24 @@ class ChatViewController: MessagesViewController {
                 return
             }
             if receipt != .skeleton {
-                _ = self.chatOpenPerformanceTraceLifecycle
+                let recorded = self.chatOpenPerformanceTraceLifecycle
                     .recordPresentationReceipt(
                         receipt,
                         context: context,
                         schedulesStableFrame: false
                     )
+                #if DEBUG
+                if receipt == .content {
+                    self.recordChatOpenVisibleContentIfNeeded(context: context)
+                } else if recorded {
+                    DeviceQADiagnostics.shared.recordChat(
+                        .empty,
+                        conversation: self.archiveEngineConversationKey,
+                        contextCode: context.traceID,
+                        purposeCode: Int(context.purposeCode)
+                    )
+                }
+                #endif
             }
             guard self.chatOpenPerformanceTraceLifecycle
                 .hasRecordedPresentationReceipt(receipt, context: context) else {
@@ -3313,11 +3397,21 @@ class ChatViewController: MessagesViewController {
         updates()
         if receipt == .skeleton,
            self.hasCommittedChatOpenPerformanceReceipt(.skeleton) {
-            _ = self.chatOpenPerformanceTraceLifecycle.recordPresentationReceipt(
+            let recorded = self.chatOpenPerformanceTraceLifecycle.recordPresentationReceipt(
                 .skeleton,
                 context: context,
                 schedulesStableFrame: false
             )
+            #if DEBUG
+            if recorded {
+                DeviceQADiagnostics.shared.recordChat(
+                    .skeleton,
+                    conversation: self.archiveEngineConversationKey,
+                    contextCode: context.traceID,
+                    purposeCode: Int(context.purposeCode)
+                )
+            }
+            #endif
         }
         CATransaction.commit()
     }
@@ -3421,6 +3515,14 @@ class ChatViewController: MessagesViewController {
         ) else {
             return false
         }
+        #if DEBUG
+        DeviceQADiagnostics.shared.recordChat(
+            .stable,
+            conversation: self.archiveEngineConversationKey,
+            contextCode: context.traceID,
+            purposeCode: Int(context.purposeCode)
+        )
+        #endif
         if self.chatOpenPerformanceTraceLifecycle
             .hasCommittedTerminalPresentationReceipt(context: context),
            self.chatOpenStableTargetAcknowledgementGate.acknowledge(
@@ -4010,10 +4112,12 @@ class ChatViewController: MessagesViewController {
     }()
 
     var titleButton: UIButton = {
-        let button = UIButton(frame: .zero)
+        let button = ChatNavigationTitleButton(frame: .zero)
 
         button.backgroundColor = .clear
         button.layer.cornerRadius = 0
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         if #available(iOS 15.0, *) {
             var configuration = UIButton.Configuration.plain()
             configuration.contentInsets = .zero
@@ -5390,7 +5494,6 @@ class ChatViewController: MessagesViewController {
         commitPendingWidthTransitionLayoutRemapIfReady()
         recordWidthTransitionLayoutFinalizationObservationIfNeeded()
         synchronizeReadVisibleGeometryEpoch()
-        updateNavbarTitleWidth()
         updateFloatingControlsFrames(animated: false, ensureComposerLayout: false)
         updateInitialMessageOverlayFrame()
         updateFloatingBubblesVisibility(animated: false)
@@ -6249,7 +6352,6 @@ class ChatViewController: MessagesViewController {
             titleLabel.attributedText = title
         }
         initStatus()
-        updateNavbarTitleWidth()
     }
 
     private func currentExpandedSplitChatContext() -> (
@@ -6376,16 +6478,6 @@ class ChatViewController: MessagesViewController {
             navigationTitleEffectView.effect = glass
         }
 
-        if navigationTitleWidthConstraint == nil {
-            titleButton.translatesAutoresizingMaskIntoConstraints = false
-            let widthConstraint = titleButton.widthAnchor.constraint(lessThanOrEqualToConstant: 140)
-            widthConstraint.priority = UILayoutPriority(999)
-            let heightConstraint = titleButton.heightAnchor.constraint(equalToConstant: NativeGlassBarStyle.minimumHeight)
-            NSLayoutConstraint.activate([widthConstraint, heightConstraint])
-            navigationTitleWidthConstraint = widthConstraint
-            navigationTitleHeightConstraint = heightConstraint
-        }
-
         titleStack.isUserInteractionEnabled = false
         titleStack.alignment = .fill
         titleLabel.textAlignment = .center
@@ -6467,41 +6559,6 @@ class ChatViewController: MessagesViewController {
             side: .left,
             animated: false
         )
-    }
-
-    private var navigationTitlePreferredWidthConstraint: NSLayoutConstraint?
-
-    private func updateNavbarTitleWidth() {
-        guard navigationItem.titleView === titleButton,
-              let navigationTitleWidthConstraint else { return }
-        let measuredNavigationBarWidth = navigationController?.navigationBar.bounds.width ?? 0
-        let measuredViewWidth = viewIfLoaded?.bounds.width ?? 0
-        let navBarWidth: CGFloat
-        if measuredNavigationBarWidth > 0.5 {
-            navBarWidth = measuredNavigationBarWidth
-        } else if measuredViewWidth > 0.5 {
-            navBarWidth = measuredViewWidth
-        } else {
-            // `configureNavbar()` intentionally runs before the push so the
-            // first navigation frame already contains title and avatar.
-            // Keep the installed 140-point width until UIKit supplies geometry;
-            // writing zero here collapses the title for the whole transition.
-            return
-        }
-        let targetWidth = NavigationTitlePillSizing.width(
-            columnWidth: navBarWidth, bottomPillWidth: xabberInputView?.composerPillWidth ?? 0)
-        if navigationTitlePreferredWidthConstraint == nil {
-            let preferred = titleButton.widthAnchor.constraint(equalToConstant: targetWidth)
-            preferred.priority = UILayoutPriority(998)
-            preferred.isActive = true
-            navigationTitlePreferredWidthConstraint = preferred
-        }
-        if abs((navigationTitlePreferredWidthConstraint?.constant ?? 0) - targetWidth) > 0.5 {
-            navigationTitlePreferredWidthConstraint?.constant = targetWidth
-        }
-        if abs(navigationTitleWidthConstraint.constant - targetWidth) > 0.5 {
-            navigationTitleWidthConstraint.constant = targetWidth
-        }
     }
 
     internal func setupFloatingGlassBubbles() {
@@ -8656,6 +8713,7 @@ class ChatViewController: MessagesViewController {
     /// test teardown may both reach it without reviving or double-finishing
     /// work. Cancelled navigation transitions must never enter this boundary.
     internal func performTerminalChatResourceTeardown() {
+        self.stopArchiveEnginePresentationSubscription()
         self.cancelMediaOpening()
         self.cancelActiveAudioRecordingForLifecycle()
         self.cancelChatOpenPerformanceTrace()
@@ -8847,6 +8905,7 @@ class ChatViewController: MessagesViewController {
     
     deinit {
         self.mediaOpenTasks.forEach { $0.cancel() }
+        self.mediaDownloadTask?.cancel()
         // Do not initialize lazy coordinators while the object is already in
         // deallocation. Normal disappearance runs the complete policy above;
         // this fallback touches only resources that already exist eagerly.
@@ -9034,13 +9093,14 @@ extension ChatViewController {
         let fallback = VoiceMessageDescriptor(
             referencePrimary: audio.primary,
             containerMessagePrimary: containerPrimary,
-            remoteURL: audio.encryptedAttachment?.sourceURL,
+            remoteURL: audio.encryptedAttachment?.sourceURL ?? audio.url,
             decodedURL: audio.encryptedAttachment?.requiresAuthentication == true ? nil : audio.url,
             duration: TimeInterval(audio.duration),
             downloaded: audio.encryptedAttachment?.requiresAuthentication == true ? false : (audio.downloaded || audio.url != nil),
             pcm: audio.pcm,
             sentDate: sentDate,
-            encryptedAttachment: audio.encryptedAttachment
+            encryptedAttachment: audio.encryptedAttachment,
+            owner: owner
         )
         return voiceMessageDescriptorFromRealm(
             referencePrimary: audio.primary,
@@ -9086,7 +9146,8 @@ extension ChatViewController {
                 pcm: reference.meteringLevels ?? fallback?.pcm ?? [],
                 sentDate: sentDate == Date.distantPast ? reference.sentDate : sentDate,
                 encryptedAttachment: attachment.requiresAuthentication ? attachment : nil,
-                authenticatedAttachmentCacheIdentity: authenticatedCacheIdentity
+                authenticatedAttachmentCacheIdentity: authenticatedCacheIdentity,
+                owner: reference.owner
             )
         } catch {
             DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
@@ -9115,6 +9176,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         self.isStackedNavigationPresentationPreparationCancelled = false
         self.isPreparingStackedNavigationPresentation = true
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = true
+        self.prepareArchiveEngineRequestBeforeLoadingViewIfNeeded()
         self.loadViewIfNeeded()
 
         if let targetBounds,
@@ -9231,6 +9293,9 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
     }
 
     func cancelStackedNavigationPresentationPreparation() {
+        if self.archivePreparedOpenIntent != nil {
+            self.detachArchiveEnginePresentationDemand()
+        }
         self.isStackedNavigationPresentationPreparationCancelled = true
         self.isPreparingStackedNavigationPresentation = false
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = false
