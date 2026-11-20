@@ -634,7 +634,7 @@ enum LocalMessageNotificationPreviewFactory {
         )
     }
 
-    private static func canonicalConversationType(
+    internal static func canonicalConversationType(
         _ rawValue: String,
         parsedType: String?
     ) -> String {

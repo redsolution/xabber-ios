@@ -35,7 +35,10 @@ enum XabberRealmSchema {
     /// projections remain unmarked; no identity, session or history is imported.
     /// Schema 27 removes UID-derived local order and rebuilds the local index.
     /// Persisted message bodies, opaque identities and crypto state are kept.
-    static let current: UInt64 = 27
+    /// Schema 28 added a default-false deferred displayed intent. Schema 29
+    /// preserves intermediate schema-28 intents and initializes new metadata.
+    /// Schema 30 adds per-message normal marker tracking and acknowledged proof.
+    static let current: UInt64 = 30
 }
 
 
@@ -448,6 +451,62 @@ func makeRealmMigrationConfiguration(
                 // receive. Keep history untouched and start with no evidence.
                 migration.enumerateObjects(ofType: MessageStanzaStorageItem.className()) { _, newObject in
                     newObject?["omemo2ReplayFingerprint"] = nil
+                }
+            }
+            if oldSchemaVersion < 30,
+               let newMessageSchema = migration.newSchema.objectSchema.first(where: { $0.className == MessageStorageItem.className() }) {
+                let oldProperties = Set(migration.oldSchema.objectSchema
+                    .first(where: { $0.className == MessageStorageItem.className() })?
+                    .properties.map(\.name) ?? [])
+                let newProperties = Set(newMessageSchema.properties.map(\.name))
+                migration.enumerateObjects(ofType: MessageStorageItem.className()) { _, row in
+                    guard let row else { return }
+                    if newProperties.contains("normalDisplayedStanzaID") && !oldProperties.contains("normalDisplayedStanzaID") {
+                        row["normalDisplayedStanzaID"] = ""
+                    }
+                    if newProperties.contains("displayedMarkerAcked") && !oldProperties.contains("displayedMarkerAcked") {
+                        row["displayedMarkerAcked"] = false
+                    }
+                    for field in ["normalDisplayedAttemptBinding", "deferredDisplayedAttemptBinding",
+                                  "displayedMarkerAcknowledgedBinding"]
+                    where newProperties.contains(field) && !oldProperties.contains(field) {
+                        row[field] = ""
+                    }
+                }
+            }
+            if oldSchemaVersion < 29,
+               let newMessageSchema = migration.newSchema.objectSchema.first(where: { $0.className == MessageStorageItem.className() }) {
+                let oldProperties = Set(migration.oldSchema.objectSchema
+                    .first(where: { $0.className == MessageStorageItem.className() })?
+                    .properties.map(\.name) ?? [])
+                let newProperties = Set(newMessageSchema.properties.map(\.name))
+                migration.enumerateObjects(ofType: MessageStorageItem.className()) { old, row in
+                    guard let row else { return }
+                    if oldSchemaVersion < 28 || !oldProperties.contains("pendingDeferredDisplayed") {
+                        // Existing rows never acquire an inferred display intent.
+                        row["pendingDeferredDisplayed"] = false
+                    }
+                    if oldSchemaVersion < 28 || !oldProperties.contains("deferredDisplayedStanzaID") {
+                        row["deferredDisplayedStanzaID"] = ""
+                    }
+                    if oldSchemaVersion < 28 || !oldProperties.contains("deferredDisplayedAttemptGeneration") {
+                        row["deferredDisplayedAttemptGeneration"] = ""
+                    }
+                    // Intermediate schema 28 could persist the intent before
+                    // the marker stanza-ID field existed. Preserve it and
+                    // give it a durable unique ID without inventing an attempt.
+                    let hasPending = oldSchemaVersion >= 28 && oldProperties.contains("pendingDeferredDisplayed") &&
+                        (old?["pendingDeferredDisplayed"] as? Bool == true)
+                    if hasPending && (row["deferredDisplayedStanzaID"] as? String ?? "").isEmpty {
+                        row["deferredDisplayedStanzaID"] = "deferred-displayed-\(UUID().uuidString)"
+                        row["deferredDisplayedAttemptGeneration"] = ""
+                    }
+                    if newProperties.contains("liveUnreadIngressKind_") && !oldProperties.contains("liveUnreadIngressKind_") {
+                        row["liveUnreadIngressKind_"] = ""
+                    }
+                    if newProperties.contains("liveUnreadMembershipUnknown") && !oldProperties.contains("liveUnreadMembershipUnknown") {
+                        row["liveUnreadMembershipUnknown"] = false
+                    }
                 }
             }
             if oldSchemaVersion < 27,

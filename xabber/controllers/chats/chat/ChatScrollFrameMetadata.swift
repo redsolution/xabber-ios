@@ -15,6 +15,7 @@ struct ChatScrollVisibleRow: Equatable {
     let position: ChatTimelinePositionKey
     let isOutgoing: Bool
     let isRead: Bool
+    let isUnresolvedLiveUnread: Bool
     let rowKind: ChatVisiblePositionPolicy.RowKind
     let isFakeMessage: Bool
     let sentDate: Date
@@ -27,6 +28,7 @@ struct ChatScrollVisibleRow: Equatable {
         position: ChatTimelinePositionKey,
         isOutgoing: Bool,
         isRead: Bool,
+        isUnresolvedLiveUnread: Bool = false,
         rowKind: ChatVisiblePositionPolicy.RowKind,
         isFakeMessage: Bool,
         sentDate: Date,
@@ -38,6 +40,7 @@ struct ChatScrollVisibleRow: Equatable {
         self.position = position
         self.isOutgoing = isOutgoing
         self.isRead = isRead
+        self.isUnresolvedLiveUnread = isUnresolvedLiveUnread
         self.rowKind = rowKind
         self.isFakeMessage = isFakeMessage
         self.sentDate = sentDate
@@ -197,6 +200,7 @@ struct ChatScrollFrameDiagnostics: Equatable {
 struct ChatScrollFrameDecision {
     let boundaryContext: ChatHistoryPagingBoundaryContext
     let readTarget: ChatScrollVisibleRow?
+    let visibleUnreadForExactRead: [ChatScrollVisibleRow]
     let floatingDate: ChatScrollFloatingDateUpdate?
     let voiceDescriptors: [VoiceMessageDescriptor]?
     let diagnostics: ChatScrollFrameDiagnostics
@@ -255,6 +259,7 @@ final class ChatScrollFramePlanner {
         operationCounter?.record(.visibleRowsVisited, by: visibleRowVisits)
 
         var readTarget: ChatScrollVisibleRow?
+        var visibleUnreadForExactRead: [ChatScrollVisibleRow] = []
         var topVisibleRow: ChatScrollVisibleRow?
         var preparedVoiceDescriptors: [VoiceMessageDescriptor] = []
 
@@ -265,10 +270,13 @@ final class ChatScrollFramePlanner {
             }
             if work.contains(.advanceReadBoundary),
                request.meaningfullyVisibleReadPrimaries.contains(row.primary),
-               row.isUnreadIncomingMessage,
-               currentReadPosition.map({ row.position > $0 }) ?? true,
-               readTarget.map({ row.position > $0.position }) ?? true {
-                readTarget = row
+               row.isUnreadIncomingMessage {
+                if row.isUnresolvedLiveUnread ||
+                    (currentReadPosition.map { row.position <= $0 } ?? false) {
+                    visibleUnreadForExactRead.append(row)
+                } else if readTarget.map({ row.position > $0.position }) ?? true {
+                    readTarget = row
+                }
             }
             if work.contains(.updateVoiceQueue) {
                 preparedVoiceDescriptors.append(contentsOf: row.voiceDescriptors)
@@ -321,6 +329,7 @@ final class ChatScrollFramePlanner {
         return ChatScrollFrameDecision(
             boundaryContext: visible.boundaryContext,
             readTarget: readTarget,
+            visibleUnreadForExactRead: visibleUnreadForExactRead,
             floatingDate: floatingDate,
             voiceDescriptors: voiceDescriptors,
             diagnostics: diagnostics
@@ -477,6 +486,7 @@ extension ChatViewController {
                 position: position,
                 isOutgoing: item.isOutgoing,
                 isRead: item.isRead,
+                isUnresolvedLiveUnread: item.isUnresolvedLiveUnread,
                 rowKind: ChatVisiblePositionPolicy.rowKind(for: item.kind),
                 isFakeMessage: item.isFakeMessage,
                 sentDate: item.sentDate,

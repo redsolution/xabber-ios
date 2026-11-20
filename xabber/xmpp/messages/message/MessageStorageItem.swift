@@ -568,6 +568,9 @@ class MessageStorageItem: Object {
     enum UnreadCounterBucket: String {
         case none
         case runtime
+        /// The server snapshot may already include this local live row. Keep
+        /// the evidence without adding it again to the server's aggregate.
+        case unresolvedSnapshotOverlap
     }
     
     override static func primaryKey() -> String? {
@@ -600,6 +603,19 @@ class MessageStorageItem: Object {
     @objc dynamic var editDate: Date? = nil
     @objc dynamic var outgoing: Bool = false
     @objc dynamic var isRead: Bool = false
+    /// A visibly read incoming message still awaiting a proof-gated marker.
+    @objc dynamic var pendingDeferredDisplayed: Bool = false
+    @objc dynamic var deferredDisplayedStanzaID: String = ""
+    @objc dynamic var deferredDisplayedAttemptGeneration: String = ""
+    /// Marker attempt and acknowledged frontier are distinct from local reads.
+    @objc dynamic var normalDisplayedStanzaID: String = ""
+    @objc dynamic var displayedMarkerAcked: Bool = false
+    @objc dynamic var normalDisplayedAttemptBinding: String = ""
+    @objc dynamic var deferredDisplayedAttemptBinding: String = ""
+    @objc dynamic var displayedMarkerAcknowledgedBinding: String = ""
+    /// Durable provenance for live rows whose snapshot membership is unknown.
+    @objc dynamic var liveUnreadIngressKind_: String = ""
+    @objc dynamic var liveUnreadMembershipUnknown: Bool = false
     
     @objc dynamic var messageType: String = MessageDisplayType.text.rawValue
     
@@ -932,6 +948,9 @@ class MessageStorageItem: Object {
     var shouldPersistArchiveQueryId: Bool = false
     var shouldReconcileMAMArchiveIdentity: Bool = false
     var countsAsRuntimeUnread: Bool = false
+    var isLiveIncomingForTimeline: Bool = false
+    var liveIncomingConnectionGeneration: UInt64?
+    var liveIncomingIngressKind: String = ""
     var authenticatedScheduledDeliveryID: String?
 
     /// New rows use the outer MAM result ID. Legacy rows intentionally fall
@@ -991,6 +1010,9 @@ class MessageStorageItem: Object {
             "shouldReconcileMAMArchiveIdentity",
             "archivePrimarySelectionConflict",
             "countsAsRuntimeUnread",
+            "isLiveIncomingForTimeline",
+            "liveIncomingConnectionGeneration",
+            "liveIncomingIngressKind",
             "groupMentionIntent",
             "groupMentionSenderRole"
         ]
@@ -2299,6 +2321,14 @@ class MessageStorageItem: Object {
 
         var shouldNotify: Bool = false
         var displayNameForNotification: String?
+        let isLiveIngress = self.conversationType == .regular &&
+            self.countsAsRuntimeUnread && self.isLiveIncomingForTimeline
+        let hasLiveProvenance = isLiveIngress &&
+            self.liveIncomingConnectionGeneration != nil &&
+            ["direct", "carbon"].contains(self.liveIncomingIngressKind)
+        if hasLiveProvenance {
+            self.liveUnreadIngressKind_ = self.liveIncomingIngressKind
+        }
 
         if let instance = realm.object(
             ofType: LastChatsStorageItem.self,
@@ -2321,7 +2351,13 @@ class MessageStorageItem: Object {
             displayNameForNotification = instance.rosterItem?.displayName
 
             if instance.lastMessage?.date ?? Date(timeIntervalSince1970: 1) > self.date {
-                self.isRead = true
+                if isLiveIngress {
+                    // Neither an older date nor matching raw IDs proves that
+                    // this newly received row was part of a sync snapshot.
+                    self.liveUnreadMembershipUnknown = true
+                } else {
+                    self.isRead = true
+                }
                 if self.outgoing,
                     self.archivedId.isNotEmpty,
                     let timeInterval = TimeInterval(self.archivedId) {

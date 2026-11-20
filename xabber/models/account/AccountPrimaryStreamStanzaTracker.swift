@@ -126,6 +126,17 @@ struct PrimaryStreamTrackedStanza: Equatable {
     let generation: UInt64
 }
 
+/// Created only while the tracker atomically matches a transmitted stanza to
+/// its stream-management acknowledgement. A queued or merely tracked stanza
+/// cannot manufacture this evidence.
+struct PrimaryStreamAcknowledgedTransmission: Equatable {
+    let stanza: PrimaryStreamTrackedStanza
+
+    fileprivate init(stanza: PrimaryStreamTrackedStanza) {
+        self.stanza = stanza
+    }
+}
+
 enum PrimaryStreamTrackingLimitViolation: Equatable {
     case countLimit(max: Int)
     case retainedXMLByteLimit(max: Int, attempted: Int)
@@ -836,6 +847,21 @@ final class AccountPrimaryStreamStanzaTracker {
     }
 
     @discardableResult
+    func noteAckWithTransmissionEvidence(ids: [String]) -> [PrimaryStreamAcknowledgedTransmission] {
+        queue.sync {
+            var removedAny = false
+            let evidence = ids.compactMap { id -> PrimaryStreamAcknowledgedTransmission? in
+                let transmitted = transmittedIds.contains(id)
+                guard let stanza = removeLocked(id: id) else { return nil }
+                removedAny = true
+                return transmitted ? PrimaryStreamAcknowledgedTransmission(stanza: stanza) : nil
+            }
+            if removedAny { scheduleTimeoutLocked() }
+            return evidence
+        }
+    }
+
+    @discardableResult
     func noteIQResponse(stanzaId: String?, type: String?) -> PrimaryStreamTrackedStanza? {
         guard let stanzaId = stanzaId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !stanzaId.isEmpty,
@@ -893,6 +919,20 @@ final class AccountPrimaryStreamStanzaTracker {
             let removed = ackedIds.compactMap { removeLocked(id: $0) }
             scheduleTimeoutLocked()
             return removed
+        }
+    }
+
+    @discardableResult
+    func noteResumeSucceededWithTransmissionEvidence(ackedIds: [String]) -> [PrimaryStreamAcknowledgedTransmission] {
+        queue.sync {
+            timeoutsSuspended = false
+            let evidence = ackedIds.compactMap { id -> PrimaryStreamAcknowledgedTransmission? in
+                let transmitted = transmittedIds.contains(id)
+                guard let stanza = removeLocked(id: id) else { return nil }
+                return transmitted ? PrimaryStreamAcknowledgedTransmission(stanza: stanza) : nil
+            }
+            scheduleTimeoutLocked()
+            return evidence
         }
     }
 

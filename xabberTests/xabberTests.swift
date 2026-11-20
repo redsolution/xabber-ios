@@ -15385,6 +15385,20 @@ final class MessageReceiverBatchingTests: XCTestCase {
         return XMPPMessage(from: root)
     }
 
+    func testIdenticalLiveMessagesFromDifferentConnectionGenerationsRemainDistinctInQueue() throws {
+        let message = try makeMessage(id: "same-message")
+        let date = Date(timeIntervalSince1970: 1)
+        let old = MessageManager.MessageQueueItem(message, messageId: "same-message", archivedFrom: nil,
+            isRead: false, date: date, state: .deliver, queryId: nil,
+            countsAsRuntimeUnread: true, liveIncomingConnectionGeneration: 101)
+        let current = MessageManager.MessageQueueItem(message, messageId: "same-message", archivedFrom: nil,
+            isRead: false, date: date, state: .deliver, queryId: nil,
+            countsAsRuntimeUnread: true, liveIncomingConnectionGeneration: 102)
+
+        XCTAssertNotEqual(old, current)
+        XCTAssertEqual(Set([old, current]).count, 2)
+    }
+
     func testEnqueueCollectionBatchesIntoMessagesQueue() throws {
         let manager = MessageManager(withOwner: owner, activeStream: false)
         manager.unsubscribeReceiver()

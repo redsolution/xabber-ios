@@ -329,6 +329,7 @@ extension Account: XMPPStreamDelegate {
             DDLogDebug("ignore stale primary stream didAuthenticate jid=\(self.jid)")
             return
         }
+        self.noteAuthenticatedArchiveIngressStream(sender)
         DDLogDebug("primary stream didAuthenticate jid=\(self.jid) resource=\(sender.myJID?.resource ?? "none") phase=\(self.connectionGate.snapshot().phase.rawValue)")
         self.logConnectionDiagnostics(
             event: "authentication_succeeded",
@@ -371,7 +372,8 @@ extension Account: XMPPStreamDelegate {
         let ackedIds = (resumedStanzaIds as? [Any])?.compactMap { $0 as? String } ?? []
         if didResume {
             self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds)
-            _ = self.primaryStreamStanzaTracker.noteResumeSucceeded(ackedIds: ackedIds)
+            let evidence = self.primaryStreamStanzaTracker.noteResumeSucceededWithTransmissionEvidence(ackedIds: ackedIds)
+            self.persistAcknowledgedDisplayedMarkers(evidence)
         } else {
             self.omemo.preparedOMEMO2TransportDidDisconnect(canResume: false)
             _ = self.primaryStreamStanzaTracker.noteResumeFailedOrFullReconnect()
@@ -523,6 +525,7 @@ extension Account: XMPPStreamDelegate {
             DDLogDebug("ignore stale primary stream disconnect jid=\(self.jid)")
             return
         }
+        self.noteDisconnectedArchiveIngressStream(sender)
         PrivacyProxyClient.shared.streamDidDisconnect(sender, owner: self.jid)
         self.cancelPendingGracefulDisconnect()
         DDLogDebug("primary stream didDisconnect jid=\(self.jid) error=\(self.disconnectErrorDescription(error)) phase=\(self.connectionGate.snapshot().phase.rawValue)")
@@ -643,7 +646,7 @@ extension Account: XMPPStreamDelegate {
         }
         switch true {
             case didRouteCanonicalGroupIQ: break
-            case self.syncManager.read(withIQ: iq):
+            case self.syncManager.read(withIQ: iq, sourceStream: sender):
                 AccountManager.shared.markAsConnected(jid: jid)
                 _ = self.syncManager.checkNextPage(sender, in: iq)
                 break
@@ -753,6 +756,7 @@ extension Account: XMPPStreamDelegate {
     }
     
     func xmppStream(_ sender: XMPPStream, didReceive message: XMPPMessage) {
+        let liveIncomingGeneration = self.archiveEngineConnectionGeneration(for: sender)
 
         self.logConnectionDiagnostics(
             event: "stanza_receive_message",
@@ -824,9 +828,9 @@ extension Account: XMPPStreamDelegate {
                     authenticatedSender: authenticatedSender,
                     authenticatedScheduleDelivery: authenticatedScheduleDelivery)
             } else if isCarbonForwarded(message) {
-                self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
             } else {
-                self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
             }
             return
         }
@@ -950,7 +954,7 @@ extension Account: XMPPStreamDelegate {
                 if self.chatMarkers.read(withMessage: message) {
                     return
                 } else {
-                    self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
                 }
             } else {
                 if let favoritesNode = AccountManager.shared.find(for: self.jid)?.favorites.node,
@@ -982,7 +986,7 @@ extension Account: XMPPStreamDelegate {
                 } else if self.trustSharingManager.didReceivedListOfContactsDevices(message: message, encryption: encryption) {
                     return
                 } else {
-                    self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
                 }
             }
         case .groupchat:
@@ -1041,7 +1045,27 @@ extension Account: XMPPStreamDelegate {
 
     func xmppStream(_ sender: XMPPStream, willSend message: XMPPMessage) -> XMPPMessage? {
         guard sender === self.xmppStream else { return message }
-        guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true) else { return nil }
+        let stanzaID = message.elementID ?? ""
+        let isNormalDisplayed = stanzaID.hasPrefix("ChatMarkers: ") &&
+            message.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0") != nil
+        let isDeferredDisplayed = stanzaID.hasPrefix("deferred-displayed-")
+        if isNormalDisplayed || isDeferredDisplayed {
+            guard AccountManager.shared.find(for: jid) === self,
+                  let realm = try? WRealm.safe() else {
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+            realm.refresh()
+            guard DeferredDisplayedMarkerStore.allowsNormalDisplayedAtWillSend(message, owner: jid, in: realm),
+                  DeferredDisplayedMarkerCoordinator.shared.allowsDeferredAtWillSend(
+                    message, owner: jid, generation: archiveEngineConnectionGeneration(for: sender), in: realm
+                  ) else {
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+        }
+        guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true,
+            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed)) else { return nil }
         self.omemo.queuePreparedOMEMO2Transport(message, finalDelegate: true)
         return message
     }
@@ -1254,10 +1278,34 @@ extension Account: XMPPStreamManagementDelegate {
         self.logConnectionDiagnostics(event: "stream_management_ack_requested")
     }
 
+    private func persistAcknowledgedDisplayedMarkers(_ evidence: [PrimaryStreamAcknowledgedTransmission]) {
+        guard !evidence.isEmpty, AccountManager.shared.find(for: jid) === self else { return }
+        do {
+            let realm = try WRealm.safe()
+            guard !realm.isInWriteTransaction else { return }
+            var acknowledged = [DeferredDisplayedAcknowledgedMarker]()
+            try realm.write {
+                guard AccountManager.shared.find(for: jid) === self else { return }
+                acknowledged = DeferredDisplayedMarkerStore.acknowledgeTrackedMarkersAndCollect(evidence, owner: jid, in: realm)
+            }
+            if !acknowledged.isEmpty, AccountManager.shared.find(for: jid) === self,
+               archiveEngineConnectionGeneration(for: xmppStream) != nil {
+                DeferredDisplayedMarkerCoordinator.shared.kickPending(owner: jid)
+                for marker in acknowledged {
+                    SyncUnknownReadResolutionCoordinator.shared.schedule(marker, account: self)
+                }
+            }
+        } catch {
+            DDLogDebug("Unable to persist acknowledged displayed marker: \(error.localizedDescription)")
+        }
+    }
+
     func xmppStreamManagement(_ sender: XMPPStreamManagement, didReceiveAckForStanzaIds stanzaIds: [Any]) {
+        guard sender === self.sm else { return }
         let ackedIds = stanzaIds.compactMap { $0 as? String }
-        if sender === self.sm { self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds) }
-        _ = self.primaryStreamStanzaTracker.noteAck(ids: ackedIds)
+        self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds)
+        let evidence = self.primaryStreamStanzaTracker.noteAckWithTransmissionEvidence(ids: ackedIds)
+        self.persistAcknowledgedDisplayedMarkers(evidence)
         self.primaryStreamAckRequestCoordinator.noteAcknowledgedStanzaIds(ackedIds)
         self.logConnectionDiagnostics(
             event: "stream_management_ack_received",

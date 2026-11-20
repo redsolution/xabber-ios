@@ -1225,6 +1225,45 @@ class NotifyManager {
         }
     }
     
+    internal static func exactMessageNotificationIdentifiers(
+        _ records: [(identifier: String, userInfo: [AnyHashable: Any])],
+        owner: String, jid: String, conversationType: String, stanzaIds: Set<String>
+    ) -> [String] {
+        let ids = stanzaIds.filter { !$0.isEmpty }
+        guard !owner.isEmpty, !jid.isEmpty, !ids.isEmpty,
+              let type = ClientSynchronizationManager.ConversationType(rawValue: conversationType) else { return [] }
+        let canonicalType = LocalMessageNotificationPreviewFactory.canonicalConversationType(
+            type.rawValue, parsedType: nil
+        )
+        return records.compactMap { record in
+            guard let recordOwner = record.userInfo["owner"] as? String,
+                  recordOwner.utf8.elementsEqual(owner.utf8),
+                  let recordJid = record.userInfo["jid"] as? String,
+                  recordJid.utf8.elementsEqual(jid.utf8),
+                  record.userInfo["conversation_type"] as? String == canonicalType,
+                  let stanzaId = record.userInfo["stanzaId"] as? String,
+                  ids.contains(where: { $0.utf8.elementsEqual(stanzaId.utf8) }) else { return nil }
+            return record.identifier
+        }
+    }
+
+    internal func clearExactMessageNotifications(
+        owner: String, jid: String, conversationType: String, stanzaIds: Set<String>
+    ) {
+        guard !owner.isEmpty, !jid.isEmpty, !conversationType.isEmpty,
+              stanzaIds.contains(where: { !$0.isEmpty }) else { return }
+        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+            let records = notifications.map {
+                (identifier: $0.request.identifier, userInfo: $0.request.content.userInfo)
+            }
+            let identifiers = Self.exactMessageNotificationIdentifiers(
+                records, owner: owner, jid: jid, conversationType: conversationType, stanzaIds: stanzaIds
+            )
+            guard !identifiers.isEmpty else { return }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+    }
+
     func clearNotifications(forMessage stanzaIds: [String]) {
         DispatchQueue.main.async {
             UNUserNotificationCenter.current().getDeliveredNotifications { (notifications) in

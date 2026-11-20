@@ -103,6 +103,15 @@ actor AccountArchiveEngine {
     }
 
     private var unreadScanProgress: [ArchiveConversationKey: UnreadScanProgress] = [:]
+    private struct BackgroundReconciliationKey: Hashable {
+        let conversation: ArchiveConversationKey
+        let generation: UInt64
+    }
+    private struct BackgroundReconciliationTask {
+        let id: UUID
+        let task: Task<ValidatedArchiveTransportPage, Error>
+    }
+    private var backgroundReconciliations: [BackgroundReconciliationKey: BackgroundReconciliationTask] = [:]
     private struct ConnectionState {
         let generation: UInt64
     }
@@ -184,6 +193,12 @@ actor AccountArchiveEngine {
     private var continuations: [ArchiveConversationKey: [UUID: AsyncStream<ArchiveWindowState>.Continuation]] = [:]
     private var liveEdgeContinuations:
         [ArchiveConversationKey: [UUID: AsyncStream<ArchiveLiveEdgeAdmission>.Continuation]] = [:]
+    private var liveIncomingContinuations:
+        [ArchiveConversationKey: [UUID: AsyncStream<ChatTimelineLiveIncomingAdmission>.Continuation]] = [:]
+    private var pendingLiveIncomingPrimaryIDs: [ArchiveConversationKey: [String]] = [:]
+    // Ingress can commit before the ordered connection transition reaches
+    // this actor. Staging conveys no presentation or archive authority.
+    private var stagedLiveIncomingPrimaryIDs: [UInt64: [ArchiveConversationKey: [String]]] = [:]
     private var localOutgoingContinuations:
         [ArchiveConversationKey: [UUID: AsyncStream<ChatTimelineLocalOutgoingAdmission>.Continuation]] = [:]
     private var pendingLocalOutgoingAdmissions:
@@ -230,6 +245,51 @@ actor AccountArchiveEngine {
 
     func currentState(for conversation: ArchiveConversationKey) -> ArchiveWindowState? {
         states[conversation]
+    }
+
+    /// Fetches a bounded latest page for non-presentation reconciliation.
+    /// The returned page is ephemeral: callers must independently match its
+    /// cursor/primary identities to scoped persisted rows before using it as
+    /// proof. It never changes the visible intent, state, or coverage ledger.
+    func reconcileLatestInBackground(for conversation: ArchiveConversationKey,
+        expectedGeneration: UInt64) async throws -> ValidatedArchiveTransportPage {
+        guard conversation.owner == owner else { throw ArchiveTransportError.authentication }
+        guard connection?.generation == expectedGeneration else { throw ArchiveTransportError.disconnected }
+        let key = BackgroundReconciliationKey(conversation: conversation, generation: expectedGeneration)
+        if let existing = backgroundReconciliations[key] {
+            return try await existing.task.value
+        }
+        let id = UUID()
+        let task = Task { try await self.executeBackgroundReconciliation(key) }
+        backgroundReconciliations[key] = BackgroundReconciliationTask(id: id, task: task)
+        defer {
+            if backgroundReconciliations[key]?.id == id { backgroundReconciliations.removeValue(forKey: key) }
+        }
+        return try await task.value
+    }
+
+    private func executeBackgroundReconciliation(_ key: BackgroundReconciliationKey) async throws -> ValidatedArchiveTransportPage {
+        var failures = 0
+        while connection?.generation == key.generation {
+            do {
+                _ = try await admissionProvider.admit(key.conversation, connectionGeneration: key.generation)
+                guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
+                let queryID = "archive.background.\(UUID().uuidString)"
+                let freshness = ArchiveFreshnessToken.sessionMAM(connectionGeneration: key.generation, queryID: queryID)
+                let intent = ArchiveWindowIntent(conversation: key.conversation, locator: .latest,
+                    contextBefore: 0, contextAfter: 0, priority: .nearEdgePrefetch)
+                let request = makeRequest(intent: intent, queryID: queryID, generation: key.generation,
+                    proofFingerprint: freshness.fingerprint)
+                let receipt = try await transport.request(request, priority: .nearEdgePrefetch)
+                guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
+                return try ArchiveTransportReceiptValidator.validate(receipt, for: request)
+            } catch {
+                guard connection?.generation == key.generation, isRetryable(error), failures < 1 else { throw error }
+                failures += 1
+                await retryClock.sleep(retryClock.jitter(retryDelays[failures - 1]))
+            }
+        }
+        throw ArchiveTransportError.disconnected
     }
 
     func resolveStanzaReference(
@@ -303,6 +363,69 @@ actor AccountArchiveEngine {
         for conversation: ArchiveConversationKey
     ) -> ArchiveLiveEdgeAdmission? {
         currentLiveEdgeAdmissions[conversation]
+    }
+
+    func liveIncomingAdmissions(
+        for conversation: ArchiveConversationKey
+    ) -> AsyncStream<ChatTimelineLiveIncomingAdmission> {
+        guard conversation.owner == owner else { return AsyncStream { $0.finish() } }
+        let token = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(600)) { continuation in
+            liveIncomingContinuations[conversation, default: [:]][token] = continuation
+            if let generation = connection?.generation ?? pendingConnectionGeneration,
+               let primaryIDs = pendingLiveIncomingPrimaryIDs[conversation], !primaryIDs.isEmpty {
+                continuation.yield(ChatTimelineLiveIncomingAdmission(
+                    conversation: conversation, primaryIDs: primaryIDs, connectionGeneration: generation
+                ))
+            }
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeLiveIncomingContinuation(token, for: conversation) }
+            }
+        }
+    }
+
+    func liveIncomingDidPersist(_ admission: ChatTimelineLiveIncomingAdmission) {
+        guard admission.conversation.owner == owner,
+              let generation = admission.connectionGeneration, generation > 0 else { return }
+        if connection?.generation == generation {
+            publishLiveIncoming(admission, generation: generation)
+            return
+        }
+        if let active = connection?.generation, generation < active { return }
+        var conversations = stagedLiveIncomingPrimaryIDs[generation] ?? [:]
+        var pending = conversations[admission.conversation] ?? []
+        var seen = Set(pending)
+        pending.append(contentsOf: admission.primaryIDs.filter { !$0.isEmpty && seen.insert($0).inserted })
+        guard !pending.isEmpty else { return }
+        conversations[admission.conversation] = Array(pending.suffix(600))
+        stagedLiveIncomingPrimaryIDs[generation] = conversations
+        // Generations are process-wide monotonic. Bound stale staged epochs.
+        for stale in stagedLiveIncomingPrimaryIDs.keys.sorted().dropLast(2) {
+            stagedLiveIncomingPrimaryIDs.removeValue(forKey: stale)
+        }
+    }
+
+    private func publishLiveIncoming(_ admission: ChatTimelineLiveIncomingAdmission, generation: UInt64) {
+        guard connection?.generation == generation else { return }
+        var pending = pendingLiveIncomingPrimaryIDs[admission.conversation] ?? []
+        var seen = Set(pending)
+        let incoming = admission.primaryIDs.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !incoming.isEmpty else { return }
+        pending.append(contentsOf: incoming)
+        pendingLiveIncomingPrimaryIDs[admission.conversation] = Array(pending.suffix(600))
+        let scoped = ChatTimelineLiveIncomingAdmission(conversation: admission.conversation,
+            primaryIDs: incoming, connectionGeneration: generation)
+        liveIncomingContinuations[admission.conversation]?.values.forEach { $0.yield(scoped) }
+    }
+
+    private func removeLiveIncomingContinuation(
+        _ token: UUID,
+        for conversation: ArchiveConversationKey
+    ) {
+        liveIncomingContinuations[conversation]?.removeValue(forKey: token)
+        if liveIncomingContinuations[conversation]?.isEmpty == true {
+            liveIncomingContinuations.removeValue(forKey: conversation)
+        }
     }
 
     func localOutgoingAdmissions(
@@ -621,6 +744,7 @@ actor AccountArchiveEngine {
         pendingConnectionGeneration = generation
         unreadScanProgress.removeAll()
         currentLiveEdgeAdmissions.removeAll(keepingCapacity: true)
+        pendingLiveIncomingPrimaryIDs.removeAll(keepingCapacity: true)
         retryBudgets.removeAll(keepingCapacity: true)
         referenceResolutionTasks.removeAll(keepingCapacity: true)
         let formerlyActiveConversations = cancelAllActiveExecutions()
@@ -633,6 +757,14 @@ actor AccountArchiveEngine {
         }
         connection = ConnectionState(generation: generation)
         pendingConnectionGeneration = nil
+        let staged = stagedLiveIncomingPrimaryIDs.removeValue(forKey: generation) ?? [:]
+        for stale in stagedLiveIncomingPrimaryIDs.keys.filter({ $0 <= generation }) {
+            stagedLiveIncomingPrimaryIDs.removeValue(forKey: stale)
+        }
+        for (conversation, primaryIDs) in staged {
+            publishLiveIncoming(.init(conversation: conversation, primaryIDs: primaryIDs,
+                connectionGeneration: generation), generation: generation)
+        }
         replaceDirectionalIntentsForFreshConnection()
         for intent in latestIntentByConversation.values {
             let reason = ArchiveSkeletonReason.unverifiedCoverage
@@ -663,6 +795,7 @@ actor AccountArchiveEngine {
         pendingConnectionGeneration = nil
         unreadScanProgress.removeAll()
         currentLiveEdgeAdmissions.removeAll(keepingCapacity: true)
+        pendingLiveIncomingPrimaryIDs.removeAll(keepingCapacity: true)
         let formerlyActiveConversations = cancelAllActiveExecutions()
         formerlyActiveConversations.forEach { publishActivity(for: $0) }
         replaceDirectionalIntentsForFreshConnection()
@@ -2158,6 +2291,11 @@ actor AccountArchiveEngine {
     ) {
         guard hasPresentationDemand(for: conversation) else { return }
         if case .verified(let snapshot) = state {
+            let verified = Set(snapshot.messagePrimaryIDs)
+            pendingLiveIncomingPrimaryIDs[conversation]?.removeAll { verified.contains($0) }
+            if pendingLiveIncomingPrimaryIDs[conversation]?.isEmpty == true {
+                pendingLiveIncomingPrimaryIDs.removeValue(forKey: conversation)
+            }
             removePendingLocalOutgoingAdmissions(
                 primaryIDs: Set(snapshot.messagePrimaryIDs),
                 for: conversation

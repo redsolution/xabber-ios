@@ -1445,6 +1445,7 @@ extension ChatViewController {
         timelinePresentationLaneDrainObserverForTests?(.liveEdge)
         #endif
         drainPendingArchiveLiveEdgeAdmission()
+        drainPendingLiveIncomingAdmissions()
     }
 
     internal func invalidateCommittedTimelineLocalPresentation() {
@@ -1660,6 +1661,17 @@ extension ChatViewController {
                 }
             }
         }
+        if archiveLiveIncomingAdmissionTask == nil {
+            let conversation = archiveEngineConversationKey
+            archiveLiveIncomingAdmissionTask = Task { @MainActor [weak self, weak account] in
+                guard let account else { return }
+                let admissions = await account.archiveEngine.liveIncomingAdmissions(for: conversation)
+                for await admission in admissions {
+                    guard !Task.isCancelled, let self else { return }
+                    self.receiveLiveIncomingAdmission(admission)
+                }
+            }
+        }
         if archiveWindowActivityTask == nil {
             let conversation = archiveEngineConversationKey
             archiveWindowActivityTask = Task { @MainActor [weak self, weak account] in
@@ -1791,6 +1803,11 @@ extension ChatViewController {
         archiveLocalOutgoingAdmissionTask?.cancel()
         archiveLocalOutgoingAdmissionTask = nil
         archiveLocalOutgoingAdmissionInFlightPrimaryIDs.removeAll()
+        archiveLiveIncomingAdmissionTask?.cancel()
+        archiveLiveIncomingAdmissionTask = nil
+        archivePendingLiveIncomingPrimaryIDs.removeAll()
+        archivePendingLiveIncomingConnectionGeneration = nil
+        archiveLiveIncomingAdmissionInFlightID = nil
         archiveWindowActivityTask?.cancel()
         archiveWindowActivityTask = nil
         archiveBoundaryTerminalTask?.cancel()
@@ -3037,6 +3054,75 @@ extension ChatViewController {
         archiveWindowPendingLiveEdgeAdmission = admission
         archiveWindowLiveEdgeReprepareCount = 0
         drainPendingArchiveLiveEdgeAdmission()
+    }
+
+    private func receiveLiveIncomingAdmission(_ admission: ChatTimelineLiveIncomingAdmission) {
+        guard archiveLiveIncomingAdmissionTask != nil,
+              admission.conversation == archiveEngineConversationKey,
+              let generation = admission.connectionGeneration else { return }
+        if archivePendingLiveIncomingConnectionGeneration != generation {
+            archivePendingLiveIncomingPrimaryIDs.removeAll()
+            archivePendingLiveIncomingConnectionGeneration = generation
+        }
+        let known = Set(archivePendingLiveIncomingPrimaryIDs)
+        archivePendingLiveIncomingPrimaryIDs = Array((archivePendingLiveIncomingPrimaryIDs +
+            admission.primaryIDs.filter { !known.contains($0) }).suffix(600))
+        drainPendingLiveIncomingAdmissions()
+    }
+
+    internal func drainPendingLiveIncomingAdmissions() {
+        guard archiveLiveIncomingAdmissionTask != nil,
+              !archivePendingLiveIncomingPrimaryIDs.isEmpty,
+              archiveLiveIncomingAdmissionInFlightID == nil,
+              let session = timelineSession,
+              archiveWindowCommittedCoverageGeneration != nil,
+              archiveWindowPendingSnapshot == nil,
+              archiveWindowPendingLiveEdgeAdmission == nil,
+              archiveWindowLiveEdgeApplyGeneration == nil,
+              archiveWindowAuthoritativeEmptyApplyGeneration == nil,
+              archiveWindowAtomicApplyRetryWorkItem == nil,
+              timelineBoundaryRequest == nil,
+              committedTimelineLocalPresentationToken == nil,
+              proofScopedLocalTargetRequest == nil,
+              !anchorTransactionGate.snapshot.positioningStarted,
+              !showSkeletonObserver.value else { return }
+        let base = session.snapshot
+        let sessionGeneration = session.verifiedScope?.connectionGeneration ??
+            base.authoritativeEmptyLiveTailAuthority?.connectionGeneration
+        guard let generation = archivePendingLiveIncomingConnectionGeneration,
+              sessionGeneration == generation else { return }
+        let canAppendWithoutTrimming = base.items.count + archivePendingLiveIncomingPrimaryIDs.count <=
+            base.residentHardLimit
+        guard base.state.isResidentAtLiveTail,
+              canAppendWithoutTrimming || (isViewLoaded && isNearBottom()) else {
+            if !shouldShowScrollDownButton.value { shouldShowScrollDownButton.accept(true) }
+            return
+        }
+        let admission = ChatTimelineLiveIncomingAdmission(
+            conversation: archiveEngineConversationKey,
+            primaryIDs: archivePendingLiveIncomingPrimaryIDs,
+            connectionGeneration: generation
+        )
+        let admissionID = UUID()
+        archiveLiveIncomingAdmissionInFlightID = admissionID
+        archiveLocalOutgoingAdmissionQueue.async { [weak self, weak session] in
+            let admittedSnapshot = session?.admitLiveIncoming(admission)
+            DispatchQueue.main.async { [weak self, weak session] in
+                guard let self, self.archiveLiveIncomingAdmissionInFlightID == admissionID else { return }
+                self.archiveLiveIncomingAdmissionInFlightID = nil
+                guard let session, self.timelineSession === session,
+                      self.archivePendingLiveIncomingConnectionGeneration == generation,
+                      let admittedSnapshot else { return }
+                let materialized = Set(admittedSnapshot.items.map(\.primary))
+                let oldCount = self.archivePendingLiveIncomingPrimaryIDs.count
+                self.archivePendingLiveIncomingPrimaryIDs.removeAll { materialized.contains($0) }
+                // Retry after progress; missing rows remain queued for the next
+                // store change or live-tail scroll, without a zero-progress loop.
+                if self.archivePendingLiveIncomingPrimaryIDs.count < oldCount {
+                    self.drainPendingLiveIncomingAdmissions()
+                }
+            }
+        }
     }
 
     internal func receiveLocalOutgoingAdmission(

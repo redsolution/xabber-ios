@@ -9145,6 +9145,7 @@ extension ChatViewController {
                 usesDisambiguatedArchiveIdentity: usesDisambiguatedArchiveIdentity(for: item),
                 queryIds: item.queryIds,
                 isRead: item.isRead,
+                isUnresolvedLiveUnread: item.liveUnreadMembershipUnknown,
                 selectedSearchResultId: nil,//item.archivedId == self.selectedSearchResultId ? self.selectedSearchResultId : nil,
                 isHadHistoryGap: false,
                 tailed: tailed,

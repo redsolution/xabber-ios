@@ -203,6 +203,10 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
             self.advanceReadBoundaryIfStillMeaningfullyVisible(to: readTarget)
         }
 
+        if effectiveWork.contains(.advanceReadBoundary) {
+            self.scheduleExactVisibleReads(frameDecision.visibleUnreadForExactRead)
+        }
+
         if ChatVisibleMentionReadScrollTriggerPolicy.shouldFlush(
             pendingMessagePrimaries:
                 self.readVisiblePresentationCoordinator.pendingMessagePrimaries,
@@ -268,6 +272,11 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     }
     
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === messagesCollectionView,
+           !archivePendingLiveIncomingPrimaryIDs.isEmpty,
+           isNearBottom() {
+            drainPendingLiveIncomingAdmissions()
+        }
         self.enqueueScrollWork(
             visibleIndexPaths: self.currentVisibleIndexPaths(),
             work: [

@@ -1,6 +1,17 @@
 import XCTest
 import RealmSwift
+import XMPPFramework
 @testable import xabber
+
+private final class DeferredKickCapturingStream: XMPPStream {
+    var onSend: ((XMPPMessage) -> Void)?
+    override var isAuthenticated: Bool { true }
+    override var isConnected: Bool { true }
+    override func send(_ element: DDXMLElement) {
+        guard let message = element as? XMPPMessage else { return }
+        onSend?(message)
+    }
+}
 
 final class AccountArchiveEngineTests: XCTestCase {
     private let conversation = ArchiveConversationKey(
@@ -8,6 +19,171 @@ final class AccountArchiveEngineTests: XCTestCase {
         jid: "juliet@example.org",
         conversationType: .regular
     )
+
+    @MainActor
+    func testDeferredKickSendsOwnerQualifiedMarkerAndClearsOnlyAfterTrackedAck() async throws {
+        let oldConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "DeferredKick-\(UUID().uuidString)")
+        defer { Realm.Configuration.defaultConfiguration = oldConfiguration }
+        let realm = try WRealm.safe()
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "deferred-kick-test"))
+        let stream = DeferredKickCapturingStream()
+        account.xmppStream = stream
+        account.syncManager.isAvailable = false
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        account.noteAuthenticatedArchiveIngressStream(stream)
+        let generation = try XCTUnwrap(account.archiveEngineConnectionGeneration(for: stream))
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport,
+            admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        account.archiveEngine = engine
+        await engine.connectionDidBecomeReady(generation: generation)
+        account.sendReadiness.markStreamManagementEnabled()
+
+        let row = MessageStorageItem()
+        row.owner = conversation.owner
+        row.opponent = conversation.jid
+        row.conversationType = .regular
+        row.messageId = "wire-target"
+        row.mamArchiveId = "archive-target"
+        row.updatePrimary()
+        let stanza = MessageStanzaStorageItem()
+        stanza.set(row.messageId, for: row.owner,
+            with: "<message from='juliet@example.org/phone' to='romeo@example.org' id='wire-target' type='chat'><body>x</body><stanza-id xmlns='urn:xmpp:sid:0' by='romeo@example.org' id='archive-target'/></message>",
+            at: Date(), primary: row.primary)
+        try realm.write {
+            realm.add(row)
+            realm.add(stanza)
+            row.isRead = true
+            XCTAssertTrue(DeferredDisplayedMarkerStore.enqueueVisibleRead(row, in: realm))
+        }
+        await transport.setImmediateReceipt(ArchiveTransportReceipt(queryID: "placeholder", connectionGeneration: generation,
+            resultArchiveIDs: ["archive-target"], messagePrimaryIDs: [row.primary], first: "archive-target",
+            last: "archive-target", complete: true, cheapPageCount: 1, deliveredResultCount: 1,
+            persistedResultCount: 1, intentionallyConsumedResultCount: 0, failedPersistenceCount: 0, finalReceived: true))
+        let sent = expectation(description: "verified marker reaches primary stream")
+        var sentID: String?
+        stream.onSend = { message in
+            account.action { account, actualStream in
+                guard let accepted = account.xmppStream(actualStream, willSend: message) else { return }
+                sentID = accepted.elementID
+                let displayed = accepted.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0")
+                XCTAssertEqual(displayed?.attributeStringValue(forName: "id"), "wire-target")
+                let ownerID = displayed?.elements(forName: "stanza-id").first
+                XCTAssertEqual(ownerID?.attributeStringValue(forName: "by"), "romeo@example.org")
+                XCTAssertEqual(ownerID?.attributeStringValue(forName: "id"), "archive-target")
+                account.xmppStream(actualStream, didSend: accepted)
+                sent.fulfill()
+            }
+        }
+        DeferredDisplayedMarkerCoordinator.shared.kick(owner: conversation.owner, jid: conversation.jid,
+            conversationType: .regular)
+        await fulfillment(of: [sent], timeout: 4)
+        realm.refresh()
+        XCTAssertTrue(row.pendingDeferredDisplayed, "Local send is not an SM acknowledgement")
+        let id = try XCTUnwrap(sentID)
+        account.xmppStreamManagement(account.sm, didReceiveAckForStanzaIds: [id])
+        realm.refresh()
+        XCTAssertFalse(row.pendingDeferredDisplayed)
+        XCTAssertTrue(row.displayedMarkerAcked)
+    }
+
+    func testBackgroundLatestReconcilesWithoutReplacingVisibleWindowOrDemand() async throws {
+        let repository = ArchiveEngineRepositorySpy()
+        await repository.setSnapshot(makeSnapshot(sessionGeneration: 920))
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 920)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+        let before = await engine.currentState(for: conversation)
+        XCTAssertNotNil(before)
+        _ = try await engine.reconcileLatestInBackground(for: conversation, expectedGeneration: 920)
+        let after = await engine.currentState(for: conversation)
+        let count = await transport.requestCount
+        let commits = await repository.committedFreshnessTokens
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(commits.count, 0)
+    }
+
+    func testBackgroundLatestRejectsStaleSessionBeforeTransport() async throws {
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: ArchiveEngineRepositorySpy(),
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 920)
+        do {
+            _ = try await engine.reconcileLatestInBackground(for: conversation, expectedGeneration: 919)
+            XCTFail("A stale session must not issue MAM requests")
+        } catch { }
+        let count = await transport.requestCount
+        XCTAssertEqual(count, 0)
+    }
+
+    func testBackgroundLatestRetriesTransientFailureOnlyOnce() async throws {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: ArchiveEngineRepositorySpy(),
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 920)
+        do {
+            _ = try await engine.reconcileLatestInBackground(for: conversation, expectedGeneration: 920)
+            XCTFail("The timed-out page must not become proof")
+        } catch { }
+        let attempts = await transport.requestCount
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testBackgroundPageDoesNotPublishAndRejectsReconnectDuringTransport() async throws {
+        let transport = ArchiveEngineTransportSpy()
+        await transport.suspendRequests()
+        let repository = ArchiveEngineRepositorySpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 920)
+        let request = Task { try await engine.reconcileLatestInBackground(for: conversation, expectedGeneration: 920) }
+        let didStart = await waitForRequests(1, transport: transport)
+        XCTAssertTrue(didStart)
+        let current = await engine.currentState(for: conversation)
+        XCTAssertNil(current, "A background page must never establish a UI presentation state")
+        await engine.connectionDidBecomeReady(generation: 921)
+        await transport.resumeRequests(with: .emptyLatest(generation: 920))
+        do {
+            _ = try await request.value
+            XCTFail("A page from the old connection cannot become proof")
+        } catch { }
+        let commits = await repository.committedFreshnessTokens
+        XCTAssertTrue(commits.isEmpty)
+    }
+
+    func testBackgroundPageCanRunWhileVisibleWindowIsMaterialized() async throws {
+        let transport = ArchiveEngineTransportSpy()
+        await transport.suspendRequests()
+        let repository = ArchiveEngineRepositorySpy()
+        await repository.setSnapshot(makeSnapshot(sessionGeneration: 920))
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 920)
+        let background = Task { try await engine.reconcileLatestInBackground(for: conversation, expectedGeneration: 920) }
+        let didStart = await waitForRequests(1, transport: transport)
+        XCTAssertTrue(didStart)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        await engine.waitUntilIdleForTesting()
+        let visible = await engine.currentState(for: conversation)
+        if case .verified = visible {} else {
+            await transport.resumeRequests(with: .emptyLatest(generation: 920))
+            _ = try? await background.value
+            return XCTFail("Visible admission must not wait for background MAM")
+        }
+        await transport.resumeRequests(with: .emptyLatest(generation: 920))
+        _ = try await background.value
+        let after = await engine.currentState(for: conversation)
+        XCTAssertEqual(after, visible)
+        let commits = await repository.committedFreshnessTokens
+        XCTAssertTrue(commits.isEmpty)
+    }
 
     func testActorDiagnosticsIdentifyLocalAdmissionWithoutEnqueuingTransport() async throws {
         let recorder = ArchiveActorDiagnosticRecorder()
@@ -579,6 +755,121 @@ final class AccountArchiveEngineTests: XCTestCase {
                        [Array(composed.utf8), Array(decomposed.utf8)])
         let state = await engine.currentState(for: conversation)
         XCTAssertNil(state)
+    }
+
+    func testLiveIncomingAdmissionsReplayWhenCommittedBeforeSubscription() async {
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: ArchiveEngineTransportSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 93)
+        let input = ChatTimelineLiveIncomingAdmission(conversation: conversation, primaryIDs: ["live-one", "live-two"], connectionGeneration: 93)
+        let expected = ChatTimelineLiveIncomingAdmission(conversation: conversation, primaryIDs: ["live-one", "live-two"], connectionGeneration: 93)
+        await engine.liveIncomingDidPersist(input)
+        let replayed = expectation(description: "live admission replays after subscription")
+        let consumer = Task { () -> ChatTimelineLiveIncomingAdmission? in
+            let stream = await engine.liveIncomingAdmissions(for: conversation)
+            for await admission in stream { replayed.fulfill(); return admission }
+            return nil
+        }
+        await fulfillment(of: [replayed], timeout: 1)
+        consumer.cancel()
+        let actual = await consumer.value
+        XCTAssertEqual(actual, expected)
+    }
+
+    func testLiveIngressGenerationPersistsFromAuthenticationUntilDisconnect() {
+        var generations = ArchiveLiveIngressGenerationState()
+        XCTAssertNil(generations.current)
+        let authenticated = generations.authenticated { 101 }
+        XCTAssertEqual(authenticated, 101)
+        XCTAssertEqual(generations.ready { 102 }, 101)
+        XCTAssertEqual(generations.current, 101)
+        generations.disconnected()
+        XCTAssertNil(generations.current)
+        XCTAssertEqual(generations.authenticated { 103 }, 103)
+        XCTAssertEqual(generations.ready { 104 }, 103)
+    }
+
+    func testFutureLiveIncomingSurvivesEarlierHeldReadiness() async {
+        let provider = ArchiveEngineAdmissionSpy()
+        await provider.suspendReadiness()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: ArchiveEngineTransportSpy(),
+            admissionProvider: provider, retryClock: .immediate)
+        let firstReady = Task.detached { await engine.connectionDidBecomeReady(generation: 95) }
+        var didStart = false
+        for _ in 0..<200 {
+            if await provider.readinessCount >= 1 { didStart = true; break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(didStart)
+        await engine.liveIncomingDidPersist(.init(conversation: conversation, primaryIDs: ["future"], connectionGeneration: 96))
+        await provider.resumeReadiness()
+        await firstReady.value
+        await engine.connectionDidBecomeReady(generation: 96)
+        let got = expectation(description: "future generation survives older ready")
+        let consumer = Task { () -> ChatTimelineLiveIncomingAdmission? in
+            let stream = await engine.liveIncomingAdmissions(for: conversation)
+            for await admission in stream { got.fulfill(); return admission }
+            return nil
+        }
+        await fulfillment(of: [got], timeout: 1)
+        consumer.cancel()
+        let actual = await consumer.value
+        XCTAssertEqual(actual?.primaryIDs, ["future"])
+        XCTAssertEqual(actual?.connectionGeneration, 96)
+    }
+
+    func testLiveIncomingWaitsForMatchingReadyWhenPersistenceWinsStartupRace() async {
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: ArchiveEngineTransportSpy(), retryClock: .immediate)
+        await engine.liveIncomingDidPersist(.init(conversation: conversation, primaryIDs: ["startup"], connectionGeneration: 95))
+        await engine.connectionDidBecomeReady(generation: 95)
+        let got = expectation(description: "startup row released only after matching ready")
+        let consumer = Task { () -> ChatTimelineLiveIncomingAdmission? in
+            let stream = await engine.liveIncomingAdmissions(for: conversation)
+            for await admission in stream { got.fulfill(); return admission }
+            return nil
+        }
+        await fulfillment(of: [got], timeout: 1)
+        consumer.cancel()
+        let actual = await consumer.value
+        XCTAssertEqual(actual?.primaryIDs, ["startup"])
+        XCTAssertEqual(actual?.connectionGeneration, 95)
+    }
+
+    func testLiveIncomingWaitsForMatchingReadyDuringReconnectRace() async {
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: ArchiveEngineTransportSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 95)
+        await engine.liveIncomingDidPersist(.init(conversation: conversation, primaryIDs: ["next"], connectionGeneration: 96))
+        await engine.connectionDidBecomeReady(generation: 96)
+        let got = expectation(description: "next-generation row released after matching ready")
+        let consumer = Task { () -> ChatTimelineLiveIncomingAdmission? in
+            let stream = await engine.liveIncomingAdmissions(for: conversation)
+            for await admission in stream { got.fulfill(); return admission }
+            return nil
+        }
+        await fulfillment(of: [got], timeout: 1)
+        consumer.cancel()
+        let actual = await consumer.value
+        XCTAssertEqual(actual?.primaryIDs, ["next"])
+        XCTAssertEqual(actual?.connectionGeneration, 96)
+    }
+
+    func testLiveIncomingReplayDoesNotCrossConnectionGeneration() async {
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: ArchiveEngineTransportSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 93)
+        await engine.liveIncomingDidPersist(.init(conversation: conversation, primaryIDs: ["old"], connectionGeneration: 93))
+        await engine.connectionDidDisconnect()
+        await engine.connectionDidBecomeReady(generation: 94)
+        await engine.liveIncomingDidPersist(.init(conversation: conversation, primaryIDs: ["late-old"], connectionGeneration: 93))
+        await engine.liveIncomingDidPersist(.init(conversation: conversation, primaryIDs: ["current"], connectionGeneration: 94))
+        let stream = await engine.liveIncomingAdmissions(for: conversation)
+        var iterator = stream.makeAsyncIterator()
+        let first = await iterator.next()
+        XCTAssertEqual(first?.primaryIDs, ["current"])
+        XCTAssertEqual(first?.connectionGeneration, 94)
     }
 
     func testLocalOutgoingAdmissionsReplayRowsPublishedBeforeSubscription()

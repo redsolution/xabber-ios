@@ -23,7 +23,7 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
     }
 
     func testCurrentSchemaIsNonDestructiveAndIndexesActualHistoryPredicates() {
-        XCTAssertEqual(XabberRealmSchema.current, 27)
+        XCTAssertEqual(XabberRealmSchema.current, 30)
         let configuration = makeRealmMigrationConfiguration(
             scheme: XabberRealmSchema.current
         )

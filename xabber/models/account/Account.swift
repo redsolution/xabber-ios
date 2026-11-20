@@ -29,6 +29,25 @@ import UIKit
 import MaterialComponents.MaterialPalettes
 import CocoaLumberjack
 
+/// The authenticated primary-stream epoch is allocated before SM readiness.
+/// Account's connection lock serializes access to this value.
+struct ArchiveLiveIngressGenerationState {
+    private(set) var current: UInt64?
+
+    mutating func authenticated(allocate: () -> UInt64) -> UInt64 {
+        if let current { return current }
+        let generation = allocate()
+        current = generation
+        return generation
+    }
+
+    mutating func ready(allocate: () -> UInt64) -> UInt64 {
+        authenticated(allocate: allocate)
+    }
+
+    mutating func disconnected() { current = nil }
+}
+
 /// An account-local scheduling gate owned by one or more visible archive
 /// presentations. While active it admits only interactive scheduler work;
 /// already-running wire work and XMPP stream processing continue normally.
@@ -3550,6 +3569,36 @@ final class Account: NSObject {
     // ordered. Capture source order while the same lock owns readiness state.
     private var archiveEngineConnectionTransitionSequence: UInt64 = 0
     private var isArchiveEngineConnectionReady = false
+    private var archiveLiveIngressGeneration = ArchiveLiveIngressGenerationState()
+
+    internal func noteAuthenticatedArchiveIngressStream(_ stream: XMPPStream) {
+        archiveEngineConnectionLock.lock()
+        defer { archiveEngineConnectionLock.unlock() }
+        guard xmppStream === stream else { return }
+        _ = archiveLiveIngressGeneration.authenticated(allocate: ArchiveConnectionGenerationAllocator.take)
+    }
+
+    internal func archiveEngineConnectionGeneration(for stream: XMPPStream) -> UInt64? {
+        let authenticated = stream.isAuthenticated
+        archiveEngineConnectionLock.lock()
+        defer { archiveEngineConnectionLock.unlock() }
+        guard authenticated, xmppStream === stream else { return nil }
+        return archiveLiveIngressGeneration.current
+    }
+
+    internal func noteDisconnectedArchiveIngressStream(_ stream: XMPPStream) {
+        archiveEngineConnectionLock.lock()
+        guard xmppStream === stream else {
+            archiveEngineConnectionLock.unlock()
+            return
+        }
+        let retiredGeneration = archiveLiveIngressGeneration.current
+        archiveLiveIngressGeneration.disconnected()
+        archiveEngineConnectionLock.unlock()
+        if let retiredGeneration {
+            SyncUnknownReadResolutionCoordinator.shared.retire(owner: jid, generation: retiredGeneration)
+        }
+    }
     var carbons: CarbonsManager
     var lastChats: LastChats
     var csi: ClientStateIndicateManager
@@ -3742,6 +3791,12 @@ final class Account: NSObject {
                     self.releaseStartupBackgroundIfReady()
                     self.sendStartupPresenceIfReady()
                     self.refreshScheduledMessagesIfReady()
+                    if AccountManager.shared.find(for: self.jid) === self,
+                       self.archiveEngineConnectionGeneration(for: stream) != nil,
+                       !self.isStartupBackgroundTrafficBlocked {
+                        DeferredDisplayedMarkerCoordinator.shared.kickPending(owner: self.jid)
+                        self.retryAcknowledgedReadResolutions()
+                    }
                 }
                 self.flushPendingPresenceSends()
                 self.sendCoordinator.accountDidBecomeSendReady()
@@ -3771,7 +3826,7 @@ final class Account: NSObject {
             }
             isArchiveEngineConnectionReady = true
             archiveEngineConnectionTransitionSequence &+= 1
-            let generation = ArchiveConnectionGenerationAllocator.take()
+            let generation = archiveLiveIngressGeneration.ready(allocate: ArchiveConnectionGenerationAllocator.take)
             let transitionSequence = archiveEngineConnectionTransitionSequence
             archiveEngineConnectionLock.unlock()
             Task { [archiveEngine] in
@@ -3788,6 +3843,7 @@ final class Account: NSObject {
             return
         }
         isArchiveEngineConnectionReady = false
+        archiveLiveIngressGeneration.disconnected()
         archiveEngineConnectionTransitionSequence &+= 1
         let transitionSequence = archiveEngineConnectionTransitionSequence
         archiveEngineConnectionLock.unlock()
@@ -4029,6 +4085,21 @@ final class Account: NSObject {
         startupWorkLock.lock()
         if startupWorkGeneration == generation { startupBackgroundReleased = true }
         startupWorkLock.unlock()
+        if AccountManager.shared.find(for: jid) === self,
+           archiveEngineConnectionGeneration(for: stream) != nil {
+            DeferredDisplayedMarkerCoordinator.shared.kickPending(owner: jid)
+            retryAcknowledgedReadResolutions()
+        }
+    }
+
+    internal func retryAcknowledgedReadResolutions() {
+        guard AccountManager.shared.find(for: jid) === self,
+              archiveEngineConnectionGeneration(for: xmppStream) != nil,
+              let realm = try? WRealm.safe() else { return }
+        let markers = DeferredDisplayedMarkerStore.acknowledgedMarkersNeedingResolution(owner: jid, in: realm)
+        for marker in markers {
+            SyncUnknownReadResolutionCoordinator.shared.schedule(marker, account: self)
+        }
     }
 
     private func deferStartupStanzaIfNeeded(
@@ -4100,10 +4171,44 @@ final class Account: NSObject {
         return .sent(stanzaId: stanzaId)
     }
 
+    /// Submit an already-proved displayed marker without retaining it in the
+    /// startup queue. The final stream delegate must revalidate its permit.
+    /// A `.sent` result is only local submission, never an acknowledgement.
+    @discardableResult
+    func sendPrimaryDisplayedWithoutQueue(_ stanza: XMPPMessage) -> PrimaryStreamSendResult? {
+        guard stanza.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0") != nil,
+              AccountManager.shared.find(for: jid) === self,
+              xmppStream.isAuthenticated,
+              sendReadiness.snapshot.canFlushApplicationStanzas,
+              !isStartupBackgroundTrafficBlocked else { return nil }
+        guard OMEMO2OptOutPolicy.allowsOutgoing(stanza, owner: jid, storage: omemo.omemo2Storage) else {
+            return .blockedByOptOut(stanzaId: stanza.elementID ?? "")
+        }
+        guard omemo.allowsPreparedOMEMO2Transport(stanza) else {
+            return .blockedByOMEMORecipient(stanzaId: stanza.elementID ?? "")
+        }
+        let stanzaID = PrimaryStreamStanzaIdentifier.ensureID(on: stanza)
+        let policy = primaryStreamReplayPolicy(for: stanza, requestedPolicy: .notReplayable)
+        let result = primaryStreamStanzaTracker.track(stanzaId: stanzaID, kind: .message, replayPolicy: policy)
+        if case .rejected(let violation) = result {
+            logPrimaryStreamTrackingRejected(stanza: stanza, violation: violation)
+            connectionResilience.notePrimaryStreamTrackingLimitRejected(violation)
+            return .rejected(violation)
+        }
+        omemo.queuePreparedOMEMO2Transport(stanza, finalDelegate: false)
+        xmppStream.send(stanza)
+        return .sent(stanzaId: stanzaID)
+    }
+
+#if DEBUG || CHAT_PERFORMANCE_LAB
+    internal var startupQueuedStanzaCountForTests: Int { startupStanzaQueue.queuedCount }
+#endif
+
     func preparePrimaryStreamStanzaForSend(
         _ stanza: XMPPElement,
         replayPolicy: PrimaryStreamReplayPolicy = .notReplayable,
-        finalDelegate: Bool = false
+        finalDelegate: Bool = false,
+        allowStartupDeferral: Bool = true
     ) -> Bool {
         guard OMEMO2OptOutPolicy.allowsOutgoing(stanza, owner: jid, storage: omemo.omemo2Storage) else {
             outgoingStanzaWasBlocked(stanza, queuedAttempt: finalDelegate)
@@ -4120,7 +4225,13 @@ final class Account: NSObject {
         }
         let effectiveReplayPolicy = primaryStreamStanzaTracker.trackedStanza(stanzaId: stanza.elementID)?.replayPolicy
             ?? primaryStreamReplayPolicy(for: stanza, requestedPolicy: replayPolicy)
-        if case .queued = deferStartupStanzaIfNeeded(stanza, replayPolicy: effectiveReplayPolicy) {
+        if allowStartupDeferral {
+            if case .queued = deferStartupStanzaIfNeeded(stanza, replayPolicy: effectiveReplayPolicy) {
+                return false
+            }
+        } else if isStartupBackgroundTrafficBlocked || !xmppStream.isAuthenticated ||
+                    !sendReadiness.snapshot.canFlushApplicationStanzas {
+            _ = primaryStreamStanzaTracker.noteSendFiltered(id: stanza.elementID)
             return false
         }
         guard shouldTrackPrimaryStreamStanza else { return true }
@@ -4141,7 +4252,8 @@ final class Account: NSObject {
     }
 
     func notePrimaryStreamStanzaDidSend(_ stanza: XMPPElement, fromPrimaryStream: Bool = true) {
-        if fromPrimaryStream { omemo.preparedOMEMO2TransportDidSend(stanza, canResume: sm.canResumeStream()) }
+        guard fromPrimaryStream else { return }
+        omemo.preparedOMEMO2TransportDidSend(stanza, canResume: sm.canResumeStream())
         primaryStreamStanzaTracker.noteDidSend(id: stanza.elementID)
         if let message = stanza as? XMPPMessage {
             sendCoordinator.localSendDidTransmit(message: message)

@@ -2030,10 +2030,10 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             "snapshot.provisionalLocalOutgoingPrimaryIDs"
         ))
         XCTAssertTrue(apply.contains(
-            "forceBottomAlignmentTarget: shouldAlignToNewest"
+            "forceBottomAlignmentTarget: pinsBottom"
         ))
         XCTAssertTrue(apply.contains(
-            "session.reprepareLocalOutgoingPresentation("
+            "session.reprepareLivePresentation("
         ))
 
         let implementation = binding + drain + apply
@@ -2361,6 +2361,114 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         await fulfillment(of: [received], timeout: 1)
         XCTAssertEqual(receivedGeneration, session.snapshot.generation)
         XCTAssertEqual(session.snapshot.cause, .storeChange)
+    }
+
+    @MainActor
+    func testDeferredLiveIncomingDrainsWhenReaderReturnsToBottom() async throws {
+        let existing = message(primary: "p10", archiveID: "10")
+        let incoming = message(primary: "live-return-to-bottom", archiveID: "")
+        incoming.outgoing = false
+        let session = makeTimelineSession(store: ChatArchiveBoundaryDecisionStore(items: [existing, incoming]))
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.timelineSession = session
+        controller.archiveLiveIncomingAdmissionTask = Task {}
+        controller.archiveWindowCommittedCoverageGeneration = 1
+        controller.showSkeletonObserver.accept(false)
+        defer { controller.archiveLiveIncomingAdmissionTask?.cancel() }
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(try makeSnapshot(generation: 1)))
+        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 500))
+        let collection = controller.messagesCollectionView
+        collection.frame = controller.view.bounds
+        collection.contentSize = CGSize(width: 390, height: 2_000)
+        collection.contentOffset = .zero
+        controller.archivePendingLiveIncomingConnectionGeneration = 1
+        controller.archivePendingLiveIncomingPrimaryIDs = (0..<session.snapshot.residentHardLimit).map { "missing-\($0)" } + [incoming.primary]
+
+        controller.drainPendingLiveIncomingAdmissions()
+        XCTAssertNil(session.snapshot.item(primary: incoming.primary))
+        XCTAssertNil(controller.archiveLiveIncomingAdmissionInFlightID)
+
+        collection.contentOffset = CGPoint(x: 0, y: 1_500)
+        controller.scrollViewDidScroll(collection)
+        for _ in 0..<100 where controller.archiveLiveIncomingAdmissionInFlightID != nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNotNil(session.snapshot.item(primary: incoming.primary))
+        XCTAssertFalse(controller.archivePendingLiveIncomingPrimaryIDs.contains(incoming.primary))
+    }
+
+    @MainActor
+    func testLiveIncomingPartialMaterializationRetainsMissingRowForRetry() async throws {
+        let existing = message(primary: "p10", archiveID: "10")
+        let available = message(primary: "live-available", archiveID: "")
+        let delayed = message(primary: "live-delayed", archiveID: "")
+        available.outgoing = false
+        delayed.outgoing = false
+        let store = ChatArchiveBoundaryDecisionStore(items: [existing, available])
+        let session = makeTimelineSession(store: store)
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.timelineSession = session
+        controller.archiveLiveIncomingAdmissionTask = Task {}
+        controller.archiveWindowCommittedCoverageGeneration = 1
+        controller.showSkeletonObserver.accept(false)
+        defer { controller.archiveLiveIncomingAdmissionTask?.cancel() }
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(try makeSnapshot(generation: 1)))
+        controller.archivePendingLiveIncomingConnectionGeneration = 1
+        controller.archivePendingLiveIncomingPrimaryIDs = [available.primary, delayed.primary]
+
+        controller.drainPendingLiveIncomingAdmissions()
+        for _ in 0..<100 where controller.archiveLiveIncomingAdmissionInFlightID != nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNotNil(session.snapshot.item(primary: available.primary))
+        XCTAssertEqual(controller.archivePendingLiveIncomingPrimaryIDs, [delayed.primary])
+        XCTAssertNil(session.snapshot.item(primary: delayed.primary))
+
+        store.append(delayed)
+        controller.drainPendingLiveIncomingAdmissions()
+        for _ in 0..<100 where controller.archiveLiveIncomingAdmissionInFlightID != nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNotNil(session.snapshot.item(primary: delayed.primary))
+        XCTAssertTrue(controller.archivePendingLiveIncomingPrimaryIDs.isEmpty)
+    }
+
+    @MainActor
+    func testLiveIncomingSurvivesAReadCommandBeforeTheQueuedUIKitDrain() async throws {
+        let existing = message(primary: "p10", archiveID: "10")
+        let incoming = message(primary: "p11", archiveID: "11")
+        incoming.mamArchiveId = ""
+        incoming.outgoing = false
+        let session = makeTimelineSession(store: ChatArchiveBoundaryDecisionStore(items: [existing, incoming]))
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.timelineSession = session
+        XCTAssertNotNil(session.installArchiveEngineVerifiedWindow(try makeSnapshot(generation: 1)))
+        controller.ensureTimelineStoreSnapshotBindingForCurrentAppearance()
+        let rebased = expectation(description: "live snapshot rebased onto current read generation")
+        controller.timelineStoreSnapshotReceiveObserverForTests = { snapshot, disposition in
+            guard snapshot.generation == session.snapshot.generation,
+                  disposition != .ignored else { return }
+            XCTAssertNotNil(snapshot.item(primary: incoming.primary))
+            XCTAssertEqual(snapshot.cause, .liveIncomingAdmission)
+            rebased.fulfill()
+        }
+
+        _ = try XCTUnwrap(session.admitLiveIncoming(ChatTimelineLiveIncomingAdmission(
+            conversation: conversation, primaryIDs: [incoming.primary], connectionGeneration: 1
+        )))
+        XCTAssertTrue(session.advanceReadBoundary(toPrimary: existing.primary))
+
+        await fulfillment(of: [rebased], timeout: 1)
+        controller.timelineStoreSnapshotReceiveObserverForTests = nil
     }
 
     func testStorePresentationEpochRejectsDatasourceLayoutAndMappingContextDrift() {
@@ -4372,7 +4480,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
 }
 
 private final class ChatArchiveBoundaryDecisionStore: ChatTimelineSessionStore {
-    private let storedItems: [MessageStorageItem]
+    private var storedItems: [MessageStorageItem]
     private(set) var observedBaselines: [ChatTimelineStoreObservationBaseline] = []
     private var onChange: ((ChatTimelineStoreChange) -> Void)?
 
@@ -4381,6 +4489,11 @@ private final class ChatArchiveBoundaryDecisionStore: ChatTimelineSessionStore {
     }
 
     var diagnosticsSnapshot: ChatTimelineStoreDiagnosticsSnapshot { .empty }
+
+    func append(_ item: MessageStorageItem) {
+        storedItems.append(item)
+        storedItems = ChatTimelineOrdering.deduplicatedChronological(storedItems)
+    }
 
     func latest(limit: Int) -> [MessageStorageItem] {
         Array(storedItems.suffix(max(0, limit)))

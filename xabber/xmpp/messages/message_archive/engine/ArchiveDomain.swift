@@ -671,6 +671,21 @@ struct ChatTimelineLocalOutgoingAdmission: Hashable, Sendable {
     }
 }
 
+/// Committed live receive rows may be shown without claiming archive coverage.
+struct ChatTimelineLiveIncomingAdmission: Hashable, Sendable {
+    let conversation: ArchiveConversationKey
+    let primaryIDs: [String]
+    /// Bound by the archive actor when the durable receive is published.
+    /// This is presentation authority only, never MAM coverage proof.
+    let connectionGeneration: UInt64?
+
+    init(conversation: ArchiveConversationKey, primaryIDs: [String], connectionGeneration: UInt64? = nil) {
+        self.conversation = conversation
+        self.primaryIDs = primaryIDs
+        self.connectionGeneration = connectionGeneration
+    }
+}
+
 enum ArchiveSkeletonReason: Hashable, Codable, Sendable {
     case opening
     case offline

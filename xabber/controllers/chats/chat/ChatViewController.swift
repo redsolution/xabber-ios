@@ -1625,12 +1625,25 @@ struct ChatReadVisibleMessageIdentity: Hashable {
     let jid: String
     let messageId: String
     let sentDate: Date
+
+    func matchesByteExact(_ other: Self) -> Bool {
+        primary.utf8.elementsEqual(other.primary.utf8) &&
+            owner.utf8.elementsEqual(other.owner.utf8) &&
+            jid.utf8.elementsEqual(other.jid.utf8) &&
+            messageId.utf8.elementsEqual(other.messageId.utf8) &&
+            sentDate == other.sentDate
+    }
 }
 
 struct ChatReadVisibleRowPresentationIdentity: Hashable {
     let message: ChatReadVisibleMessageIdentity
     let section: Int
     let datasourceGeneration: UInt64
+
+    func matchesByteExact(_ other: Self) -> Bool {
+        section == other.section && datasourceGeneration == other.datasourceGeneration &&
+            message.matchesByteExact(other.message)
+    }
 }
 
 struct ChatReadVisibleGeometrySignature: Equatable {
@@ -2088,35 +2101,17 @@ enum ChatTimelineStoreSnapshotPresentationPolicy {
             return .reject
         }
         let snapshotPrimaryIDs = Set(snapshot.items.map(\.primary))
+        let inserted = snapshotPrimaryIDs.subtracting(presentedPrimaryIDs)
         switch snapshot.cause {
-        case .storeChange:
-            let inserted = snapshotPrimaryIDs.subtracting(presentedPrimaryIDs)
-            guard inserted.isSubset(
-                    of: snapshot.provisionalLocalOutgoingPrimaryIDs
-                  ),
+        case .storeChange, .localOutgoingAdmission, .liveIncomingAdmission:
+            guard (snapshot.cause == .storeChange || !inserted.isEmpty),
+                  inserted.isSubset(of: snapshot.provisionalPresentationPrimaryIDs),
                   inserted.allSatisfy({ primary in
-                    guard let item = snapshot.item(primary: primary) else {
-                        return false
-                    }
-                    return item.outgoing &&
-                        !item.isDeleted &&
-                        !item.isLocallyHiddenByReport
-                  }) else {
-                return .reject
-            }
-        case .localOutgoingAdmission:
-            let inserted = snapshotPrimaryIDs.subtracting(presentedPrimaryIDs)
-            guard !inserted.isEmpty,
-                  inserted.isSubset(
-                    of: snapshot.provisionalLocalOutgoingPrimaryIDs
-                  ),
-                  inserted.allSatisfy({ primary in
-                    guard let item = snapshot.item(primary: primary) else {
-                        return false
-                    }
-                    return item.outgoing &&
-                        !item.isDeleted &&
-                        !item.isLocallyHiddenByReport
+                    guard let item = snapshot.item(primary: primary),
+                          !item.isDeleted, !item.isLocallyHiddenByReport else { return false }
+                    return item.outgoing
+                        ? snapshot.provisionalLocalOutgoingPrimaryIDs.contains(primary)
+                        : snapshot.provisionalLiveIncomingPrimaryIDs.contains(primary)
                   }) else {
                 return .reject
             }
@@ -2261,7 +2256,8 @@ struct ChatTimelineStoreSnapshotApplyCoordinator {
     ) -> ChatTimelineStoreSnapshotReceiveDisposition {
         guard candidateBindingGeneration == bindingGeneration,
               snapshot.cause == .storeChange ||
-                snapshot.cause == .localOutgoingAdmission else {
+                snapshot.cause == .localOutgoingAdmission ||
+                snapshot.cause == .liveIncomingAdmission else {
             return .ignored
         }
         let newestSeenGeneration = [
@@ -2491,6 +2487,7 @@ class ChatViewController: MessagesViewController {
         }
         var queryIds: String?
         var isRead: Bool
+        var isUnresolvedLiveUnread: Bool = false
         var selectedSearchResultId: String? = nil
         var isHadHistoryGap: Bool = false
         var tailed: Bool = false
@@ -2527,6 +2524,7 @@ class ChatViewController: MessagesViewController {
                 a.archivedId == b.archivedId &&
                 a.mamArchiveId == b.mamArchiveId &&
                 a.isRead == b.isRead &&
+                a.isUnresolvedLiveUnread == b.isUnresolvedLiveUnread &&
                 ChatViewController.Datasource.iconForMetadata(for: a.errorMetadata) == ChatViewController.Datasource.iconForMetadata(for: b.errorMetadata) &&
                 a.messageWarningText == b.messageWarningText &&
                 a.selectedSearchResultId == b.selectedSearchResultId &&
@@ -2640,6 +2638,10 @@ class ChatViewController: MessagesViewController {
     var archiveWindowStateTask: Task<Void, Never>?
     var archiveLiveEdgeAdmissionTask: Task<Void, Never>?
     var archiveLocalOutgoingAdmissionTask: Task<Void, Never>?
+    var archiveLiveIncomingAdmissionTask: Task<Void, Never>?
+    var archivePendingLiveIncomingPrimaryIDs: [String] = []
+    var archivePendingLiveIncomingConnectionGeneration: UInt64?
+    var archiveLiveIncomingAdmissionInFlightID: UUID?
     var archivePendingLocalOutgoingAdmissions:
         [String: ChatTimelineLocalOutgoingAdmission] = [:]
     var archiveLocalOutgoingAdmissionInFlightPrimaryIDs: Set<String> = []
@@ -2703,6 +2705,7 @@ class ChatViewController: MessagesViewController {
         didSet {
             rebuildScrollResidentMetadata()
             assert(Thread.isMainThread, "Chat datasource geometry is main-owned")
+            if exactVisibleReadWriting { exactVisibleReadResampleRequested = true }
             self.lastReadVisibleGeometrySignature = nil
             _ = self.readVisiblePresentationCoordinator
                 .invalidateUnstartedFlushesForGeometryChange()
@@ -4367,6 +4370,16 @@ class ChatViewController: MessagesViewController {
     internal var readVisibleStableLayoutRetryWorkItem: DispatchWorkItem? = nil
     internal let readVisiblePresentationCoordinator =
         ChatReadVisiblePresentationCoordinator()
+    // Main-owned state for bounded, exact reads of late live rows.
+    private var exactVisibleReadRealm: Realm?
+    private var exactVisibleReadOpening = false
+    private var exactVisibleReadWriting = false
+    private var exactVisibleReadResampleRequested = false
+    private var exactVisibleReadCapacityExceeded = false
+    private var exactVisibleReadPending: [String: (
+        row: ChatReadVisibleRowPresentationIdentity, generation: UInt64
+    )] = [:]
+    private var exactVisibleReadInFlight: Set<String> = []
     internal var lastReadVisibleGeometrySignature:
         ChatReadVisibleGeometrySignature? = nil
     internal var readVisiblePresentationSnapshotProvider:
@@ -4417,6 +4430,14 @@ class ChatViewController: MessagesViewController {
           ChatObserverModelOnlyAssimilationRejectionReason?) -> Void)?
     internal var readBoundaryPrecommitBarrierForTests:
         ((ChatScrollVisibleRow) -> Void)?
+    internal var lateVisibleReadTerminalForTests: ((Bool) -> Void)?
+    internal var lateVisibleReadDidQueueForTests: (() -> Void)?
+    internal var lateVisibleReadOpenForTests:
+        ((@escaping (Result<Realm, Error>) -> Void) -> Void)?
+    internal var lateVisibleReadPendingPrimariesForTests: Set<String> {
+        assert(Thread.isMainThread)
+        return Set(exactVisibleReadPending.keys)
+    }
     internal var readVisibleItemFrameProviderForTests:
         ((IndexPath) -> CGRect?)?
     /// Deterministic seams for exercising the real transient-highlight
@@ -5731,7 +5752,8 @@ class ChatViewController: MessagesViewController {
 
         session.onSnapshot = { [weak self, weak session] snapshot in
             guard snapshot.cause == .storeChange ||
-                    snapshot.cause == .localOutgoingAdmission else {
+                    snapshot.cause == .localOutgoingAdmission ||
+                    snapshot.cause == .liveIncomingAdmission else {
                 return
             }
             DispatchQueue.main.async { [weak self, weak session] in
@@ -5741,6 +5763,9 @@ class ChatViewController: MessagesViewController {
                     session: session,
                     bindingGeneration: bindingGeneration
                 )
+                if snapshot.cause == .storeChange, self.timelineSession === session {
+                    self.drainPendingLiveIncomingAdmissions()
+                }
             }
         }
     }
@@ -5793,6 +5818,13 @@ class ChatViewController: MessagesViewController {
             timelineStoreSnapshotApplyCoordinator.bindingGeneration
         guard self.timelineSession === session else { return }
 
+        if pending.generation != session.snapshot.generation,
+           let reprepared = session.reprepareLivePresentation(pending) {
+            receiveTimelineStoreSnapshot(
+                reprepared, session: session, bindingGeneration: bindingGeneration
+            )
+            return
+        }
         switch timelineStoreSnapshotPresentationAction(
             for: pending,
             session: session
@@ -5918,7 +5950,7 @@ class ChatViewController: MessagesViewController {
             return
         }
         guard session.snapshot.generation == snapshot.generation else {
-            let reprepared = session.reprepareLocalOutgoingPresentation(
+            let reprepared = session.reprepareLivePresentation(
                 snapshot
             )
             finishTimelineStoreSnapshotApply(
@@ -5981,13 +6013,17 @@ class ChatViewController: MessagesViewController {
         let outgoingInsertions = insertedPrimaryIDs.intersection(
             snapshot.provisionalLocalOutgoingPrimaryIDs
         )
+        let introducesIncoming = !insertedPrimaryIDs.isDisjoint(
+            with: snapshot.provisionalLiveIncomingPrimaryIDs
+        )
         let shouldAlignToNewest = !outgoingInsertions.isEmpty && (
             isNearBottom() || outgoingInsertions.contains { primary in
                 guard let item = snapshot.item(primary: primary) else { return false }
                 return XMPPMessageScheduleManager.deliveredScheduleID(in: item) == nil
             }
         )
-        let restoreAnchor = shouldAlignToNewest
+        let pinsBottom = shouldAlignToNewest || (introducesIncoming && isNearBottom())
+        let restoreAnchor = pinsBottom
             ? nil
             : captureTimelineStoreSnapshotAnchor(
                 retainedPrimaryIDs: mappedPrimaryIDs
@@ -6028,7 +6064,7 @@ class ChatViewController: MessagesViewController {
             invalidateLayout: false,
             preparedLayouts: mappingResult.layoutSnapshot,
             suppressDefaultBottomScroll: true,
-            forceBottomAlignmentTarget: shouldAlignToNewest
+            forceBottomAlignmentTarget: pinsBottom
                 ? .newestRealMessage
                 : nil,
             anchorRestorePhase: restoreAnchor == nil ? .none : .applyTransaction,
@@ -6051,6 +6087,9 @@ class ChatViewController: MessagesViewController {
                         self.timelineSession === session
                 } else {
                     remainsAuthorized = false
+                }
+                if didCommit && remainsAuthorized && introducesIncoming && !pinsBottom {
+                    self.shouldShowScrollDownButton.accept(true)
                 }
                 self.finishTimelineStoreSnapshotApply(
                     generation: snapshot.generation,
@@ -7946,6 +7985,7 @@ class ChatViewController: MessagesViewController {
             return
         }
         self.lastReadVisibleGeometrySignature = signature
+        if self.exactVisibleReadWriting { self.exactVisibleReadResampleRequested = true }
         _ = self.readVisiblePresentationCoordinator
             .invalidateUnstartedFlushesForGeometryChange()
         if scheduleStableRetry {
@@ -8207,13 +8247,225 @@ class ChatViewController: MessagesViewController {
             meaningfullyVisibleReadPrimaries: meaningfullyVisiblePrimaries,
             work: [.advanceReadBoundary]
         )
-        guard let target = ChatScrollFramePlanner().plan(
+        let decision = ChatScrollFramePlanner().plan(
             request: request,
             currentReadPosition: self.currentViewportReadBoundaryPosition()
-        ).readTarget else {
-            return false
-        }
+        )
+        self.scheduleExactVisibleReads(decision.visibleUnreadForExactRead)
+        guard let target = decision.readTarget else { return false }
         return self.advanceReadBoundaryIfStillMeaningfullyVisible(to: target)
+    }
+
+    /// Late or membership-unresolved live rows require an exact visible read.
+    /// The normal date-range path can acknowledge unrelated unseen history.
+    internal func scheduleExactVisibleReads(_ rows: [ChatScrollVisibleRow]) {
+        assert(Thread.isMainThread)
+        guard !rows.isEmpty, conversationType == .regular,
+              canAdvanceReadStateFromVisiblePresentation() else { return }
+        synchronizeReadVisibleGeometryEpoch(scheduleStableRetry: false)
+        let identities = meaningfullyVisibleRealMessagePresentationIdentitiesForRead(
+            indexPaths: rows.map { IndexPath(item: 0, section: $0.section) }
+        )
+        let allVisibleIdentities = meaningfullyVisibleRealMessagePresentationIdentitiesForRead()
+        let generation = readVisiblePresentationCoordinator.generation
+        exactVisibleReadPending = exactVisibleReadPending.filter { entry in
+            guard let visible = allVisibleIdentities[entry.key] else { return false }
+            return entry.value.generation == generation && visible.matchesByteExact(entry.value.row)
+        }
+        for row in rows {
+            guard let identity = identities[row.primary] else { continue }
+            if exactVisibleReadInFlight.contains(row.primary) {
+                exactVisibleReadResampleRequested = true
+                continue
+            }
+            guard exactVisibleReadPending.count + exactVisibleReadInFlight.count < 16 else {
+                exactVisibleReadCapacityExceeded = true
+                break
+            }
+            exactVisibleReadPending[row.primary] = (identity, generation)
+        }
+        startExactVisibleReadIfNeeded()
+    }
+
+    private func startExactVisibleReadIfNeeded() {
+        assert(Thread.isMainThread)
+        guard !exactVisibleReadPending.isEmpty, !exactVisibleReadWriting,
+              canAdvanceReadStateFromVisiblePresentation() else { return }
+        guard let realm = exactVisibleReadRealm else {
+            guard !exactVisibleReadOpening else { return }
+            exactVisibleReadOpening = true
+            let completion: (Result<Realm, Error>) -> Void = { [weak self] result in
+                guard let self else { return }
+                assert(Thread.isMainThread)
+                self.exactVisibleReadOpening = false
+                switch result {
+                case .success(let realm):
+                    self.exactVisibleReadRealm = realm
+                    self.startExactVisibleReadIfNeeded()
+                case .failure(let error):
+                    DDLogDebug("ChatViewController: exact visible read open failed: \(error.localizedDescription)")
+#if DEBUG || CHAT_PERFORMANCE_LAB
+                    self.lateVisibleReadTerminalForTests?(false)
+#endif
+                }
+            }
+#if DEBUG || CHAT_PERFORMANCE_LAB
+            if let openForTests = lateVisibleReadOpenForTests {
+                openForTests(completion)
+                return
+            }
+#endif
+            Realm.asyncOpen(configuration: .defaultConfiguration, callbackQueue: .main, callback: completion)
+            return
+        }
+
+        let candidates = exactVisibleReadPending
+        exactVisibleReadPending.removeAll()
+        exactVisibleReadInFlight = Set(candidates.keys)
+        exactVisibleReadWriting = true
+        let owner = self.owner
+        let jid = self.jid
+        let conversationType = self.conversationType
+        realm.beginAsyncWrite { [weak self] in
+            guard let self else { realm.cancelWrite(); return }
+            assert(Thread.isMainThread)
+            // The transaction may have refreshed Realm and run notifications.
+            // Re-sample the current UIKit state only after acquiring it.
+            self.synchronizeReadVisibleGeometryEpoch(scheduleStableRetry: false)
+            guard self.owner.utf8.elementsEqual(owner.utf8), self.jid.utf8.elementsEqual(jid.utf8),
+                  self.conversationType == conversationType,
+                  self.canAdvanceReadStateFromVisiblePresentation(),
+                  let chat = realm.object(ofType: LastChatsStorageItem.self,
+                    forPrimaryKey: LastChatsStorageItem.genPrimary(
+                        jid: jid, owner: owner, conversationType: conversationType
+                    )) else {
+                realm.cancelWrite()
+                self.finishExactVisibleRead(changed: false)
+                return
+            }
+            var changed = false
+            var changedStanzaIds: Set<String> = []
+            for (_, candidate) in candidates {
+                let expected = candidate.row
+                guard self.readVisiblePresentationCoordinator.generation == candidate.generation,
+                      self.canAdvanceReadStateFromVisiblePresentation(),
+                      self.scrollResidentMetadata.generation == expected.datasourceGeneration else { continue }
+                let path = IndexPath(item: 0, section: expected.section)
+                guard let item = self.datasourceItem(at: path), !item.isFakeMessage,
+                      self.readVisibleMessageIdentity(for: item).matchesByteExact(expected.message),
+                      let frame = self.currentReadVisibleItemFrame(at: path),
+                      ChatReadVisiblePresentationPolicy.isMeaningfullyVisible(
+                        itemFrame: frame, viewport: self.currentReadVisibleViewport()
+                      ), let message = realm.object(ofType: MessageStorageItem.self,
+                                                   forPrimaryKey: expected.message.primary),
+                      message.owner.utf8.elementsEqual(owner.utf8),
+                      message.opponent.utf8.elementsEqual(jid.utf8),
+                      message.conversationType == conversationType,
+                      message.messageId.utf8.elementsEqual(expected.message.messageId.utf8),
+                      message.sentDate == expected.message.sentDate,
+                      !message.outgoing, !message.isRead, !message.isDeleted,
+                      !message.isLocallyHiddenByReport, message.messageId.isNotEmpty else { continue }
+                let isRuntime = message.unreadCounterBucket == .runtime
+                let isUnknownLive = message.liveUnreadMembershipUnknown &&
+                    ["direct", "carbon"].contains(message.liveUnreadIngressKind_)
+                guard isRuntime || isUnknownLive else { continue }
+                // A previously read copy on another resource can lack a local
+                // read time. Starting its afterburn now could extend its TTL.
+                if isUnknownLive && message.afterburnInterval > 0 &&
+                    message.readDate <= 1 && message.burnDate <= 1 && message.autoDeleteExpiresAt <= 0 {
+                    continue
+                }
+                // No lock, dispatch or await between this final main-owned
+                // presentation gate and the first Realm property mutation.
+                guard self.owner.utf8.elementsEqual(owner.utf8), self.jid.utf8.elementsEqual(jid.utf8),
+                      self.conversationType == conversationType,
+                      self.canAdvanceReadStateFromVisiblePresentation(),
+                      self.readVisiblePresentationCoordinator.generation == candidate.generation else { continue }
+                message.isRead = true
+                guard DeferredDisplayedMarkerStore.enqueueVisibleRead(message, in: realm) else {
+                    realm.cancelWrite()
+                    self.finishExactVisibleRead(changed: false)
+                    return
+                }
+                message.state = .read
+                let now = Date().timeIntervalSince1970
+                if message.readDate <= 1 && !(isUnknownLive && message.afterburnInterval > 0) {
+                    message.readDate = now
+                }
+                if message.afterburnInterval > 0 && message.autoDeleteExpiresAt <= 0 && message.burnDate <= 1 {
+                    message.burnDate = (message.readDate > 1 ? message.readDate : now) + message.afterburnInterval
+                }
+                if isRuntime {
+                    LastChatUnreadCounter.removeUnreadContribution(for: message, from: chat)
+                }
+                if message.archivedId.isNotEmpty { changedStanzaIds.insert(message.archivedId) }
+                changed = true
+            }
+            guard changed else {
+                realm.cancelWrite()
+                self.finishExactVisibleRead(changed: false)
+                return
+            }
+            let committedStanzaIds = changedStanzaIds
+            realm.commitAsyncWrite(self.makeExactVisibleReadCommitCompletion(
+                owner: owner, jid: jid, conversationType: conversationType.rawValue,
+                stanzaIds: committedStanzaIds
+            ))
+        }
+#if DEBUG || CHAT_PERFORMANCE_LAB
+        lateVisibleReadDidQueueForTests?()
+#endif
+    }
+
+    private func finishExactVisibleRead(changed: Bool) {
+        assert(Thread.isMainThread)
+        exactVisibleReadWriting = false
+        exactVisibleReadInFlight.removeAll()
+        let shouldResample = exactVisibleReadResampleRequested ||
+            (exactVisibleReadCapacityExceeded && changed)
+        exactVisibleReadResampleRequested = false
+        exactVisibleReadCapacityExceeded = false
+#if DEBUG || CHAT_PERFORMANCE_LAB
+        lateVisibleReadTerminalForTests?(changed)
+#endif
+        guard shouldResample || changed else { return }
+        let generation = readVisiblePresentationCoordinator.generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.readVisiblePresentationCoordinator.generation == generation,
+                  self.canAdvanceReadStateFromVisiblePresentation() else { return }
+            if shouldResample {
+                _ = self.advanceReadBoundaryFromVisibleMessages(
+                    indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+                )
+            } else {
+                self.startExactVisibleReadIfNeeded()
+            }
+        }
+    }
+
+    internal func makeExactVisibleReadCommitCompletion(
+        owner: String, jid: String, conversationType: String, stanzaIds: Set<String>,
+        clearNotifications: @escaping (String, String, String, Set<String>) -> Void = {
+            NotifyManager.shared.clearExactMessageNotifications(
+                owner: $0, jid: $1, conversationType: $2, stanzaIds: $3
+            )
+        },
+        kickDeferredMarker: @escaping (String, String, String) -> Void = { owner, jid, rawType in
+            guard let type = ClientSynchronizationManager.ConversationType(rawValue: rawType) else { return }
+            DeferredDisplayedMarkerCoordinator.shared.kick(owner: owner, jid: jid, conversationType: type)
+        }
+    ) -> (Error?) -> Void {
+        { [weak self] error in
+            if let error {
+                DDLogDebug("ChatViewController: exact visible read commit failed: \(error.localizedDescription)")
+            } else {
+                if !stanzaIds.isEmpty {
+                    clearNotifications(owner, jid, conversationType, stanzaIds)
+                }
+                kickDeferredMarker(owner, jid, conversationType)
+            }
+            self?.finishExactVisibleRead(changed: error == nil)
+        }
     }
 
     @discardableResult
@@ -8233,9 +8485,24 @@ class ChatViewController: MessagesViewController {
 
         self.setViewportReadBoundaryTarget(target)
         self.messagesToReadObserver.accept(Set<String>())
-        AccountManager.shared.find(for: self.owner)?.messages.readMessage(target.primary, last: false)
-        self.rebuildUnreadMentionItems()
-        self.refreshUnreadMentionsNavigatorState(animated: true)
+        let result = AccountManager.shared.find(for: self.owner)?
+            .messages.readMessage(target.primary, last: false) ?? .notPerformed
+        if result == .blockedByUnresolved {
+            // Range read cannot acknowledge an unseen unresolved row. Keep
+            // the visible rows eligible for individual proof-gated reads.
+            let generation = self.readVisiblePresentationCoordinator.generation
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
+                      self.readVisiblePresentationCoordinator.generation == generation,
+                      self.canAdvanceReadStateFromVisiblePresentation() else { return }
+                _ = self.advanceReadBoundaryFromVisibleMessages(
+                    indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+                )
+            }
+        } else if result == .committed {
+            self.rebuildUnreadMentionItems()
+            self.refreshUnreadMentionsNavigatorState(animated: true)
+        }
         return true
     }
 
@@ -8357,6 +8624,11 @@ class ChatViewController: MessagesViewController {
                 .resumeAfterApplicationForeground(
                     snapshot: self.readVisiblePresentationSnapshot()
                 )
+            if self.conversationType == .regular {
+                _ = self.advanceReadBoundaryFromVisibleMessages(
+                    indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+                )
+            }
             _ = self.flushPendingVisibleReadTarget()
             self.retryPendingVisibleUnreadMentionReconciliation()
         }
@@ -9141,6 +9413,7 @@ class ChatViewController: MessagesViewController {
         self.archiveWindowStateTask?.cancel()
         self.archiveLiveEdgeAdmissionTask?.cancel()
         self.archiveLocalOutgoingAdmissionTask?.cancel()
+        self.archiveLiveIncomingAdmissionTask?.cancel()
         self.archiveWindowActivityTask?.cancel()
         self.archiveSearchStateTask?.cancel()
         self.scheduledMessagesComposerButtonToken?.invalidate()
