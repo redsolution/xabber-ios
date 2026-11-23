@@ -72,4 +72,21 @@ final class BotKeyboardParserTests: XCTestCase {
         XCTAssertEqual(keyboard.rows.map { $0.map(\.label) }, [["OK"]])
         XCTAssertTrue(keyboard.hasRejectedButtons)
     }
+
+    func testEmptyRowPreservesFallbackForPartiallyValidKeyboard() throws {
+        let keyboard = try XCTUnwrap(parse("""
+        <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='4'>
+          <keyboard xmlns='https://xabber.com/protocol/bot-ui'>
+            <row><button type='send' label='Go' data='Go'/></row>
+            <row/>
+          </keyboard>
+        </reference>
+        """))
+        XCTAssertEqual(keyboard.rows.map { $0.map(\.label) }, [["Go"]])
+        XCTAssertTrue(keyboard.hasRejectedButtons)
+        let result = BotKeyboardFallbackProjection.project(body: "Pick", bodyLanguage: nil,
+            keyboard: keyboard, profile: .decodedUnicodeScalars, willRender: true, conflictingRanges: [])
+        XCTAssertEqual(result.body, "Pick")
+        XCTAssertFalse(result.removedFallback)
+    }
 }

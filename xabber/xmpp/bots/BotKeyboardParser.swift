@@ -78,6 +78,7 @@ enum BotKeyboardParser {
             if !rowElements.isEmpty { seenChildren += allChildren.count }
             guard seenChildren <= maxChildren else { return nil }
             let buttonElements = allChildren.filter { $0.localName == "button" && $0.uri == namespace }
+            if !rowElements.isEmpty && buttonElements.isEmpty { rejected = true }
             seenButtons += buttonElements.count
             guard seenButtons <= maxButtons else { return nil }
             var buttons: [Ordered<BotKeyboard.Button>] = []
