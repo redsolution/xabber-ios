@@ -459,6 +459,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                     throw OpenScenarioError.storageIsNotEphemeral
                 }
                 openScenarioRealmLease = realm
+                if ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_UI_FIXTURE"] == "1" {
+                    let account = AccountStorageItem()
+                    account.jid = owner
+                    account.enabled = true
+                    try realm.write { realm.add(account, update: .modified) }
+                }
                 let command = BotCommand(node: "help", kind: "command", category: nil,
                                          names: [.init(languageTag: nil, value: "Help")],
                                          descriptions: [], usages: [], icon: nil)

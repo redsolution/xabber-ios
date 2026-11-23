@@ -160,6 +160,14 @@ final class ChatPerformanceUITests: XCTestCase {
         let close = app.buttons["bot-mini-app-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 15))
+        let minimize = app.buttons["bot-mini-app-minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 5))
+        minimize.tap()
+        let resume = app.buttons["bot-mini-app-continue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        resume.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 10))
         close.tap()
         XCTAssertTrue(app.textViews["chat.composer.text_field"].waitForExistence(timeout: 10))
     }
