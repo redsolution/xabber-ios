@@ -69,6 +69,7 @@ final class MiniAppPrivateStorageService {
         let namespace: String
         let isRead: Bool
         let deadline: TimeInterval
+        let iq: XMPPIQ
         let completion: (Result) -> Void
     }
 
@@ -76,6 +77,8 @@ final class MiniAppPrivateStorageService {
     private let isActive: () -> Bool
     private let send: (XMPPIQ) -> Bool
     private var pending: [String: Pending] = [:]
+    private var inFlight = Set<String>()
+    private var waiting: [String] = []
     private var consumedIDs = Set<String>()
     private var invalidated = false
 
@@ -93,7 +96,6 @@ final class MiniAppPrivateStorageService {
         guard !invalidated, isActive(), !id.isEmpty, id.utf8.count <= 256,
               consumedIDs.count < 1024, !consumedIDs.contains(id),
               let namespace = scope.namespace(key: key),
-              !pending.values.contains(where: { $0.namespace == namespace }),
               let query = MiniAppPrivateStorage.query(namespace: namespace, operation: operation) else {
             return false
         }
@@ -111,22 +113,33 @@ final class MiniAppPrivateStorageService {
         consumedIDs.insert(id)
         // The shipped SDK rejects requests after 15 seconds. Leave time for
         // the timer and WebKit reply to deliver our terminal result first.
-        pending[iqID] = Pending(namespace: namespace, isRead: isRead,
-                                deadline: now + 12, completion: completion)
         let iq = XMPPIQ(iqType: iqType, elementID: iqID, child: query)
-        guard isActive(), send(iq) else {
-            pending.removeValue(forKey: iqID)
-            completion(.failure)
-            return true
+        pending[iqID] = Pending(namespace: namespace, isRead: isRead,
+                                deadline: now + 12, iq: iq, completion: completion)
+        if inFlight.contains(namespace) {
+            waiting.append(iqID)
+        } else {
+            transmit(iqID, now: now)
         }
         return true
     }
 
     @discardableResult
     func receive(_ iq: XMPPIQ, now: TimeInterval) -> Bool {
-        guard !invalidated, let id = iq.elementID,
+        guard !invalidated, iq.type == "result" || iq.type == "error",
+              let id = iq.elementID, !waiting.contains(id),
               let request = pending.removeValue(forKey: id) else { return false }
-        guard isActive(), now < request.deadline, iq.type == "result" else {
+        if !isActive() || now >= request.deadline {
+            inFlight.remove(request.namespace)
+            cancelWaiting(namespace: request.namespace)
+            request.completion(.failure)
+            return true
+        }
+        defer {
+            inFlight.remove(request.namespace)
+            transmitNext(namespace: request.namespace, now: now)
+        }
+        guard iq.type == "result" else {
             request.completion(.failure)
             return true
         }
@@ -155,9 +168,28 @@ final class MiniAppPrivateStorageService {
 
     func expire(now: TimeInterval) {
         let ids = pending.compactMap { $0.value.deadline <= now ? $0.key : nil }
+        var expired: [Pending] = []
+        var timedOutNamespaces = Set<String>()
         for id in ids {
-            pending.removeValue(forKey: id)?.completion(.failure)
+            guard let request = pending.removeValue(forKey: id) else { continue }
+            if let index = waiting.firstIndex(of: id) {
+                waiting.remove(at: index)
+            } else {
+                inFlight.remove(request.namespace)
+                timedOutNamespaces.insert(request.namespace)
+            }
+            expired.append(request)
         }
+        // An unanswered write may still take effect on the server. Do not send
+        // queued operations whose ordering relative to it is now unknown.
+        let cancelled = waiting.filter { id in
+            pending[id].map { timedOutNamespaces.contains($0.namespace) } ?? false
+        }
+        for id in cancelled {
+            waiting.removeAll { $0 == id }
+            if let request = pending.removeValue(forKey: id) { expired.append(request) }
+        }
+        expired.forEach { $0.completion(.failure) }
     }
 
     func invalidate() {
@@ -165,6 +197,34 @@ final class MiniAppPrivateStorageService {
         invalidated = true
         let requests = Array(pending.values)
         pending.removeAll()
+        waiting.removeAll()
+        inFlight.removeAll()
+        requests.forEach { $0.completion(.failure) }
+    }
+
+    private func transmit(_ id: String, now: TimeInterval) {
+        guard let request = pending[id] else { return }
+        inFlight.insert(request.namespace)
+        guard !invalidated, now < request.deadline, isActive(), send(request.iq) else {
+            pending.removeValue(forKey: id)
+            inFlight.remove(request.namespace)
+            transmitNext(namespace: request.namespace, now: now)
+            request.completion(.failure)
+            return
+        }
+    }
+
+    private func transmitNext(namespace: String, now: TimeInterval) {
+        guard !invalidated, !inFlight.contains(namespace),
+              let index = waiting.firstIndex(where: { pending[$0]?.namespace == namespace }) else { return }
+        let next = waiting.remove(at: index)
+        transmit(next, now: now)
+    }
+
+    private func cancelWaiting(namespace: String) {
+        let ids = waiting.filter { pending[$0]?.namespace == namespace }
+        waiting.removeAll { ids.contains($0) }
+        let requests = ids.compactMap { pending.removeValue(forKey: $0) }
         requests.forEach { $0.completion(.failure) }
     }
 }

@@ -81,14 +81,44 @@ final class MiniAppPrivateStorageTests: XCTestCase {
         XCTAssertEqual(failures, 1)
     }
 
-    func testSameKeyCannotBeWrittenConcurrently() throws {
+    func testSameKeyOperationsAreSentInOrder() throws {
         let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
-        var iq: XMPPIQ?
-        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true }, send: { iq = $0; return true })
+        var sent: [XMPPIQ] = []
+        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true }, send: { sent.append($0); return true })
         XCTAssertTrue(service.begin(id: "1", key: "state", operation: .set("1"), now: 0) { _ in })
-        XCTAssertFalse(service.begin(id: "2", key: "state", operation: .remove, now: 1) { _ in })
-        let response = XMPPIQ(iqType: .result, elementID: try XCTUnwrap(iq?.elementID), child: nil)
+        XCTAssertTrue(service.begin(id: "2", key: "state", operation: .remove, now: 1) { _ in })
+        XCTAssertEqual(sent.count, 1)
+        let response = XMPPIQ(iqType: .result, elementID: try XCTUnwrap(sent.first?.elementID), child: nil)
         XCTAssertTrue(service.receive(response, now: 2))
-        XCTAssertTrue(service.begin(id: "2", key: "state", operation: .remove, now: 3) { _ in })
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertNotEqual(sent[0].elementID, sent[1].elementID)
+    }
+
+    func testQueuedRequestExpiresWithoutBeingSent() throws {
+        let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
+        var sent: [XMPPIQ] = []
+        var errors = 0
+        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true }, send: { sent.append($0); return true })
+        XCTAssertTrue(service.begin(id: "1", key: "state", operation: .get, now: 0) { _ in })
+        XCTAssertTrue(service.begin(id: "2", key: "state", operation: .remove, now: 0) {
+            if case .failure = $0 { errors += 1 }
+        })
+        service.expire(now: 12)
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(errors, 1)
+    }
+
+    func testAmbiguousTimeoutDoesNotSendLaterMutationForSameKey() throws {
+        let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
+        var sent: [XMPPIQ] = []
+        var errors = 0
+        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true }, send: { sent.append($0); return true })
+        XCTAssertTrue(service.begin(id: "1", key: "state", operation: .set("1"), now: 0) { _ in })
+        XCTAssertTrue(service.begin(id: "2", key: "state", operation: .set("2"), now: 1) {
+            if case .failure = $0 { errors += 1 }
+        })
+        service.expire(now: 12)
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(errors, 1)
     }
 }
