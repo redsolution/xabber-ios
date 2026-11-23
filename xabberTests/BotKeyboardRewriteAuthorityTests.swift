@@ -95,6 +95,34 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         XCTAssertTrue(manager.readRewriteNotify(try notification(from: owner)))
         XCTAssertEqual(regular.body, "after")
         XCTAssertEqual(encrypted.body, "before")
+        XCTAssertEqual(BotReplyKeyboardBoundaryStore.read(
+            scope: .init(owner: owner, peer: peer), in: try WRealm.safe()), .invalid)
+    }
+
+    func testRetractingKeyboardMarksOnlyItsAccountBoundaryUnknown() throws {
+        let row = try message(type: .regular, id: "regular")
+        let primary = row.primary
+        let realm = try WRealm.safe()
+        let otherScope = BotReplyKeyboardResolver.Scope(owner: "other@example.test", peer: peer)
+        let otherSource = BotReplyKeyboardResolver.Source(
+            scope: otherScope, id: "other", position: MessageHistoryOrderKey(
+                primary: "other", archivedId: nil, messageId: "other", date: Date()
+            ), revision: 1, state: .removed
+        )
+        try realm.write { XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(otherSource, in: realm)) }
+        let document = try DDXMLDocument(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
+          <retract-message xmlns='https://xabber.com/protocol/rewrite#notify'
+            conversation='\(peer)' type='regular' id='same-archive-id' version='v2'/>
+        </message>
+        """, options: 0)
+        documents.append(document)
+        let notification = XMPPMessage(from: try XCTUnwrap(document.rootElement()))
+        XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRetractMessageNotify(notification))
+        XCTAssertEqual(BotReplyKeyboardBoundaryStore.read(
+            scope: .init(owner: owner, peer: peer), in: realm), .invalid)
+        XCTAssertEqual(BotReplyKeyboardBoundaryStore.load(scope: otherScope, in: realm)?.id, "other")
+        XCTAssertNil(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
     }
 
     func testRewritePreservesBodyLanguageAndAcceptsExactServerDomain() throws {

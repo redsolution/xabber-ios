@@ -218,7 +218,7 @@ class MessageDeleteManager: AbstractXMPPManager {
         let storedConversationTypeRaw = conversationType.rawValue
         do {
             let realm = try  WRealm.safe()
-            if let instance = realm
+            let candidates = realm
                 .objects(MessageStorageItem.self)
                 .filter(
                     "owner == %@ AND opponent == %@ AND archivedId == %@ AND conversationType_ == %@",
@@ -227,8 +227,26 @@ class MessageDeleteManager: AbstractXMPPManager {
                     stanzaId,
                     storedConversationTypeRaw
                 )
-                .first {
+            if let instance = candidates.first {
+                let hasKeyboard = candidates.contains { candidate in
+                    candidate.references.contains { $0.kind == .keyboard }
+                }
+                if hasKeyboard {
+                    guard candidates.count == 1, conversationType == .regular,
+                          let ownerJID = XMPPJID(string: owner),
+                          let from = message.from, let to = message.to,
+                          (from.full == ownerJID.bare || from.full == ownerJID.domain),
+                          to.bare == ownerJID.bare,
+                          XMPPJID(string: conversation)?.bare == conversation,
+                          conversationTypeRaw == "regular" || conversationTypeRaw == conversationType.rawValue
+                    else { return true }
+                }
                 try realm.write {
+                    if hasKeyboard {
+                        _ = BotReplyKeyboardBoundaryStore.markUnknown(
+                            scope: .init(owner: owner, peer: conversation), in: realm
+                        )
+                    }
                     if let lastChat = realm.object(
                         ofType: LastChatsStorageItem.self,
                         forPrimaryKey: LastChatsStorageItem.genPrimary(
@@ -419,6 +437,11 @@ class MessageDeleteManager: AbstractXMPPManager {
                         XMPPMessage(from: normalized),
                         editDate: editDate
                     )
+                    if hasKeyboard && conversationType == .regular {
+                        _ = BotReplyKeyboardBoundaryStore.markUnknown(
+                            scope: .init(owner: owner, peer: conversation), in: realm
+                        )
+                    }
                     instance.incomingEncryption = encryption
                     instance.applyIncomingSenderTrust(authenticatedSender, encryption: encryption)
                     instance.storeStanza(in: realm)

@@ -98,6 +98,18 @@ final class BotReplyKeyboardResolverTests: XCTestCase {
         try realm.write { XCTAssertFalse(BotReplyKeyboardBoundaryStore.advance(removed, in: realm)) }
     }
 
+    func testUnknownBoundaryRequiresTransactionAndCannotAdvanceUntilReconciled() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let removed = source("new", time: 2, revision: 2, state: .removed)
+        XCTAssertFalse(BotReplyKeyboardBoundaryStore.markUnknown(scope: scope, in: realm))
+        try realm.write {
+            XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(removed, in: realm))
+            XCTAssertTrue(BotReplyKeyboardBoundaryStore.markUnknown(scope: scope, in: realm))
+            XCTAssertFalse(BotReplyKeyboardBoundaryStore.advance(removed, in: realm))
+        }
+        XCTAssertEqual(BotReplyKeyboardBoundaryStore.read(scope: scope, in: realm), .invalid)
+    }
+
     func testBoundarySurvivesFileReopen() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("BotBoundary-\(UUID().uuidString).realm")
         var configuration = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)

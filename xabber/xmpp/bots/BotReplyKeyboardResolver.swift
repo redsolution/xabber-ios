@@ -97,6 +97,29 @@ enum BotReplyKeyboardBoundaryStore {
         return value
     }
 
+    /// Marks history as requiring authoritative reconciliation. A later
+    /// advance cannot clear this marker without explicit reconciliation.
+    @discardableResult
+    static func markUnknown(scope: BotReplyKeyboardResolver.Scope, in realm: Realm) -> Bool {
+        guard realm.isInWriteTransaction, !scope.owner.isEmpty, !scope.peer.isEmpty else { return false }
+        let primary = key(scope)
+        let row: BotReplyKeyboardBoundary
+        if let existing = realm.object(ofType: BotReplyKeyboardBoundary.self, forPrimaryKey: primary) {
+            row = existing
+        } else {
+            row = BotReplyKeyboardBoundary()
+            row.primary = primary
+        }
+        row.owner = scope.owner
+        row.jid = scope.peer
+        row.sourceID = ""
+        row.positionPrimary = ""
+        row.positionMessageID = ""
+        row.revision = 0
+        realm.add(row, update: .modified)
+        return true
+    }
+
     /// Must be called in the same write transaction that removes the source.
     /// False means that no boundary was advanced.
     @discardableResult
