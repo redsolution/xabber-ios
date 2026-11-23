@@ -2507,6 +2507,7 @@ class ChatViewController: MessagesViewController {
         var avatarUrl: String?
         var attributedAuthor: NSAttributedString? = nil
         var botKeyboards: [BotKeyboard] = []
+        var botKeyboardReferencePrimaries: [String] = []
         var botKeyboardPreviewEnabled = false
         var botKeyboardPreviewTapEnabled = false
         var botKeyboardRevision: Int64 = 0
@@ -2517,13 +2518,15 @@ class ChatViewController: MessagesViewController {
         }
 
         var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] {
-            guard botKeyboardPreviewEnabled, botKeyboardPreviewTapEnabled, botKeyboardRevision > 0 else { return [] }
+            guard botKeyboardPreviewEnabled, botKeyboardPreviewTapEnabled, botKeyboardRevision > 0,
+                  botKeyboardReferencePrimaries.count == botKeyboards.count else { return [] }
             return botKeyboards.enumerated().filter { $0.element.kind == .inline }.flatMap { referenceIndex, keyboard in
                 keyboard.rows.map { row in
-                    row.map { button in
-                        BotKeyboardInlinePreviewButton(label: button.label,
-                            handle: BotKeyboardInlineHandle(sourcePrimary: primary, revision: botKeyboardRevision,
-                                referenceIndex: referenceIndex, buttonIndex: button.documentIndex))
+                    row.compactMap { button -> BotKeyboardInlinePreviewButton? in
+                        guard let handle = BotKeyboardInlineHandle.make(sourcePrimary: primary, revision: botKeyboardRevision,
+                            referenceIndex: referenceIndex, referencePrimary: botKeyboardReferencePrimaries[referenceIndex],
+                            button: button) else { return nil }
+                        return BotKeyboardInlinePreviewButton(label: button.label, handle: handle)
                     }
                 }
             }
@@ -2550,6 +2553,7 @@ class ChatViewController: MessagesViewController {
                 ChatViewController.Datasource.iconForMetadata(for: a.errorMetadata) == ChatViewController.Datasource.iconForMetadata(for: b.errorMetadata) &&
                 a.messageWarningText == b.messageWarningText &&
                 a.botKeyboards == b.botKeyboards &&
+                a.botKeyboardReferencePrimaries == b.botKeyboardReferencePrimaries &&
                 a.botKeyboardPreviewEnabled == b.botKeyboardPreviewEnabled &&
                 a.botKeyboardPreviewTapEnabled == b.botKeyboardPreviewTapEnabled &&
                 a.botKeyboardRevision == b.botKeyboardRevision &&

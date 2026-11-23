@@ -29,6 +29,7 @@ final class MessageBareJIDSendTests: XCTestCase {
         try reference.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 5, language: nil,
                                                  oneTime: false, placeholder: nil,
                                                  rows: [[button]], hasRejectedButtons: false))
+        BotKeyboardReferenceAdmission.markValidated(reference)
         source.references.append(reference)
         try realm.write { realm.add(chat); realm.add(source) }
         let manager = MessageManager(withOwner: owner, activeStream: false)
@@ -92,6 +93,7 @@ final class MessageBareJIDSendTests: XCTestCase {
         try ref.setBotKeyboard(BotKeyboard(kind: .reply, begin: 0, end: 5, language: nil,
                                            oneTime: oneTime, placeholder: nil,
                                            rows: [[button]], hasRejectedButtons: false))
+        BotKeyboardReferenceAdmission.markValidated(ref)
         source.references.append(ref)
         try realm.write { realm.add(source) }
     }

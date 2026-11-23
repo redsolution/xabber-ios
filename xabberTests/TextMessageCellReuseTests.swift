@@ -103,6 +103,29 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertTrue(spy.handles.isEmpty)
     }
 
+    func testKeyboardReuseDoesNotForwardOldButtonWhenPrimaryAndLabelMatch() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let spy = KeyboardTapDelegateSpy()
+        var first = makeMessage(primary: "same")
+        let oldButton = BotKeyboard.Button(id: nil, label: "Same", action: .send("old"), documentIndex: 0)
+        let oldHandle = try XCTUnwrap(BotKeyboardInlineHandle.make(sourcePrimary: "same", revision: 1,
+            referenceIndex: 0, referencePrimary: "old-reference", button: oldButton))
+        first.botKeyboardInlinePreviewRows = [[.init(label: "Same", handle: oldHandle)]]
+        configure(cell, with: first, delegate: spy)
+        let staleView = cell.botKeyboardGrid.buttons[0]
+
+        let newButton = BotKeyboard.Button(id: nil, label: "Same", action: .send("new"), documentIndex: 0)
+        let newHandle = try XCTUnwrap(BotKeyboardInlineHandle.make(sourcePrimary: "same", revision: 1,
+            referenceIndex: 0, referencePrimary: "new-reference", button: newButton))
+        var second = makeMessage(primary: "same")
+        second.botKeyboardInlinePreviewRows = [[.init(label: "Same", handle: newHandle)]]
+        configure(cell, with: second, delegate: spy)
+        staleView.sendActions(for: .touchUpInside)
+        cell.botKeyboardGrid.buttons[0].sendActions(for: .touchUpInside)
+        XCTAssertEqual(spy.handles, [newHandle])
+        XCTAssertFalse(oldHandle.matches(referencePrimary: "new-reference", button: newButton))
+    }
+
     func testAttachmentReconfigurationReusesFileViewWhenIdentityMatches() throws {
         let loader = FakeAvatarLoader()
         let cell = makeCell(loader: loader)

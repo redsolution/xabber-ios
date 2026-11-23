@@ -4233,6 +4233,7 @@ struct ChatMessageLayoutSignature: Equatable {
     let audios: [String]
     let forwards: [ForwardSignature]
     let botKeyboards: [BotKeyboard]
+    let botKeyboardReferencePrimaries: [String]
     let botKeyboardPreviewEnabled: Bool
     let botKeyboardPreviewTapEnabled: Bool
     let botKeyboardRevision: Int64
@@ -4279,6 +4280,7 @@ struct ChatMessageLayoutSignature: Equatable {
         self.audios = message.audios.map(\.primary)
         self.forwards = message.forwards.map(ForwardSignature.init)
         self.botKeyboards = message.botKeyboards
+        self.botKeyboardReferencePrimaries = message.botKeyboardReferencePrimaries
         self.botKeyboardPreviewEnabled = message.botKeyboardPreviewEnabled
         self.botKeyboardPreviewTapEnabled = message.botKeyboardPreviewTapEnabled
         self.botKeyboardRevision = message.botKeyboardRevision
@@ -9136,6 +9138,11 @@ extension ChatViewController {
             if context.conversationType == .group {
                 reservesAvatarSpace = !presentation.displayOutgoing
             }
+            let botReferences: [MessageReferenceStorageItem] = {
+                guard context.conversationType == .regular, !presentation.displayOutgoing,
+                      !presentation.isSavedMessage, let realm = item.realm else { return [] }
+                return BotKeyboardReferenceAdmission.verifiedReferences(for: item, in: realm) ?? []
+            }()
             out.append(Datasource(
                 primary: snapshot.primary,
                 jid: context.jid,
@@ -9188,8 +9195,8 @@ extension ChatViewController {
                 indicator: indicator,
                 avatarUrl: withAvatar ? presentation.displayAvatarSource : nil,
                 attributedAuthor: attributedAuthor,
-                botKeyboards: context.conversationType == .regular && !presentation.displayOutgoing && !presentation.isSavedMessage
-                    ? presentation.visibleReferences.compactMap(\.botKeyboard) : [],
+                botKeyboards: botReferences.compactMap(\.botKeyboard),
+                botKeyboardReferencePrimaries: botReferences.map(\.primary),
                 botKeyboardPreviewEnabled: context.botInlineAllowed,
                 botKeyboardPreviewTapEnabled: context.botInlineAllowed,
                 botKeyboardRevision: snapshot.botKeyboardRevision

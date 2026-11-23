@@ -158,6 +158,39 @@ final class BotReplyKeyboardResolverTests: XCTestCase {
         XCTAssertNil(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer))
     }
 
+    func testCurrentReplySkipsHiddenDeletedAndExpiredSources() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let older = try keyboardMessage(id: "older", owner: scope.owner, time: 1, kind: .reply)
+        let newer = try keyboardMessage(id: "newer", owner: scope.owner, time: 2, kind: .reply)
+        try realm.write { realm.add([older, newer]); newer.isLocallyHiddenByReport = true }
+        XCTAssertEqual(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer)?.sourcePrimary, "older")
+        try realm.write { newer.isLocallyHiddenByReport = false; newer.deleteState = .autoDeleted }
+        XCTAssertEqual(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer)?.sourcePrimary, "older")
+        try realm.write { newer.deleteState = .visible; newer.autoDeleteExpiresAt = Date().timeIntervalSince1970 - 1 }
+        XCTAssertEqual(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer)?.sourcePrimary, "older")
+    }
+
+    func testCurrentReplyChangesWhenButtonDataChangesAtSameRevision() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let message = try keyboardMessage(id: "same", owner: scope.owner, time: 1, kind: .reply)
+        try realm.write { realm.add(message) }
+        let captured = try XCTUnwrap(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer))
+        let changed = BotKeyboard.Button(id: nil, label: "same", action: .send("new"), documentIndex: 0)
+        try realm.write {
+            try message.references[0].setBotKeyboard(.init(kind: .reply, begin: 0, end: 1, language: nil,
+                oneTime: true, placeholder: nil, rows: [[changed]], hasRejectedButtons: false))
+        }
+        XCTAssertNotEqual(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer), captured)
+    }
+
+    func testCurrentReplyRejectsUnverifiedLegacyReference() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let source = try keyboardMessage(id: "old-format", owner: scope.owner, time: 1, kind: .reply)
+        source.references[0].metadata = nil
+        try realm.write { realm.add(source) }
+        XCTAssertNil(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer))
+    }
+
     private func keyboardMessage(id: String, owner: String, time: TimeInterval,
                                  kind: BotKeyboard.Kind) throws -> MessageStorageItem {
         let message = MessageStorageItem()
@@ -174,6 +207,7 @@ final class BotReplyKeyboardResolverTests: XCTestCase {
         try reference.setBotKeyboard(.init(kind: kind, begin: 0, end: 1, language: nil,
                                            oneTime: kind == .reply, placeholder: nil,
                                            rows: [[button]], hasRejectedButtons: false))
+        BotKeyboardReferenceAdmission.markValidated(reference)
         message.references.append(reference)
         return message
     }

@@ -1523,8 +1523,12 @@ extension MessageManager {
         guard !admission.sourcePrimary.isEmpty, admission.revision > 0,
               let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: admission.sourcePrimary),
               source.owner == owner, source.opponent == peer, source.conversationType == .regular,
-              !source.outgoing, !source.isDeleted, source.botKeyboardRevision == admission.revision else { return nil }
-        let keyboards = source.references.compactMap { $0.botKeyboard }
+              !source.outgoing, !source.isDeleted, !source.isLocallyHiddenByReport,
+              source.deleteState == .visible,
+              source.effectiveAutoDeleteExpiresAt <= 0 || source.effectiveAutoDeleteExpiresAt > Date().timeIntervalSince1970,
+              source.botKeyboardRevision == admission.revision else { return nil }
+        guard let references = BotKeyboardReferenceAdmission.verifiedReferences(for: source, in: realm) else { return nil }
+        let keyboards = references.compactMap { $0.botKeyboard }
         guard keyboards.indices.contains(admission.keyboardIndex),
               admission.isInline || keyboards.count == 1 else { return nil }
         let keyboard = keyboards[admission.keyboardIndex]

@@ -3742,6 +3742,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             reference.conversationType = .regular
             reference.kind = .keyboard
             try reference.setBotKeyboard(keyboard)
+            BotKeyboardReferenceAdmission.markValidated(reference)
             item.references.append(reference)
             return item
         }

@@ -30,8 +30,8 @@ enum BotReplyChatProjection {
         for message in candidates(in: realm, owner: owner, peer: peer) {
             guard !message.isLocallyHiddenByReport, message.deleteState == .visible,
                   message.effectiveAutoDeleteExpiresAt <= 0 || message.effectiveAutoDeleteExpiresAt > now else { continue }
-            let references = message.references.filter { $0.kind == .keyboard }
-            guard references.count == 1, let keyboard = references.first?.botKeyboard,
+            guard let references = BotKeyboardReferenceAdmission.verifiedReferences(for: message, in: realm),
+                  references.count == 1, let keyboard = references.first?.botKeyboard,
                   message.botKeyboardRevision > 0 else { return nil }
             guard keyboard.kind == .reply else { return nil }
             if keyboard.oneTime {

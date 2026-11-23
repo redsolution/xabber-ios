@@ -275,6 +275,7 @@ final class ChatDatasourceMappingThreadingTests: XCTestCase {
                                placeholder: nil, rows: [[button]], hasRejectedButtons: false)
         }
         try reference.setBotKeyboard(keyboard("one"))
+        BotKeyboardReferenceAdmission.markValidated(reference)
         let message = try seedMessage(primary: "keyboard-message", body: "Pick", reference: reference)
         let controller = makeController()
         let context = controller.captureDatasourceMappingContext()

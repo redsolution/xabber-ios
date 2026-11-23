@@ -79,6 +79,29 @@ final class BotInlineScopeLease {
 
 private var botInlineLeaseAssociation: UInt8 = 0
 
+enum BotKeyboardInlineSelection {
+    static func read(_ handle: BotKeyboardInlineHandle, owner: String, peer: String,
+                     in realm: Realm) -> (BotKeyboard.Action, String?, String?)? {
+        if !realm.isInWriteTransaction { realm.refresh() }
+        guard realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, owner].prp()) == nil,
+              BotCatalogStore(owner: owner).snapshot(jid: peer, realm: realm)?.isBot == true,
+              let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: handle.sourcePrimary),
+              source.owner == owner, source.opponent == peer, source.conversationType == .regular,
+              !source.outgoing, !source.isDeleted, !source.isLocallyHiddenByReport,
+              source.deleteState == .visible,
+              source.effectiveAutoDeleteExpiresAt <= 0 || source.effectiveAutoDeleteExpiresAt > Date().timeIntervalSince1970,
+              source.botKeyboardRevision == handle.revision, handle.revision > 0,
+              let references = BotKeyboardReferenceAdmission.verifiedReferences(for: source, in: realm),
+              references.indices.contains(handle.referenceIndex) else { return nil }
+        let reference = references[handle.referenceIndex]
+        guard let keyboard = reference.botKeyboard, keyboard.kind == .inline else { return nil }
+        let matches = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == handle.buttonIndex }
+        guard matches.count == 1, let button = matches.first,
+              handle.matches(referencePrimary: reference.primary, button: button) else { return nil }
+        return (button.action, button.id, source.botKeyboardCallbackSourceID)
+    }
+}
+
 private struct ChatBoundMediaReference {
     let primary: String
     let descriptor: ChatEncryptedAttachmentDescriptor
@@ -397,20 +420,8 @@ extension ChatViewController: MessageCellDelegate {
         let currentSelection: () -> (BotKeyboard.Action, String?, String?)? = { [weak self, weak account] in
             guard self != nil, let account, lease.isCurrent(token),
                   AccountManager.shared.find(for: owner) === account,
-                  let realm = try? WRealm.safe(),
-                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, owner].prp()) == nil,
-                  BotCatalogStore(owner: owner).snapshot(jid: peer, realm: realm)?.isBot == true,
-                  let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: handle.sourcePrimary),
-                  source.owner == owner, source.opponent == peer, source.conversationType == .regular,
-                  !source.outgoing, !source.isDeleted, source.botKeyboardRevision == handle.revision,
-                  handle.revision > 0 else { return nil }
-            let keyboards = Array(source.references).compactMap { $0.botKeyboard }
-            guard keyboards.indices.contains(handle.referenceIndex) else { return nil }
-            let keyboard = keyboards[handle.referenceIndex]
-            guard keyboard.kind == .inline else { return nil }
-            let matches = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == handle.buttonIndex }
-            guard matches.count == 1, let button = matches.first else { return nil }
-            return (button.action, button.id, source.botKeyboardCallbackSourceID)
+                  let realm = try? WRealm.safe() else { return nil }
+            return BotKeyboardInlineSelection.read(handle, owner: owner, peer: peer, in: realm)
         }
 
         guard let selection = currentSelection() else { showFailure(); return }

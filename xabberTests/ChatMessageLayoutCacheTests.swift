@@ -199,13 +199,15 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         let inline = BotKeyboard(kind: .inline, begin: 0, end: 8, language: nil, oneTime: false,
                                  placeholder: nil, rows: [[button]], hasRejectedButtons: false)
         message.botKeyboards = [reply, inline]
+        message.botKeyboardReferencePrimaries = ["reply-reference", "inline-reference"]
         message.botKeyboardRevision = 4
         XCTAssertTrue(message.botKeyboardInlinePreviewRows.isEmpty)
         message.botKeyboardPreviewEnabled = true
         XCTAssertTrue(message.botKeyboardInlinePreviewRows.isEmpty)
         message.botKeyboardPreviewTapEnabled = true
         XCTAssertEqual(message.botKeyboardInlinePreviewRows.first?.first?.handle,
-                       BotKeyboardInlineHandle(sourcePrimary: "source", revision: 4, referenceIndex: 1, buttonIndex: 7))
+                       BotKeyboardInlineHandle.make(sourcePrimary: "source", revision: 4, referenceIndex: 1,
+                                                    referencePrimary: "inline-reference", button: button))
         if case .attributedText(let body) = message.kind { XCTAssertEqual(body.string, "Fallback") }
         else { XCTFail("expected fallback") }
     }
