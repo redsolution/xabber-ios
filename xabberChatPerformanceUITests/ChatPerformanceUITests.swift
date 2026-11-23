@@ -97,6 +97,41 @@ final class ChatPerformanceUITests: XCTestCase {
         XCTAssertTrue((composer.value as? String ?? "").contains("/help"))
     }
 
+    func testOfflineBotKeyboardActionsUsePersistedMessagesAndPreserveDraft() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_KEYBOARD_UI_FIXTURE": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("draft to keep")
+
+        let inline = app.buttons["Fixture inline button"]
+        XCTAssertTrue(inline.waitForExistence(timeout: 10))
+        XCTAssertTrue(inline.isHittable)
+        inline.tap()
+
+        let state = app.staticTexts["chat.bot.fixture.persistence"]
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(state, containing: "inline=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+
+        let reply = app.buttons["Fixture one-time reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.isHittable)
+        reply.tap()
+        XCTAssertTrue(waitForLabel(state, containing: "reply=1 receipt=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+        XCTAssertFalse(reply.exists && reply.isHittable)
+    }
+
     func testSmallHistoryOpensWithBoundedFirstFrame() {
         launch(scale: "small")
 

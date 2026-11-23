@@ -284,6 +284,9 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     private var isBotUIFixture: Bool {
         ProcessInfo.processInfo.environment["XABBER_BOT_UI_FIXTURE"] == "1" && descriptor.openScenario == nil
     }
+    private var isBotKeyboardUIFixture: Bool {
+        isBotUIFixture && ProcessInfo.processInfo.environment["XABBER_BOT_KEYBOARD_UI_FIXTURE"] == "1"
+    }
 
     private var fixtureMessages: [MessageStorageItem] = []
     private var optimisticPrimary: String?
@@ -292,6 +295,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     private var releaseProbeResidentBytes: [UInt64] = []
     private let readyLabel = UILabel()
     private let stateLabel = UILabel()
+    private var botKeyboardFixtureToken: NotificationToken?
     private let controlsScrollView = UIScrollView()
     private let controlsStack = UIStackView()
     private let openStateLabel = UILabel()
@@ -460,6 +464,14 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                                          descriptions: [], usages: [], icon: nil)
                 try BotCatalogStore(owner: owner).replace(jid: jid, itemID: "current",
                     data: JSONEncoder().encode([command]), realm: realm)
+                if isBotKeyboardUIFixture {
+                    let receipt = BotStartReceipt()
+                    receipt.primary = [jid, owner].prp()
+                    receipt.owner = owner
+                    receipt.jid = jid
+                    receipt.messageID = "fixture-already-started"
+                    try realm.write { realm.add(receipt, update: .modified) }
+                }
                 AccountManager.shared.add(withJid: owner, autoConnect: false)
                 AccountManager.shared.markAsConnected(jid: owner)
             } catch {
@@ -3692,10 +3704,72 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         fixtureMessages[42].messageId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].archivedId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].body = "test exact target"
+        if isBotKeyboardUIFixture {
+            do {
+                try seedBotKeyboardFixture()
+            } catch {
+                stateLabel.text = "fixture setup failed: \(type(of: error))"
+                return
+            }
+        }
         showSkeletonObserver.accept(false)
         applyFixtureMessages(mode: .fullReload(), ready: true) { [weak self] in
             self?.startReleaseProbeIfRequested()
         }
+    }
+
+    /// The fixture only seeds source messages. Taps still run through the
+    /// production cell delegate, reply observer and Realm-backed sender.
+    private func seedBotKeyboardFixture() throws {
+        let realm = try WRealm.safe()
+        guard realm.configuration.inMemoryIdentifier != nil else {
+            throw OpenScenarioError.storageIsNotEphemeral
+        }
+
+        func source(ordinal: Int, label: String, data: String, kind: BotKeyboard.Kind) throws -> MessageStorageItem {
+            let item = makeMessage(ordinal: ordinal)
+            item.outgoing = false
+            item.body = label
+            item.legacyBody = label
+            item.botKeyboardRevision = 1
+            let button = BotKeyboard.Button(id: nil, label: label, action: .send(data), documentIndex: 0)
+            let keyboard = BotKeyboard(kind: kind, begin: 0, end: label.unicodeScalars.count,
+                                       language: nil, oneTime: kind == .reply, placeholder: nil,
+                                       rows: [[button]], hasRejectedButtons: false)
+            let reference = MessageReferenceStorageItem()
+            reference.owner = owner
+            reference.jid = jid
+            reference.conversationType = .regular
+            reference.kind = .keyboard
+            try reference.setBotKeyboard(keyboard)
+            item.references.append(reference)
+            return item
+        }
+
+        let inline = try source(ordinal: 80, label: "Fixture inline button",
+                                data: "fixture inline payload", kind: .inline)
+        let reply = try source(ordinal: 81, label: "Fixture one-time reply",
+                               data: "fixture reply payload", kind: .reply)
+        try realm.write { realm.add([inline, reply]) }
+        fixtureMessages.append(contentsOf: [inline, reply])
+        let messages = realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND outgoing == true", owner, jid)
+        botKeyboardFixtureToken = messages.observe { [weak self] _ in
+            self?.refreshBotKeyboardFixtureState()
+        }
+        refreshBotKeyboardFixtureState()
+    }
+
+    private func refreshBotKeyboardFixtureState() {
+        guard isBotKeyboardUIFixture, let realm = try? WRealm.safe() else { return }
+        let outgoing = realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND outgoing == true", owner, jid)
+        let inline = outgoing.filter("body == %@", "fixture inline payload").count
+        let reply = outgoing.filter("body == %@", "fixture reply payload").count
+        let receipts = realm.objects(BotKeyboardReplyReceipt.self)
+            .filter("owner == %@ AND jid == %@", owner, jid).count
+        stateLabel.accessibilityIdentifier = "chat.bot.fixture.persistence"
+        stateLabel.text = "inline=\(inline) reply=\(reply) receipt=\(receipts)"
     }
 
     private func makeMessage(ordinal: Int) -> MessageStorageItem {
@@ -3852,6 +3926,9 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let operation = scenarioState.operationSnapshot
         readyLabel.text = "\(isReady ? "ready" : "loading") scale=\(descriptor.scale.rawValue) logical=\(scenarioState.logicalMessageCount) resident=\(scenarioState.residentMessageCount) applies=\(operation.datasourceApplies) layouts=\(operation.forcedLayouts) offsets=\(operation.programmaticOffsets)"
         stateLabel.text = "anchor=\(scenarioState.anchorDrift) optimistic=\(scenarioState.optimisticMessageCount) edited=\(scenarioState.editedMessageCount) media=\(scenarioState.mediaDownloadCount)/\(scenarioState.mediaDecodeCount)/\(scenarioState.mediaVisibleCacheHitCount) skeleton=\(scenarioState.isSkeletonVisible) target=\(scenarioState.exactTargetPrimary ?? "-") corrections=\(scenarioState.operationSnapshot.delayedCorrections)"
+        if isBotKeyboardUIFixture {
+            refreshBotKeyboardFixtureState()
+        }
     }
 
     @objc private func addIncoming() {
