@@ -155,7 +155,7 @@ final class BotMiniAppPostRedirectProbeTests: XCTestCase {
         controller.loadViewIfNeeded()
         wait(for: [first], timeout: 15)
         let original = try XCTUnwrap(webViews.first)
-        original.evaluateJavaScript("window.location.href='/app?next=1'") { _, _ in }
+        original.evaluateJavaScript("window.location.href='/app'") { _, _ in }
         wait(for: [second], timeout: 15)
         XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "bot-mini-app-reconnect")
         let next = try XCTUnwrap(original.url)
