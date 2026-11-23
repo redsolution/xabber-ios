@@ -5,6 +5,8 @@ import XMPPFramework
 /// recipient and current user interaction before loading the resulting request.
 enum BotWebAppLaunch {
     static let namespace = "https://xabber.com/protocol/webapp"
+    /// Compile-time rollout switch. A change takes effect after reconnect in a new build.
+    static let runtimeEnabled = true
     private static let maximumURLBytes = 8192
     private static let maximumBodyBytes = 65536
     private static let maximumFields = 128

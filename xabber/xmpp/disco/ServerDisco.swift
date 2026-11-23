@@ -210,6 +210,10 @@ class ServerDiscoManager: AbstractXMPPManager {
         clientFeatures.append(feature)
     }
 
+    func registerBotWebAppFeature(enabled: Bool) {
+        if enabled { registerClientFeature(BotWebAppLaunch.namespace) }
+    }
+
     open func configure(_ xmppStream: XMPPStream) {
         _ = self.requestFeatures(xmppStream)
         self.requestServerFeatures(xmppStream)

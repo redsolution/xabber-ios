@@ -4673,6 +4673,7 @@ final class Account: NSObject {
     func registerModules() {
         self.disco.registerClientFeature(BotCatalogManager.notificationFeature)
         self.disco.registerClientFeature(BotKeyboardParser.namespace)
+        self.disco.registerBotWebAppFeature(enabled: BotWebAppLaunch.runtimeEnabled)
         self.disco.register(mam)
         self.disco.register(csi)
         self.disco.register(push)

@@ -891,6 +891,23 @@ final class BotCapabilityAdvertisementTests: XCTestCase {
         override func send(_ element: DDXMLElement) { sent.append(element) }
     }
 
+    func testWebAppFeatureTracksRuntimeAndAppearsInDisco() throws {
+        let disabled = ServerDiscoManager(withOwner: "alice@example.test")
+        disabled.registerBotWebAppFeature(enabled: false)
+        let disabledVersion = disabled.generateVer()
+        XCTAssertFalse(disabled.clientFeatures.contains(BotWebAppLaunch.namespace))
+        let enabled = ServerDiscoManager(withOwner: "alice@example.test")
+        enabled.registerBotWebAppFeature(enabled: true)
+        enabled.registerBotWebAppFeature(enabled: true)
+        XCTAssertNotEqual(enabled.generateVer(), disabledVersion)
+        let stream = Stream()
+        enabled.sendIdentity(stream, to: XMPPJID(string: "requester@example.test"), for: "id", node: nil)
+        let query = try XCTUnwrap(stream.sent.first?.element(forName: "query"))
+        XCTAssertEqual(query.elements(forName: "feature").filter {
+            $0.attributeStringValue(forName: "var") == BotWebAppLaunch.namespace
+        }.count, 1)
+    }
+
     func testBotUIFeatureAppearsOnceInDiscoResponse() throws {
         let manager = ServerDiscoManager(withOwner: "alice@example.test")
         manager.registerClientFeature(BotKeyboardParser.namespace)
