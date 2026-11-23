@@ -891,6 +891,19 @@ final class BotCapabilityAdvertisementTests: XCTestCase {
         override func send(_ element: DDXMLElement) { sent.append(element) }
     }
 
+    func testBotUIFeatureAppearsOnceInDiscoResponse() throws {
+        let manager = ServerDiscoManager(withOwner: "alice@example.test")
+        manager.registerClientFeature(BotKeyboardParser.namespace)
+        manager.registerClientFeature(BotKeyboardParser.namespace)
+
+        let stream = Stream()
+        manager.sendIdentity(stream, to: XMPPJID(string: "requester@example.test"), for: "id", node: nil)
+        let query = try XCTUnwrap(stream.sent.first?.element(forName: "query"))
+        XCTAssertEqual(query.elements(forName: "feature").filter {
+            $0.attributeStringValue(forName: "var") == BotKeyboardParser.namespace
+        }.count, 1)
+    }
+
     func testCapabilitiesRegisterOnceAndRespondWithRequestedNode() throws {
         let manager = ServerDiscoManager(withOwner: "alice@example.test")
         let feature = "https://xabber.com/protocol/bot-commands+notify"
