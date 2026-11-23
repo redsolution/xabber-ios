@@ -1,0 +1,75 @@
+import XCTest
+import XMPPFramework
+@testable import xabber
+
+final class BotCommandsParserTests: XCTestCase {
+    func testParsesOrderedCommandsAndLocalizedMetadata() throws {
+        let xml = try element("""
+        <commands xmlns='https://xabber.com/protocol/bot-commands'>
+          <command node='Погода' category='info'>
+            <name>Weather</name><name xml:lang='ru'>Погода</name>
+            <description xml:lang='ru'>Прогноз</description><usage>/Погода city</usage>
+          </command>
+          <command node='play' kind='webapp'><name xml:lang='fr'>Jouer</name></command>
+          <command node='future' kind='unknown'><name>Future</name></command>
+        </commands>
+        """)
+        let commands = try XCTUnwrap(BotCommandsParser.parse(xml))
+        XCTAssertEqual(commands.map(\.node), ["Погода", "play", "future"])
+        XCTAssertEqual(commands[0].kind, "command")
+        XCTAssertEqual(commands[0].category, "info")
+        XCTAssertEqual(commands[0].localizedName(languageTag: "ru-RU"), "Погода")
+        XCTAssertEqual(commands[0].localizedDescription(languageTag: "ru-RU"), "Прогноз")
+        XCTAssertEqual(commands[0].localizedUsage(languageTag: "ru"), "/Погода city")
+        XCTAssertEqual(commands[1].localizedName(languageTag: "en"), "play")
+        XCTAssertEqual(commands[1].kind, "webapp")
+        XCTAssertFalse(commands[2].isExecutable)
+    }
+
+    func testRejectsMalformedSnapshotsRatherThanReturningEmptyList() throws {
+        let invalid = [
+            "<commands xmlns='wrong'/>",
+            "<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='a'/></commands>",
+            "<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='a'><name> </name></command></commands>",
+            "<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='a b'><name>A</name></command></commands>",
+            "<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='/a'><name>A</name></command></commands>",
+            "<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='a'><name>A</name></command><command node='a'><name>B</name></command></commands>",
+            "<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='a'><name xmlns='wrong'>A</name></command></commands>"
+        ]
+        for xml in invalid {
+            XCTAssertNil(BotCommandsParser.parse(try element(xml)), xml)
+        }
+        XCTAssertEqual(BotCommandsParser.parse(try element("<commands xmlns='https://xabber.com/protocol/bot-commands'/>")), [])
+    }
+
+    func testLocalizedFieldsChooseExactThenLanguageThenDefault() throws {
+        let xml = try element("""
+        <commands xmlns='https://xabber.com/protocol/bot-commands'>
+          <command node='test'><name>Default</name><name xml:lang='zh'>中文</name>
+          <name xml:lang='zh-Hans'>简体</name><name xml:lang='zh-Hans-CN'>中国</name></command>
+        </commands>
+        """)
+        let command = try XCTUnwrap(BotCommandsParser.parse(xml)?.first)
+        XCTAssertEqual(command.localizedName(languageTag: "zh-Hans-CN"), "中国")
+        XCTAssertEqual(command.localizedName(languageTag: "zh-Hans-SG"), "简体")
+        XCTAssertEqual(command.localizedName(languageTag: "zh-TW"), "中文")
+        XCTAssertEqual(command.localizedName(languageTag: "en-US"), "Default")
+    }
+
+    func testAcceptsPrefixedNamespaceAndIgnoresUnrelatedNestedElements() throws {
+        let xml = try element("""
+        <b:commands xmlns:b='https://xabber.com/protocol/bot-commands' xmlns:x='urn:other'>
+          <x:extension><b:command node='nested'><b:name>Nested</b:name></b:command></x:extension>
+          <b:command node='help'><b:name xml:lang='en'>Help</b:name><x:description>Other</x:description></b:command>
+        </b:commands>
+        """)
+        let commands = try XCTUnwrap(BotCommandsParser.parse(xml))
+        XCTAssertEqual(commands.map(\.node), ["help"])
+        XCTAssertEqual(commands[0].localizedName(languageTag: "en-US"), "Help")
+        XCTAssertNil(commands[0].localizedDescription(languageTag: "en"))
+    }
+
+    private func element(_ xml: String) throws -> DDXMLElement {
+        try DDXMLElement(xmlString: xml)
+    }
+}

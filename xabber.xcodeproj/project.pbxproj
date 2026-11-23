@@ -170,6 +170,7 @@
 		7C2000063200000000ABC001 /* LastChatsNavigationSingleFlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2000053200000000ABC001 /* LastChatsNavigationSingleFlightTests.swift */; };
 		7C2000083200000000ABC001 /* SignInServerFeaturesRenderGateLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2000073200000000ABC001 /* SignInServerFeaturesRenderGateLifecycleTests.swift */; };
 		7C2200023200000000ABC001 /* ServerDiscoCapabilityMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2200013200000000ABC001 /* ServerDiscoCapabilityMergeTests.swift */; };
+		A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000002 /* BotCommandsParserTests.swift */; };
 		E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */; };
 		44E9C891E42F4C9383012214 /* PrivacyProxyPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACE9890CD9954794A43B8E44 /* PrivacyProxyPolicyTests.swift */; };
 		AA90338FC8464EAA98D74E52 /* PrivacyProxySettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C61D9512C304C3E92DB6C32 /* PrivacyProxySettingsTests.swift */; };
@@ -994,6 +995,7 @@
 		66D1E7EE28683380006C58A7 /* ChatViewController+TrustedDevies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66D1E7ED28683380006C58A7 /* ChatViewController+TrustedDevies.swift */; };
 		66D2577B2355E64C00CB8AC1 /* DeleteMessagePresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66D2577A2355E64C00CB8AC1 /* DeleteMessagePresenter.swift */; };
 		66D26E61240548D7004190A8 /* UILabel+LastLineWidth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66D26E60240548D7004190A8 /* UILabel+LastLineWidth.swift */; };
+		A134BC010000000000000003 /* BotCommandsParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000004 /* BotCommandsParser.swift */; };
 		66D27DB6235842C400130FE0 /* ClientSynchronizationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66D27DB5235842C400130FE0 /* ClientSynchronizationManager.swift */; };
 		F7410A001F7410A001F7410A /* SyncUnknownReadResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7410A001F7410A001F74109 /* SyncUnknownReadResolver.swift */; };
 		E87D2A001E87D2A001E87004 /* SyncUnknownRetryScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = E87D2A001E87D2A001E87003 /* SyncUnknownRetryScheduler.swift */; };
@@ -1477,6 +1479,7 @@
 		7C2000053200000000ABC001 /* LastChatsNavigationSingleFlightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LastChatsNavigationSingleFlightTests.swift; sourceTree = "<group>"; };
 		7C2000073200000000ABC001 /* SignInServerFeaturesRenderGateLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInServerFeaturesRenderGateLifecycleTests.swift; sourceTree = "<group>"; };
 		7C2200013200000000ABC001 /* ServerDiscoCapabilityMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerDiscoCapabilityMergeTests.swift; sourceTree = "<group>"; };
+		A134BC010000000000000002 /* BotCommandsParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCommandsParserTests.swift; sourceTree = "<group>"; };
 		52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyProxyDiscoveryTests.swift; sourceTree = "<group>"; };
 		ACE9890CD9954794A43B8E44 /* PrivacyProxyPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyProxyPolicyTests.swift; sourceTree = "<group>"; };
 		8C61D9512C304C3E92DB6C32 /* PrivacyProxySettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyProxySettingsTests.swift; sourceTree = "<group>"; };
@@ -2304,6 +2307,7 @@
 		66D1E7ED28683380006C58A7 /* ChatViewController+TrustedDevies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatViewController+TrustedDevies.swift"; sourceTree = "<group>"; };
 		66D2577A2355E64C00CB8AC1 /* DeleteMessagePresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteMessagePresenter.swift; sourceTree = "<group>"; };
 		66D26E60240548D7004190A8 /* UILabel+LastLineWidth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UILabel+LastLineWidth.swift"; sourceTree = "<group>"; };
+		A134BC010000000000000004 /* BotCommandsParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotCommandsParser.swift; sourceTree = "<group>"; };
 		66D27DB5235842C400130FE0 /* ClientSynchronizationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSynchronizationManager.swift; sourceTree = "<group>"; };
 		F7410A001F7410A001F74109 /* SyncUnknownReadResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncUnknownReadResolver.swift; sourceTree = "<group>"; };
 		E87D2A001E87D2A001E87003 /* SyncUnknownRetryScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncUnknownRetryScheduler.swift; sourceTree = "<group>"; };
@@ -4726,6 +4730,7 @@
 				7C2000053200000000ABC001 /* LastChatsNavigationSingleFlightTests.swift */,
 				7C2000073200000000ABC001 /* SignInServerFeaturesRenderGateLifecycleTests.swift */,
 				7C2200013200000000ABC001 /* ServerDiscoCapabilityMergeTests.swift */,
+				A134BC010000000000000002 /* BotCommandsParserTests.swift */,
 				52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */,
 				ACE9890CD9954794A43B8E44 /* PrivacyProxyPolicyTests.swift */,
 				8C61D9512C304C3E92DB6C32 /* PrivacyProxySettingsTests.swift */,
@@ -5253,6 +5258,7 @@
 		66D27DB42358428A00130FE0 /* XEP-0CCC */ = {
 			isa = PBXGroup;
 			children = (
+				A134BC010000000000000004 /* BotCommandsParser.swift */,
 				66D27DB5235842C400130FE0 /* ClientSynchronizationManager.swift */,
 				F7410A001F7410A001F74109 /* SyncUnknownReadResolver.swift */,
 				E87D2A001E87D2A001E87003 /* SyncUnknownRetryScheduler.swift */,
@@ -6914,6 +6920,7 @@
 				66B41958222FDEAA00E15D1D /* ClientDisco.swift in Sources */,
 				666201FA22B3E1D800FB2A44 /* AccountBlockListViewController+UITableViewDelegate.swift in Sources */,
 				4D683D1E285DDFF000FFCB25 /* AccountInfoViewController+UITableViewDelegate.swift in Sources */,
+				A134BC010000000000000003 /* BotCommandsParser.swift in Sources */,
 				66D27DB6235842C400130FE0 /* ClientSynchronizationManager.swift in Sources */,
 				F7410A001F7410A001F7410A /* SyncUnknownReadResolver.swift in Sources */,
 				E87D2A001E87D2A001E87004 /* SyncUnknownRetryScheduler.swift in Sources */,
@@ -7194,6 +7201,7 @@
 				7C2000063200000000ABC001 /* LastChatsNavigationSingleFlightTests.swift in Sources */,
 				7C2000083200000000ABC001 /* SignInServerFeaturesRenderGateLifecycleTests.swift in Sources */,
 				7C2200023200000000ABC001 /* ServerDiscoCapabilityMergeTests.swift in Sources */,
+				A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */,
 				E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */,
 				44E9C891E42F4C9383012214 /* PrivacyProxyPolicyTests.swift in Sources */,
 				AA90338FC8464EAA98D74E52 /* PrivacyProxySettingsTests.swift in Sources */,
