@@ -1,4 +1,5 @@
 import XCTest
+import WebKit
 @testable import xabber
 
 final class MiniAppBridgeSourcePolicyTests: XCTestCase {
@@ -24,5 +25,19 @@ final class MiniAppBridgeSourcePolicyTests: XCTestCase {
         XCTAssertNil(MiniAppBridgeMessage.parse(["type": "xabber:init"]))
         XCTAssertNil(MiniAppBridgeMessage.parse(["type": "xabber:send-data", "data": String(repeating: "x", count: 140_000)]))
         XCTAssertNil(MiniAppBridgeMessage.parse(["type": "xabber:ready", "extra": Date()]))
+    }
+
+    func testTransportDeallocatesWithoutExplicitInvalidation() throws {
+        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        weak var weakTransport: MiniAppBridgeTransport?
+        autoreleasepool {
+            var transport = MiniAppBridgeTransport(webView: webView,
+                origin: URL(string: "https://example.test")!, receive: { _ in })
+            weakTransport = transport
+            XCTAssertNotNil(weakTransport)
+            transport = nil
+        }
+        XCTAssertNil(weakTransport)
+        withExtendedLifetime(webView) {}
     }
 }

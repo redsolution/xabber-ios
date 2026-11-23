@@ -72,7 +72,11 @@ final class MiniAppBridgeTransport: NSObject, WKScriptMessageHandler {
         self.policy = MiniAppBridgeSourcePolicy(origin: origin)
         self.receive = receive
         super.init()
-        controller.add(self, name: "xabber")
+        controller.add(MiniAppBridgeWeakHandler(target: self), name: "xabber")
+    }
+
+    deinit {
+        controller.removeScriptMessageHandler(forName: "xabber")
     }
 
     /// Call only after the allowed main-frame document has committed.
@@ -130,5 +134,18 @@ final class MiniAppBridgeTransport: NSObject, WKScriptMessageHandler {
         } else if parsed.type == "xabber:ready" || parsed.type == "xabber-ready" {
             pendingReady = parsed
         }
+    }
+}
+
+private final class MiniAppBridgeWeakHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: MiniAppBridgeTransport?
+
+    init(target: MiniAppBridgeTransport) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
     }
 }
