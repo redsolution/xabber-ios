@@ -3,6 +3,14 @@ import XCTest
 @testable import xabber
 
 final class PushBotControlDiagnosticsTests: XCTestCase {
+    func testRedactsMiniAppDataAndPrivateStorage() {
+        for xml in [
+            "<message><webapp-data xmlns='https://xabber.com/protocol/webapp#data'>payload-secret</webapp-data></message>",
+            "<iq><query xmlns='jabber:iq:private'><data>payload-secret</data></query></iq>"
+        ] {
+            XCTAssertFalse(PushExtensionDiagnostics.redactBotControl(xml).contains("payload-secret"))
+        }
+    }
     func testFullPayloadDiagnosticRedactsBotControlAndPreservesOrdinaryPayload() throws {
         let secret = "bot-answer-marker-4321"
         let xml = "<message type='headline'><callback-answer xmlns='https://xabber.com/protocol/bot-ui' text='\(secret)'/></message>"

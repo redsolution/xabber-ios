@@ -40,6 +40,33 @@ enum AppLoggingPolicy {
     }
 }
 
+/// The framework owns wire logging. Remove complete mini-app records at each
+/// configured sink so opaque launch data and private-storage values stay out
+/// of both the console and persistent logs.
+final class MiniAppWireLogFormatter: NSObject, DDLogFormatter {
+    private let previous: DDLogFormatter?
+
+    init(previous: DDLogFormatter? = nil) {
+        self.previous = previous
+    }
+
+    static func redact(_ value: String, context: Int) -> String {
+        guard context == 5222 else { return value }
+        let lower = value.lowercased()
+        guard lower.contains("webapp-launch") || lower.contains("webapp-data") ||
+                lower.contains("https://xabber.com/protocol/webapp") ||
+                lower.contains("jabber:iq:private") || lower.contains("urn:xabber:app:") else { return value }
+        return "XMPP mini-app payload redacted"
+    }
+
+    func format(message: DDLogMessage) -> String? {
+        let safe = Self.redact(message.message, context: message.context)
+        if safe != message.message { return safe }
+        if let previous { return previous.format(message: message) }
+        return message.message
+    }
+}
+
 func getAppVersion() -> String {
     let dictionary = Bundle.main.infoDictionary!
     let version = dictionary["CFBundleShortVersionString"] as? String ?? "0"
@@ -163,6 +190,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let isReleaseBuild = false
         #endif
 
+        DDOSLogger.sharedInstance.logFormatter = MiniAppWireLogFormatter(previous: DDOSLogger.sharedInstance.logFormatter)
         DDLog.add(
             DDOSLogger.sharedInstance,
             with: AppLoggingPolicy.osLogLevel(isRelease: isReleaseBuild)
@@ -174,6 +202,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
         if shouldEnableFileLogging {
             let fileLogger = DDFileLogger()
+            fileLogger.logFormatter = MiniAppWireLogFormatter(previous: fileLogger.logFormatter)
             fileLogger.doNotReuseLogFiles = true
             fileLogger.rollingFrequency = 60 * 60 * 24
             fileLogger.logFileManager.maximumNumberOfLogFiles = 12

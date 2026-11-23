@@ -29,6 +29,23 @@ final class XMPPWireLoggingOwnershipTests: XCTestCase {
             rawXML: "<iq type='result'/>", error: nil))
     }
 
+    func testMiniAppWireRedactionPreservesOrdinaryXML() {
+        let fixtures = [
+            "SEND: <message><webapp-data xmlns='https://xabber.com/protocol/webapp#data'>payload-secret</webapp-data></message>",
+            "RECV: <message><webapp-launch xmlns='https://xabber.com/protocol/webapp'><url href='https://example.test?token=payload-secret'/></webapp-launch></message>",
+            "RECV: <iq><query xmlns='jabber:iq:private'><data xmlns='urn:xabber:app:bot:game:state'>payload-secret</data></query></iq>"
+        ]
+        for fixture in fixtures {
+            let result = MiniAppWireLogFormatter.redact(fixture, context: 5222)
+            XCTAssertFalse(result.contains("payload-secret"))
+            XCTAssertTrue(result.contains("redacted"))
+        }
+        let ordinary = "RECV: <message><body>ordinary</body></message>"
+        XCTAssertEqual(MiniAppWireLogFormatter.redact(ordinary, context: 5222), ordinary)
+        XCTAssertEqual(MiniAppWireLogFormatter.redact("plain application diagnostic", context: 0),
+                       "plain application diagnostic")
+    }
+
     func testAppLoggerDoesNotInstallAnXMLModifierAroundFrameworkMessages() {
         let name = DDOSLogger.sharedInstance.logFormatter.map {
             String(describing: type(of: $0))

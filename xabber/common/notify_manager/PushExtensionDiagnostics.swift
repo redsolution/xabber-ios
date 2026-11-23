@@ -51,7 +51,9 @@ final class PushExtensionDiagnostics {
         let lower = value.lowercased()
         guard lower.contains("bot-ui") || lower.contains("callback-answer") ||
               lower.contains("<callback") || lower.contains(":callback") ||
-              lower.contains("webapp-launch") else { return value }
+              lower.contains("webapp-launch") || lower.contains("webapp-data") ||
+              lower.contains("https://xabber.com/protocol/webapp") ||
+              lower.contains("jabber:iq:private") || lower.contains("urn:xabber:app:") else { return value }
         return "event=bot_payload_redacted"
     }
 
