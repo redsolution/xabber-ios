@@ -14,6 +14,7 @@ final class BotWebAppLaunchFlights {
         let scope: Scope
         let stream: UInt64
         let scene: String
+        let appID: String?
         let isAmbiguous: Bool
     }
 
@@ -32,14 +33,14 @@ final class BotWebAppLaunchFlights {
         self.timeout = timeout
     }
 
-    func begin(scope: Scope, stream: UInt64, scene: String, now: TimeInterval) -> Token? {
+    func begin(scope: Scope, stream: UInt64, scene: String, appID: String? = nil, now: TimeInterval) -> Token? {
         lock.lock()
         defer { lock.unlock() }
         expire(now: now)
         let knownScopes = Set(pending.keys).union(uncertain).filter { $0.owner == scope.owner }
         guard knownScopes.contains(scope) || knownScopes.count < 64 else { return nil }
         guard pending[scope] == nil, !scope.owner.isEmpty, !scope.bot.isEmpty, !scene.isEmpty else { return nil }
-        let token = Token(id: UUID(), scope: scope, stream: stream, scene: scene,
+        let token = Token(id: UUID(), scope: scope, stream: stream, scene: scene, appID: appID,
                           isAmbiguous: uncertain.contains(scope))
         pending[scope] = Entry(token: token, deadline: now + timeout)
         return token
@@ -129,7 +130,7 @@ final class BotWebAppLaunchCoordinator<Value> {
         self.scheduleTimeout = scheduleTimeout
     }
 
-    func begin(scope: BotWebAppLaunchFlights.Scope, stream: UInt64, scene: String,
+    func begin(scope: BotWebAppLaunchFlights.Scope, stream: UInt64, scene: String, appID: String? = nil,
                isCurrent: @escaping () -> Bool,
                onFailure: @escaping (Failure) -> Void = { _ in },
                deliver: @escaping (Value, Bool) -> Void) -> BotWebAppLaunchFlights.Token? {
@@ -139,7 +140,7 @@ final class BotWebAppLaunchCoordinator<Value> {
         if let expired { expire(expired) }
         lock.lock()
         let now = clock()
-        guard let token = flights.begin(scope: scope, stream: stream, scene: scene, now: now) else {
+        guard let token = flights.begin(scope: scope, stream: stream, scene: scene, appID: appID, now: now) else {
             lock.unlock()
             return nil
         }
@@ -173,7 +174,8 @@ final class BotWebAppLaunchCoordinator<Value> {
     }
 
     @discardableResult
-    func receive(scope: BotWebAppLaunchFlights.Scope, stream: UInt64, value: Value) -> Bool {
+    func receive(scope: BotWebAppLaunchFlights.Scope, stream: UInt64, value: Value,
+                 transform: (BotWebAppLaunchFlights.Token, Value) -> Value? = { _, value in value }) -> Bool {
         lock.lock()
         let now = clock()
         guard let entry = pending[scope], entry.deadline > now else {
@@ -187,6 +189,11 @@ final class BotWebAppLaunchCoordinator<Value> {
         entry.timeoutWork.cancel()
         let deliveryID = UUID()
         deliveries[deliveryID] = entry
+        guard let transformed = transform(entry.token, value) else {
+            lock.unlock()
+            scheduleFailure(id: deliveryID, reason: .invalidResponse)
+            return true
+        }
         lock.unlock()
         schedule { [weak self] in
             guard let self else { return }
@@ -194,7 +201,7 @@ final class BotWebAppLaunchCoordinator<Value> {
             let delivery = self.deliveries.removeValue(forKey: deliveryID)
             self.lock.unlock()
             guard let delivery, delivery.isCurrent() else { return }
-            delivery.deliver(value, delivery.token.isAmbiguous)
+            delivery.deliver(transformed, delivery.token.isAmbiguous)
         }
         return true
     }

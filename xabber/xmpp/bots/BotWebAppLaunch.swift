@@ -12,6 +12,15 @@ enum BotWebAppLaunch {
     struct Descriptor: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
         let fallback: String
         let request: URLRequest
+        let node: String?
+        let trustedAppID: String?
+
+        init(fallback: String, request: URLRequest, node: String? = nil, trustedAppID: String? = nil) {
+            self.fallback = fallback
+            self.request = request
+            self.node = node
+            self.trustedAppID = trustedAppID
+        }
 
         var description: String { "BotWebAppLaunch.Descriptor(redacted)" }
         var debugDescription: String { description }
@@ -53,7 +62,11 @@ enum BotWebAppLaunch {
         case .invalid:
             return coordinator.receiveFailure(scope: scope, stream: stream, reason: .invalidResponse)
         case let .launch(descriptor):
-            return coordinator.receive(scope: scope, stream: stream, value: descriptor)
+            return coordinator.receive(scope: scope, stream: stream, value: descriptor) { token, value in
+                if let expected = token.appID, let received = value.node, expected != received { return nil }
+                return Descriptor(fallback: value.fallback, request: value.request,
+                                  node: value.node, trustedAppID: token.isAmbiguous ? nil : token.appID)
+            }
         }
     }
 
@@ -69,6 +82,11 @@ enum BotWebAppLaunch {
               bodies.count == 1,
               let fallback = bodies.first?.stringValue, fallback.utf8.count <= maximumBodyBytes,
               let launch = launches.first else { return .invalid }
+        let node = launch.attributeStringValue(forName: "node")
+        if let node, (node.isEmpty || node.hasPrefix("/") || node.utf8.count > 256 ||
+            node.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) != nil) {
+            return .invalid
+        }
         let urls = SCEReceivePolicy.children(of: launch, named: "url", xmlns: namespace)
         guard urls.count == 1, let element = urls.first,
               let href = element.attributeStringValue(forName: "href"),
@@ -102,7 +120,7 @@ enum BotWebAppLaunch {
         default:
             return .invalid
         }
-        return .launch(Descriptor(fallback: fallback, request: request))
+        return .launch(Descriptor(fallback: fallback, request: request, node: node))
     }
 
     private static func validURL(_ href: String) -> URL? {

@@ -116,4 +116,60 @@ final class BotWebAppLaunchTests: XCTestCase {
             owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 4))
         XCTAssertEqual(failures, [.invalidResponse])
     }
+
+    func testAppIdentityComesFromPendingCommandAndMismatchFails() throws {
+        for (expected, received, expectedTrust, shouldFail) in [
+            ("game" as String?, "game" as String?, "game" as String?, false),
+            ("game", nil, "game", false),
+            (nil, "game", nil, false),
+            ("game", "other", nil, true)
+        ] {
+            let coordinator = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>(
+                clock: { 1 }, schedule: { $0() }, scheduleTimeout: { _, _ in })
+            let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+            var trusted: String?
+            var failures = 0
+            XCTAssertNotNil(coordinator.begin(scope: scope, stream: 1, scene: "scene", appID: expected,
+                isCurrent: { true }, onFailure: { _ in failures += 1 },
+                deliver: { value, _ in trusted = value.trustedAppID }))
+            let node = received.map { " node='\($0)'" } ?? ""
+            let xml = "<body>Open</body><webapp-launch xmlns='https://xabber.com/protocol/webapp'\(node)><url href='https://example.test'/></webapp-launch>"
+            let message = try stanza(xml)
+            message.addAttribute(withName: "from", stringValue: "bot@example.test/device")
+            message.addAttribute(withName: "to", stringValue: "alice@example.test/ios")
+            XCTAssertTrue(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+                owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 1))
+            XCTAssertEqual(trusted, expectedTrust)
+            XCTAssertEqual(failures, shouldFail ? 1 : 0)
+        }
+    }
+
+    func testInvalidNodeIsRejected() throws {
+        for node in ["", "/start", "bad node"] {
+            let xml = "<body>Open</body><webapp-launch xmlns='https://xabber.com/protocol/webapp' node='\(node)'><url href='https://example.test'/></webapp-launch>"
+            XCTAssertEqual(BotWebAppLaunch.parse(try stanza(xml)), .invalid)
+        }
+    }
+
+    func testAmbiguousResponseNeverReceivesTrustedAppIdentity() throws {
+        let coordinator = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>(
+            clock: { 1 }, schedule: { $0() }, scheduleTimeout: { _, _ in })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        let message = try stanza(payload("<url href='https://example.test'/>"))
+        message.addAttribute(withName: "from", stringValue: "bot@example.test")
+        message.addAttribute(withName: "to", stringValue: "alice@example.test/ios")
+        XCTAssertNotNil(coordinator.begin(scope: scope, stream: 1, scene: "scene", appID: "first",
+            isCurrent: { true }, deliver: { _, _ in }))
+        XCTAssertTrue(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 1))
+        var received: BotWebAppLaunch.Descriptor?
+        var ambiguous = false
+        XCTAssertNotNil(coordinator.begin(scope: scope, stream: 1, scene: "scene", appID: "second",
+            isCurrent: { true }, deliver: { value, review in received = value; ambiguous = review }))
+        XCTAssertTrue(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 1))
+        XCTAssertTrue(ambiguous)
+        XCTAssertNotNil(received)
+        XCTAssertNil(received?.trustedAppID)
+    }
 }
