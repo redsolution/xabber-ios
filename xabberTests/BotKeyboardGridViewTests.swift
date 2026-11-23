@@ -18,7 +18,7 @@ final class BotKeyboardGridViewTests: XCTestCase {
         XCTAssertGreaterThan(frames[2].minY, frames[1].minY)
         XCTAssertGreaterThan(frames[3].minY, frames[2].minY)
         XCTAssertTrue(frames.allSatisfy { $0.width >= 44 && $0.height >= 44 })
-        XCTAssertEqual(view.sizeThatFits(CGSize(width: 190, height: .greatestFiniteMagnitude)).height, frames.last?.maxY)
+        XCTAssertEqual(view.sizeThatFits(CGSize(width: 190, height: CGFloat.greatestFiniteMagnitude)).height, frames.last?.maxY)
     }
 
     func testReconfigureRemovesOldHandlersAndPreservesIdentity() {
@@ -55,7 +55,7 @@ final class BotKeyboardGridViewTests: XCTestCase {
         let view = BotKeyboardGridView()
         let label = String(repeating: "long label ", count: 20)
         view.configure(rows: [[item(label)]], onTap: { _ in })
-        let size = view.sizeThatFits(CGSize(width: 120, height: .greatestFiniteMagnitude))
+        let size = view.sizeThatFits(CGSize(width: 120, height: CGFloat.greatestFiniteMagnitude))
         XCTAssertGreaterThan(size.height, 44)
         XCTAssertEqual(view.buttons[0].titleLabel?.numberOfLines, 0)
         XCTAssertEqual(view.buttons[0].accessibilityLabel, label)
