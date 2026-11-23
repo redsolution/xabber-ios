@@ -181,6 +181,7 @@
 		A134BC0B0000000000000001 /* BotReplyPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC0B0000000000000002 /* BotReplyPreviewTests.swift */; };
 		A134BC0C0000000000000001 /* BotReplyVerifiedLedgerProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC0C0000000000000002 /* BotReplyVerifiedLedgerProjectionTests.swift */; };
 		A134BC0D0000000000000001 /* BotCorrectionCheckpointTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC0D0000000000000002 /* BotCorrectionCheckpointTests.swift */; };
+		A134BC0E0000000000000001 /* PushBotControlDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC0E0000000000000002 /* PushBotControlDiagnosticsTests.swift */; };
 		A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC020000000000000002 /* BotCallbackProtocolTests.swift */; };
 		A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000002 /* BotCommandsParserTests.swift */; };
 		E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */; };
@@ -1512,6 +1513,7 @@
 		A134BC0B0000000000000002 /* BotReplyPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotReplyPreviewTests.swift; sourceTree = "<group>"; };
 		A134BC0C0000000000000002 /* BotReplyVerifiedLedgerProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotReplyVerifiedLedgerProjectionTests.swift; sourceTree = "<group>"; };
 		A134BC0D0000000000000002 /* BotCorrectionCheckpointTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCorrectionCheckpointTests.swift; sourceTree = "<group>"; };
+		A134BC0E0000000000000002 /* PushBotControlDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushBotControlDiagnosticsTests.swift; sourceTree = "<group>"; };
 		A134BC020000000000000002 /* BotCallbackProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCallbackProtocolTests.swift; sourceTree = "<group>"; };
 		A134BC010000000000000002 /* BotCommandsParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCommandsParserTests.swift; sourceTree = "<group>"; };
 		52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyProxyDiscoveryTests.swift; sourceTree = "<group>"; };
@@ -4787,6 +4789,7 @@
 				A134BC0B0000000000000002 /* BotReplyPreviewTests.swift */,
 				A134BC0C0000000000000002 /* BotReplyVerifiedLedgerProjectionTests.swift */,
 				A134BC0D0000000000000002 /* BotCorrectionCheckpointTests.swift */,
+				A134BC0E0000000000000002 /* PushBotControlDiagnosticsTests.swift */,
 				A134BC020000000000000002 /* BotCallbackProtocolTests.swift */,
 				A134BC010000000000000002 /* BotCommandsParserTests.swift */,
 				52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */,
@@ -7288,6 +7291,7 @@
 				A134BC0B0000000000000001 /* BotReplyPreviewTests.swift in Sources */,
 				A134BC0C0000000000000001 /* BotReplyVerifiedLedgerProjectionTests.swift in Sources */,
 				A134BC0D0000000000000001 /* BotCorrectionCheckpointTests.swift in Sources */,
+				A134BC0E0000000000000001 /* PushBotControlDiagnosticsTests.swift in Sources */,
 				A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */,
 				A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */,
 				E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */,

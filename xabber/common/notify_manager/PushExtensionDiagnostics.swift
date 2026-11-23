@@ -45,7 +45,18 @@ final class PushExtensionDiagnostics {
         #endif
     }
 
-    func record(_ message: String) {
+    /// Redacts the complete record before it reaches either the file or console.
+    /// Control names also catch escaped or prefixed XML and malformed envelopes.
+    static func redactBotControl(_ value: String) -> String {
+        let lower = value.lowercased()
+        guard lower.contains("bot-ui") || lower.contains("callback-answer") ||
+              lower.contains("<callback") || lower.contains(":callback") ||
+              lower.contains("webapp-launch") else { return value }
+        return "event=bot_payload_redacted"
+    }
+
+    func record(_ rawMessage: String) {
+        let message = Self.redactBotControl(rawMessage)
         lock.lock()
         let timestamp = formatter.string(from: Date())
         let prefix = "PUSH_EXTENSION \(timestamp) pid=\(ProcessInfo.processInfo.processIdentifier)"
