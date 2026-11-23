@@ -63,6 +63,7 @@ final class MiniAppBridgeTransport: NSObject, WKScriptMessageHandler {
     private let policy: MiniAppBridgeSourcePolicy
     private var receive: ((MiniAppBridgeMessage) -> Void)?
     private var isActive = false
+    private var pendingReady: MiniAppBridgeMessage?
 
     init?(webView: WKWebView, origin: URL, receive: @escaping (MiniAppBridgeMessage) -> Void) {
         guard let origin = MiniAppBridgeSourcePolicy.Origin(url: origin) else { return nil }
@@ -78,10 +79,15 @@ final class MiniAppBridgeTransport: NSObject, WKScriptMessageHandler {
     func activate() {
         guard receive != nil else { return }
         isActive = true
+        if let pendingReady {
+            self.pendingReady = nil
+            receive?(pendingReady)
+        }
     }
 
     func invalidate() {
         isActive = false
+        pendingReady = nil
         receive = nil
         controller.removeScriptMessageHandler(forName: "xabber")
     }
@@ -95,7 +101,7 @@ final class MiniAppBridgeTransport: NSObject, WKScriptMessageHandler {
             return
         }
         webView.callAsyncJavaScript(
-            "window.dispatchEvent(new MessageEvent('message', {data: payload, origin: window.location.origin, source: window}));",
+            "if (typeof window.__xabberReceive !== 'function') throw new Error('SDK unavailable'); window.__xabberReceive(payload);",
             arguments: ["payload": payload], in: nil, in: .page,
             completionHandler: { [weak self, weak webView] result in
             guard let self, self.isActive, self.webView === webView else {
@@ -112,13 +118,17 @@ final class MiniAppBridgeTransport: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
-        guard isActive, let webView, message.name == "xabber", message.webView === webView,
+        guard receive != nil, let webView, message.name == "xabber", message.webView === webView,
               userContentController === controller else { return }
         let frame = message.frameInfo
         let origin = frame.securityOrigin
         guard policy.accepts(scheme: origin.protocol, host: origin.host, port: origin.port,
                              isMainFrame: frame.isMainFrame),
               let parsed = MiniAppBridgeMessage.parse(message.body) else { return }
-        receive?(parsed)
+        if isActive {
+            receive?(parsed)
+        } else if parsed.type == "xabber:ready" || parsed.type == "xabber-ready" {
+            pendingReady = parsed
+        }
     }
 }
