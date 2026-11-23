@@ -191,6 +191,7 @@
 		A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC020000000000000002 /* BotCallbackProtocolTests.swift */; };
 		A134BC200000000000000001 /* MiniAppBridgeFlightsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC200000000000000002 /* MiniAppBridgeFlightsTests.swift */; };
 		A134BC210000000000000001 /* MiniAppBridgeSourcePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC210000000000000002 /* MiniAppBridgeSourcePolicyTests.swift */; };
+		A134BC220000000000000001 /* MiniAppBridgeRouterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC220000000000000002 /* MiniAppBridgeRouterTests.swift */; };
 		A134BC330000000000000001 /* BotWebAppLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC330000000000000002 /* BotWebAppLaunchTests.swift */; };
 		A134BC340000000000000001 /* BotWebAppLaunchFlightsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC340000000000000002 /* BotWebAppLaunchFlightsTests.swift */; };
 		A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000002 /* BotCommandsParserTests.swift */; };
@@ -1034,6 +1035,7 @@
 		A134BC020000000000000003 /* BotCallbackProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC020000000000000004 /* BotCallbackProtocol.swift */; };
 		A134BC200000000000000003 /* MiniAppBridgeFlights.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC200000000000000004 /* MiniAppBridgeFlights.swift */; };
 		A134BC210000000000000003 /* MiniAppBridgeTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC210000000000000004 /* MiniAppBridgeTransport.swift */; };
+		A134BC220000000000000003 /* MiniAppBridgeRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC220000000000000004 /* MiniAppBridgeRouter.swift */; };
 		A134BC330000000000000003 /* BotWebAppLaunch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC330000000000000004 /* BotWebAppLaunch.swift */; };
 		A134BC340000000000000003 /* BotWebAppLaunchFlights.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC340000000000000004 /* BotWebAppLaunchFlights.swift */; };
 		A134BC010000000000000003 /* BotCommandsParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000004 /* BotCommandsParser.swift */; };
@@ -1543,6 +1545,7 @@
 		A134BC020000000000000002 /* BotCallbackProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCallbackProtocolTests.swift; sourceTree = "<group>"; };
 		A134BC200000000000000002 /* MiniAppBridgeFlightsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniAppBridgeFlightsTests.swift; sourceTree = "<group>"; };
 		A134BC210000000000000002 /* MiniAppBridgeSourcePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniAppBridgeSourcePolicyTests.swift; sourceTree = "<group>"; };
+		A134BC220000000000000002 /* MiniAppBridgeRouterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniAppBridgeRouterTests.swift; sourceTree = "<group>"; };
 		A134BC330000000000000002 /* BotWebAppLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotWebAppLaunchTests.swift; sourceTree = "<group>"; };
 		A134BC340000000000000002 /* BotWebAppLaunchFlightsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotWebAppLaunchFlightsTests.swift; sourceTree = "<group>"; };
 		A134BC010000000000000002 /* BotCommandsParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCommandsParserTests.swift; sourceTree = "<group>"; };
@@ -2389,6 +2392,7 @@
 		A134BC020000000000000004 /* BotCallbackProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotCallbackProtocol.swift; sourceTree = "<group>"; };
 		A134BC200000000000000004 /* MiniAppBridgeFlights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/MiniAppBridgeFlights.swift; sourceTree = "<group>"; };
 		A134BC210000000000000004 /* MiniAppBridgeTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/MiniAppBridgeTransport.swift; sourceTree = "<group>"; };
+		A134BC220000000000000004 /* MiniAppBridgeRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/MiniAppBridgeRouter.swift; sourceTree = "<group>"; };
 		A134BC330000000000000004 /* BotWebAppLaunch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotWebAppLaunch.swift; sourceTree = "<group>"; };
 		A134BC340000000000000004 /* BotWebAppLaunchFlights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotWebAppLaunchFlights.swift; sourceTree = "<group>"; };
 		A134BC010000000000000004 /* BotCommandsParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotCommandsParser.swift; sourceTree = "<group>"; };
@@ -4839,6 +4843,7 @@
 				A134BC020000000000000002 /* BotCallbackProtocolTests.swift */,
 				A134BC200000000000000002 /* MiniAppBridgeFlightsTests.swift */,
 				A134BC210000000000000002 /* MiniAppBridgeSourcePolicyTests.swift */,
+				A134BC220000000000000002 /* MiniAppBridgeRouterTests.swift */,
 				A134BC330000000000000002 /* BotWebAppLaunchTests.swift */,
 				A134BC340000000000000002 /* BotWebAppLaunchFlightsTests.swift */,
 				A134BC010000000000000002 /* BotCommandsParserTests.swift */,
@@ -5385,6 +5390,7 @@
 				A134BC020000000000000004 /* BotCallbackProtocol.swift */,
 				A134BC200000000000000004 /* MiniAppBridgeFlights.swift */,
 				A134BC210000000000000004 /* MiniAppBridgeTransport.swift */,
+				A134BC220000000000000004 /* MiniAppBridgeRouter.swift */,
 				A134BC330000000000000004 /* BotWebAppLaunch.swift */,
 				A134BC340000000000000004 /* BotWebAppLaunchFlights.swift */,
 				A134BC010000000000000004 /* BotCommandsParser.swift */,
@@ -7067,6 +7073,7 @@
 				A134BC020000000000000003 /* BotCallbackProtocol.swift in Sources */,
 				A134BC200000000000000003 /* MiniAppBridgeFlights.swift in Sources */,
 				A134BC210000000000000003 /* MiniAppBridgeTransport.swift in Sources */,
+				A134BC220000000000000003 /* MiniAppBridgeRouter.swift in Sources */,
 				A134BC330000000000000003 /* BotWebAppLaunch.swift in Sources */,
 				A134BC340000000000000003 /* BotWebAppLaunchFlights.swift in Sources */,
 				A134BC010000000000000003 /* BotCommandsParser.swift in Sources */,
@@ -7371,6 +7378,7 @@
 				A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */,
 				A134BC200000000000000001 /* MiniAppBridgeFlightsTests.swift in Sources */,
 				A134BC210000000000000001 /* MiniAppBridgeSourcePolicyTests.swift in Sources */,
+				A134BC220000000000000001 /* MiniAppBridgeRouterTests.swift in Sources */,
 				A134BC330000000000000001 /* BotWebAppLaunchTests.swift in Sources */,
 				A134BC340000000000000001 /* BotWebAppLaunchFlightsTests.swift in Sources */,
 				A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */,
