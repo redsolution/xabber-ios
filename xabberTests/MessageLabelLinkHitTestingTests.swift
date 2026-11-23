@@ -3,6 +3,21 @@ import XCTest
 
 @MainActor
 final class MessageLabelLinkHitTestingTests: XCTestCase {
+    func testBotInlineLeaseInvalidatesOnSceneChangeAndCanBeReused() {
+        let lease = BotInlineScopeLease()
+        let first = lease.begin(sceneID: "first")
+        XCTAssertTrue(lease.isCurrent(first))
+        XCTAssertEqual(lease.begin(sceneID: "first"), first)
+        let second = lease.begin(sceneID: "second")
+        XCTAssertFalse(lease.isCurrent(first))
+        XCTAssertTrue(lease.isCurrent(second))
+        lease.invalidate()
+        XCTAssertFalse(lease.isCurrent(second))
+        let third = lease.begin(sceneID: "second")
+        XCTAssertTrue(lease.isCurrent(third))
+        XCTAssertNotEqual(second, third)
+    }
+
     func testBotButtonURLPolicyAcceptsOnlyAbsoluteHTTPSWithoutCredentials() {
         XCTAssertEqual(BotButtonURLPolicy.validatedURL("https://example.org:8443/a%20b?q=1")?.host, "example.org")
         for value in ["http://example.org", "//example.org", "javascript:alert(1)",

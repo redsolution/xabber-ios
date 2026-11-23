@@ -2512,16 +2512,11 @@ class ChatViewController: MessagesViewController {
         var botKeyboardRevision: Int64 = 0
 
         var botKeyboardPreviewRows: [[String]] {
-            #if DEBUG
             guard botKeyboardPreviewEnabled else { return [] }
             return botKeyboards.filter { $0.kind == .inline }.flatMap { $0.rows.map { $0.map(\.label) } }
-            #else
-            return []
-            #endif
         }
 
         var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] {
-            #if DEBUG
             guard botKeyboardPreviewEnabled, botKeyboardPreviewTapEnabled, botKeyboardRevision > 0 else { return [] }
             return botKeyboards.enumerated().filter { $0.element.kind == .inline }.flatMap { referenceIndex, keyboard in
                 keyboard.rows.map { row in
@@ -2532,9 +2527,6 @@ class ChatViewController: MessagesViewController {
                     }
                 }
             }
-            #else
-            return []
-            #endif
         }
         
         static func compareContent(_ a: ChatViewController.Datasource, _ b: ChatViewController.Datasource) -> Bool {
@@ -10070,6 +10062,8 @@ extension ChatViewController {
                           self.botCommandObservationGeneration == generation,
                           self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
                           self.conversationType == .regular,
+                          self.xabberInputView?.botReplyPanelEnabled == true,
+                          self.xabberInputView?.botReplyPanel.isHidden == false,
                           AccountManager.shared.find(for: owner) === account,
                           let realm = try? WRealm.safe(),
                           realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,

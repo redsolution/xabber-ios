@@ -1346,6 +1346,7 @@ struct ChatDatasourceMappingContext {
     let layoutReuseSnapshot: ChatMessageLayoutSnapshot
     let layoutCacheCapacity: Int
     let layoutOperationCounter: ChatMessageLayoutOperationCounter?
+    var botInlineAllowed: Bool = false
 
     func bodyTextAttributes(outgoing: Bool) -> [NSAttributedString.Key: Any] {
         outgoing ? outgoingBodyTextAttributes : incomingBodyTextAttributes
@@ -5573,6 +5574,15 @@ extension ChatViewController {
         let timeMarkerColor = UIColor(red: 158.0 / 255.0, green: 158.0 / 255.0, blue: 158.0 / 255.0, alpha: 1)
         let searchText = self.searchTextObserver.value
         let localizationContext = L10n.context
+        let botInlineAllowed: Bool = {
+            guard self.conversationType == .regular,
+                  let peer = XMPPJID(string: self.jid)?.bare,
+                  peer != self.owner,
+                  let realm = try? WRealm.safe(),
+                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, self.owner].prp()) == nil,
+                  let bot = BotCatalogStore(owner: self.owner).snapshot(jid: peer, realm: realm) else { return false }
+            return bot.isBot
+        }()
 
         return ChatDatasourceMappingContext(
             owner: self.owner,
@@ -5634,7 +5644,8 @@ extension ChatViewController {
             ),
             layoutReuseSnapshot: flowLayout?.cache.reuseSnapshot() ?? .empty,
             layoutCacheCapacity: flowLayout?.cache.capacity ?? ChatPerformanceResourceBudgets.layoutCount,
-            layoutOperationCounter: flowLayout?.cache.operationCounter
+            layoutOperationCounter: flowLayout?.cache.operationCounter,
+            botInlineAllowed: botInlineAllowed
         )
     }
 
@@ -9179,6 +9190,8 @@ extension ChatViewController {
                 attributedAuthor: attributedAuthor,
                 botKeyboards: context.conversationType == .regular && !presentation.displayOutgoing && !presentation.isSavedMessage
                     ? presentation.visibleReferences.compactMap(\.botKeyboard) : [],
+                botKeyboardPreviewEnabled: context.botInlineAllowed,
+                botKeyboardPreviewTapEnabled: context.botInlineAllowed,
                 botKeyboardRevision: snapshot.botKeyboardRevision
             ))
         }

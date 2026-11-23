@@ -6,6 +6,57 @@ import XMPPFramework
 final class MessageBareJIDSendTests: XCTestCase {
     private var previousRealmConfiguration: Realm.Configuration!
 
+    func testInlineKeyboardSendsSelectedDataWithoutClearingDraftAndRejectsStaleRevision() throws {
+        let owner = "owner@example.test"
+        let peer = "bot@example.test"
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.draftMessage = "Unsent draft"
+        let source = MessageStorageItem()
+        source.primary = "inline-source"
+        source.owner = owner
+        source.opponent = peer
+        source.conversationType = .regular
+        source.outgoing = false
+        source.botKeyboardRevision = 3
+        let reference = MessageReferenceStorageItem()
+        reference.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: "Weather", action: .command("/weather Paris"), documentIndex: 7)
+        try reference.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 5, language: nil,
+                                                 oneTime: false, placeholder: nil,
+                                                 rows: [[button]], hasRejectedButtons: false))
+        source.references.append(reference)
+        try realm.write { realm.add(chat); realm.add(source) }
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+
+        let id = manager.sendBotKeyboardInline(to: peer, sourcePrimary: source.primary, revision: 3,
+                                               keyboardIndex: 0, buttonIndex: 7, isCurrent: { true })
+        XCTAssertFalse(id.isEmpty)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND messageId == %@", owner, id).first?.body, "/weather Paris")
+        XCTAssertEqual(chat.draftMessage, "Unsent draft")
+        XCTAssertTrue(manager.sendBotKeyboardInline(to: peer, sourcePrimary: source.primary, revision: 2,
+                                                    keyboardIndex: 0, buttonIndex: 7, isCurrent: { true }).isEmpty)
+        XCTAssertTrue(manager.sendBotKeyboardInline(to: "other@example.test", sourcePrimary: source.primary, revision: 3,
+                                                    keyboardIndex: 0, buttonIndex: 7, isCurrent: { true }).isEmpty)
+        var checks = 0
+        XCTAssertTrue(manager.sendBotKeyboardInline(to: peer, sourcePrimary: source.primary, revision: 3,
+            keyboardIndex: 0, buttonIndex: 7, isCurrent: { checks += 1; return checks == 1 }).isEmpty)
+        try realm.write {
+            let unsafe = BotKeyboard.Button(id: nil, label: "Link", action: .url("https://example.org"), documentIndex: 7)
+            try reference.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 5, language: nil,
+                oneTime: false, placeholder: nil, rows: [[unsafe]], hasRejectedButtons: false))
+            source.botKeyboardRevision = 4
+        }
+        XCTAssertTrue(manager.sendBotKeyboardInline(to: peer, sourcePrimary: source.primary, revision: 4,
+                                                    keyboardIndex: 0, buttonIndex: 7, isCurrent: { true }).isEmpty)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("outgoing == true").count, 1)
+    }
+
     override func setUp() {
         super.setUp()
         previousRealmConfiguration = Realm.Configuration.defaultConfiguration

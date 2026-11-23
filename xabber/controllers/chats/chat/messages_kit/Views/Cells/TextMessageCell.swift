@@ -1044,11 +1044,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         reuseInlineViews: Bool,
         configuresInteractiveContent: Bool
     ) {
-        #if DEBUG
         let previewButtons = message.botKeyboardInlinePreviewRows
-        #else
-        let previewButtons: [[BotKeyboardInlinePreviewButton]] = []
-        #endif
         var handles: [String: BotKeyboardInlineHandle] = [:]
         let items: [[BotKeyboardGridView.Item]]
         if previewButtons.isEmpty {

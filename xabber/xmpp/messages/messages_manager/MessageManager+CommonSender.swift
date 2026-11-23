@@ -60,6 +60,7 @@ public struct BotKeyboardReplyAdmission {
     let keyboardIndex: Int
     let buttonIndex: Int
     let isCurrent: () -> Bool
+    let isInline: Bool
 }
 
 private enum MessageMediaUploadTrace {
@@ -1429,7 +1430,7 @@ extension MessageManager {
                 }
                 if let admission = botKeyboardAdmission {
                     guard admission.isCurrent(),
-                          let selected = Self.botKeyboardReply(in: realm, owner: owner, peer: conversationJID, admission: admission),
+                          let selected = Self.botKeyboardText(in: realm, owner: owner, peer: conversationJID, admission: admission),
                           selected.body == body else {
                         throw NSError(domain: "MessageManager.BotKeyboard", code: 1)
                     }
@@ -1517,19 +1518,28 @@ extension MessageManager {
         }
     }
 
-    private static func botKeyboardReply(in realm: Realm, owner: String, peer: String,
+    private static func botKeyboardText(in realm: Realm, owner: String, peer: String,
                                          admission: BotKeyboardReplyAdmission) -> (body: String, oneTime: Bool)? {
         guard !admission.sourcePrimary.isEmpty, admission.revision > 0,
               let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: admission.sourcePrimary),
               source.owner == owner, source.opponent == peer, source.conversationType == .regular,
               !source.outgoing, !source.isDeleted, source.botKeyboardRevision == admission.revision else { return nil }
         let keyboards = source.references.compactMap { $0.botKeyboard }
-        guard keyboards.count == 1, keyboards.indices.contains(admission.keyboardIndex) else { return nil }
+        guard keyboards.indices.contains(admission.keyboardIndex),
+              admission.isInline || keyboards.count == 1 else { return nil }
         let keyboard = keyboards[admission.keyboardIndex]
-        guard keyboard.kind == .reply else { return nil }
+        guard keyboard.kind == (admission.isInline ? .inline : .reply) else { return nil }
         let buttons = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == admission.buttonIndex }
-        guard buttons.count == 1, case .send(let body) = buttons[0].action, !body.isEmpty else { return nil }
-        return (body, keyboard.oneTime)
+        guard buttons.count == 1 else { return nil }
+        let body: String
+        switch buttons[0].action {
+        case .send(let text): body = text
+        case .command(let text) where admission.isInline: body = text
+        case .webapp(let text) where admission.isInline: body = text
+        default: return nil
+        }
+        guard !body.isEmpty else { return nil }
+        return (body, !admission.isInline && keyboard.oneTime)
     }
 
     func sendBotKeyboardReply(to jid: String, sourcePrimary: String, revision: Int64,
@@ -1539,9 +1549,22 @@ extension MessageManager {
               let realm = try? WRealm.safe() else { return "" }
         let admission = BotKeyboardReplyAdmission(sourcePrimary: sourcePrimary, revision: revision,
                                                    keyboardIndex: keyboardIndex, buttonIndex: buttonIndex,
-                                                   isCurrent: isCurrent)
-        guard let reply = Self.botKeyboardReply(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
+                                                   isCurrent: isCurrent, isInline: false)
+        guard let reply = Self.botKeyboardText(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
         return sendSimpleMessage(reply.body, to: peer, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botKeyboardAdmission: admission)
+    }
+
+    func sendBotKeyboardInline(to jid: String, sourcePrimary: String, revision: Int64,
+                               keyboardIndex: Int, buttonIndex: Int,
+                               isCurrent: @escaping () -> Bool) -> String {
+        guard let peer = XMPPJID(string: jid)?.bare, peer != owner, isCurrent(),
+              let realm = try? WRealm.safe() else { return "" }
+        let admission = BotKeyboardReplyAdmission(sourcePrimary: sourcePrimary, revision: revision,
+                                                   keyboardIndex: keyboardIndex, buttonIndex: buttonIndex,
+                                                   isCurrent: isCurrent, isInline: true)
+        guard let selected = Self.botKeyboardText(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
+        return sendSimpleMessage(selected.body, to: peer, forwarded: [], conversationType: .regular,
                                  preserveDraft: true, botKeyboardAdmission: admission)
     }
 
