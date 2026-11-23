@@ -397,6 +397,50 @@ extension ChatViewController: SensitiveContentFirstPaneViewControllerDelegate {
 }
 
 extension ChatViewController: MessageCellDelegate {
+    func beginBotWebAppAttempt(account: Account, peer: String, scene: UIWindowScene,
+                               appID: String? = nil,
+                               isCurrent: @escaping () -> Bool) -> BotWebAppLaunchFlights.Token? {
+        let owner = self.owner
+        let sceneID = scene.session.persistentIdentifier
+        let stream = account.xmppStream
+        guard stream.isAuthenticated, account.sendReadiness.snapshot.canFlushApplicationStanzas,
+              let generation = account.archiveEngineConnectionGeneration(for: stream) else { return nil }
+        let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: peer)
+        return account.botWebAppLaunches.begin(
+            scope: scope, stream: generation, scene: sceneID, appID: appID,
+            isCurrent: { [weak account, weak stream] in
+                guard let account, let stream, account.xmppStream === stream,
+                      account.archiveEngineConnectionGeneration(for: stream) == generation else { return false }
+                return isCurrent()
+            },
+            onFailure: { [weak self] _ in self?.showBotWebAppFailure() },
+            deliver: { [weak self, weak account] descriptor, requiresConfirmation in
+                guard let self, let account else { return }
+                BotMiniAppPresenter.present(descriptor, from: self, account: account,
+                                            owner: owner, bot: peer, sceneID: sceneID, appID: descriptor.trustedAppID,
+                                            requiresConfirmation: requiresConfirmation,
+                                            isCurrent: isCurrent) { result in
+                    switch result {
+                    case .presented:
+                        break
+                    case .unavailable:
+                        self.showBotWebAppFailure()
+                    case .unsupportedMethod:
+                        guard isCurrent(), self.presentedViewController == nil else { return }
+                        let alert = UIAlertController(title: nil, message: descriptor.fallback, preferredStyle: .alert)
+                        alert.addAction(UIAlertAction(title: L10n.text("common__action__ok", fallback: "OK"), style: .default))
+                        self.present(alert, animated: true)
+                    }
+                }
+            })
+    }
+
+    func showBotWebAppFailure() {
+        let message = L10n.text("chat_attachment_status_send_failed_title", fallback: "Send failed")
+        view.makeToast(message)
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
     func didTapBotKeyboard(_ handle: BotKeyboardInlineHandle) {
         guard Thread.isMainThread, conversationType == .regular,
               let scene = viewIfLoaded?.window?.windowScene,
@@ -438,7 +482,22 @@ extension ChatViewController: MessageCellDelegate {
             return isCurrent()
         }
         switch selection.0 {
-        case .send, .command, .webapp:
+        case .webapp(let command):
+            let appID = command.dropFirst().split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+            guard let attempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
+                                                      appID: appID,
+                                                      isCurrent: uiIsCurrent) else {
+                showFailure()
+                return
+            }
+            let admitted = account.messages.sendBotKeyboardInline(to: peer, sourcePrimary: handle.sourcePrimary,
+                revision: handle.revision, keyboardIndex: handle.referenceIndex,
+                buttonIndex: handle.buttonIndex, isCurrent: isCurrent)
+            if admitted.isEmpty {
+                account.botWebAppLaunches.cancelUnsent(attempt)
+                showFailure()
+            }
+        case .send, .command:
             let admitted = account.messages.sendBotKeyboardInline(to: peer, sourcePrimary: handle.sourcePrimary,
                 revision: handle.revision, keyboardIndex: handle.referenceIndex,
                 buttonIndex: handle.buttonIndex, isCurrent: isCurrent)
