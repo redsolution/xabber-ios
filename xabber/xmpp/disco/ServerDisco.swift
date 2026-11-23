@@ -46,7 +46,8 @@ class ServerDiscoManager: AbstractXMPPManager {
     }
 
     func observeBotIdentity(_ iq: XMPPIQ) {
-        guard let id = iq.elementID, let from = iq.from else { return }
+        guard iq.iqType == .result || iq.iqType == .error,
+              let id = iq.elementID, let from = iq.from else { return }
         botDiscoveryLock.lock()
         let expected = botDiscoveryRequests[id]
         let matches = expected == from.full

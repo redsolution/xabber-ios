@@ -158,7 +158,8 @@ final class BotCatalogManager {
 
     @discardableResult
     func receive(iq: XMPPIQ, from stream: XMPPStream) -> Bool {
-        guard stream.isAuthenticated, let id = iq.elementID, let sender = iq.from?.bare else { return false }
+        guard stream.isAuthenticated, iq.iqType == .result || iq.iqType == .error,
+              let id = iq.elementID, let sender = iq.from?.bare else { return false }
         if let to = iq.to, to.bare != owner || (to.resource != nil && to.full != stream.myJID?.full) {
             return false
         }
