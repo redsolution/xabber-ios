@@ -77,4 +77,28 @@ final class BotWebAppLaunchTests: XCTestCase {
         let ordinary = try stanza("<body>hello</body>")
         XCTAssertFalse(BotWebAppLaunch.isScopedControl(ordinary, owner: "alice@example.test"))
     }
+
+    func testLiveDeliveryRequiresMatchingSenderRecipientAndGeneration() throws {
+        let coordinator = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>(
+            clock: { 1 }, schedule: { $0() })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        var delivered = 0
+        XCTAssertNotNil(coordinator.begin(scope: scope, stream: 4, scene: "scene",
+                                           isCurrent: { true }, deliver: { _, _ in delivered += 1 }))
+        let message = try stanza(payload("<url href='https://example.test'/>"))
+        message.addAttribute(withName: "from", stringValue: "bot@example.test/device")
+        message.addAttribute(withName: "to", stringValue: "alice@example.test/ios")
+        XCTAssertFalse(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/other", stream: 4))
+        XCTAssertFalse(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 5))
+        XCTAssertFalse(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 4,
+            authenticatedSender: "attacker@example.test"))
+        XCTAssertTrue(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 4))
+        XCTAssertFalse(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 4))
+        XCTAssertEqual(delivered, 1)
+    }
 }

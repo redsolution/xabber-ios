@@ -3555,6 +3555,7 @@ final class Account: NSObject {
     })
     let botCallbackSendPermits = BotCallbackSendPermits()
     let botCallbackAnswers = BotCallbackAnswerCoordinator()
+    let botWebAppLaunches = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>()
     var messages: MessageManager
     var roster: RosterManager
     var mam: MessageArchiveManager {
@@ -4620,6 +4621,7 @@ final class Account: NSObject {
     func resetStream() {
         self.botCallbackSendPermits.clear()
         self.botCallbackAnswers.clear()
+        self.botWebAppLaunches.clear(owner: jid)
         self.botCatalog.reset()
         self.disco.clearBotDiscoveryRequests()
         PrivacyProxyClient.shared.streamDidDisconnect(self.xmppStream, owner: self.jid)

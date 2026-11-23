@@ -539,6 +539,7 @@ extension Account: XMPPStreamDelegate {
         self.notifications.invalidateNotificationSyncSession()
         self.botCallbackSendPermits.clear()
         self.botCallbackAnswers.clear()
+        self.botWebAppLaunches.clear(owner: jid)
         self.botCatalog.reset()
         self.disco.clearBotDiscoveryRequests()
         self.push.clearSession()
@@ -881,6 +882,14 @@ extension Account: XMPPStreamDelegate {
                 controlLeaf = message.to?.bare == self.jid ? message : nil
             }
             if let controlLeaf, BotWebAppLaunch.isScopedControl(controlLeaf, owner: self.jid) {
+                if !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message),
+                   let generation = archiveEngineConnectionGeneration(for: sender),
+                   let localJID = sender.myJID?.full,
+                   (!encryption.isEncrypted || authenticatedSender?.owner == jid && authenticatedSender != nil) {
+                    _ = BotWebAppLaunch.receiveLive(controlLeaf, coordinator: botWebAppLaunches,
+                        owner: jid, localJID: localJID, stream: generation,
+                        authenticatedSender: authenticatedSender?.jid)
+                }
                 // The user-visible launch route is attached separately. A
                 // malformed or replayed service stanza is never chat history.
                 didIntentionallyConsumeArchiveResult = didObserveArchiveResult

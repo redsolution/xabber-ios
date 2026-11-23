@@ -34,6 +34,22 @@ enum BotWebAppLaunch {
         return from == owner || to == owner
     }
 
+    @discardableResult
+    static func receiveLive(_ message: DDXMLElement,
+                            coordinator: BotWebAppLaunchCoordinator<Descriptor>,
+                            owner: String, localJID: String, stream: UInt64,
+                            authenticatedSender: String? = nil) -> Bool {
+        guard let local = XMPPJID(string: localJID), local.bare == owner,
+              let from = message.attributeStringValue(forName: "from").flatMap({ XMPPJID(string: $0) }),
+              let to = message.attributeStringValue(forName: "to").flatMap({ XMPPJID(string: $0) }),
+              to.bare == owner, to.resource == nil || to.full == local.full,
+              authenticatedSender.map({ XMPPJID(string: $0)?.bare == from.bare }) ?? true,
+              SCEReceivePolicy.children(of: message, named: "delay", xmlns: "urn:xmpp:delay").isEmpty,
+              case let .launch(descriptor) = parse(message) else { return false }
+        let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: from.bare)
+        return coordinator.receive(scope: scope, stream: stream, value: descriptor)
+    }
+
     static func parse(_ message: DDXMLElement) -> Result {
         guard message.localName == "message" else { return .notLaunch }
         let launches = SCEReceivePolicy.children(of: message, named: "webapp-launch", xmlns: namespace)
