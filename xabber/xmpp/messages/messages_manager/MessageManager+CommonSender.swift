@@ -26,6 +26,7 @@ import RxSwift
 import CocoaLumberjack
 
 final class BotStartReceipt: Object {
+    static let commandText = "/start"
     @objc dynamic var primary = ""
     @objc dynamic var owner = ""
     @objc dynamic var jid = ""
@@ -1294,7 +1295,7 @@ extension MessageManager {
     ) -> String {
         guard optOutAllowsOutgoing(to: jid) else { return "" }
         if let botStartIsCurrent {
-            guard botStartIsCurrent(), body == "/start", conversationType == .regular,
+            guard botStartIsCurrent(), body == BotStartReceipt.commandText, conversationType == .regular,
                   forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
         }
         if !forwarded.isEmpty && !isReport {
@@ -1432,7 +1433,7 @@ extension MessageManager {
 
     func sendBotStart(to jid: String, isCurrent: @escaping () -> Bool) -> String {
         guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return "" }
-        return sendSimpleMessage("/start", to: bare, forwarded: [], conversationType: .regular,
+        return sendSimpleMessage(BotStartReceipt.commandText, to: bare, forwarded: [], conversationType: .regular,
                                  preserveDraft: true, botStartIsCurrent: isCurrent)
     }
 
