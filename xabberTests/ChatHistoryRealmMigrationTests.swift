@@ -23,7 +23,7 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
     }
 
     func testCurrentSchemaIsNonDestructiveAndIndexesActualHistoryPredicates() {
-        XCTAssertEqual(XabberRealmSchema.current, 32)
+        XCTAssertEqual(XabberRealmSchema.current, 33)
         let configuration = makeRealmMigrationConfiguration(
             scheme: XabberRealmSchema.current
         )
@@ -52,6 +52,30 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
             "associatedJid",
             "date"
         ]))
+    }
+
+    func testSchema32PreservesMessageReferencesWhenKeyboardStorageIsAdded() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 32)
+        old.objectTypes = [MessageReferenceStorageItem.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let row = MessageReferenceStorageItem()
+            row.primary = "old-reference"
+            row.owner = "owner@example.org"
+            row.kind = .mention
+            row.metadata_ = "{\"uri\":\"xmpp:user@example.org\"}"
+            try realm.write { realm.add(row) }
+        }
+        var upgraded = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        upgraded.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: upgraded)
+            let row = try XCTUnwrap(realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: "old-reference"))
+            XCTAssertEqual(row.owner, "owner@example.org")
+            XCTAssertEqual(row.kind, .mention)
+            XCTAssertEqual(row.metadata?["uri"] as? String, "xmpp:user@example.org")
+            XCTAssertNil(row.botKeyboardData)
+        }
     }
 
     func testSchema31AddsEmptyBotStartReceiptsWithoutLosingCatalog() throws {

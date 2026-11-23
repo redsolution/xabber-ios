@@ -656,6 +656,7 @@ func parseInlineMessages(
 
 func getReferenceType(_ ref: DDXMLElement) -> String? {
     guard SCEReceivePolicy.matches(ref, name: "reference", namespace: referencesXMLNS) else { return nil }
+    if BotKeyboardParser.parse(reference: ref) != nil { return "keyboard" }
     // A reference carrying forwarding and another payload cannot be given
     // separate media/forward interpretations by different consumers.
     if directElementChildren(of: ref).contains(where: {
@@ -731,6 +732,18 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
         if let messageDate { reference.sentDate = messageDate }
         var metadata: [String: Any] = [:]
         switch reference.kind {
+            case .keyboard:
+                guard forwardDepth == 0,
+                      message.attributeStringValue(forName: "type") == "chat",
+                      conversationTypeByMessage(message) == .regular,
+                      message.from?.bare == jid,
+                      message.to?.bare == owner,
+                      let keyboard = BotKeyboardParser.parse(reference: ref) else { return nil }
+                do {
+                    try reference.setBotKeyboard(keyboard)
+                } catch {
+                    return nil
+                }
             case .forwardContactData:
                 guard let card = ForwardContactDataCodec.decode(ref) else { return nil }
                 metadata = ForwardContactDataCodec.metadata(for: card)

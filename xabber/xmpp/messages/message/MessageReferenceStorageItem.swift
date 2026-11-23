@@ -243,6 +243,7 @@ class MessageReferenceStorageItem: Object {
         case geoloc = "geoloc"
         case contact = "contact"
         case forwardContactData = "forward-contact-data"
+        case keyboard = "keyboard"
         case none = ""
     }
 
@@ -320,6 +321,7 @@ class MessageReferenceStorageItem: Object {
     @objc dynamic var begin: Int = 0
     @objc dynamic var end: Int = 0
     @objc dynamic var metadata_: String = ""
+    @objc dynamic var botKeyboardData: Data? = nil
     @objc dynamic var isDownloaded: Bool = false
     @objc dynamic var isUploaded: Bool = false
     @objc dynamic var isMissed: Bool = false
@@ -361,6 +363,24 @@ class MessageReferenceStorageItem: Object {
         } set {
             kind_ = newValue.rawValue
         }
+    }
+
+    /// Keyboard data is versioned independently from the generic metadata JSON.
+    /// Invalid or future versions have no interactive projection.
+    private struct KeyboardEnvelope: Codable {
+        let version: Int
+        let keyboard: BotKeyboard
+    }
+
+    var botKeyboard: BotKeyboard? {
+        guard kind == .keyboard, let data = botKeyboardData,
+              let envelope = try? JSONDecoder().decode(KeyboardEnvelope.self, from: data),
+              envelope.version == 1 else { return nil }
+        return envelope.keyboard
+    }
+
+    func setBotKeyboard(_ keyboard: BotKeyboard) throws {
+        botKeyboardData = try JSONEncoder().encode(KeyboardEnvelope(version: 1, keyboard: keyboard))
     }
     
     var conversationType: ClientSynchronizationManager.ConversationType {

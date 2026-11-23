@@ -40,7 +40,8 @@ enum XabberRealmSchema {
     /// Schema 30 adds per-message normal marker tracking and acknowledged proof.
     /// Schema 31 adds account-scoped bot identity and command snapshots.
     /// Schema 32 adds durable receipts for bot start actions.
-    static let current: UInt64 = 32
+    /// Schema 33 stores versioned keyboard payloads on message references.
+    static let current: UInt64 = 33
 }
 
 

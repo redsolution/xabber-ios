@@ -2855,6 +2855,10 @@ class MessageStorageItem: Object {
                     return
                 case .forwardContactData:
                     return
+                case .keyboard:
+                    // Incoming interactive references are never re-created by
+                    // the ordinary outgoing reference serializer.
+                    return
                 case .markup:
                     for style in reference.metadata?["styles"] as? [String] ?? [] {
                         if ["bold", "underline", "strike", "italic"].contains(style) {
