@@ -34,6 +34,16 @@ final class MiniAppAccountBinding: NSObject, XMPPStreamDelegate {
             identity.bot != identity.owner && accountCurrent && streamCurrent
     }
 
+    static func shouldInvalidate(state: BotMiniAppSession.State, accountCurrent: Bool,
+                                 documentCurrent: Bool) -> Bool {
+        guard accountCurrent else { return true }
+        switch state {
+        case .awaitingDocument, .loading: return false
+        case .displayed: return !documentCurrent
+        case .suspended, .closed: return true
+        }
+    }
+
     init?(account: Account, session: BotMiniAppSession, storageAllowed: Bool,
           currentDocument: @escaping () -> Bool) {
         let stream = account.xmppStream
@@ -51,18 +61,25 @@ final class MiniAppAccountBinding: NSObject, XMPPStreamDelegate {
         stream.addDelegate(self, delegateQueue: .main)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if !self.isCurrent { self.invalidate(); return }
+            if Self.shouldInvalidate(state: self.session.state, accountCurrent: self.accountIsCurrent,
+                                     documentCurrent: self.currentDocument()) {
+                self.invalidate()
+                return
+            }
             self.privateStorage?.expire(now: ProcessInfo.processInfo.systemUptime)
         }
     }
 
-    var isCurrent: Bool {
+    private var accountIsCurrent: Bool {
         guard active, let account, let stream else { return false }
         return Self.matches(identity: session.identity, accountOwner: account.jid,
                             accountCurrent: AccountManager.shared.find(for: account.jid) === account,
                             streamCurrent: account.xmppStream === stream && stream.isAuthenticated &&
-                                account.archiveEngineConnectionGeneration(for: stream) == generation) &&
-            currentDocument()
+                                account.archiveEngineConnectionGeneration(for: stream) == generation)
+    }
+
+    var isCurrent: Bool {
+        accountIsCurrent && currentDocument()
     }
 
     func sendData(id: String, value: Any, close: Bool) -> MiniAppSendDataService.Result? {
