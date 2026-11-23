@@ -304,6 +304,8 @@ block_list,Block list,Черный список,Liste de blocage,Bloqueados,قا
 blocked_contact_message,Contact blocked,Контакт заблокирован,Contact bloqué,Contacto bloqueado,تم حظر جهة الاتصال,联系人已屏蔽
 blocked_contacts,Blocked contacts,Чёрный список,Contacts bloqués,Contactos bloqueados,جهات الاتصال المحظورة,屏蔽的联系人
 bot_commands,Bot commands,Команды бота,Commandes du bot,Comandos del bot,أوامر الروبوت,机器人命令
+bot_start,Start,Начать,Démarrer,Iniciar,بدء,开始
+bot_start_subscription_unconfirmed,Subscription not confirmed. Reconnect and tap Start to retry.,Подписка не подтверждена. Переподключитесь и нажмите «Начать» ещё раз.,Abonnement non confirmé. Reconnectez-vous et touchez Démarrer pour réessayer.,Suscripción sin confirmar. Vuelve a conectar y toca Iniciar para reintentar.,لم يتم تأكيد الاشتراك. أعد الاتصال واضغط على بدء للمحاولة مجددًا.,订阅尚未确认。请重新连接并点击“开始”重试。
 call,Call,Вызов,Appeler,Llamar,اتصال,呼叫
 calls__empty_state__under_construction,Under construction,В разработке,En cours de développement,En desarrollo,قيد التطوير,正在开发
 calls__last_calls__missed_calls_filter,Missed calls filter,Фильтр пропущенных вызовов,Filtre des appels manqués,Filtro de llamadas perdidas,عامل تصفية المكالمات الفائتة,未接来电筛选器
