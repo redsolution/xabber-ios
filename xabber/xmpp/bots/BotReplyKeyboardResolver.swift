@@ -1,6 +1,52 @@
 import Foundation
 import RealmSwift
 
+/// The same chat-scoped history rule used by the web client: the newest
+/// surviving keyboard controls the reply panel. Plain messages do not clear it.
+enum BotReplyChatProjection {
+    struct Snapshot: Equatable {
+        let sourcePrimary: String
+        let revision: Int64
+        let keyboard: BotKeyboard
+    }
+
+    static func candidates(in realm: Realm, owner: String, peer: String) -> Results<MessageStorageItem> {
+        realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@ AND outgoing == false AND isDeleted == false AND ANY references.kind_ == %@",
+                    owner, peer, ClientSynchronizationManager.ConversationType.regular.rawValue,
+                    MessageReferenceStorageItem.Kind.keyboard.rawValue)
+            .sorted(by: [
+                SortDescriptor(keyPath: "historyPositionOrdinal", ascending: false),
+                SortDescriptor(keyPath: "historyPositionKind", ascending: false),
+                SortDescriptor(keyPath: "historyPositionHigh", ascending: false),
+                SortDescriptor(keyPath: "historyPositionLow", ascending: false),
+                SortDescriptor(keyPath: "historyPositionDiscriminator", ascending: false)
+            ])
+    }
+
+    static func current(in realm: Realm, owner: String, peer: String) -> Snapshot? {
+        guard !owner.isEmpty, !peer.isEmpty, owner != peer else { return nil }
+        let now = Date().timeIntervalSince1970
+        for message in candidates(in: realm, owner: owner, peer: peer) {
+            guard !message.isLocallyHiddenByReport, message.deleteState == .visible,
+                  message.effectiveAutoDeleteExpiresAt <= 0 || message.effectiveAutoDeleteExpiresAt > now else { continue }
+            let references = message.references.filter { $0.kind == .keyboard }
+            guard references.count == 1, let keyboard = references.first?.botKeyboard,
+                  message.botKeyboardRevision > 0 else { return nil }
+            guard keyboard.kind == .reply else { return nil }
+            if keyboard.oneTime {
+                let key = BotKeyboardReplyReceipt.key(owner: owner, peer: peer,
+                    source: message.primary, revision: message.botKeyboardRevision)
+                if let receipt = realm.object(ofType: BotKeyboardReplyReceipt.self, forPrimaryKey: key),
+                   !receipt.messageID.isEmpty { return nil }
+            }
+            return Snapshot(sourcePrimary: message.primary, revision: message.botKeyboardRevision,
+                            keyboard: keyboard)
+        }
+        return nil
+    }
+}
+
 /// Projects the active reply keyboard from a complete, scoped history snapshot.
 /// Callers retain removal boundaries even after the source message disappears.
 enum BotReplyKeyboardResolver {

@@ -4439,7 +4439,7 @@ class ModernXabberInputView: UIView {
     private func layoutBotReplyPanel() {
         guard botReplyPanelEnabled, !botReplyPanel.grid.buttons.isEmpty,
               state == .normal, !isSelectionPanelShowed,
-              botCommandPanel.isHidden, botCommandButton.isHidden, botStartButton.isHidden,
+              botCommandPanel.isHidden, botStartButton.isHidden,
               let host = botOverlayHost else {
             botReplyPanel.isHidden = true
             setBotReplyPresentation(visible: false, obstruction: 0)
@@ -4448,10 +4448,11 @@ class ModernXabberInputView: UIView {
         if botReplyPanel.superview !== host { host.addSubview(botReplyPanel) }
         let composerFrame = convert(bounds, to: host)
         let safe = host.bounds.inset(by: host.safeAreaInsets)
-        let width = min(max(0, composerFrame.width - 16), safe.width)
+        let leadingInset: CGFloat = botCommandButton.isHidden ? 8 : 40
+        let width = min(max(0, composerFrame.width - leadingInset - 8), safe.width)
         let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
         let height = botReplyPanel.sizeThatFits(CGSize(width: width, height: availableHeight)).height
-        let x = min(max(safe.minX, composerFrame.minX + 8), safe.maxX - width)
+        let x = min(max(safe.minX, composerFrame.minX + leadingInset), safe.maxX - width)
         botReplyPanel.frame = CGRect(x: x, y: composerFrame.minY - height - 8, width: width, height: height)
         botReplyPanel.isHidden = height <= 0
         setBotReplyPresentation(visible: height > 0, obstruction: height > 0 ? height + 8 : 0)

@@ -2893,6 +2893,9 @@ class ChatViewController: MessagesViewController {
     private var botStartRosterToken: NotificationToken?
     private var botStartBlockToken: NotificationToken?
     private var botStartRetryConfirmed = false
+    private var botReplyMessageToken: NotificationToken?
+    private var botReplyReceiptToken: NotificationToken?
+    private var botReplySnapshot: BotReplyChatProjection.Snapshot?
     
 // ForwardedMessages
     var forwardedIds: BehaviorRelay<Set<String>> = BehaviorRelay(value: Set<String>())
@@ -9990,6 +9993,11 @@ enum BotStartExecution {
 extension ChatViewController {
     private func stopObservingBotCommandCatalog() {
         botCommandObservationGeneration &+= 1
+        botReplyMessageToken?.invalidate()
+        botReplyMessageToken = nil
+        botReplyReceiptToken?.invalidate()
+        botReplyReceiptToken = nil
+        botReplySnapshot = nil
         botCommandCatalogToken?.invalidate()
         botCommandCatalogToken = nil
         botStartReceiptToken?.invalidate()
@@ -10011,6 +10019,8 @@ extension ChatViewController {
             xabberInputView?.botStartVisible = false
             xabberInputView?.botStartEnabled = false
             xabberInputView?.botStartAction = nil
+            xabberInputView?.botReplyPanelEnabled = false
+            xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
         }
     }
 
@@ -10032,6 +10042,54 @@ extension ChatViewController {
         let generation = botCommandObservationGeneration
         let results = realm.objects(BotCatalogStorageItem.self).filter("owner == %@ AND jid == %@", owner, bare)
         let receiptKey = [bare, owner].prp()
+        let refreshReply: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let allowed = self.botCommandSnapshot?.isBot == true &&
+                realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+            let snapshot = allowed ? BotReplyChatProjection.current(in: realm, owner: owner, peer: bare) : nil
+            guard snapshot != self.botReplySnapshot || self.xabberInputView?.botReplyPanelEnabled != (snapshot != nil) else { return }
+            self.botReplySnapshot = snapshot
+            guard let snapshot else {
+                self.xabberInputView?.botReplyPanelEnabled = false
+                self.xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
+                return
+            }
+            let rows = snapshot.keyboard.rows.map { row in
+                row.map { BotKeyboardGridView.Item(id: String($0.documentIndex), label: $0.label) }
+            }
+            self.xabberInputView?.configureBotReplyPanel(rows: rows, placeholder: snapshot.keyboard.placeholder) { [weak self, weak account] id in
+                guard let self, let account, let buttonIndex = Int(id), let window = self.view.window else { return }
+                let isCurrent: () -> Bool = { [weak self, weak account, weak window] in
+                    guard let self, let account, let window,
+                          self.isViewLoaded, self.view.window === window,
+                          self.botCommandObservationGeneration == generation,
+                          self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                          self.conversationType == .regular,
+                          AccountManager.shared.find(for: owner) === account,
+                          let realm = try? WRealm.safe(),
+                          realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,
+                          BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true,
+                          BotReplyChatProjection.current(in: realm, owner: owner, peer: bare) == snapshot else { return false }
+                    return true
+                }
+                guard isCurrent() else { self.rebindBotCommandCatalogIfVisible(); return }
+                let id = account.messages.sendBotKeyboardReply(to: bare, sourcePrimary: snapshot.sourcePrimary,
+                    revision: snapshot.revision, keyboardIndex: 0, buttonIndex: buttonIndex, isCurrent: isCurrent)
+                if id.isEmpty {
+                    self.view.makeToast(L10n.text("unexpected_error", fallback: "Unexpected error"))
+                }
+            }
+            self.xabberInputView?.botReplyPanelEnabled = true
+        }
+        botReplyMessageToken = BotReplyChatProjection.candidates(in: realm, owner: owner, peer: bare)
+            .observe { _ in refreshReply() }
+        botReplyReceiptToken = realm.objects(BotKeyboardReplyReceipt.self)
+            .filter("owner == %@ AND jid == %@", owner, bare).observe { _ in refreshReply() }
         let refreshStart: () -> Void = { [weak self, weak account] in
             guard let self, let account,
                   self.botCommandObservationGeneration == generation,
@@ -10134,6 +10192,7 @@ extension ChatViewController {
                 && self.botCommandSnapshot?.accessDenied == false
             self.xabberInputView?.refreshBotCommandSuggestions()
             refreshStart()
+            refreshReply()
             if !blocked {
                 account.action { user, stream in user.botCatalog.fetch(jid: bare, on: stream) }
             }
@@ -10190,6 +10249,7 @@ extension ChatViewController {
                 && self.botCommandSnapshot?.accessDenied == false
             self.xabberInputView?.refreshBotCommandSuggestions()
             refreshStart()
+            refreshReply()
         }
     }
 }

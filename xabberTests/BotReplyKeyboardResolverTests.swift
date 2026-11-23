@@ -126,4 +126,56 @@ final class BotReplyKeyboardResolverTests: XCTestCase {
         }
     }
 
+    func testCurrentChatReplyFollowsLatestStoredKeyboardAndIsAccountScoped() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let older = try keyboardMessage(id: "older", owner: scope.owner, time: 1, kind: .reply)
+        let latest = try keyboardMessage(id: "latest", owner: scope.owner, time: 2, kind: .reply)
+        let foreign = try keyboardMessage(id: "foreign", owner: "b@example.org", time: 3, kind: .reply)
+        try realm.write { realm.add([older, latest, foreign]) }
+        XCTAssertEqual(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer)?.sourcePrimary, "latest")
+        try realm.write { realm.delete(latest) }
+        XCTAssertEqual(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer)?.sourcePrimary, "older")
+    }
+
+    func testCurrentChatReplyStopsAtNewerInlineAndHonorsOneTimeReceipt() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let older = try keyboardMessage(id: "older", owner: scope.owner, time: 1, kind: .reply)
+        let newer = try keyboardMessage(id: "newer", owner: scope.owner, time: 2, kind: .inline)
+        try realm.write { realm.add([older, newer]) }
+        XCTAssertNil(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer))
+        try realm.write {
+            realm.delete(newer)
+            let receipt = BotKeyboardReplyReceipt()
+            receipt.primary = BotKeyboardReplyReceipt.key(owner: scope.owner, peer: scope.peer,
+                                                           source: older.primary, revision: older.botKeyboardRevision)
+            receipt.owner = scope.owner
+            receipt.jid = scope.peer
+            receipt.sourcePrimary = older.primary
+            receipt.revision = older.botKeyboardRevision
+            receipt.messageID = "sent"
+            realm.add(receipt)
+        }
+        XCTAssertNil(BotReplyChatProjection.current(in: realm, owner: scope.owner, peer: scope.peer))
+    }
+
+    private func keyboardMessage(id: String, owner: String, time: TimeInterval,
+                                 kind: BotKeyboard.Kind) throws -> MessageStorageItem {
+        let message = MessageStorageItem()
+        message.primary = id
+        message.owner = owner
+        message.opponent = scope.peer
+        message.conversationType = .regular
+        message.outgoing = false
+        message.date = Date(timeIntervalSince1970: time)
+        message.botKeyboardRevision = 1
+        let reference = MessageReferenceStorageItem()
+        reference.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: id, action: .send(id), documentIndex: 0)
+        try reference.setBotKeyboard(.init(kind: kind, begin: 0, end: 1, language: nil,
+                                           oneTime: kind == .reply, placeholder: nil,
+                                           rows: [[button]], hasRejectedButtons: false))
+        message.references.append(reference)
+        return message
+    }
+
 }

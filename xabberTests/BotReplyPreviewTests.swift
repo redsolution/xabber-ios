@@ -46,6 +46,24 @@ final class BotReplyPreviewTests: XCTestCase {
         XCTAssertEqual(composer.textField.placeholder, original)
         XCTAssertEqual(composer.textField.text, "draft")
     }
+
+    func testReplyPanelRemainsVisibleWhenCommandButtonIsAvailable() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.configureBotReplyPanel(rows: [[.init(id: "0", label: "Choice")]], placeholder: nil, onSelect: { _ in })
+        composer.botReplyPanelEnabled = true
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.textField.becomeFirstResponder()
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        XCTAssertGreaterThanOrEqual(composer.botReplyPanel.frame.minX, composer.frame.minX + 36)
+    }
     func testPreviewIsDisabledAndDoesNotChangeDraftOrPlaceholder() {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
