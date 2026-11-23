@@ -2883,6 +2883,10 @@ class ChatViewController: MessagesViewController {
     private var botCommandCatalogToken: NotificationToken?
     private var botCommandAccountStatus: Disposable?
     private var botCommandSnapshot: BotCatalogSnapshot?
+    func currentBotWebAppNode(for text: String) -> String? {
+        guard xabberInputView?.botCommandsAllowed == true else { return nil }
+        return BotCommandsProjection.webAppNode(snapshot: botCommandSnapshot, text: text)
+    }
     private var botCommandLanguage: String?
     private var botCommandSuggestions: [ComposerBotCommandSuggestion] = []
     private var botCommandObservationGeneration: UInt64 = 0
@@ -9913,6 +9917,16 @@ extension ChatViewController: TappedPhotoInMediaGalleryDelegate {
 
 /// Converts immutable catalog snapshots into composer data without retaining Realm objects.
 enum BotCommandsProjection {
+    static func webAppNode(snapshot: BotCatalogSnapshot?, text: String) -> String? {
+        guard text.first == "/", let snapshot, snapshot.isBot, !snapshot.accessDenied,
+              let data = snapshot.data,
+              let commands = try? JSONDecoder().decode([BotCommand].self, from: data),
+              let first = text.split(whereSeparator: { $0.isWhitespace }).first,
+              first.first == "/", first.count > 1 else { return nil }
+        let node = String(first.dropFirst())
+        return commands.contains(where: { $0.node == node && $0.kind == "webapp" }) ? node : nil
+    }
+
     static func suggestions(snapshot: BotCatalogSnapshot?, languageTag: String, eligible: Bool) -> [ComposerBotCommandSuggestion] {
         guard eligible, let snapshot, snapshot.isBot, !snapshot.accessDenied,
               let data = snapshot.data,

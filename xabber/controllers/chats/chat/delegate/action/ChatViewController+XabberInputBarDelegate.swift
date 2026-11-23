@@ -25,6 +25,7 @@ import Realm
 import YubiKit
 import CocoaLumberjack
 import AVFoundation
+import XMPPFramework
 
 
 extension ChatViewController: UIPickerViewDelegate {
@@ -1238,6 +1239,8 @@ extension ChatViewController: XabberInputBarDelegate {
         let forwardedIDs = self.forwardedIds.value
         let editedMessage = self.editMessageId.value
         let recordingSession = self.activeAudioRecordingSessionID
+        var webAppAttempt: BotWebAppLaunchFlights.Token?
+        var webAppAccount: Account?
         self.isComposerSendAdmissionInFlight = true
         if primary == nil {
             self.beginSendToLocalRowSignpost()
@@ -1246,6 +1249,9 @@ extension ChatViewController: XabberInputBarDelegate {
         let autoScrollRequest = primary == nil ? self.pendingOutgoingAutoScrollRequest : nil
 
         let completion: (String) -> Void = { [weak self] messageID in
+            if messageID.isEmpty, let attempt = webAppAttempt {
+                webAppAccount?.botWebAppLaunches.cancelUnsent(attempt)
+            }
             let applyAdmission = {
                 guard let self else { return }
                 self.isComposerSendAdmissionInFlight = false
@@ -1290,6 +1296,25 @@ extension ChatViewController: XabberInputBarDelegate {
         guard let account = AccountManager.shared.find(for: owner) else {
             completion("")
             return
+        }
+        if primary == nil, conversationType == .regular, forwarded.isEmpty,
+           payload.references.isEmpty, let node = currentBotWebAppNode(for: payload.body),
+           let scene = viewIfLoaded?.window?.windowScene, scene.activationState == .foregroundActive,
+           let peer = XMPPJID(string: jid)?.bare {
+            let commandText = payload.body
+            let current: () -> Bool = { [weak self, weak account, weak scene] in
+                guard let self, let account, let scene, Thread.isMainThread,
+                      AccountManager.shared.find(for: owner) === account,
+                      self.owner == owner, XMPPJID(string: self.jid)?.bare == peer,
+                      self.conversationType == .regular,
+                      self.viewIfLoaded?.window?.windowScene === scene,
+                      scene.activationState == .foregroundActive,
+                      self.currentBotWebAppNode(for: commandText) == node else { return false }
+                return true
+            }
+            webAppAccount = account
+            webAppAttempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
+                                                 appID: node, isCurrent: current)
         }
         account.action { user, _ in
             guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {

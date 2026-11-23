@@ -79,6 +79,25 @@ final class BotCommandsParserTests: XCTestCase {
 
 final class BotCommandsProjectionTests: XCTestCase {
     private var documents: [DDXMLDocument] = []
+
+    func testLaunchDetectionUsesCurrentCatalogAndActualOutgoingText() throws {
+        let xml = try element("""
+        <commands xmlns='https://xabber.com/protocol/bot-commands'>
+          <command node='game' kind='webapp'><name>Game</name></command>
+          <command node='help'><name>Help</name></command>
+        </commands>
+        """)
+        let data = try JSONEncoder().encode(try XCTUnwrap(BotCommandsParser.parse(xml)))
+        let available = BotCatalogSnapshot(isBot: true, itemID: "current", data: data, accessDenied: false)
+        let denied = BotCatalogSnapshot(isBot: true, itemID: "current", data: data, accessDenied: true)
+        XCTAssertEqual(BotCommandsProjection.webAppNode(snapshot: available, text: "/game hello"), "game")
+        XCTAssertEqual(BotCommandsProjection.webAppNode(snapshot: available, text: "/game"), "game")
+        XCTAssertNil(BotCommandsProjection.webAppNode(snapshot: available, text: "/help"))
+        XCTAssertNil(BotCommandsProjection.webAppNode(snapshot: available, text: "/game2"))
+        XCTAssertNil(BotCommandsProjection.webAppNode(snapshot: available, text: "hello /game"))
+        XCTAssertNil(BotCommandsProjection.webAppNode(snapshot: denied, text: "/game"))
+        XCTAssertNil(BotCommandsProjection.webAppNode(snapshot: nil, text: "/game"))
+    }
     func testProjectsLocalizedCommandsAndExcludesUnknownKinds() throws {
         let xml = try element("""
         <commands xmlns='https://xabber.com/protocol/bot-commands'>
