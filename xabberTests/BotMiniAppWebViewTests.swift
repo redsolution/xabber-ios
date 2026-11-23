@@ -3,6 +3,15 @@ import WebKit
 @testable import xabber
 
 final class BotMiniAppWebViewTests: XCTestCase {
+    func testReconnectOnlyAllowsGETToOriginalOrigin() throws {
+        let origin = try XCTUnwrap(BotMiniAppSession.Origin(url: URL(string: "https://example.test/app")!))
+        XCTAssertTrue(BotMiniAppReconnectPolicy.canReopen(url: URL(string: "https://example.test/next"),
+                                                           method: "GET", origin: origin))
+        XCTAssertFalse(BotMiniAppReconnectPolicy.canReopen(url: URL(string: "https://example.test/next"),
+                                                            method: "POST", origin: origin))
+        XCTAssertFalse(BotMiniAppReconnectPolicy.canReopen(url: URL(string: "https://other.test/"),
+                                                            method: "GET", origin: origin))
+    }
     func testEachConfigurationHasIsolatedNonPersistentWebsiteData() {
         let first = BotMiniAppWebViewFactory.makeConfiguration()
         let second = BotMiniAppWebViewFactory.makeConfiguration()
@@ -118,6 +127,51 @@ final class BotMiniAppPostRedirectProbeTests: XCTestCase {
         }
         poll(100)
         wait(for: [loaded], timeout: 15)
+        controller.close()
+    }
+
+    func testExplicitReopenCreatesNewWebViewAndRestoresSDK() throws {
+        let base = try XCTUnwrap(URL(string: "https://127.0.0.1:18443"))
+        guard fixtureRead(base.appendingPathComponent("health")) == "ok" else {
+            throw XCTSkip("Disposable HTTPS fixture not available")
+        }
+        let url = base.appendingPathComponent("app")
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "test"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        var webViews: [WKWebView] = []
+        var commits = 0
+        let first = expectation(description: "Initial document")
+        let second = expectation(description: "Navigated document")
+        let third = expectation(description: "Explicit reopen")
+        controller.onWebViewCreated = { webViews.append($0) }
+        controller.onDocumentCommitted = { _, _ in
+            commits += 1
+            if commits == 1 { first.fulfill() }
+            if commits == 2 { second.fulfill() }
+            if commits == 3 { third.fulfill() }
+        }
+        controller.loadViewIfNeeded()
+        wait(for: [first], timeout: 15)
+        let original = try XCTUnwrap(webViews.first)
+        original.evaluateJavaScript("window.location.href='/app?next=1'") { _, _ in }
+        wait(for: [second], timeout: 15)
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "bot-mini-app-reconnect")
+        let next = try XCTUnwrap(original.url)
+        controller.reopenCurrentPage(next)
+        wait(for: [third], timeout: 15)
+        XCTAssertEqual(webViews.count, 2)
+        XCTAssertFalse(original === webViews[1])
+        let ready = expectation(description: "SDK ready after reopening")
+        func poll(_ count: Int) {
+            webViews[1].evaluateJavaScript("window.XabberApp && window.XabberApp.isReady") { value, _ in
+                if value as? Bool == true { ready.fulfill() }
+                else if count > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { poll(count - 1) } }
+            }
+        }
+        poll(100)
+        wait(for: [ready], timeout: 15)
         controller.close()
     }
 

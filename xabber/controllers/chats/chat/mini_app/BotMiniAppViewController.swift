@@ -149,12 +149,20 @@ enum BotMiniAppPresenter {
 }
 
 enum BotMiniAppWebViewFactory {
-    static func makeConfiguration() -> WKWebViewConfiguration {
+    static func makeConfiguration(dataStore: WKWebsiteDataStore = .nonPersistent()) -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = dataStore
         configuration.userContentController = WKUserContentController()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         return configuration
+    }
+}
+
+enum BotMiniAppReconnectPolicy {
+    static func canReopen(url: URL?, method: String, origin: BotMiniAppSession.Origin) -> Bool {
+        guard method.uppercased() == "GET", let url,
+              let current = BotMiniAppSession.Origin(url: url) else { return false }
+        return current == origin
     }
 }
 
@@ -176,7 +184,10 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     private var request: URLRequest?
     private let initialURL: URL
-    private let initialMethod: String
+    private var expectedURL: URL
+    private var expectedMethod: String
+    private var currentMethod: String
+    private let websiteDataStore = WKWebsiteDataStore.nonPersistent()
     private var initialAdmitted = false
     private var postInFlight = false
     private let policy: BotMiniAppNavigationPolicy
@@ -204,7 +215,9 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         self.session = session
         self.request = request
         self.initialURL = url
-        self.initialMethod = method
+        self.expectedURL = url
+        self.expectedMethod = method
+        self.currentMethod = method
         self.policy = policy
         self.closeTitle = closeTitle
         self.fallback = fallback
@@ -243,10 +256,33 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: closeTitle, style: .plain, target: self, action: #selector(close))
         navigationItem.leftBarButtonItem?.accessibilityIdentifier = "bot-mini-app-close"
 
-        let webView = WKWebView(frame: .zero, configuration: BotMiniAppWebViewFactory.makeConfiguration())
+        let failureView = UITextView()
+        failureView.isEditable = false
+        failureView.font = UIFont.preferredFont(forTextStyle: .body)
+        failureView.adjustsFontForContentSizeCategory = true
+        failureView.accessibilityIdentifier = "bot-mini-app-error"
+        failureView.backgroundColor = .systemBackground
+        failureView.isHidden = true
+        failureView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(failureView)
+        NSLayoutConstraint.activate([
+            failureView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            failureView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            failureView.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            failureView.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor)
+        ])
+        self.failureView = failureView
+        if let request { installWebView(for: request) }
+        request = nil
+        presentationController?.delegate = self
+    }
+
+    private func installWebView(for request: URLRequest) {
+        let webView = WKWebView(frame: .zero, configuration: BotMiniAppWebViewFactory.makeConfiguration(dataStore: websiteDataStore))
         webView.navigationDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(webView)
+        if let failureView { view.insertSubview(webView, belowSubview: failureView) }
+        else { view.addSubview(webView) }
         NSLayoutConstraint.activate([
             webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -281,26 +317,8 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         bridgeTransport = MiniAppBridgeTransport(webView: webView, origin: initialURL) { [weak self] message in
             self?.bridgeRouter?.handle(message)
         }
-        let failureView = UITextView()
-        failureView.isEditable = false
-        failureView.font = UIFont.preferredFont(forTextStyle: .body)
-        failureView.adjustsFontForContentSizeCategory = true
-        failureView.accessibilityIdentifier = "bot-mini-app-error"
-        failureView.backgroundColor = .systemBackground
-        failureView.isHidden = true
-        failureView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(failureView)
-        NSLayoutConstraint.activate([
-            failureView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            failureView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            failureView.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
-            failureView.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor)
-        ])
-        self.failureView = failureView
         onWebViewCreated?(webView)
-        if let request { webView.load(request) }
-        request = nil
-        presentationController?.delegate = self
+        webView.load(request)
     }
 
     @objc func close() {
@@ -341,18 +359,18 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard !closed, let target = action.targetFrame else {
+        guard !closed, webView === self.webView, let target = action.targetFrame else {
             decisionHandler(.cancel)
             return
         }
         if target.isMainFrame && !initialAdmitted {
-            guard action.request.url == initialURL,
-                  (action.request.httpMethod ?? "GET").uppercased() == initialMethod else {
+            guard action.request.url == expectedURL,
+                  (action.request.httpMethod ?? "GET").uppercased() == expectedMethod else {
                 decisionHandler(.cancel)
                 return
             }
             initialAdmitted = true
-            postInFlight = initialMethod == "POST"
+            postInFlight = expectedMethod == "POST"
             document = session.beginDocument()
             decisionHandler(.allow)
             return
@@ -365,6 +383,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
                     invalidateBridge()
                     onDocumentInvalidated?()
                 }
+                currentMethod = (action.request.httpMethod ?? "GET").uppercased()
                 document = session.beginDocument()
             }
             decisionHandler(.allow)
@@ -383,7 +402,58 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
               session.didFinishDocument(document) else { return }
         postInFlight = false
         bridgeTransport?.activate()
+        if bridgeTransport == nil {
+            let reconnect = UIBarButtonItem(title: L10n.text("mini_app_reconnect", fallback: "Reopen app"),
+                                            style: .plain, target: self, action: #selector(requestReconnect))
+            reconnect.accessibilityIdentifier = "bot-mini-app-reconnect"
+            navigationItem.rightBarButtonItem = reconnect
+        } else {
+            navigationItem.rightBarButtonItem = nil
+        }
         onDocumentCommitted?(webView, document)
+    }
+
+    @objc private func requestReconnect() {
+        guard !closed, let url = webView?.url else { return }
+        guard BotMiniAppReconnectPolicy.canReopen(url: url, method: currentMethod,
+                                                 origin: session.identity.origin) else {
+            let alert = UIAlertController(
+                title: L10n.text("mini_app_reconnect_title", fallback: "Restore mini-app access"),
+                message: L10n.text("mini_app_reconnect_post_message", fallback: "Close this page and open the app again from the bot."),
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: L10n.text("common__action__close", fallback: "Close"), style: .cancel))
+            present(alert, animated: true)
+            return
+        }
+        let alert = UIAlertController(
+            title: L10n.text("mini_app_reconnect_title", fallback: "Restore mini-app access"),
+            message: L10n.text("mini_app_reconnect_message", fallback: "Reopen this page to restore mini-app access?"),
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: L10n.text("mini_app_reconnect", fallback: "Reopen app"), style: .default) { [weak self] _ in
+            self?.reopenCurrentPage(url)
+        })
+        present(alert, animated: true)
+    }
+
+    func reopenCurrentPage(_ url: URL) {
+        guard !closed, session.state == .displayed, webView?.url == url,
+              BotMiniAppReconnectPolicy.canReopen(url: url, method: currentMethod,
+                                                 origin: session.identity.origin) else { return }
+        invalidateBridge()
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView?.removeFromSuperview()
+        webView = nil
+        document = nil
+        currentNavigation = nil
+        initialAdmitted = false
+        postInFlight = false
+        expectedURL = url
+        expectedMethod = "GET"
+        currentMethod = "GET"
+        navigationItem.rightBarButtonItem = nil
+        installWebView(for: URLRequest(url: url))
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
