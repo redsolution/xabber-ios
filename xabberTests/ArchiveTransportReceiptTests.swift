@@ -54,12 +54,12 @@ final class ArchiveRegularWireProjectionTests: XCTestCase {
 
     private func envelope(_ query: String, uid: String, payload: String,
         messageID: String? = nil, from: String? = nil, to: String? = nil,
-        outerFrom: String? = nil) throws -> XMPPMessage {
+        outerFrom: String? = nil, type: String = "chat") throws -> XMPPMessage {
         let xml = """
         <message xmlns='jabber:client' from='\(outerFrom ?? conversation.owner)' to='\(conversation.owner)/wire-test'>
           <result xmlns='urn:xmpp:mam:2' queryid='\(query)' id='\(uid)'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message xmlns='jabber:client' from='\(from ?? conversation.jid)' to='\(to ?? conversation.owner)' type='chat' id='\(messageID ?? uid)'>
+              <message xmlns='jabber:client' from='\(from ?? conversation.jid)' to='\(to ?? conversation.owner)' type='\(type)' id='\(messageID ?? uid)'>
                 <archived xmlns='urn:xmpp:mam:tmp' by='\(conversation.owner)' id='\(uid)'/>
                 <stanza-id xmlns='urn:xmpp:sid:0' by='\(conversation.owner)' id='\(uid)'/>
                 <time xmlns='https://xabber.com/protocol/delivery' by='\(conversation.owner)' stamp='2026-01-01T00:00:00Z'/>
@@ -159,6 +159,34 @@ final class ArchiveRegularWireProjectionTests: XCTestCase {
         XCTAssertThrowsError(try ArchiveTransportReceiptValidator.validate(receipt, for: request(query)), file: file, line: line) {
             XCTAssertEqual($0 as? ArchiveTransportValidationError, .persistenceFailure, file: file, line: line)
         }
+    }
+
+    func testArchivedBotControlIsConsumedWithoutPersistingAndFinCompletes() throws {
+        let query = "bot-control-projection"
+        let (account, stream) = account(query)
+        let req = request(query)
+        let (terminal, result) = try start(account, stream: stream, request: req)
+        let control = try envelope(query, uid: "control", payload: """
+        <body>Must not enter history</body>
+        <callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='source' text='Done'/>
+        """, type: "headline")
+        let normal = try envelope(query, uid: "normal", payload: """
+        <body>Ordinary message remains visible</body>
+        <wrapper><callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='source' text='Done'/></wrapper>
+        """)
+        account.xmppStream(stream, didReceive: control)
+        account.xmppStream(stream, didReceive: normal)
+        try finish(account, stream: stream, query: query, ids: ["control", "normal"], complete: false)
+        wait(for: [terminal], timeout: 4)
+        let receipt = try XCTUnwrap(result.results.first).get()
+        XCTAssertEqual(receipt.deliveredResultCount, 2)
+        XCTAssertEqual(receipt.persistedResultCount, 1)
+        XCTAssertEqual(receipt.intentionallyConsumedResultCount, 1)
+        XCTAssertNoThrow(try ArchiveTransportReceiptValidator.validate(receipt, for: req))
+        anchor.refresh()
+        let messages = anchor.objects(MessageStorageItem.self)
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages.first?.body, "Ordinary message remains visible")
     }
 
     func testActualSubmittedRegularWireMixedPageExcludesOnlyOriginalLegacyWithoutMutatingCachedRow() throws {

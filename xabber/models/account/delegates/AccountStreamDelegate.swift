@@ -855,6 +855,34 @@ extension Account: XMPPStreamDelegate {
             }
             return
         }
+        // A BOTUI control is transient even when a server incorrectly returns
+        // it in history. Classify only the direct leaf of an authenticated
+        // transport; nested user forwards remain ordinary message content.
+        if sender === self.xmppStream, sender.isAuthenticated {
+            let controlLeaf: XMPPMessage?
+            if isArchivedMessage(message) {
+                let scopeIsValid = didObserveArchiveResult &&
+                    message.from?.bare == self.jid && message.from?.resource == nil &&
+                    message.to?.bare == self.jid && sender.myJID?.bare == self.jid
+                controlLeaf = scopeIsValid ? getArchivedMessageContainer(message) : nil
+            } else if isCarbonCopy(message) || isCarbonForwarded(message) {
+                let scopeIsValid = sender.myJID?.bare == self.jid &&
+                    message.from?.bare == self.jid && message.to?.bare == self.jid
+                if scopeIsValid && isCarbonCopy(message) {
+                    controlLeaf = getCarbonCopyMessageContainer(message)
+                } else if scopeIsValid {
+                    controlLeaf = getCarbonForwardedMessageContainer(message)
+                } else {
+                    controlLeaf = nil
+                }
+            } else {
+                controlLeaf = message.to?.bare == self.jid ? message : nil
+            }
+            if let controlLeaf, BotCallbackProtocol.isScopedControl(controlLeaf, owner: self.jid) {
+                didIntentionallyConsumeArchiveResult = didObserveArchiveResult
+                return
+            }
+        }
         if encryption.isAuthenticated,
            self.trustSharingManager.didReceivedListOfContactsDevices(message: message, encryption: encryption) {
             didIntentionallyConsumeArchiveResult = true

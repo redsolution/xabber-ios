@@ -45,6 +45,23 @@ enum BotCallbackProtocol {
         return stanza
     }
 
+    /// Identifies the service envelope only. This does not authorize or
+    /// display an answer and deliberately ignores nested ordinary content.
+    static func isControl(_ stanza: DDXMLElement) -> Bool {
+        guard stanza.localName == "message",
+              stanza.attributeStringValue(forName: "type") == "headline" else { return false }
+        return !SCEReceivePolicy.children(of: stanza, named: "callback", xmlns: namespace).isEmpty ||
+            !SCEReceivePolicy.children(of: stanza, named: "callback-answer", xmlns: namespace).isEmpty
+    }
+
+    static func isScopedControl(_ stanza: DDXMLElement, owner: String) -> Bool {
+        guard isControl(stanza),
+              let from = stanza.attributeStringValue(forName: "from").flatMap({ XMPPJID(string: $0)?.bare }),
+              let to = stanza.attributeStringValue(forName: "to").flatMap({ XMPPJID(string: $0)?.bare })
+        else { return false }
+        return from == owner || to == owner
+    }
+
     static func parseAnswer(_ stanza: DDXMLElement) -> BotCallbackAnswer? {
         guard stanza.attributeStringValue(forName: "type") == "headline",
               SCEReceivePolicy.children(of: stanza, named: "private", xmlns: carbonsNamespace).count == 1,

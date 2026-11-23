@@ -61,6 +61,31 @@ final class BotCallbackProtocolTests: XCTestCase {
         XCTAssertNil(BotCallbackProtocol.sourceIdentifier(blank))
     }
 
+    func testControlDetectionIsRestrictedToDirectHeadlinePayload() throws {
+        let namespace = "https://xabber.com/protocol/bot-ui"
+        let valid = try element("<message type='headline'><body>ignored</body><callback-answer xmlns='\(namespace)'/></message>")
+        let callback = try element("<message type='headline'><callback xmlns='\(namespace)'/></message>")
+        let chat = try element("<message type='chat'><body>keep</body><callback-answer xmlns='\(namespace)'/></message>")
+        let nested = try element("<message type='headline'><wrapper><callback-answer xmlns='\(namespace)'/></wrapper></message>")
+        let wrong = try element("<message type='headline'><callback-answer xmlns='wrong'/></message>")
+        XCTAssertTrue(BotCallbackProtocol.isControl(valid))
+        XCTAssertTrue(BotCallbackProtocol.isControl(callback))
+        XCTAssertFalse(BotCallbackProtocol.isControl(chat))
+        XCTAssertFalse(BotCallbackProtocol.isControl(nested))
+        XCTAssertFalse(BotCallbackProtocol.isControl(wrong))
+    }
+
+    func testControlScopeRequiresOwnerAsSenderOrRecipient() throws {
+        let outgoing = try element("<message type='headline' from='alice@example.test/ios' to='bot@example.test'><callback xmlns='https://xabber.com/protocol/bot-ui'/></message>")
+        let incoming = try element("<message type='headline' from='bot@example.test' to='alice@example.test/ios'><callback-answer xmlns='https://xabber.com/protocol/bot-ui'/></message>")
+        let unrelated = try element("<message type='headline' from='bot@example.test' to='other@example.test'><callback-answer xmlns='https://xabber.com/protocol/bot-ui'/></message>")
+        let missing = try element("<message type='headline' to='alice@example.test'><callback-answer xmlns='https://xabber.com/protocol/bot-ui'/></message>")
+        XCTAssertTrue(BotCallbackProtocol.isScopedControl(outgoing, owner: "alice@example.test"))
+        XCTAssertTrue(BotCallbackProtocol.isScopedControl(incoming, owner: "alice@example.test"))
+        XCTAssertFalse(BotCallbackProtocol.isScopedControl(unrelated, owner: "alice@example.test"))
+        XCTAssertFalse(BotCallbackProtocol.isScopedControl(missing, owner: "alice@example.test"))
+    }
+
     func testFlightsIsolateAccountsAndExpireWithQuarantine() {
         let flights = BotCallbackFlights(timeout: 15, quarantine: 15, limit: 4)
         let first = BotCallbackFlights.Key(owner: "alice", peer: "bot", sourceID: "m")
