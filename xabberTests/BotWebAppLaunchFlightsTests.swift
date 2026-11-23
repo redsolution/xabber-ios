@@ -2,6 +2,34 @@ import XCTest
 @testable import xabber
 
 final class BotWebAppLaunchFlightsTests: XCTestCase {
+    func testTimeoutReportsOnceAndLateReplyCannotOpen() throws {
+        var now: TimeInterval = 0
+        var timers: [() -> Void] = []
+        var failures: [BotWebAppLaunchCoordinator<String>.Failure] = []
+        let coordinator = BotWebAppLaunchCoordinator<String>(clock: { now }, schedule: { $0() },
+            scheduleTimeout: { _, action in timers.append(action) })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "bot")
+        _ = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "a",
+            isCurrent: { true }, onFailure: { failures.append($0) }, deliver: { _, _ in XCTFail("late") }))
+        now = 15
+        timers.removeFirst()()
+        XCTAssertEqual(failures, [.timeout])
+        XCTAssertFalse(coordinator.receive(scope: scope, stream: 1, value: "late"))
+    }
+
+    func testInvalidResponseCompletesOnlyMatchingFlight() throws {
+        var failures: [BotWebAppLaunchCoordinator<String>.Failure] = []
+        let coordinator = BotWebAppLaunchCoordinator<String>(clock: { 0 }, schedule: { $0() },
+            scheduleTimeout: { _, _ in })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "bot")
+        _ = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "a",
+            isCurrent: { true }, onFailure: { failures.append($0) }, deliver: { _, _ in XCTFail("invalid") }))
+        XCTAssertFalse(coordinator.receiveFailure(scope: scope, stream: 2, reason: .invalidResponse))
+        XCTAssertTrue(coordinator.receiveFailure(scope: scope, stream: 1, reason: .invalidResponse))
+        XCTAssertFalse(coordinator.receiveFailure(scope: scope, stream: 1, reason: .invalidResponse))
+        XCTAssertEqual(failures, [.invalidResponse])
+    }
+
     func testOnlyOnePendingLaunchPerAccountAndBot() {
         let flights = BotWebAppLaunchFlights(timeout: 10)
         let alice = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "bot")

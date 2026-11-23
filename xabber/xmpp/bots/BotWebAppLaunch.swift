@@ -44,10 +44,17 @@ enum BotWebAppLaunch {
               let to = message.attributeStringValue(forName: "to").flatMap({ XMPPJID(string: $0) }),
               to.bare == owner, to.resource == nil || to.full == local.full,
               authenticatedSender.map({ XMPPJID(string: $0)?.bare == from.bare }) ?? true,
-              SCEReceivePolicy.children(of: message, named: "delay", xmlns: "urn:xmpp:delay").isEmpty,
-              case let .launch(descriptor) = parse(message) else { return false }
+              SCEReceivePolicy.children(of: message, named: "delay", xmlns: "urn:xmpp:delay").isEmpty
+        else { return false }
         let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: from.bare)
-        return coordinator.receive(scope: scope, stream: stream, value: descriptor)
+        switch parse(message) {
+        case .notLaunch:
+            return false
+        case .invalid:
+            return coordinator.receiveFailure(scope: scope, stream: stream, reason: .invalidResponse)
+        case let .launch(descriptor):
+            return coordinator.receive(scope: scope, stream: stream, value: descriptor)
+        }
     }
 
     static func parse(_ message: DDXMLElement) -> Result {

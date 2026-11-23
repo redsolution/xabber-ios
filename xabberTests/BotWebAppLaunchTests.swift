@@ -101,4 +101,19 @@ final class BotWebAppLaunchTests: XCTestCase {
             owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 4))
         XCTAssertEqual(delivered, 1)
     }
+
+    func testInvalidLiveResponseReportsFailureWithoutExposingPayload() throws {
+        let coordinator = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>(
+            clock: { 1 }, schedule: { $0() }, scheduleTimeout: { _, _ in })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        var failures: [BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>.Failure] = []
+        XCTAssertNotNil(coordinator.begin(scope: scope, stream: 4, scene: "scene",
+            isCurrent: { true }, onFailure: { failures.append($0) }, deliver: { _, _ in XCTFail("invalid") }))
+        let message = try stanza(payload("<url href='http://example.test'/>"))
+        message.addAttribute(withName: "from", stringValue: "bot@example.test/device")
+        message.addAttribute(withName: "to", stringValue: "alice@example.test/ios")
+        XCTAssertTrue(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 4))
+        XCTAssertEqual(failures, [.invalidResponse])
+    }
 }
