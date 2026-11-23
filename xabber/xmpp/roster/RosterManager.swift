@@ -262,6 +262,13 @@ final class AccountInitialRosterRequestCoordinator {
     private var timer: AccountConnectionResilienceCancellable?
     private var timerGeneration: UInt64 = 0
 
+    var hasPendingRequest: Bool {
+        queue.sync {
+            if case .waiting = state { return true }
+            return false
+        }
+    }
+
     init(
         configuration: Configuration = .production,
         scheduler: AccountConnectionResilienceScheduling,
@@ -400,6 +407,7 @@ class RosterManager: AbstractXMPPManager {
     internal var queueItems: SynchronizedArray<QueueItem> = SynchronizedArray<QueueItem>()
     private let mutationQueueLock = NSLock()
     internal var isInitialRosterReceived: Bool = false
+    internal private(set) var isInitialRosterAuthoritative: Bool = false
     private let initialRosterScheduler: AccountConnectionResilienceScheduling
     private lazy var initialRosterRequestCoordinator = AccountInitialRosterRequestCoordinator(
         scheduler: initialRosterScheduler,
@@ -437,6 +445,7 @@ class RosterManager: AbstractXMPPManager {
     open func request(_ xmppStream: XMPPStream) {
         needsInitialRosterRetryAfterResume = false
         isInitialRosterReceived = false
+        isInitialRosterAuthoritative = false
         let elementId = xmppStream.generateUUID
         let query = AccountInitialRosterRequestCoordinator.makeQuery(version: version)
         if let supersededId = initialRosterRequestCoordinator.begin(id: elementId) {
@@ -444,6 +453,11 @@ class RosterManager: AbstractXMPPManager {
         }
         queryIds.insert(elementId)
         xmppStream.send(XMPPIQ(iqType: .get, elementID: elementId, child: query))
+    }
+
+    func requestInitialRosterForBotStartIfNeeded(_ stream: XMPPStream) {
+        guard !isInitialRosterAuthoritative, !initialRosterRequestCoordinator.hasPendingRequest else { return }
+        request(stream)
     }
     
     static let acknowledgedMutationTimeoutError = "timeout"
@@ -948,6 +962,7 @@ class RosterManager: AbstractXMPPManager {
     ) {
         let completion = initialRosterRequestCoordinator.completeWithOutcome(id: elementId)
         guard completion != .unmatched else { return }
+        if successfulResult != nil { isInitialRosterAuthoritative = true }
         if let successfulResult, let account = AccountManager.shared.find(for: owner), account.roster === self {
             account.syncManager.noteLegacyStartupRosterResponse(successfulResult)
         }
@@ -991,6 +1006,7 @@ class RosterManager: AbstractXMPPManager {
             queryIds.remove(cancelledId)
         }
         isInitialRosterReceived = false
+        isInitialRosterAuthoritative = false
     }
 
     @discardableResult

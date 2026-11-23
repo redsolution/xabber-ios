@@ -4770,6 +4770,31 @@ final class ChatVerificationTopBarStyleTests: XCTestCase {
     }
 }
 
+@MainActor
+final class BotAccountSelectorTests: XCTestCase {
+    func testSelectingSecondAccountReturnsItsJID() {
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        let selector = NewContactSelectAccountViewController()
+        var selected: String?
+        selector.configure(["one@example.org", "two@example.org"], title: "Account", header: nil, footer: nil, current: "one@example.org") { selected = $0 }
+        navigation.pushViewController(selector, animated: false)
+        selector.tableView(selector.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        XCTAssertEqual(selected, "two@example.org")
+    }
+
+    func testBackFromSelectorDoesNotChooseAnAccount() {
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let selector = NewContactSelectAccountViewController()
+        var didSelect = false
+        selector.configure(["one@example.org", "two@example.org"], title: "Account", header: nil, footer: nil, current: "one@example.org") { _ in didSelect = true }
+        navigation.pushViewController(selector, animated: false)
+        navigation.popViewController(animated: false)
+        XCTAssertFalse(didSelect)
+        XCTAssertTrue(navigation.topViewController === root)
+    }
+}
+
 final class CreateNewEntityBotTests: XCTestCase {
     func testBotDefinitionsExposeExpectedRows() {
         XCTAssertEqual(
@@ -4813,6 +4838,23 @@ final class CreateNewEntityBotTests: XCTestCase {
 
 @MainActor
 final class ComposerBotStartTests: XCTestCase {
+    func testDelayedStartRejectsReplacedStreamAndReconnectedGeneration() {
+        XCTAssertTrue(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 1, sameStream: true, authenticated: true))
+        XCTAssertFalse(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 2, sameStream: true, authenticated: true))
+        XCTAssertFalse(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 1, sameStream: false, authenticated: true))
+        XCTAssertFalse(BotStartConnectionPolicy.isCurrent(expected: 1, actual: nil, sameStream: true, authenticated: false))
+    }
+
+    func testUncertainSubscriptionWaitsForRosterBeforeRetry() {
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: false), .requestSubscription)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true), .awaitRoster)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: true, requested: true), .sendStart)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: true, pending: false, requested: true), .sendStart)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true, allowRetry: true, rosterReady: false), .awaitRoster)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true, allowRetry: true, rosterReady: true), .requestSubscription)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true, allowRetry: true, rosterReady: true, sameSession: true), .awaitRoster)
+    }
+
     func testStartActionKeepsDraftAndIsDisabledWhenBlocked() {
         let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
         let input = ModernXabberInputView(frame: CGRect(x: 0, y: 200, width: 390, height: 50))

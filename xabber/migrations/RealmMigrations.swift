@@ -39,7 +39,8 @@ enum XabberRealmSchema {
     /// preserves intermediate schema-28 intents and initializes new metadata.
     /// Schema 30 adds per-message normal marker tracking and acknowledged proof.
     /// Schema 31 adds account-scoped bot identity and command snapshots.
-    static let current: UInt64 = 31
+    /// Schema 32 adds durable receipts for bot start actions.
+    static let current: UInt64 = 32
 }
 
 

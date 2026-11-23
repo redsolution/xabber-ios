@@ -2855,6 +2855,10 @@ class ChatViewController: MessagesViewController {
     private var botCommandSuggestions: [ComposerBotCommandSuggestion] = []
     private var botCommandObservationGeneration: UInt64 = 0
     private var botCommandCatalogRevision: UInt64 = 0
+    private var botStartReceiptToken: NotificationToken?
+    private var botStartRosterToken: NotificationToken?
+    private var botStartBlockToken: NotificationToken?
+    private var botStartRetryConfirmed = false
     
 // ForwardedMessages
     var forwardedIds: BehaviorRelay<Set<String>> = BehaviorRelay(value: Set<String>())
@@ -9883,11 +9887,84 @@ enum BotCommandsProjection {
     }
 }
 
+private enum BotStartFlights {
+    private static let lock = NSLock()
+    private static var active = Set<String>()
+    static let processSession = UUID().uuidString
+
+    static func begin(_ key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return active.insert(key).inserted
+    }
+
+    static func end(_ key: String) {
+        lock.lock()
+        active.remove(key)
+        lock.unlock()
+    }
+}
+
+enum BotStartSubscriptionDecision: Equatable {
+    case sendStart
+    case requestSubscription
+    case awaitRoster
+
+    static func decide(subscribed: Bool, pending: Bool, requested: Bool, allowRetry: Bool = false, rosterReady: Bool = false, sameSession: Bool = false) -> Self {
+        if subscribed || pending { return .sendStart }
+        return !requested || (allowRetry && rosterReady && !sameSession) ? .requestSubscription : .awaitRoster
+    }
+}
+
+enum BotStartConnectionPolicy {
+    static func isCurrent(expected: UInt64?, actual: UInt64?, sameStream: Bool, authenticated: Bool) -> Bool {
+        guard let expected, let actual else { return false }
+        return sameStream && authenticated && expected == actual
+    }
+}
+
+enum BotStartExecution {
+    enum Result: Equatable {
+        case admitted(String)
+        case unavailable
+        case awaitRoster
+    }
+
+    static func run(
+        decision: BotStartSubscriptionDecision,
+        isCurrent: () -> Bool,
+        recordSubscription: () -> Bool,
+        subscribe: () -> Void,
+        admit: () -> String
+    ) -> Result {
+        guard isCurrent() else { return .unavailable }
+        switch decision {
+        case .requestSubscription:
+            guard recordSubscription(), isCurrent() else { return .unavailable }
+            subscribe()
+        case .awaitRoster:
+            return .awaitRoster
+        case .sendStart:
+            break
+        }
+        guard isCurrent() else { return .unavailable }
+        let messageID = admit()
+        return messageID.isEmpty ? .unavailable : .admitted(messageID)
+    }
+}
+
 extension ChatViewController {
     private func stopObservingBotCommandCatalog() {
         botCommandObservationGeneration &+= 1
         botCommandCatalogToken?.invalidate()
         botCommandCatalogToken = nil
+        botStartReceiptToken?.invalidate()
+        botStartReceiptToken = nil
+        botStartRosterToken?.invalidate()
+        botStartRosterToken = nil
+        botStartBlockToken?.invalidate()
+        botStartBlockToken = nil
+        botStartRetryConfirmed = false
         botCommandAccountStatus?.dispose()
         botCommandAccountStatus = nil
         botCommandSnapshot = nil
@@ -9897,6 +9974,9 @@ extension ChatViewController {
             xabberInputView?.botCommandsAllowed = false
             xabberInputView?.botCommandScope = nil
             xabberInputView?.botCommandSuggestionsProvider = nil
+            xabberInputView?.botStartVisible = false
+            xabberInputView?.botStartEnabled = false
+            xabberInputView?.botStartAction = nil
         }
     }
 
@@ -9913,11 +9993,117 @@ extension ChatViewController {
               let bare = XMPPJID(string: jid)?.bare, bare != owner,
               XMPPJID(string: bare)?.isServer == false,
               let account = AccountManager.shared.find(for: owner),
-              let realm = try? WRealm.safe(),
-              realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bare, owner].prp()) == nil else { return }
+              let realm = try? WRealm.safe() else { return }
         let owner = self.owner
         let generation = botCommandObservationGeneration
         let results = realm.objects(BotCatalogStorageItem.self).filter("owner == %@ AND jid == %@", owner, bare)
+        let receiptKey = [bare, owner].prp()
+        let refreshStart: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            let receipt = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey)
+            let historicalStart = realm.objects(MessageStorageItem.self)
+                .filter("owner == %@ AND opponent == %@ AND body == %@ AND outgoing == true AND isDeleted == false AND conversationType_ == %@",
+                        owner, bare, "/start", ClientSynchronizationManager.ConversationType.regular.rawValue)
+                .contains { $0.references.isEmpty && $0.inlineForwards.isEmpty && $0.displayAs == .text }
+            self.xabberInputView?.botStartVisible = self.botCommandSnapshot?.isBot == true
+                && !blocked && !historicalStart && (receipt?.messageID.isEmpty ?? true)
+            self.xabberInputView?.botStartEnabled = !blocked && account.xmppStream.isAuthenticated
+        }
+        xabberInputView?.botStartAction = { [weak self, weak account] in
+            guard let self, let account, self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  BotStartFlights.begin(receiptKey) else { return }
+            self.xabberInputView?.botStartEnabled = false
+            let allowRetry = self.botStartRetryConfirmed
+            let finish: (Bool, Bool) -> Void = { [weak self] success, awaitingRoster in
+                BotStartFlights.end(receiptKey)
+                DispatchQueue.main.async {
+                    guard let self, self.botCommandObservationGeneration == generation else { return }
+                    self.botStartRetryConfirmed = awaitingRoster
+                    refreshStart()
+                    if awaitingRoster {
+                        self.view.makeToast(L10n.text("bot_start_subscription_unconfirmed", fallback: "Subscription not confirmed. Reconnect and tap Start to retry."))
+                    } else if !success {
+                        self.view.makeToast(L10n.text("unexpected_error", fallback: "Unexpected error"))
+                    }
+                }
+            }
+            account.action { user, stream in
+                let expectedGeneration = user.archiveEngineConnectionGeneration(for: stream)
+                let session = expectedGeneration.map { "\(BotStartFlights.processSession)-\($0)" } ?? ""
+                let current = {
+                    guard AccountManager.shared.find(for: owner) === user,
+                          user.presences.canPersistBotCatalog,
+                          BotStartConnectionPolicy.isCurrent(expected: expectedGeneration,
+                              actual: user.archiveEngineConnectionGeneration(for: stream),
+                              sameStream: stream === user.xmppStream,
+                              authenticated: stream.isAuthenticated),
+                          let realm = try? WRealm.safe() else { return false }
+                    return realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+                }
+                guard current(), let realm = try? WRealm.safe() else { finish(false, false); return }
+                guard user.roster.isInitialRosterAuthoritative else {
+                    user.roster.requestInitialRosterForBotStartIfNeeded(stream)
+                    finish(false, true)
+                    return
+                }
+                let continueStart: () -> Void = {
+                    guard current(), let currentRealm = try? WRealm.safe() else { finish(false, false); return }
+                    let roster = currentRealm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: bare, owner: owner))
+                    let subscribed = roster?.subscribtion == .to || roster?.subscribtion == .both
+                    let pending = roster?.ask == .out || roster?.ask == .both
+                    let receipt = currentRealm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey)
+                    let requested = receipt?.subscriptionRequested == true
+                    let sameSession = requested && (receipt?.subscriptionSession.isEmpty != false || receipt?.subscriptionSession == session)
+                    let decision = BotStartSubscriptionDecision.decide(subscribed: subscribed, pending: pending, requested: requested,
+                                                                        allowRetry: allowRetry, rosterReady: user.roster.isInitialRosterAuthoritative,
+                                                                        sameSession: sameSession)
+                    let result = BotStartExecution.run(
+                        decision: decision,
+                        isCurrent: current,
+                        recordSubscription: { user.messages.recordBotSubscriptionRequest(to: bare, allowRetry: allowRetry, session: session, isCurrent: current) },
+                        subscribe: { user.presences.subscribe(stream, jid: bare) },
+                        admit: { user.messages.sendBotStart(to: bare, isCurrent: current) }
+                    )
+                    switch result {
+                    case .admitted: finish(true, false)
+                    case .awaitRoster: finish(false, true)
+                    case .unavailable: finish(false, false)
+                    }
+                }
+                if realm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: bare, owner: owner)) != nil {
+                    continueStart()
+                } else {
+                    user.roster.setContact(stream, jid: bare, mutationMode: .acknowledged) { _, _, success in
+                        guard success else { finish(false, false); return }
+                        user.action { _, _ in continueStart() }
+                    }
+                }
+            }
+        }
+        botStartReceiptToken = realm.objects(BotStartReceipt.self).filter("primary == %@", receiptKey).observe { _ in refreshStart() }
+        botStartRosterToken = realm.objects(RosterStorageItem.self).filter("primary == %@", RosterStorageItem.genPrimary(jid: bare, owner: owner)).observe { _ in refreshStart() }
+        botStartBlockToken = realm.objects(BlockStorageItem.self).filter("primary == %@", receiptKey).observe { [weak self, weak account] _ in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  AccountManager.shared.find(for: owner) === account,
+                  let currentRealm = try? WRealm.safe() else { return }
+            let blocked = currentRealm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
+                && self.botCommandSnapshot?.accessDenied == false
+            self.xabberInputView?.refreshBotCommandSuggestions()
+            refreshStart()
+            if !blocked {
+                account.action { user, stream in user.botCatalog.fetch(jid: bare, on: stream) }
+            }
+        }
         xabberInputView?.botCommandSuggestionsProvider = { [weak self, weak account] in
             guard let self, let account,
                   AccountManager.shared.find(for: owner) === account,
@@ -9946,7 +10132,9 @@ extension ChatViewController {
                 self.xabberInputView?.botCommandScope = ComposerBotCommandScope(
                     owner: owner, jid: bare, revision: self.botCommandCatalogRevision
                 )
-                guard online else { return }
+                refreshStart()
+                guard online, let currentRealm = try? WRealm.safe(),
+                      currentRealm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil else { return }
                 account.action { user, stream in
                     user.botCatalog.fetch(jid: bare, on: stream)
                 }
@@ -9963,9 +10151,11 @@ extension ChatViewController {
             self.xabberInputView?.botCommandScope = ComposerBotCommandScope(
                 owner: owner, jid: bare, revision: self.botCommandCatalogRevision
             )
-            self.xabberInputView?.botCommandsAllowed = self.botCommandSnapshot?.isBot == true
+            let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
                 && self.botCommandSnapshot?.accessDenied == false
             self.xabberInputView?.refreshBotCommandSuggestions()
+            refreshStart()
         }
     }
 }

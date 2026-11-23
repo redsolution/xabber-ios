@@ -52,6 +52,140 @@ final class MessageBareJIDSendTests: XCTestCase {
         XCTAssertEqual(chat.draftMessage, "Unsent draft")
     }
 
+    func testBotStartReceiptPreventsDuplicateAdmission() throws {
+        let owner = "owner@example.test"
+        let jid = "bot@example.test"
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+
+        let first = manager.sendBotStart(to: jid, isCurrent: { true })
+        let realm = try WRealm.safe()
+        realm.refresh()
+        let second = manager.sendBotStart(to: jid, isCurrent: { true })
+
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND opponent == %@ AND body == %@", owner, jid, "/start").count, 1)
+        let receipt = try XCTUnwrap(realm.object(ofType: BotStartReceipt.self, forPrimaryKey: [jid, owner].prp()))
+        XCTAssertEqual(receipt.messageID, first)
+    }
+
+    func testBotStartReceiptAndMessageSurviveFileReopen() throws {
+        let oldConfiguration = Realm.Configuration.defaultConfiguration
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BotStart-\(UUID().uuidString).realm")
+        var configuration = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        configuration.fileURL = url
+        Realm.Configuration.defaultConfiguration = configuration
+        defer {
+            Realm.Configuration.defaultConfiguration = oldConfiguration
+            try? Realm.deleteFiles(for: configuration)
+        }
+
+        let owner = "owner@example.test"
+        let jid = "bot@example.test"
+        let first: String = autoreleasepool {
+            let manager = MessageManager(withOwner: owner, activeStream: false)
+            defer { manager.updateSendingMessagesTimer?.invalidate() }
+            let id = manager.sendBotStart(to: jid, isCurrent: { true })
+            XCTAssertFalse(id.isEmpty)
+            return id
+        }
+
+        try autoreleasepool {
+            let realm = try WRealm.safe()
+            let receipt = try XCTUnwrap(realm.object(ofType: BotStartReceipt.self, forPrimaryKey: [jid, owner].prp()))
+            XCTAssertEqual(receipt.messageID, first)
+            XCTAssertNotNil(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: MessageStorageItem.genPrimary(messageId: first, owner: owner)))
+            let manager = MessageManager(withOwner: owner, activeStream: false)
+            defer { manager.updateSendingMessagesTimer?.invalidate() }
+            XCTAssertEqual(manager.sendBotStart(to: jid, isCurrent: { true }), first)
+            XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND opponent == %@ AND body == %@", owner, jid, "/start").count, 1)
+        }
+    }
+
+    func testBotStartRejectedAfterAccountInvalidation() throws {
+        let manager = MessageManager(withOwner: "owner@example.test", activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        XCTAssertTrue(manager.sendBotStart(to: "bot@example.test", isCurrent: { false }).isEmpty)
+        let realm = try WRealm.safe()
+        XCTAssertTrue(realm.objects(BotStartReceipt.self).isEmpty)
+        XCTAssertTrue(realm.objects(MessageStorageItem.self).isEmpty)
+    }
+
+    func testBotStartReceiptIsScopedToAccount() throws {
+        let first = MessageManager(withOwner: "first@example.test", activeStream: false)
+        let second = MessageManager(withOwner: "second@example.test", activeStream: false)
+        defer {
+            first.updateSendingMessagesTimer?.invalidate()
+            second.updateSendingMessagesTimer?.invalidate()
+        }
+        XCTAssertFalse(first.sendBotStart(to: "bot@example.test", isCurrent: { true }).isEmpty)
+        XCTAssertFalse(second.sendBotStart(to: "bot@example.test", isCurrent: { true }).isEmpty)
+        let realm = try WRealm.safe()
+        XCTAssertEqual(realm.objects(BotStartReceipt.self).count, 2)
+    }
+
+    func testPendingSubscriptionIsRecordedOnceAndCanBecomeAnAdmittedStart() throws {
+        let manager = MessageManager(withOwner: "owner@example.test", activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        let jid = "bot@example.test"
+        XCTAssertTrue(manager.recordBotSubscriptionRequest(to: jid, session: "session-1", isCurrent: { true }))
+        XCTAssertFalse(manager.recordBotSubscriptionRequest(to: jid, session: "session-1", isCurrent: { true }))
+        XCTAssertTrue(manager.recordBotSubscriptionRequest(to: jid, allowRetry: true, session: "session-2", isCurrent: { true }))
+        let messageID = manager.sendBotStart(to: jid, isCurrent: { true })
+        XCTAssertEqual(manager.sendBotStart(to: jid, isCurrent: { true }), messageID)
+        let realm = try WRealm.safe()
+        let receipt = try XCTUnwrap(realm.object(ofType: BotStartReceipt.self, forPrimaryKey: [jid, "owner@example.test"].prp()))
+        XCTAssertTrue(receipt.subscriptionRequested)
+        XCTAssertEqual(receipt.subscriptionSession, "session-2")
+        XCTAssertEqual(receipt.messageID, messageID)
+        XCTAssertFalse(messageID.isEmpty)
+    }
+
+    func testStartFlowPersistsOneMessageThroughSubscriptionAndRetry() throws {
+        let manager = MessageManager(withOwner: "owner@example.test", activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        let jid = "bot@example.test"
+        var subscriptions = 0
+        let result = BotStartExecution.run(
+            decision: .requestSubscription,
+            isCurrent: { true },
+            recordSubscription: { manager.recordBotSubscriptionRequest(to: jid, isCurrent: { true }) },
+            subscribe: { subscriptions += 1 },
+            admit: { manager.sendBotStart(to: jid, isCurrent: { true }) }
+        )
+        guard case .admitted(let first) = result else { return XCTFail("START was not admitted") }
+        let again = BotStartExecution.run(
+            decision: .sendStart,
+            isCurrent: { true },
+            recordSubscription: { XCTFail("Must not request subscription again"); return false },
+            subscribe: { XCTFail("Must not subscribe again") },
+            admit: { manager.sendBotStart(to: jid, isCurrent: { true }) }
+        )
+        XCTAssertEqual(again, .admitted(first))
+        XCTAssertEqual(subscriptions, 1)
+        let realm = try WRealm.safe()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND opponent == %@ AND body == %@", "owner@example.test", jid, "/start").count, 1)
+    }
+
+    func testStartFlowDoesNotSendAfterConnectionChanges() throws {
+        let manager = MessageManager(withOwner: "owner@example.test", activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        let jid = "bot@example.test"
+        var current = true
+        let result = BotStartExecution.run(
+            decision: .requestSubscription,
+            isCurrent: { current },
+            recordSubscription: { manager.recordBotSubscriptionRequest(to: jid, isCurrent: { true }) },
+            subscribe: { current = false },
+            admit: { manager.sendBotStart(to: jid, isCurrent: { true }) }
+        )
+        XCTAssertEqual(result, .unavailable)
+        let realm = try WRealm.safe()
+        XCTAssertTrue(realm.objects(MessageStorageItem.self).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(realm.object(ofType: BotStartReceipt.self, forPrimaryKey: [jid, "owner@example.test"].prp())).subscriptionRequested)
+    }
+
     func testOrdinaryTextSendStillClearsPersistedDraft() throws {
         let owner = "owner@example.test"
         let jid = "bot@example.test"

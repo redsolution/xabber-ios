@@ -20752,6 +20752,47 @@
         }
       }
     },
+    "bot_start_subscription_unconfirmed": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لم يتم تأكيد الاشتراك. أعد الاتصال واضغط على بدء للمحاولة مجددًا."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subscription not confirmed. Reconnect and tap Start to retry."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suscripción sin confirmar. Vuelve a conectar y toca Iniciar para reintentar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abonnement non confirmé. Reconnectez-vous et touchez Démarrer pour réessayer."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подписка не подтверждена. Переподключитесь и нажмите «Начать» ещё раз."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "订阅尚未确认。请重新连接并点击“开始”重试。"
+          }
+        }
+      }
+    },
     "btn_done": {
       "extractionState": "manual",
       "localizations": {

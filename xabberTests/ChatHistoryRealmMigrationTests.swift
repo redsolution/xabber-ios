@@ -23,7 +23,7 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
     }
 
     func testCurrentSchemaIsNonDestructiveAndIndexesActualHistoryPredicates() {
-        XCTAssertEqual(XabberRealmSchema.current, 31)
+        XCTAssertEqual(XabberRealmSchema.current, 32)
         let configuration = makeRealmMigrationConfiguration(
             scheme: XabberRealmSchema.current
         )
@@ -52,6 +52,27 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
             "associatedJid",
             "date"
         ]))
+    }
+
+    func testSchema31AddsEmptyBotStartReceiptsWithoutLosingCatalog() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 31)
+        old.objectTypes = [BotCatalogStorageItem.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let row = BotCatalogStorageItem()
+            row.primary = "legacy-bot"
+            row.owner = "owner@example.test"
+            row.jid = "bot@example.test"
+            row.isBot = true
+            try realm.write { realm.add(row) }
+        }
+        var upgraded = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        upgraded.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: upgraded)
+            XCTAssertTrue(try XCTUnwrap(realm.object(ofType: BotCatalogStorageItem.self, forPrimaryKey: "legacy-bot")).isBot)
+            XCTAssertTrue(realm.objects(BotStartReceipt.self).isEmpty)
+        }
     }
 
     func testLocalPositionDoesNotInterpretOrChangeWhenArchiveIdentityChanges() {

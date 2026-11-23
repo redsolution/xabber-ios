@@ -25,6 +25,17 @@ import RxRealm
 import RxSwift
 import CocoaLumberjack
 
+final class BotStartReceipt: Object {
+    @objc dynamic var primary = ""
+    @objc dynamic var owner = ""
+    @objc dynamic var jid = ""
+    @objc dynamic var messageID = ""
+    @objc dynamic var subscriptionRequested = false
+    @objc dynamic var subscriptionSession = ""
+
+    override class func primaryKey() -> String? { "primary" }
+}
+
 private enum MessageMediaUploadTrace {
     static func log(_ event: String, details: [(String, Any?)] = []) {
         let renderedDetails = details.compactMap { key, value -> String? in
@@ -1278,9 +1289,14 @@ extension MessageManager {
         groupMentionIntent: GroupMessageMentionIntent? = nil,
         groupMentionSenderRole: GroupMemberRole? = nil,
         groupMentionAllCapabilityGranted: Bool = false,
-        preserveDraft: Bool = false
+        preserveDraft: Bool = false,
+        botStartIsCurrent: (() -> Bool)? = nil
     ) -> String {
         guard optOutAllowsOutgoing(to: jid) else { return "" }
+        if let botStartIsCurrent {
+            guard botStartIsCurrent(), body == "/start", conversationType == .regular,
+                  forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
+        }
         if !forwarded.isEmpty && !isReport {
             switch sendForwardingMessage(body, to: jid, forwarded: forwarded, conversationType: conversationType,
                     references: references, childs: childs, intent: forwardIntent, options: forwardOptions,
@@ -1343,7 +1359,7 @@ extension MessageManager {
             instance.updatePrimary()
             let prevMessageInstance = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))?.lastMessage
             let prevMessageId = prevMessageInstance?.messageId
-            if let prevMessageId = prevMessageId, isReport == false {
+            if let prevMessageId = prevMessageId, isReport == false, botStartIsCurrent == nil {
                 if !(prevMessageInstance?.outgoing ?? true) {
                     AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
                         user.chatMarkers.displayed(stream, message: prevMessageId)
@@ -1351,7 +1367,29 @@ extension MessageManager {
                 }
             }
             
+            var existingBotStartMessageID: String?
             try realm.write {
+                if let botStartIsCurrent {
+                    guard botStartIsCurrent() else {
+                        throw NSError(domain: "MessageManager.BotStart", code: 1)
+                    }
+                    let receiptKey = [conversationJID, owner].prp()
+                    let receipt: BotStartReceipt
+                    if let existing = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey) {
+                        receipt = existing
+                    } else {
+                        receipt = BotStartReceipt()
+                        receipt.primary = receiptKey
+                        receipt.owner = owner
+                        receipt.jid = conversationJID
+                        realm.add(receipt)
+                    }
+                    if !receipt.messageID.isEmpty {
+                        existingBotStartMessageID = receipt.messageID
+                        return
+                    }
+                    receipt.messageID = instance.messageId
+                }
                 guard instance.save(commitTransaction: false) else {
                     throw NSError(domain: "MessageManager.OutgoingAdmission", code: 1)
                 }
@@ -1362,6 +1400,13 @@ extension MessageManager {
                 if !preserveDraft {
                     chat?.draftMessage = nil
                 }
+            }
+            if let existingBotStartMessageID { return existingBotStartMessageID }
+            if let prevMessageId = prevMessageId, botStartIsCurrent != nil,
+               !(prevMessageInstance?.outgoing ?? true) {
+                AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
+                    user.chatMarkers.displayed(stream, message: prevMessageId)
+                })
             }
             if !isReport {
                 publishLocalOutgoingAdmission(
@@ -1383,6 +1428,39 @@ extension MessageManager {
             DDLogDebug("cant store new message item")
             return ""
         }
+    }
+
+    func sendBotStart(to jid: String, isCurrent: @escaping () -> Bool) -> String {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return "" }
+        return sendSimpleMessage("/start", to: bare, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botStartIsCurrent: isCurrent)
+    }
+
+    func recordBotSubscriptionRequest(to jid: String, allowRetry: Bool = false, session: String = "", isCurrent: () -> Bool) -> Bool {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return false }
+        do {
+            let realm = try WRealm.safe()
+            var recorded = false
+            try realm.write {
+                guard isCurrent() else { return }
+                let key = [bare, owner].prp()
+                let receipt: BotStartReceipt
+                if let existing = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: key) {
+                    receipt = existing
+                } else {
+                    receipt = BotStartReceipt()
+                    receipt.primary = key
+                    receipt.owner = owner
+                    receipt.jid = bare
+                    realm.add(receipt)
+                }
+                guard (allowRetry || !receipt.subscriptionRequested), receipt.messageID.isEmpty else { return }
+                receipt.subscriptionRequested = true
+                receipt.subscriptionSession = session
+                recorded = true
+            }
+            return recorded
+        } catch { return false }
     }
 
     /// Admit the scheduled payload to the ordinary outgoing lane using a new
