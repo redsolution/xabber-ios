@@ -91,3 +91,80 @@ final class BotWebAppLaunchFlights {
         }
     }
 }
+
+/// Keeps UI callbacks in memory and rechecks them after dispatch to the main
+/// queue. The caller validates the stanza and its authenticated stream first.
+final class BotWebAppLaunchCoordinator<Value> {
+    private struct Pending {
+        let token: BotWebAppLaunchFlights.Token
+        let deadline: TimeInterval
+        let isCurrent: () -> Bool
+        let deliver: (Value, Bool) -> Void
+    }
+
+    private let lock = NSLock()
+    private let clock: () -> TimeInterval
+    private let schedule: (@escaping () -> Void) -> Void
+    private let flights = BotWebAppLaunchFlights(timeout: 15)
+    private var pending: [BotWebAppLaunchFlights.Scope: Pending] = [:]
+    private var deliveries: [UUID: Pending] = [:]
+
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         schedule: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+        self.clock = clock
+        self.schedule = schedule
+    }
+
+    func begin(scope: BotWebAppLaunchFlights.Scope, stream: UInt64, scene: String,
+               isCurrent: @escaping () -> Bool,
+               deliver: @escaping (Value, Bool) -> Void) -> BotWebAppLaunchFlights.Token? {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = clock()
+        pending = pending.filter { $0.value.deadline > now }
+        guard let token = flights.begin(scope: scope, stream: stream, scene: scene, now: now) else { return nil }
+        pending[scope] = Pending(token: token, deadline: now + 15, isCurrent: isCurrent, deliver: deliver)
+        return token
+    }
+
+    func cancelUnsent(_ token: BotWebAppLaunchFlights.Token) {
+        lock.lock()
+        defer { lock.unlock() }
+        if pending[token.scope]?.token == token { pending.removeValue(forKey: token.scope) }
+        flights.cancelUnsent(token)
+    }
+
+    func clear(owner: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        pending = pending.filter { $0.key.owner != owner }
+        deliveries = deliveries.filter { $0.value.token.scope.owner != owner }
+        flights.clear(owner: owner)
+    }
+
+    @discardableResult
+    func receive(scope: BotWebAppLaunchFlights.Scope, stream: UInt64, value: Value) -> Bool {
+        lock.lock()
+        let now = clock()
+        guard let entry = pending[scope], entry.deadline > now else {
+            lock.unlock()
+            return false
+        }
+        let token = flights.receive(scope: scope, stream: stream, now: now)
+            ?? flights.receiveForUserReview(scope: scope, stream: stream, now: now)
+        guard entry.token == token else { lock.unlock(); return false }
+        pending.removeValue(forKey: scope)
+        let deliveryID = UUID()
+        deliveries[deliveryID] = entry
+        lock.unlock()
+        schedule { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let delivery = self.deliveries.removeValue(forKey: deliveryID)
+            self.lock.unlock()
+            guard let delivery, delivery.isCurrent() else { return }
+            delivery.deliver(value, delivery.token.isAmbiguous)
+        }
+        return true
+    }
+}

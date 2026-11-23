@@ -56,4 +56,33 @@ final class BotWebAppLaunchFlightsTests: XCTestCase {
         XCTAssertNil(flights.receive(scope: scope, stream: 1, now: 3))
         XCTAssertEqual(flights.receiveForUserReview(scope: scope, stream: 1, now: 3), next)
     }
+
+    func testDeliveryIsRecheckedAfterSchedulingAndCancelledByClear() throws {
+        var scheduled: [() -> Void] = []
+        var current = true
+        var delivered = 0
+        let coordinator = BotWebAppLaunchCoordinator<String>(clock: { 0 }, schedule: { scheduled.append($0) })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "bot")
+        let token = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "a",
+                                                   isCurrent: { current }, deliver: { _, _ in delivered += 1 }))
+        XCTAssertTrue(coordinator.receive(scope: scope, stream: 1, value: "launch"))
+        current = false
+        scheduled.removeFirst()()
+        XCTAssertEqual(delivered, 0)
+        coordinator.clear(owner: "alice")
+        coordinator.cancelUnsent(token)
+    }
+
+    func testClearPreventsAlreadyScheduledDelivery() throws {
+        var scheduled: [() -> Void] = []
+        var delivered = 0
+        let coordinator = BotWebAppLaunchCoordinator<String>(clock: { 0 }, schedule: { scheduled.append($0) })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "bot")
+        _ = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "a",
+                                            isCurrent: { true }, deliver: { _, _ in delivered += 1 }))
+        XCTAssertTrue(coordinator.receive(scope: scope, stream: 1, value: "launch"))
+        coordinator.clear(owner: "alice")
+        scheduled.removeFirst()()
+        XCTAssertEqual(delivered, 0)
+    }
 }
