@@ -4811,6 +4811,40 @@ final class CreateNewEntityBotTests: XCTestCase {
     }
 }
 
+@MainActor
+final class ComposerBotStartTests: XCTestCase {
+    func testStartActionKeepsDraftAndIsDisabledWhenBlocked() {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 200, width: 390, height: 50))
+        host.addSubview(input)
+        input.textField.text = "Draft message"
+        var calls = 0
+        input.botStartAction = { calls += 1 }
+        input.botStartVisible = true
+        input.botStartEnabled = true
+
+        input.botStartButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(input.textField.text, "Draft message")
+
+        input.botStartEnabled = false
+        input.botStartButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(input.textField.text, "Draft message")
+    }
+
+    func testStartButtonIsHiddenWhenNoActionOrNotRequested() {
+        let input = ModernXabberInputView(frame: .zero)
+        XCTAssertTrue(input.botStartButton.isHidden)
+        input.botStartVisible = true
+        XCTAssertTrue(input.botStartButton.isHidden)
+        input.botStartAction = {}
+        XCTAssertFalse(input.botStartButton.isHidden)
+        input.botStartVisible = false
+        XCTAssertTrue(input.botStartButton.isHidden)
+    }
+}
+
 final class ComposerBotCommandTests: XCTestCase {
     func testCommandQueryRequiresInitialTokenAndCaretAtItsEnd() {
         let value = NSAttributedString(string: "/поиск old")

@@ -2902,6 +2902,18 @@ class ModernXabberInputView: UIView {
     private let botCommandButton = UIButton(type: .system)
     private var botCommandMenuForced = false
     private var presentedBotCommandScope: ComposerBotCommandScope?
+    var botStartAction: (() -> Void)? { didSet { updateBotStartControl() } }
+    var botStartVisible = false { didSet { updateBotStartControl() } }
+    var botStartEnabled = false { didSet { updateBotStartControl() } }
+    let botStartButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.setTitle(L10n.text("bot_start", fallback: "Start"), for: .normal)
+        button.accessibilityIdentifier = "chat-bot-start"
+        button.backgroundColor = .secondarySystemBackground
+        button.layer.cornerRadius = 16
+        button.isHidden = true
+        return button
+    }()
     var groupMentionSenderRole: GroupMemberRole? = nil
     var groupMentionAllCapabilityGranted: Bool = false
     private var currentMentionQuery: ComposerMentionQueryState? = nil
@@ -2961,9 +2973,11 @@ class ModernXabberInputView: UIView {
             self.mentionPanel.removeFromSuperview()
             self.botCommandPanel.removeFromSuperview()
             self.botCommandButton.removeFromSuperview()
+            self.botStartButton.removeFromSuperview()
             self.hideStickerSuggestions()
             return
         }
+        updateBotStartControl()
     }
 
     private func stickerSuggestionHitView(for point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -3337,6 +3351,7 @@ class ModernXabberInputView: UIView {
         self.botCommandButton.layer.cornerRadius = 16
         self.botCommandButton.addTarget(self, action: #selector(self.openBotCommandMenu), for: .touchUpInside)
         self.botCommandPanel.onSelect = { [weak self] item in self?.insertBotCommand(item) }
+        self.botStartButton.addTarget(self, action: #selector(self.onBotStart), for: .touchUpInside)
         self.recordLockButton.addTarget(self, action: #selector(self.onRecordLockButtonTouchUp), for: .touchUpInside)
         self.stateButton.addTarget(self,  action: #selector(self.onStateButtonTouchUp), for: .touchUpInside)
         self.recordPanel.onCancel = { [weak self] in
@@ -3403,6 +3418,7 @@ class ModernXabberInputView: UIView {
             if state != oldValue {
                 onComposerStateChange?(state)
             }
+            updateBotStartControl()
         }
     }
     
@@ -3931,6 +3947,7 @@ class ModernXabberInputView: UIView {
         self.layoutLiquidGlassAppearance()
         self.layoutStickerSuggestions()
         self.layoutBotCommands()
+        self.layoutBotStart()
         if shouldResetRecordingButton {
             self.lastWidthForRecordingButtonReset = self.bounds.width
             self.resetRecordingButtonPositionAndVisibility(animated: false, enforceVisibility: false)
@@ -4367,6 +4384,7 @@ class ModernXabberInputView: UIView {
         presentedBotCommandScope = matches.isEmpty ? nil : scope
         botCommandPanel.update(matches)
         layoutBotCommands()
+        updateBotStartControl()
     }
 
     private func layoutBotCommands() {
@@ -4383,6 +4401,28 @@ class ModernXabberInputView: UIView {
         presentedBotCommandScope = nil
         botCommandButton.isHidden = true
         botCommandPanel.update([])
+        updateBotStartControl()
+    }
+
+    private func updateBotStartControl() {
+        let visible = botStartVisible && botStartAction != nil && state == .normal && botCommandPanel.isHidden
+        botStartButton.isHidden = !visible
+        botStartButton.isEnabled = visible && botStartEnabled
+        if visible, let host = superview, botStartButton.superview !== host {
+            host.addSubview(botStartButton)
+        }
+        layoutBotStart()
+    }
+
+    private func layoutBotStart() {
+        guard let host = superview, botStartButton.superview === host else { return }
+        let width = max(72, botStartButton.intrinsicContentSize.width + 24)
+        botStartButton.frame = convert(CGRect(x: bounds.width - width - 4, y: -38, width: width, height: 32), to: host)
+    }
+
+    @objc private func onBotStart() {
+        guard botStartVisible, botStartEnabled, state == .normal, botCommandPanel.isHidden else { return }
+        botStartAction?()
     }
 
     @objc private func openBotCommandMenu() {
