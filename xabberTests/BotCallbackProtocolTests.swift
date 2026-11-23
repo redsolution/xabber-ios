@@ -48,6 +48,19 @@ final class BotCallbackProtocolTests: XCTestCase {
         for xml in wrong { XCTAssertNil(BotCallbackProtocol.parseAnswer(try element(xml))) }
     }
 
+    func testSourceIdentifierUsesOriginalMessageIDAndRejectsAmbiguousOrigin() throws {
+        let both = try element("<message id='original'><origin-id xmlns='urn:xmpp:sid:0' id='origin'/><stanza-id xmlns='urn:xmpp:sid:0' id='server' by='example.test'/></message>")
+        XCTAssertEqual(BotCallbackProtocol.sourceIdentifier(both), "origin")
+        let original = try element("<message id='original'><stanza-id xmlns='urn:xmpp:sid:0' id='server' by='example.test'/></message>")
+        XCTAssertEqual(BotCallbackProtocol.sourceIdentifier(original), "original")
+        let onlyServer = try element("<message><stanza-id xmlns='urn:xmpp:sid:0' id='server' by='example.test'/></message>")
+        XCTAssertNil(BotCallbackProtocol.sourceIdentifier(onlyServer))
+        let ambiguous = try element("<message id='original'><origin-id xmlns='urn:xmpp:sid:0' id='a'/><origin-id xmlns='urn:xmpp:sid:0' id='b'/></message>")
+        XCTAssertNil(BotCallbackProtocol.sourceIdentifier(ambiguous))
+        let blank = try element("<message id='original'><origin-id xmlns='urn:xmpp:sid:0' id=''/></message>")
+        XCTAssertNil(BotCallbackProtocol.sourceIdentifier(blank))
+    }
+
     func testFlightsIsolateAccountsAndExpireWithQuarantine() {
         let flights = BotCallbackFlights(timeout: 15, quarantine: 15, limit: 4)
         let first = BotCallbackFlights.Key(owner: "alice", peer: "bot", sourceID: "m")
@@ -55,10 +68,10 @@ final class BotCallbackProtocolTests: XCTestCase {
         XCTAssertTrue(flights.begin(first, now: 0))
         XCTAssertFalse(flights.begin(first, now: 1))
         XCTAssertTrue(flights.begin(second, now: 1))
+        XCTAssertTrue(flights.finish(second, now: 2))
+        XCTAssertFalse(flights.finish(second, now: 2))
         XCTAssertFalse(flights.finish(first, now: 15))
         XCTAssertFalse(flights.begin(first, now: 20))
         XCTAssertTrue(flights.begin(first, now: 30))
-        XCTAssertTrue(flights.finish(second, now: 2))
-        XCTAssertFalse(flights.finish(second, now: 2))
     }
 }

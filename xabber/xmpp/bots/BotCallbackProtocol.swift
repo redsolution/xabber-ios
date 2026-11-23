@@ -12,6 +12,19 @@ enum BotCallbackProtocol {
     private static let carbonsNamespace = "urn:xmpp:carbons:2"
     private static let hintsNamespace = "urn:xmpp:hints"
 
+    /// Call this on the authenticated, original inner message before any
+    /// archive or rewrite normalization can substitute its identifiers.
+    static func sourceIdentifier(_ message: DDXMLElement) -> String? {
+        let origins = SCEReceivePolicy.children(of: message, named: "origin-id", xmlns: "urn:xmpp:sid:0")
+        guard origins.count <= 1 else { return nil }
+        if let origin = origins.first {
+            guard let value = origin.attributeStringValue(forName: "id"), !value.isEmpty else { return nil }
+            return value
+        }
+        guard let value = message.attributeStringValue(forName: "id"), !value.isEmpty else { return nil }
+        return value
+    }
+
     static func makeCallback(peer: String, stanzaID: String, sourceID: String,
                              buttonID: String?, data: String) -> DDXMLElement? {
         guard let recipient = XMPPJID(string: peer)?.bare, !recipient.isEmpty,
