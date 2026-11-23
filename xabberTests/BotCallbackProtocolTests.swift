@@ -92,7 +92,7 @@ final class BotCallbackProtocolTests: XCTestCase {
         AccountManager.shared.users.append(account)
         defer { AccountManager.shared.users.removeAll { $0 === account } }
         XCTAssertNil(account.sendBotCallbackWithoutQueue(peer: "bot@example.test",
-            sourceID: "m", buttonID: nil, data: "x", isCurrent: { true }))
+            sourceID: "m", buttonID: nil, data: "x", sceneID: "test", isCurrent: { true }, deliver: { _ in }))
         XCTAssertEqual(account.startupQueuedStanzaCountForTests, 0)
         let message = XMPPMessage(from: try XCTUnwrap(BotCallbackProtocol.makeCallback(
             peer: "bot@example.test", stanzaID: "unsolicited", sourceID: "m", buttonID: nil, data: "x")))
@@ -138,6 +138,62 @@ final class BotCallbackProtocolTests: XCTestCase {
         XCTAssertTrue(permits.reserve(original, generation: 1, isCurrent: { true }))
         permits.clear()
         XCTAssertFalse(permits.authorize(original, generation: 1))
+    }
+
+    func testAnswerRequiresMatchingOwnerPeerGenerationAndCurrentScene() throws {
+        var now: TimeInterval = 1
+        var sceneCurrent = true
+        var posted: [() -> Void] = []
+        var displayed: [String] = []
+        let coordinator = BotCallbackAnswerCoordinator(clock: { now }, schedule: { posted.append($0) })
+        let key = BotCallbackAnswerCoordinator.Key(owner: "alice@example.test", peer: "bot@example.test", sourceID: "m")
+        XCTAssertTrue(coordinator.begin(key, generation: 7, sceneID: "scene-1", stanzaID: "cb-scene-1",
+                                        isCurrent: { sceneCurrent }, deliver: { displayed.append($0.text) }))
+        XCTAssertFalse(coordinator.begin(key, generation: 7, sceneID: "scene-2", stanzaID: "cb-scene-2",
+                                         isCurrent: { true }, deliver: { _ in }))
+        let wrongPeer = try element("<message type='headline' from='other@example.test' to='alice@example.test/ios'><private xmlns='urn:xmpp:carbons:2'/><no-store xmlns='urn:xmpp:hints'/><callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='m' text='wrong'/></message>")
+        XCTAssertFalse(coordinator.receive(wrongPeer, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 7))
+        let valid = try element("<message type='headline' from='bot@example.test/server' to='alice@example.test/ios'><private xmlns='urn:xmpp:carbons:2'/><no-store xmlns='urn:xmpp:hints'/><callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='m' text='Done'/></message>")
+        XCTAssertFalse(coordinator.receive(valid, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 8))
+        XCTAssertTrue(coordinator.receive(valid, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 7))
+        XCTAssertFalse(coordinator.receive(valid, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 7))
+        sceneCurrent = false
+        posted.forEach { $0() }
+        XCTAssertTrue(displayed.isEmpty)
+        now = 40
+        XCTAssertFalse(coordinator.receive(valid, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 7))
+    }
+
+    func testAnswerRejectsOtherResourceAndExpiredFlight() throws {
+        var now: TimeInterval = 0
+        var posted: [() -> Void] = []
+        let coordinator = BotCallbackAnswerCoordinator(clock: { now }, schedule: { posted.append($0) })
+        let key = BotCallbackAnswerCoordinator.Key(owner: "alice@example.test", peer: "bot@example.test", sourceID: "m")
+        XCTAssertTrue(coordinator.begin(key, generation: 1, sceneID: "one", stanzaID: "cb-one", isCurrent: { true }, deliver: { _ in XCTFail("late answer") }))
+        let wrongResource = try element("<message type='headline' from='bot@example.test' to='alice@example.test/other'><private xmlns='urn:xmpp:carbons:2'/><no-store xmlns='urn:xmpp:hints'/><callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='m' text='Done'/></message>")
+        XCTAssertFalse(coordinator.receive(wrongResource, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 1))
+        now = 15
+        let rightResource = try element("<message type='headline' from='bot@example.test' to='alice@example.test/ios'><private xmlns='urn:xmpp:carbons:2'/><no-store xmlns='urn:xmpp:hints'/><callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='m' text='Done'/></message>")
+        XCTAssertFalse(coordinator.receive(rightResource, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 1))
+        XCTAssertTrue(posted.isEmpty)
+    }
+
+    func testClearCancelsScheduledAnswerAndOldFailureDoesNotCancelNewFlight() throws {
+        var now: TimeInterval = 0
+        var posted: [() -> Void] = []
+        var count = 0
+        let coordinator = BotCallbackAnswerCoordinator(clock: { now }, schedule: { posted.append($0) })
+        let key = BotCallbackAnswerCoordinator.Key(owner: "alice@example.test", peer: "bot@example.test", sourceID: "m")
+        let answer = try element("<message type='headline' from='bot@example.test' to='alice@example.test/ios'><private xmlns='urn:xmpp:carbons:2'/><no-store xmlns='urn:xmpp:hints'/><callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='m' text='Done'/></message>")
+        XCTAssertTrue(coordinator.begin(key, generation: 1, sceneID: "one", stanzaID: "old", isCurrent: { true }, deliver: { _ in count += 1 }))
+        coordinator.cancel(key, stanzaID: "old")
+        now = 16
+        XCTAssertTrue(coordinator.begin(key, generation: 1, sceneID: "two", stanzaID: "new", isCurrent: { true }, deliver: { _ in count += 1 }))
+        coordinator.cancel(key, stanzaID: "old")
+        XCTAssertTrue(coordinator.receive(answer, owner: "alice@example.test", localJID: "alice@example.test/ios", generation: 1))
+        coordinator.clear()
+        posted.forEach { $0() }
+        XCTAssertEqual(count, 0)
     }
 
     func testFlightsIsolateAccountsAndExpireWithQuarantine() {

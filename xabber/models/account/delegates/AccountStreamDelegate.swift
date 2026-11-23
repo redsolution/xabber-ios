@@ -538,6 +538,7 @@ extension Account: XMPPStreamDelegate {
         self.cancelDelayedConnectTimer()
         self.notifications.invalidateNotificationSyncSession()
         self.botCallbackSendPermits.clear()
+        self.botCallbackAnswers.clear()
         self.botCatalog.reset()
         self.disco.clearBotDiscoveryRequests()
         self.push.clearSession()
@@ -880,6 +881,11 @@ extension Account: XMPPStreamDelegate {
                 controlLeaf = message.to?.bare == self.jid ? message : nil
             }
             if let controlLeaf, BotCallbackProtocol.isScopedControl(controlLeaf, owner: self.jid) {
+                if !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message),
+                   let generation = archiveEngineConnectionGeneration(for: sender),
+                   let localJID = sender.myJID?.full {
+                    _ = botCallbackAnswers.receive(controlLeaf, owner: jid, localJID: localJID, generation: generation)
+                }
                 didIntentionallyConsumeArchiveResult = didObserveArchiveResult
                 return
             }
@@ -1104,6 +1110,7 @@ extension Account: XMPPStreamDelegate {
         if isBotCallback {
             guard AccountManager.shared.find(for: jid) === self,
                   botCallbackSendPermits.authorize(message, generation: archiveEngineConnectionGeneration(for: sender)) else {
+                cancelBotCallbackAnswer(message)
                 _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
                 return nil
             }
@@ -1124,7 +1131,10 @@ extension Account: XMPPStreamDelegate {
             }
         }
         guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true,
-            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed || isBotCallback)) else { return nil }
+            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed || isBotCallback)) else {
+            if isBotCallback { cancelBotCallbackAnswer(message) }
+            return nil
+        }
         self.omemo.queuePreparedOMEMO2Transport(message, finalDelegate: true)
         return message
     }
@@ -1158,6 +1168,7 @@ extension Account: XMPPStreamDelegate {
 //        self.messages.changeMessageState(message, to: .error)
         if !SCEReceivePolicy.children(of: message, named: "callback", xmlns: BotCallbackProtocol.namespace).isEmpty {
             self.botCallbackSendPermits.cancel(message.elementID)
+            self.cancelBotCallbackAnswer(message)
             return
         }
         if self.sendCoordinator.localSendFailed(message: message, error: error) {

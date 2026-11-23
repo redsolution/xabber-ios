@@ -3547,6 +3547,7 @@ final class Account: NSObject {
         self.disco.requestBotIdentity(stream, jid: peer)
     })
     let botCallbackSendPermits = BotCallbackSendPermits()
+    let botCallbackAnswers = BotCallbackAnswerCoordinator()
     var messages: MessageManager
     var roster: RosterManager
     var mam: MessageArchiveManager {
@@ -4208,10 +4209,11 @@ final class Account: NSObject {
     }
 
     /// A transient callback is never admitted to startup or durable queues.
-    /// The caller reserves the source flight before invoking this method.
+    /// isCurrent must check the source revision and the initiating scene.
     @discardableResult
     func sendBotCallbackWithoutQueue(peer: String, sourceID: String, buttonID: String?,
-                                     data: String, isCurrent: @escaping () -> Bool) -> PrimaryStreamSendResult? {
+                                     data: String, sceneID: String, isCurrent: @escaping () -> Bool,
+                                     deliver: @escaping (BotCallbackAnswer) -> Void) -> PrimaryStreamSendResult? {
         let stream = xmppStream
         guard AccountManager.shared.find(for: jid) === self,
               stream.isAuthenticated,
@@ -4223,24 +4225,46 @@ final class Account: NSObject {
                                                               sourceID: sourceID, buttonID: buttonID, data: data)
         else { return nil }
         let message = XMPPMessage(from: payload)
+        guard let destination = message.to?.bare, destination != jid else { return nil }
+        let key = BotCallbackAnswerCoordinator.Key(owner: jid, peer: destination, sourceID: sourceID)
+        let stillCurrent: () -> Bool = { [weak self, weak stream] in
+            guard let self, let stream, AccountManager.shared.find(for: self.jid) === self,
+                  self.archiveEngineConnectionGeneration(for: stream) == generation else { return false }
+            return isCurrent()
+        }
+        let id = message.elementID ?? ""
+        guard botCallbackAnswers.begin(key, generation: generation, sceneID: sceneID, stanzaID: id,
+                                       isCurrent: stillCurrent, deliver: deliver) else { return nil }
         guard OMEMO2OptOutPolicy.allowsOutgoing(message, owner: jid, storage: omemo.omemo2Storage),
               omemo.allowsPreparedOMEMO2Transport(message),
-              botCallbackSendPermits.reserve(message, generation: generation, isCurrent: isCurrent)
-        else { return nil }
-        let id = message.elementID ?? ""
+              botCallbackSendPermits.reserve(message, generation: generation, isCurrent: stillCurrent)
+        else {
+            botCallbackAnswers.cancel(key, stanzaID: id)
+            return nil
+        }
         let result = primaryStreamStanzaTracker.track(stanzaId: id, kind: .message, replayPolicy: .notReplayable)
         if case .rejected = result {
             botCallbackSendPermits.cancel(id)
+            botCallbackAnswers.cancel(key, stanzaID: id)
             return nil
         }
         guard stream === xmppStream, archiveEngineConnectionGeneration(for: stream) == generation,
               sendReadiness.snapshot.canFlushApplicationStanzas, !isStartupBackgroundTrafficBlocked else {
             botCallbackSendPermits.cancel(id)
+            botCallbackAnswers.cancel(key, stanzaID: id)
             _ = primaryStreamStanzaTracker.noteSendFiltered(id: id)
             return nil
         }
         stream.send(message)
         return .sent(stanzaId: id)
+    }
+
+    func cancelBotCallbackAnswer(_ message: XMPPMessage) {
+        guard let id = message.elementID, let peer = message.to?.bare,
+              let callback = SCEReceivePolicy.children(of: message, named: "callback", xmlns: BotCallbackProtocol.namespace).first,
+              let source = callback.attributeStringValue(forName: "message") else { return }
+        let key = BotCallbackAnswerCoordinator.Key(owner: jid, peer: peer, sourceID: source)
+        botCallbackAnswers.cancel(key, stanzaID: id)
     }
 
 #if DEBUG || CHAT_PERFORMANCE_LAB
@@ -4588,6 +4612,7 @@ final class Account: NSObject {
     
     func resetStream() {
         self.botCallbackSendPermits.clear()
+        self.botCallbackAnswers.clear()
         self.botCatalog.reset()
         self.disco.clearBotDiscoveryRequests()
         PrivacyProxyClient.shared.streamDidDisconnect(self.xmppStream, owner: self.jid)

@@ -208,3 +208,106 @@ final class BotCallbackSendPermits {
         return callback.xmlString
     }
 }
+
+/// Correlates only live answers. Closures must verify the initiating scene,
+/// source revision, and account session each time they are invoked.
+final class BotCallbackAnswerCoordinator {
+    struct Key: Hashable {
+        let owner: String
+        let peer: String
+        let sourceID: String
+    }
+
+    private struct Pending {
+        let generation: UInt64
+        let sceneID: String
+        let stanzaID: String
+        let deadline: TimeInterval
+        let isCurrent: () -> Bool
+        let deliver: (BotCallbackAnswer) -> Void
+    }
+
+    private let lock = NSLock()
+    private let clock: () -> TimeInterval
+    private let schedule: (@escaping () -> Void) -> Void
+    private var pending: [Key: Pending] = [:]
+    private var quarantine: [Key: TimeInterval] = [:]
+    private var deliveries: [UUID: Pending] = [:]
+
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         schedule: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+        self.clock = clock
+        self.schedule = schedule
+    }
+
+    func begin(_ key: Key, generation: UInt64, sceneID: String, stanzaID: String,
+               isCurrent: @escaping () -> Bool, deliver: @escaping (BotCallbackAnswer) -> Void) -> Bool {
+        guard !key.owner.isEmpty, !key.peer.isEmpty, !key.sourceID.isEmpty, !sceneID.isEmpty, !stanzaID.isEmpty else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        expire()
+        guard pending[key] == nil, quarantine[key] == nil,
+              pending.count + quarantine.count < 128 else { return false }
+        pending[key] = Pending(generation: generation, sceneID: sceneID, stanzaID: stanzaID, deadline: clock() + 15,
+                               isCurrent: isCurrent, deliver: deliver)
+        return true
+    }
+
+    /// A failed submission quarantines the source to avoid attributing a late
+    /// answer to a subsequent action for the same message.
+    func cancel(_ key: Key, stanzaID: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pending[key]?.stanzaID == stanzaID else { return }
+        pending.removeValue(forKey: key)
+        quarantine[key] = clock() + 15
+    }
+
+    func clear() {
+        lock.lock()
+        pending.removeAll()
+        quarantine.removeAll()
+        deliveries.removeAll()
+        lock.unlock()
+    }
+
+    @discardableResult
+    func receive(_ stanza: DDXMLElement, owner: String, localJID: String, generation: UInt64) -> Bool {
+        guard let local = XMPPJID(string: localJID), local.bare == owner,
+              let from = stanza.attributeStringValue(forName: "from").flatMap({ XMPPJID(string: $0)?.bare }),
+              let to = stanza.attributeStringValue(forName: "to").flatMap({ XMPPJID(string: $0) }),
+              to.bare == owner, to.resource == nil || to.full == local.full,
+              let answer = BotCallbackProtocol.parseAnswer(stanza) else { return false }
+        let key = Key(owner: owner, peer: from, sourceID: answer.sourceID)
+        lock.lock()
+        expire()
+        guard let item = pending[key], item.generation == generation else {
+            lock.unlock()
+            return false
+        }
+        pending.removeValue(forKey: key)
+        quarantine[key] = clock() + 15
+        let deliveryID = UUID()
+        deliveries[deliveryID] = item
+        lock.unlock()
+        schedule { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let delivery = self.deliveries.removeValue(forKey: deliveryID)
+            self.lock.unlock()
+            guard let delivery, delivery.deadline > self.clock(), delivery.isCurrent() else { return }
+            delivery.deliver(answer)
+        }
+        return true
+    }
+
+    private func expire() {
+        let now = clock()
+        for (key, item) in pending where item.deadline <= now {
+            pending.removeValue(forKey: key)
+            if item.deadline + 15 > now { quarantine[key] = item.deadline + 15 }
+        }
+        quarantine = quarantine.filter { $0.value > now }
+        deliveries = deliveries.filter { $0.value.deadline > now }
+    }
+}
