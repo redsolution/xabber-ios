@@ -72,7 +72,7 @@ enum BotWebAppLaunch {
         }
     }
 
-    static func parse(_ message: DDXMLElement) -> Result {
+    static func parse(_ message: DDXMLElement, preferredLanguages: [String] = Locale.preferredLanguages) -> Result {
         guard message.localName == "message" else { return .notLaunch }
         let launches = SCEReceivePolicy.children(of: message, named: "webapp-launch", xmlns: namespace)
         guard !launches.isEmpty else { return .notLaunch }
@@ -80,9 +80,7 @@ enum BotWebAppLaunch {
               message.attributeStringValue(forName: "type") == "headline",
               SCEReceivePolicy.children(of: message, named: "private", xmlns: "urn:xmpp:carbons:2").count == 1,
               SCEReceivePolicy.children(of: message, named: "no-store", xmlns: "urn:xmpp:hints").count == 1,
-              let bodies = message.elements(forName: "body") as? [DDXMLElement],
-              bodies.count == 1,
-              let fallback = bodies.first?.stringValue, fallback.utf8.count <= maximumBodyBytes,
+              let fallback = fallbackText(message, preferredLanguages: preferredLanguages),
               let launch = launches.first else { return .invalid }
         let node = launch.attributeStringValue(forName: "node")
         if let node, (node.isEmpty || node.hasPrefix("/") || node.utf8.count > 256 ||
@@ -123,6 +121,36 @@ enum BotWebAppLaunch {
             return .invalid
         }
         return .launch(Descriptor(fallback: fallback, request: request, node: node))
+    }
+
+    private static func fallbackText(_ message: DDXMLElement, preferredLanguages: [String]) -> String? {
+        let messageNamespace = message.uri ?? ""
+        let bodies = (message.children ?? []).compactMap { $0 as? DDXMLElement }.filter {
+            $0.localName == "body" && ($0.uri ?? "") == messageNamespace
+        }
+        guard !bodies.isEmpty, bodies.count <= maximumFields else { return nil }
+        let inheritedLanguage = message.attributeStringValue(forName: "xml:lang") ?? ""
+        var values: [(language: String, text: String)] = []
+        var languages = Set<String>()
+        var totalBytes = 0
+        for body in bodies {
+            guard (body.children ?? []).allSatisfy({ !($0 is DDXMLElement) }) else { return nil }
+            let language = (body.attributeStringValue(forName: "xml:lang") ?? inheritedLanguage).lowercased()
+            guard languages.insert(language).inserted else { return nil }
+            let text = body.stringValue ?? ""
+            totalBytes += text.utf8.count
+            guard totalBytes <= maximumBodyBytes else { return nil }
+            values.append((language, text))
+        }
+        for preferred in preferredLanguages {
+            var candidate = preferred.lowercased()
+            while !candidate.isEmpty {
+                if let value = values.first(where: { $0.language == candidate }) { return value.text }
+                guard let separator = candidate.lastIndex(of: "-") else { break }
+                candidate = String(candidate[..<separator])
+            }
+        }
+        return values.first(where: { $0.language.isEmpty })?.text ?? values.first?.text
     }
 
     private static func validURL(_ href: String) -> URL? {

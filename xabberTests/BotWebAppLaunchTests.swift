@@ -67,6 +67,33 @@ final class BotWebAppLaunchTests: XCTestCase {
         XCTAssertEqual(BotWebAppLaunch.parse(try stanza(payload("<url href='https://example.test'/>") + payload("<url href='https://example.test'/>"))), .invalid)
     }
 
+    func testLocalizedFallbackUsesPreferredLanguageAndRejectsDuplicateTags() throws {
+        let launch = "<webapp-launch xmlns='https://xabber.com/protocol/webapp'><url href='https://example.test'/></webapp-launch>"
+        let message = try stanza("<body xml:lang='en'>Open</body><body xml:lang='ru'>Открыть</body>" + launch)
+        guard case let .launch(value) = BotWebAppLaunch.parse(message, preferredLanguages: ["ru-RU", "en"]) else {
+            return XCTFail("Expected localized launch")
+        }
+        XCTAssertEqual(value.fallback, "Открыть")
+        let duplicate = try stanza("<body xml:lang='en'>Open</body><body xml:lang='EN'>Other</body>" + launch)
+        XCTAssertEqual(BotWebAppLaunch.parse(duplicate, preferredLanguages: ["en"]), .invalid)
+    }
+
+    func testLocalizedFallbackUsesClientNamespaceAndInheritedLanguage() throws {
+        let document = try DDXMLDocument(xmlString: """
+        <c:message xmlns:c='jabber:client' xml:lang='en' type='headline'>
+          <private xmlns='urn:xmpp:carbons:2'/><no-store xmlns='urn:xmpp:hints'/>
+          <c:body>Open</c:body><c:body xml:lang='ru'>Открыть</c:body>
+          <body xmlns='urn:unrelated'>Wrong</body>
+          <webapp-launch xmlns='https://xabber.com/protocol/webapp'><url href='https://example.test'/></webapp-launch>
+        </c:message>
+        """, options: 0)
+        documents.append(document)
+        guard case let .launch(value) = BotWebAppLaunch.parse(try XCTUnwrap(document.rootElement()), preferredLanguages: ["ru"]) else {
+            return XCTFail("Expected client fallback")
+        }
+        XCTAssertEqual(value.fallback, "Открыть")
+    }
+
     func testScopedControlOnlyConsumesDirectLaunchOwnedByAccount() throws {
         let body = payload("<url href='https://example.test'/>")
         let incoming = try stanza(body)
