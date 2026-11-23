@@ -595,6 +595,11 @@ class MessageStorageItem: Object {
     
     @objc dynamic var body: String = ""
     @objc dynamic var legacyBody: String = ""
+
+    /// The sender's original callback address, distinct from archive and Realm IDs.
+    @objc dynamic var botKeyboardCallbackSourceID: String? = nil
+    /// Non-positive values mean no safe interactive keyboard revision exists.
+    @objc dynamic var botKeyboardRevision: Int64 = 0
     
     @objc dynamic var date: Date = Date() {
         didSet { refreshHistoryPositionComponents() }
@@ -1871,6 +1876,8 @@ class MessageStorageItem: Object {
         _ messageContainer: XMPPMessage,
         editDate: Date
     ) -> [MessageMediaAttachmentStorageItem] {
+        let previousKeyboards = Array(references).compactMap { $0.botKeyboard }
+        let previousFallback = legacyBody
         let parsedReferences = parseReferences(
             messageContainer,
             primary: self.primary,
@@ -1878,6 +1885,18 @@ class MessageStorageItem: Object {
             owner: owner,
             sourceDate: date
         )
+        let nextKeyboards = parsedReferences.compactMap { $0.botKeyboard }
+        let nextFallback = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: "jabber:client").first?.stringValue ?? ""
+        if (!previousKeyboards.isEmpty || !nextKeyboards.isEmpty) &&
+            (previousKeyboards != nextKeyboards || previousFallback != nextFallback) {
+            // Overflow revokes interactive admission rather than reusing a
+            // revision. A later restoration requires explicit reconciliation.
+            if botKeyboardRevision < Int64.max && botKeyboardRevision >= 0 {
+                botKeyboardRevision += 1
+            } else {
+                botKeyboardRevision = -1
+            }
+        }
         let parsedInlineForwards = parseInlineMessages(
             messageContainer,
             parentId: primary,
@@ -1922,6 +1941,8 @@ class MessageStorageItem: Object {
             forName: "deferred", xmlns: XMPPMessageScheduleManager.namespace
         ) != nil ? ScheduledMessageContent.normalizeWebRanges(messageContainer) : messageContainer
         self.references.append(objectsIn: parseReferences(content, primary: self.primary, jid: opponent, owner: owner, sourceDate: date))
+        self.botKeyboardCallbackSourceID = Self.botCallbackSourceID(messageContainer)
+        self.botKeyboardRevision = self.references.contains(where: { $0.botKeyboard != nil }) ? 1 : 0
         self.groupMentionIntent = GroupMessageMentionsCodec.decode(from: messageContainer)
         self.body = normalizedIncomingTextBody(from: content)
         if messageContainer.from == nil {
@@ -1955,6 +1976,17 @@ class MessageStorageItem: Object {
 //        if self.displayAs == .text && self.createRefBody([:]).string.isEmpty {
 //            self.isDeleted = true
 //        }
+    }
+
+    private static func botCallbackSourceID(_ message: XMPPMessage) -> String? {
+        let origins = SCEReceivePolicy.children(of: message, named: "origin-id", xmlns: "urn:xmpp:sid:0")
+        // A message returned already replaced may carry a replacement's message
+        // ID. Without an original origin-id its callback identity is unknown.
+        let replaced = SCEReceivePolicy.children(of: message, named: "replaced", xmlns: "https://xabber.com/protocol/rewrite")
+        guard !origins.isEmpty || replaced.isEmpty,
+              let id = BotCallbackProtocol.sourceIdentifier(message),
+              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return id
     }
     
     internal var outgoingOperationalDate: Date {

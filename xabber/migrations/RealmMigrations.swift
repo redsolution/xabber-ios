@@ -41,7 +41,8 @@ enum XabberRealmSchema {
     /// Schema 31 adds account-scoped bot identity and command snapshots.
     /// Schema 32 adds durable receipts for bot start actions.
     /// Schema 33 stores versioned keyboard payloads on message references.
-    static let current: UInt64 = 33
+    /// Schema 34 stores original callback identity and keyboard revision.
+    static let current: UInt64 = 34
 }
 
 

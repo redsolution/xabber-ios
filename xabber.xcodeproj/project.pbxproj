@@ -176,6 +176,7 @@
 		A134BC060000000000000001 /* BotKeyboardStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC060000000000000002 /* BotKeyboardStorageTests.swift */; };
 		A134BC070000000000000001 /* BotKeyboardActionPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC070000000000000002 /* BotKeyboardActionPolicyTests.swift */; };
 		A134BC080000000000000001 /* BotKeyboardFallbackProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC080000000000000002 /* BotKeyboardFallbackProjectionTests.swift */; };
+		A134BC090000000000000001 /* BotKeyboardIdentityRevisionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC090000000000000002 /* BotKeyboardIdentityRevisionTests.swift */; };
 		A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC020000000000000002 /* BotCallbackProtocolTests.swift */; };
 		A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000002 /* BotCommandsParserTests.swift */; };
 		E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */; };
@@ -1499,6 +1500,7 @@
 		A134BC060000000000000002 /* BotKeyboardStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardStorageTests.swift; sourceTree = "<group>"; };
 		A134BC070000000000000002 /* BotKeyboardActionPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardActionPolicyTests.swift; sourceTree = "<group>"; };
 		A134BC080000000000000002 /* BotKeyboardFallbackProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardFallbackProjectionTests.swift; sourceTree = "<group>"; };
+		A134BC090000000000000002 /* BotKeyboardIdentityRevisionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardIdentityRevisionTests.swift; sourceTree = "<group>"; };
 		A134BC020000000000000002 /* BotCallbackProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCallbackProtocolTests.swift; sourceTree = "<group>"; };
 		A134BC010000000000000002 /* BotCommandsParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCommandsParserTests.swift; sourceTree = "<group>"; };
 		52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyProxyDiscoveryTests.swift; sourceTree = "<group>"; };
@@ -4765,6 +4767,7 @@
 				A134BC060000000000000002 /* BotKeyboardStorageTests.swift */,
 				A134BC070000000000000002 /* BotKeyboardActionPolicyTests.swift */,
 				A134BC080000000000000002 /* BotKeyboardFallbackProjectionTests.swift */,
+				A134BC090000000000000002 /* BotKeyboardIdentityRevisionTests.swift */,
 				A134BC020000000000000002 /* BotCallbackProtocolTests.swift */,
 				A134BC010000000000000002 /* BotCommandsParserTests.swift */,
 				52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */,
@@ -7256,6 +7259,7 @@
 				A134BC060000000000000001 /* BotKeyboardStorageTests.swift in Sources */,
 				A134BC070000000000000001 /* BotKeyboardActionPolicyTests.swift in Sources */,
 				A134BC080000000000000001 /* BotKeyboardFallbackProjectionTests.swift in Sources */,
+				A134BC090000000000000001 /* BotKeyboardIdentityRevisionTests.swift in Sources */,
 				A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */,
 				A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */,
 				E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */,
