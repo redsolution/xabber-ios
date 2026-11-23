@@ -125,6 +125,45 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         XCTAssertNil(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
     }
 
+    func testRetractAllDeletesReferencesOnlyForItsOwner() throws {
+        let realm = try WRealm.safe()
+        let otherOwner = "other@example.test"
+        let removedMessage = MessageStorageItem()
+        removedMessage.primary = "removed-message"
+        removedMessage.owner = owner
+        removedMessage.opponent = peer
+        removedMessage.conversationType = .regular
+        let keptMessage = MessageStorageItem()
+        keptMessage.primary = "kept-message"
+        keptMessage.owner = otherOwner
+        keptMessage.opponent = peer
+        keptMessage.conversationType = .regular
+        let removedRef = MessageReferenceStorageItem()
+        removedRef.owner = owner
+        removedRef.jid = peer
+        removedRef.conversationType = .regular
+        let keptRef = MessageReferenceStorageItem()
+        keptRef.owner = otherOwner
+        keptRef.jid = peer
+        keptRef.conversationType = .regular
+        let rows: [Object] = [removedMessage, keptMessage, removedRef, keptRef]
+        try realm.write { realm.add(rows) }
+        let document = try DDXMLDocument(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
+          <retract-all xmlns='https://xabber.com/protocol/rewrite#notify'
+            conversation='\(peer)' type='regular' version='v2'/>
+        </message>
+        """, options: 0)
+        documents.append(document)
+        let notification = XMPPMessage(from: try XCTUnwrap(document.rootElement()))
+
+        XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRetractAllNotify(notification))
+        XCTAssertTrue(removedMessage.isInvalidated)
+        XCTAssertTrue(removedRef.isInvalidated)
+        XCTAssertFalse(keptMessage.isInvalidated)
+        XCTAssertFalse(keptRef.isInvalidated)
+    }
+
     func testRewritePreservesBodyLanguageAndAcceptsExactServerDomain() throws {
         let row = try message(type: .regular, id: "regular")
         let manager = MessageDeleteManager(withOwner: owner)

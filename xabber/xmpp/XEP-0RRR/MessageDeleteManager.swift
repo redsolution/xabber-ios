@@ -168,7 +168,8 @@ class MessageDeleteManager: AbstractXMPPManager {
             let references = realm
                 .objects(MessageReferenceStorageItem.self)
                 .filter(
-                    "jid == %@ AND conversationType_ == %@",
+                    "owner == %@ AND jid == %@ AND conversationType_ == %@",
+                    owner,
                     jid,
                     storedConversationTypeRaw
                 )
