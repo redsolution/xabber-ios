@@ -71,6 +71,32 @@ final class ChatPerformanceUITests: XCTestCase {
             .routeBoundValues(matrixRouteCode: "N01-r5"))
     }
 
+    func testOfflineBotCatalogShowsBadgeAndInsertsCommand() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let avatar = app.buttons["chat_navigation_avatar_button"]
+        XCTAssertTrue(avatar.waitForExistence(timeout: 10))
+        XCTAssertTrue(NSPredicate(format: "label CONTAINS[cd] %@", "Bot")
+            .evaluate(with: avatar), "The bot identity is exposed to VoiceOver")
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let commands = app.buttons["chat-bot-commands"]
+        XCTAssertTrue(commands.waitForExistence(timeout: 5))
+        commands.tap()
+        let help = app.cells.containing(.staticText, identifier: "/help — Help").firstMatch
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        help.tap()
+        XCTAssertTrue((composer.value as? String ?? "").contains("/help"))
+    }
+
     func testSmallHistoryOpensWithBoundedFirstFrame() {
         launch(scale: "small")
 

@@ -281,6 +281,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
 
     private let descriptor: ChatPerformanceUITestLaunchDescriptor
     private var scenarioState: ChatPerformanceScenarioState
+    private var isBotUIFixture: Bool {
+        ProcessInfo.processInfo.environment["XABBER_BOT_UI_FIXTURE"] == "1" && descriptor.openScenario == nil
+    }
+
     private var fixtureMessages: [MessageStorageItem] = []
     private var optimisticPrimary: String?
     private let releaseProbeStartedAt = CACurrentMediaTime()
@@ -444,6 +448,24 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             descriptor.openScenario == .mentionDeletedAdvance
             ? .group
             : .regular
+        if isBotUIFixture {
+            do {
+                let realm = try WRealm.safe()
+                guard realm.configuration.inMemoryIdentifier != nil else {
+                    throw OpenScenarioError.storageIsNotEphemeral
+                }
+                openScenarioRealmLease = realm
+                let command = BotCommand(node: "help", kind: "command", category: nil,
+                                         names: [.init(languageTag: nil, value: "Help")],
+                                         descriptions: [], usages: [], icon: nil)
+                try BotCatalogStore(owner: owner).replace(jid: jid, itemID: "current",
+                    data: JSONEncoder().encode([command]), realm: realm)
+                AccountManager.shared.add(withJid: owner, autoConnect: false)
+                AccountManager.shared.markAsConnected(jid: owner)
+            } catch {
+                openScenarioSetupFailure = String(describing: type(of: error))
+            }
+        }
         if let scenario = descriptor.openScenario {
             do {
                 openScenarioArtifactExportSession = try
@@ -841,8 +863,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         }
         xabberInputView.isSendButtonEnabled = true
         xabberInputView.updateComposerActionReadiness()
-        performanceFixtureSendHandler = { [weak self] text in
-            self?.appendOptimisticMessage(body: text)
+        if !isBotUIFixture {
+            performanceFixtureSendHandler = { [weak self] text in
+                self?.appendOptimisticMessage(body: text)
+            }
         }
         DispatchQueue.main.async { [weak self] in
             self?.loadInitialFixture()
@@ -852,8 +876,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     // The fixture owns deterministic, unmanaged rows. It intentionally skips
     // Realm/XMPP subscriptions while still exercising ChatViewController's
     // production mapping, layout, diff, collection and composer code paths.
-    override func viewWillAppear(_ animated: Bool) {}
-    override func viewDidAppear(_ animated: Bool) {}
+    override func viewWillAppear(_ animated: Bool) {
+        if isBotUIFixture { super.viewWillAppear(animated) }
+    }
+    override func viewDidAppear(_ animated: Bool) {
+        if isBotUIFixture { super.viewDidAppear(animated) }
+    }
 
     override func viewWillDisappear(_ animated: Bool) {
         // The base controller owns the interactive-navigation contract: a
