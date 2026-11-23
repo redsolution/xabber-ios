@@ -2,6 +2,24 @@
   "migrations": [],
   "exclusions": [
     {
+      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
+      "sink": "body",
+      "value": "MessageManager.BotKeyboard",
+      "reason": "Internal NSError domain, not user-visible text."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "fixture setup failed: %@",
+      "reason": "Debug-only UI test fixture diagnostic."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "inline=%@ reply=%@ receipt=%@",
+      "reason": "Debug-only UI test fixture state."
+    },
+    {
       "path": "xabber/common/XMPPBackgroundTask/XMPPBackgroundTask+Delegate.swift",
       "sink": "disconnectErrorDescription",
       "value": "none",
@@ -570,18 +588,6 @@
       "sink": "message",
       "value": "HTTP_ARCHIVE ",
       "reason": "Prefix for archive transport diagnostic events."
-    },
-    {
-      "path": "xabber/common/notify_manager/PushArchiveHTTPClient.swift",
-      "sink": "body",
-      "value": "encoding=base64 bytes=%@\n%@",
-      "reason": "Diagnostic rendering of a non-UTF-8 archive HTTP body."
-    },
-    {
-      "path": "xabber/common/notify_manager/PushArchiveHTTPClient.swift",
-      "sink": "body",
-      "value": "encoding=utf8 bytes=%@\n%@",
-      "reason": "Diagnostic rendering of a UTF-8 archive HTTP body."
     },
     {
       "path": "xabber/controllers/chats/attachment_picker/OMEMOThreeClientDiagnostics.swift",
