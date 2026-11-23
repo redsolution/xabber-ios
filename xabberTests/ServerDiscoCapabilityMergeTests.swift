@@ -494,6 +494,20 @@ final class ServerDiscoCapabilityMergeTests: XCTestCase {
         XCTAssertFalse(account.presences.isKnownBot(jid: peer))
     }
 
+    func testResourceDiscoTimeoutDropsLateIdentityResponse() throws {
+        let account = makeAccount(graceInterval: 0.02)
+        let stream = BotDiscoCapturingStream()
+        var expire: (() -> Void)?
+        account.disco.botDiscoveryTimeoutScheduler = { expire = $0 }
+        let peer = "bot-\(UUID().uuidString.lowercased())@example.test/mobile"
+        account.disco.requestIdentity(stream, for: try XCTUnwrap(XMPPJID(string: peer)))
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        try XCTUnwrap(expire)()
+        let late = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='\(peer)'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        account.disco.observeBotIdentity(late)
+        XCTAssertFalse(account.presences.isKnownBot(jid: peer))
+    }
+
     private func makeAccountAndConfigureDiscovery(
         graceInterval: TimeInterval = 0.02
     ) -> (Account, ServerDiscoCapabilityCapturingStream) {
@@ -773,7 +787,7 @@ final class BotCatalogTransportTests: XCTestCase {
         let stream = Stream()
         manager.fetch(jid: "weather@example.test", on: stream)
         let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
-        manager.beforePersistForTesting = { manager.reset() }
+        manager.beforePersistForTesting = { [weak manager] in manager?.reset() }
         let response = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
         XCTAssertTrue(manager.receive(iq: response, from: stream))
         let realm = try WRealm.safe()
@@ -806,7 +820,8 @@ final class BotCatalogTransportTests: XCTestCase {
         let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
         let attempted = DispatchSemaphore(value: 0)
         let resetFinished = DispatchSemaphore(value: 0)
-        manager.afterValidationForTesting = {
+        manager.afterValidationForTesting = { [weak manager] in
+            guard let manager else { return }
             DispatchQueue.global().async {
                 attempted.signal()
                 manager.reset()

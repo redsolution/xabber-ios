@@ -32,6 +32,19 @@ class ServerDiscoManager: AbstractXMPPManager {
 
     private let botDiscoveryLock = NSLock()
     private var botDiscoveryRequests: [String: String] = [:]
+    var botDiscoveryTimeoutScheduler: (@escaping () -> Void) -> Void = { callback in
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15,
+                                                        execute: DispatchWorkItem(block: callback))
+    }
+
+    private func scheduleBotDiscoveryTimeout(id: String) {
+        botDiscoveryTimeoutScheduler { [weak self] in
+            guard let self else { return }
+            self.botDiscoveryLock.lock()
+            self.botDiscoveryRequests.removeValue(forKey: id)
+            self.botDiscoveryLock.unlock()
+        }
+    }
 
     static func containsBotIdentity(_ iq: XMPPIQ) -> Bool {
         guard iq.iqType == .result,
@@ -1317,12 +1330,7 @@ class ServerDiscoManager: AbstractXMPPManager {
         let query = DDXMLElement(name: "query", xmlns: "http://jabber.org/protocol/disco#info")
         queryIds.insert(id)
         stream.send(XMPPIQ(iqType: .get, to: target, elementID: id, child: query))
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) { [weak self] in
-            guard let self else { return }
-            self.botDiscoveryLock.lock()
-            self.botDiscoveryRequests.removeValue(forKey: id)
-            self.botDiscoveryLock.unlock()
-        }
+        scheduleBotDiscoveryTimeout(id: id)
     }
 
     func clearBotDiscoveryRequests() {
@@ -1345,6 +1353,7 @@ class ServerDiscoManager: AbstractXMPPManager {
         botDiscoveryLock.unlock()
         xmppStream.send(iq)
         self.queryIds.insert(elementId)
+        scheduleBotDiscoveryTimeout(id: elementId)
     }
 
     func requestIdentityForAllResources(_ xmppStream: XMPPStream, for jid: String) {
