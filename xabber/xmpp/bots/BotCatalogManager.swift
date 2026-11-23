@@ -207,14 +207,24 @@ final class BotCatalogManager {
             return false
         }
 
+        let realm = try? WRealm.safe()
+        let existing = realm.flatMap { BotCatalogStore(owner: owner).snapshot(jid: sender, realm: $0) }
+        let retracts = items?.elements(forName: "retract") ?? []
+        let retractsCurrent = retracts.contains {
+            $0.uri == Self.eventNamespace && existing?.itemID != nil &&
+                $0.attributeStringValue(forName: "id") == existing?.itemID
+        }
+        if purge == nil, items?.elements(forName: "item").isEmpty != false,
+           !retracts.isEmpty, !retractsCurrent {
+            // A retract of a different item does not supersede an in-flight fetch.
+            return message.element(forName: "body") == nil
+        }
         lock.lock()
         revisions[sender, default: 0] &+= 1
         let revision = revisions[sender, default: 0]
         let eventGeneration = generation
         lock.unlock()
 
-        let realm = try? WRealm.safe()
-        let existing = realm.flatMap { BotCatalogStore(owner: owner).snapshot(jid: sender, realm: $0) }
         if let items, let (itemID, data) = Self.snapshot(from: items) {
             if existing?.accessDenied == true ||
                 (itemID != "current" && existing?.itemID != nil && existing?.itemID != itemID) {
@@ -225,10 +235,7 @@ final class BotCatalogManager {
                     try store.replace(jid: sender, itemID: itemID, data: data, realm: realm)
                 }
             }
-        } else if purge != nil || (items?.elements(forName: "retract").contains {
-            $0.uri == Self.eventNamespace &&
-            $0.attributeStringValue(forName: "id") == existing?.itemID && existing?.itemID != nil
-        } == true) {
+        } else if purge != nil || retractsCurrent {
             persist(peer: sender, revision: revision, generation: eventGeneration) { store, realm in
                 try store.clear(jid: sender, realm: realm)
             }
