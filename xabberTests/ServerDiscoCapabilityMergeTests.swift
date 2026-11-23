@@ -474,6 +474,24 @@ final class ServerDiscoCapabilityMergeTests: XCTestCase {
         XCTAssertTrue(account.presences.isKnownBot(jid: "weather@example.test"))
     }
 
+    func testExplicitStreamResetRejectsOutstandingBotCatalogAndDiscoReplies() throws {
+        let account = makeAccount(graceInterval: 0.02)
+        let stream = BotDiscoCapturingStream()
+        let peer = "bot-\(UUID().uuidString.lowercased())@example.test"
+        account.botCatalog.fetch(jid: peer, on: stream)
+        let catalogRequest = try XCTUnwrap(stream.sent.first { $0.element(forName: "pubsub") != nil })
+        let discoRequest = try XCTUnwrap(stream.sent.first { $0.element(forName: "query") != nil })
+        let catalogID = try XCTUnwrap(catalogRequest.attributeStringValue(forName: "id"))
+        let discoID = try XCTUnwrap(discoRequest.attributeStringValue(forName: "id"))
+        account.resetStream()
+
+        let catalog = try XMPPIQ(xmlString: "<iq type='result' id='\(catalogID)' from='\(peer)'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        let disco = try XMPPIQ(xmlString: "<iq type='result' id='\(discoID)' from='\(peer)'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        XCTAssertFalse(account.botCatalog.receive(iq: catalog, from: stream))
+        account.disco.observeBotIdentity(disco)
+        XCTAssertFalse(account.presences.isKnownBot(jid: peer))
+    }
+
     private func makeAccountAndConfigureDiscovery(
         graceInterval: TimeInterval = 0.02
     ) -> (Account, ServerDiscoCapabilityCapturingStream) {

@@ -4550,6 +4550,8 @@ final class Account: NSObject {
     }
     
     func resetStream() {
+        self.botCatalog.reset()
+        self.disco.clearBotDiscoveryRequests()
         PrivacyProxyClient.shared.streamDidDisconnect(self.xmppStream, owner: self.jid)
         self.cancelStartupTrafficOrdering()
         self.cancelPendingGracefulDisconnect()
