@@ -430,6 +430,8 @@ struct ChatMessageReferenceSnapshot {
     let meteringLevels: [Float]
     let resolvedContactEntity: MessageContactEntityKind?
     let resolvedContactAvatarURL: String?
+    let botKeyboard: BotKeyboard?
+    fileprivate let botKeyboardRevisionData: Data?
 
     var kind: MessageReferenceStorageItem.Kind {
         MessageReferenceStorageItem.Kind(rawValue: kindRaw) ?? .none
@@ -478,6 +480,9 @@ struct ChatMessageReferenceSnapshot {
         let metadata = reference.metadata
         let kind = reference.kind
         let contactJid = Self.contactJid(metadata: metadata, url: reference.url)
+
+        self.botKeyboard = reference.botKeyboard
+        self.botKeyboardRevisionData = reference.kind == .keyboard ? reference.botKeyboardData : nil
 
         self.primary = reference.primary
         self.owner = reference.owner
@@ -1159,6 +1164,7 @@ struct ChatMessageDisplaySnapshot {
         hasher.combine(reference.owner)
         hasher.combine(reference.jid)
         hasher.combine(reference.kindRaw)
+        hasher.combine(reference.botKeyboardRevisionData?.base64EncodedString())
         hasher.combine(reference.mimeType)
         hasher.combine(reference.begin)
         hasher.combine(reference.end)
@@ -2057,6 +2063,7 @@ struct ChatMessageRichStorageRevision: Hashable {
         hasher.combine(reference.owner)
         hasher.combine(reference.jid)
         hasher.combine(reference.kind_)
+        hasher.combine(reference.kind == .keyboard ? reference.botKeyboardData?.base64EncodedString() : nil)
         hasher.combine(reference.mimeType)
         hasher.combine(reference.begin)
         hasher.combine(reference.end)
@@ -4221,6 +4228,7 @@ struct ChatMessageLayoutSignature: Equatable {
     let files: [String]
     let audios: [String]
     let forwards: [ForwardSignature]
+    let botKeyboards: [BotKeyboard]
 
     struct ForwardSignature: Equatable {
         let primary: String
@@ -4263,6 +4271,7 @@ struct ChatMessageLayoutSignature: Equatable {
         self.files = message.files.map(\.primary)
         self.audios = message.audios.map(\.primary)
         self.forwards = message.forwards.map(ForwardSignature.init)
+        self.botKeyboards = message.botKeyboards
     }
 
     private static func cellKind(for kind: MessageKind) -> CellKind {
@@ -9158,7 +9167,9 @@ extension ChatViewController {
                 timeMarkerText: timeMarkerString,
                 indicator: indicator,
                 avatarUrl: withAvatar ? presentation.displayAvatarSource : nil,
-                attributedAuthor: attributedAuthor
+                attributedAuthor: attributedAuthor,
+                botKeyboards: context.conversationType == .regular && !presentation.displayOutgoing && !presentation.isSavedMessage
+                    ? presentation.visibleReferences.compactMap(\.botKeyboard) : []
             ))
         }
         if cancellationToken?.isCancelled == true {

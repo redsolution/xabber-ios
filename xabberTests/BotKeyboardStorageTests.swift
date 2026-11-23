@@ -46,6 +46,24 @@ final class BotKeyboardStorageTests: XCTestCase {
         XCTAssertNil(reference.botKeyboard)
     }
 
+    func testDisplaySnapshotCopiesKeyboardAndStorageRevisionTracksActionData() throws {
+        let reference = MessageReferenceStorageItem()
+        reference.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: "Go", action: .send("one"), documentIndex: 0)
+        let first = BotKeyboard(kind: .inline, begin: 0, end: 4, language: nil, oneTime: false,
+                                placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        try reference.setBotKeyboard(first)
+        let message = MessageStorageItem()
+        message.references.append(reference)
+        let snapshot = ChatMessageReferenceSnapshot(reference)
+        let revision = ChatMessageRichStorageRevision.capture(message, revealedSensitiveMediaPrimaries: [])
+        let changed = BotKeyboard.Button(id: nil, label: "Go", action: .send("two"), documentIndex: 0)
+        try reference.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 4, language: nil, oneTime: false,
+                                                  placeholder: nil, rows: [[changed]], hasRejectedButtons: false))
+        XCTAssertEqual(snapshot.botKeyboard, first)
+        XCTAssertNotEqual(revision, ChatMessageRichStorageRevision.capture(message, revealedSensitiveMediaPrimaries: []))
+    }
+
     func testIncomingMessageRetainsFallbackAndStoresKeyboard() throws {
         let stanza = try XMPPMessage(xmlString: """
         <message xmlns='jabber:client' type='chat' from='bot@example.org/device' to='account@example.org/device' id='m1'>

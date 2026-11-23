@@ -487,6 +487,11 @@ private enum ChatMessageLayoutRevision {
         hasher.combine(message.tailed)
         hasher.combine(String(describing: message.indicator))
         hasher.combine(message.messageWarningText)
+        for keyboard in message.botKeyboards {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            hasher.combine((try? encoder.encode(keyboard))?.base64EncodedString())
+        }
         hasher.combine(message.editDate?.timeIntervalSinceReferenceDate)
         combine(message.kind, into: &hasher)
         combine(message.attributedAuthor, into: &hasher)

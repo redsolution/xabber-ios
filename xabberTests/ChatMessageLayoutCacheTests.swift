@@ -160,6 +160,22 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         XCTAssertNotEqual(oldKey, editedKey)
     }
 
+    func testKeyboardSnapshotChangeInvalidatesLayoutAndContent() {
+        var first = makeDatasource(primary: "same", text: "Fallback")
+        let button = BotKeyboard.Button(id: nil, label: "Choose", action: .send("one"), documentIndex: 0)
+        let keyboard = BotKeyboard(kind: .inline, begin: 0, end: 8, language: nil, oneTime: false,
+                                   placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        first.botKeyboards = [keyboard]
+        var second = first
+        let changedButton = BotKeyboard.Button(id: nil, label: "Choose", action: .send("two"), documentIndex: 0)
+        second.botKeyboards = [BotKeyboard(kind: .inline, begin: 0, end: 8, language: nil, oneTime: false,
+                                          placeholder: nil, rows: [[changedButton]], hasRejectedButtons: false)]
+        XCTAssertFalse(ChatViewController.Datasource.compareContent(first, second))
+        XCTAssertNotEqual(ChatMessageLayoutKey(message: first, context: context(width: 390)),
+                          ChatMessageLayoutKey(message: second, context: context(width: 390)))
+        XCTAssertNotEqual(ChatMessageLayoutSignature(first), ChatMessageLayoutSignature(second))
+    }
+
     func testExactPrimaryRevisionInvalidationLeavesOtherResidentLayout() throws {
         let first = makeDatasource(primary: "first")
         let second = makeDatasource(primary: "second")

@@ -265,6 +265,33 @@ final class ChatDatasourceMappingThreadingTests: XCTestCase {
         XCTAssertEqual(secondRow.errorMetadata?["receipt"] as? Bool, true)
     }
 
+    func testKeyboardSnapshotUpdatesThroughCachedDatasetAndKeepsFallback() throws {
+        let reference = MessageReferenceStorageItem()
+        reference.primary = "keyboard-ref"
+        reference.kind = .keyboard
+        func keyboard(_ value: String) -> BotKeyboard {
+            let button = BotKeyboard.Button(id: nil, label: "Go", action: .send(value), documentIndex: 0)
+            return BotKeyboard(kind: .inline, begin: 0, end: 4, language: nil, oneTime: false,
+                               placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        }
+        try reference.setBotKeyboard(keyboard("one"))
+        let message = try seedMessage(primary: "keyboard-message", body: "Pick", reference: reference)
+        let controller = makeController()
+        let context = controller.captureDatasourceMappingContext()
+        let first = try XCTUnwrap(controller.mapDataset(dataset: [message.freeze()], context: context)
+            .datasource.first { $0.primary == message.primary })
+        XCTAssertEqual(first.botKeyboards, [keyboard("one")])
+        XCTAssertEqual(messageText(first.kind), "Pick")
+
+        let realm = try WRealm.safe()
+        try realm.write { try reference.setBotKeyboard(keyboard("two")) }
+        let second = try XCTUnwrap(controller.mapDataset(dataset: [message.freeze()], context: context)
+            .datasource.first { $0.primary == message.primary })
+        XCTAssertEqual(second.botKeyboards, [keyboard("two")])
+        XCTAssertEqual(first.botKeyboards, [keyboard("one")])
+        XCTAssertEqual(messageText(second.kind), "Pick")
+    }
+
     func testRevealOneSensitiveReferenceInvalidatesOnlyItsOwningRichModel() throws {
         let controller = makeController()
         let baseContext = controller.captureDatasourceMappingContext()

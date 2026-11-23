@@ -2506,6 +2506,7 @@ class ChatViewController: MessagesViewController {
         
         var avatarUrl: String?
         var attributedAuthor: NSAttributedString? = nil
+        var botKeyboards: [BotKeyboard] = []
         
         static func compareContent(_ a: ChatViewController.Datasource, _ b: ChatViewController.Datasource) -> Bool {
             return a.primary == b.primary &&
@@ -2527,6 +2528,7 @@ class ChatViewController: MessagesViewController {
                 a.isUnresolvedLiveUnread == b.isUnresolvedLiveUnread &&
                 ChatViewController.Datasource.iconForMetadata(for: a.errorMetadata) == ChatViewController.Datasource.iconForMetadata(for: b.errorMetadata) &&
                 a.messageWarningText == b.messageWarningText &&
+                a.botKeyboards == b.botKeyboards &&
                 a.selectedSearchResultId == b.selectedSearchResultId &&
                 a.queryIds == b.queryIds &&
 //                a.tailed == b.tailed &&
