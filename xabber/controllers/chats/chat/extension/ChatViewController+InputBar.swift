@@ -539,6 +539,8 @@ extension ChatViewController {
 
     @objc
     func keyboardDidShowNotification(_ notification: Notification) {
+        self.view.layoutIfNeeded()
+        self.xabberInputView?.updateBotOverlayLayout()
         if self.xabberInputView?.textField.isFirstResponder == true {
             finishStickerKeyboardHandoff()
         }
@@ -706,6 +708,7 @@ extension ChatViewController {
                 wasNearBottom: wasNearBottom,
                 visibleAnchor: visibleAnchor
             )
+            self.xabberInputView?.updateBotOverlayLayout()
         }
 
         let usesInteractiveDismissMode =

@@ -2980,6 +2980,18 @@ class ModernXabberInputView: UIView {
         updateBotStartControl()
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            botCommandPanel.removeFromSuperview()
+            botCommandButton.removeFromSuperview()
+            botStartButton.removeFromSuperview()
+        } else {
+            refreshBotCommandSuggestions()
+            updateBotStartControl()
+        }
+    }
+
     private func stickerSuggestionHitView(for point: CGPoint, with event: UIEvent?) -> UIView? {
         guard stickerSuggestions.superview != nil else { return nil }
         return stickerSuggestions.hitTest(stickerSuggestions.convert(point, from: self), with: event)
@@ -4357,10 +4369,27 @@ class ModernXabberInputView: UIView {
         self.mentionPanel.removeFromSuperview()
     }
 
+    private var botOverlayHost: UIView? {
+        var responder: UIResponder? = self
+        while let next = responder?.next {
+            if let controller = next as? UIViewController, controller.isViewLoaded,
+               controller.view.window === window {
+                return controller.view
+            }
+            responder = next
+        }
+        return nil
+    }
+
+    func updateBotOverlayLayout() {
+        layoutBotCommands()
+        layoutBotStart()
+    }
+
     func refreshBotCommandSuggestions() {
         guard botCommandsAllowed, let scope = botCommandScope, state == .normal, textField.isFirstResponder,
               textField.isEditable, textField.markedTextRange == nil,
-              let text = textField.attributedText, let host = superview,
+              let text = textField.attributedText, let host = botOverlayHost,
               let commands = botCommandSuggestionsProvider?(), !commands.isEmpty else {
             hideBotCommands()
             return
@@ -4388,11 +4417,16 @@ class ModernXabberInputView: UIView {
     }
 
     private func layoutBotCommands() {
-        guard let host = superview, botCommandButton.superview === host else { return }
+        guard let host = botOverlayHost, botCommandButton.superview === host else { return }
         botCommandButton.frame = convert(CGRect(x: 4, y: -38, width: 32, height: 32), to: host)
         if !botCommandPanel.isHidden {
-            let height = min(240, CGFloat(botCommandPanel.tableViewRowCount) * 52)
-            botCommandPanel.frame = convert(CGRect(x: 40, y: -height - 8, width: max(180, bounds.width - 84), height: height), to: host)
+            let desiredHeight = min(240, CGFloat(botCommandPanel.tableViewRowCount) * 52)
+            let composerFrame = convert(bounds, to: host)
+            let safe = host.bounds.inset(by: host.safeAreaInsets)
+            let height = min(desiredHeight, max(0, composerFrame.minY - safe.minY - 8))
+            let width = min(max(180, bounds.width - 84), safe.width)
+            let x = min(max(safe.minX, composerFrame.minX + 40), safe.maxX - width)
+            botCommandPanel.frame = CGRect(x: x, y: composerFrame.minY - height - 8, width: width, height: height)
         }
     }
 
@@ -4408,14 +4442,14 @@ class ModernXabberInputView: UIView {
         let visible = botStartVisible && botStartAction != nil && state == .normal && botCommandPanel.isHidden
         botStartButton.isHidden = !visible
         botStartButton.isEnabled = visible && botStartEnabled
-        if visible, let host = superview, botStartButton.superview !== host {
+        if visible, let host = botOverlayHost, botStartButton.superview !== host {
             host.addSubview(botStartButton)
         }
         layoutBotStart()
     }
 
     private func layoutBotStart() {
-        guard let host = superview, botStartButton.superview === host else { return }
+        guard let host = botOverlayHost, botStartButton.superview === host else { return }
         let width = max(72, botStartButton.intrinsicContentSize.width + 24)
         botStartButton.frame = convert(CGRect(x: bounds.width - width - 4, y: -38, width: width, height: 32), to: host)
     }
