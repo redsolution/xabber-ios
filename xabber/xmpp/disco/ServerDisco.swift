@@ -184,10 +184,13 @@ class ServerDiscoManager: AbstractXMPPManager {
 
     open func register(_ module: AbstractXMPPManager) {
         module.namespaces().forEach { feature in
-            if !features.contains(feature) {
-                clientFeatures.append(feature)
-            }
+            registerClientFeature(feature)
         }
+    }
+
+    func registerClientFeature(_ feature: String) {
+        guard !feature.isEmpty, !clientFeatures.contains(feature) else { return }
+        clientFeatures.append(feature)
     }
 
     open func configure(_ xmppStream: XMPPStream) {
@@ -1240,9 +1243,10 @@ class ServerDiscoManager: AbstractXMPPManager {
     }
 
 //    Identity block
-    open func sendIdentity(_ xmppStream: XMPPStream, to jid: XMPPJID?, for elementId: String) {
+    open func sendIdentity(_ xmppStream: XMPPStream, to jid: XMPPJID?, for elementId: String,
+                           node: String? = nil) {
         let query = DDXMLElement(name: "query", xmlns: "http://jabber.org/protocol/disco#info")
-        query.addAttribute(withName: "node", stringValue: "https://www.xabber.com/clients/xabber/ios")
+        if let node { query.addAttribute(withName: "node", stringValue: node) }
         let identity = DDXMLElement.element(withName: "identity") as! DDXMLElement
         identity.addAttribute(withName: "category", stringValue: "client")
         identity.addAttribute(withName: "name", stringValue: ServerDiscoManager.clientName)
@@ -1262,8 +1266,9 @@ class ServerDiscoManager: AbstractXMPPManager {
             if iq.element(forName: "query")?.xmlns() == "http://jabber.org/protocol/disco#info" {
                 guard let from = iq.from else { return false }
                 guard let elementId = iq.elementID else { return false }
+                let requestedNode = iq.element(forName: "query")?.attributeStringValue(forName: "node")
                 AccountManager.shared.find(for: self.owner)?.action({ user, stream in
-                    user.disco.sendIdentity(stream, to: from, for: elementId)
+                    user.disco.sendIdentity(stream, to: from, for: elementId, node: requestedNode)
                 })
                 return true
             }
@@ -1291,6 +1296,35 @@ class ServerDiscoManager: AbstractXMPPManager {
                 return
         }
         requestIdentity(xmppStream, for: jid, node: [node, ver].joined(separator: "#"))
+    }
+
+    /// Probe the bare JID even before subscription or resource presence exists.
+    func requestBotIdentity(_ stream: XMPPStream, jid: String) {
+        guard stream.isAuthenticated, let bare = XMPPJID(string: jid)?.bare,
+              let target = XMPPJID(string: bare) else { return }
+        let id = stream.generateUUID
+        botDiscoveryLock.lock()
+        guard !botDiscoveryRequests.values.contains(target.full) else {
+            botDiscoveryLock.unlock()
+            return
+        }
+        botDiscoveryRequests[id] = target.full
+        botDiscoveryLock.unlock()
+        let query = DDXMLElement(name: "query", xmlns: "http://jabber.org/protocol/disco#info")
+        queryIds.insert(id)
+        stream.send(XMPPIQ(iqType: .get, to: target, elementID: id, child: query))
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self else { return }
+            self.botDiscoveryLock.lock()
+            self.botDiscoveryRequests.removeValue(forKey: id)
+            self.botDiscoveryLock.unlock()
+        }
+    }
+
+    func clearBotDiscoveryRequests() {
+        botDiscoveryLock.lock()
+        botDiscoveryRequests.removeAll()
+        botDiscoveryLock.unlock()
     }
 
     func requestIdentity(_ xmppStream: XMPPStream, for jid: XMPPJID, node: String? = nil) {
@@ -1327,9 +1361,7 @@ class ServerDiscoManager: AbstractXMPPManager {
         // Scheduling disconnect work here would form a weak reference to a deallocating object.
         guard !isDeinitializing else { return }
         cancelCloudDiscoveryForDisconnect()
-        botDiscoveryLock.lock()
-        botDiscoveryRequests.removeAll()
-        botDiscoveryLock.unlock()
+        clearBotDiscoveryRequests()
         queryIds.removeAll()
     }
 

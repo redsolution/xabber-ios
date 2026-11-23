@@ -461,6 +461,19 @@ final class ServerDiscoCapabilityMergeTests: XCTestCase {
         )
     }
 
+    func testBotDiscoProbeRejectsUncorrelatedPeerBeforeAcceptingCorrectResponse() throws {
+        let account = makeAccount(graceInterval: 0.02)
+        let stream = BotDiscoCapturingStream()
+        account.disco.requestBotIdentity(stream, jid: "weather@example.test")
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        let spoof = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='attacker@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        account.disco.observeBotIdentity(spoof)
+        XCTAssertFalse(account.presences.isKnownBot(jid: "attacker@example.test"))
+        let result = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        account.disco.observeBotIdentity(result)
+        XCTAssertTrue(account.presences.isKnownBot(jid: "weather@example.test"))
+    }
+
     private func makeAccountAndConfigureDiscovery(
         graceInterval: TimeInterval = 0.02
     ) -> (Account, ServerDiscoCapabilityCapturingStream) {
@@ -554,6 +567,12 @@ final class ServerDiscoCapabilityMergeTests: XCTestCase {
 
 private enum ServerDiscoCapabilityMergeTestError: Error {
     case missingTerminalCapabilities
+}
+
+private final class BotDiscoCapturingStream: XMPPStream {
+    var sent: [DDXMLElement] = []
+    override var isAuthenticated: Bool { true }
+    override func send(_ element: DDXMLElement) { sent.append(element) }
 }
 
 private final class ServerDiscoCapabilityCapturingStream: XMPPStream {
@@ -691,6 +710,16 @@ final class BotCatalogTransportTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([BotCommand].self, from: XCTUnwrap(snapshot.data)), [])
     }
 
+    func testFetchAlsoProbesDiscoBeforeSubscription() {
+        var probed: [String] = []
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true },
+                                        onDiscoveryNeeded: { peer, _ in probed.append(peer) })
+        let stream = Stream()
+        manager.fetch(jid: "weather@example.test/resource", on: stream)
+        manager.fetch(jid: "weather@example.test", on: stream)
+        XCTAssertEqual(probed, ["weather@example.test"])
+    }
+
     func testPushWinsOverEarlierFetchAndKeepsBodyInMessagePipeline() throws {
         let previous = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
@@ -726,5 +755,28 @@ final class BotCatalogTransportTests: XCTestCase {
         XCTAssertTrue(manager.receive(iq: response, from: stream))
         let realm = try WRealm.safe()
         XCTAssertNil(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+    }
+}
+
+final class BotCapabilityAdvertisementTests: XCTestCase {
+    private final class Stream: XMPPStream {
+        var sent: [DDXMLElement] = []
+        override func send(_ element: DDXMLElement) { sent.append(element) }
+    }
+
+    func testCapabilitiesRegisterOnceAndRespondWithRequestedNode() throws {
+        let manager = ServerDiscoManager(withOwner: "alice@example.test")
+        let feature = "https://xabber.com/protocol/bot-commands+notify"
+        manager.registerClientFeature(feature)
+        let version = manager.generateVer()
+        manager.registerClientFeature(feature)
+        XCTAssertEqual(manager.clientFeatures.filter { $0 == feature }.count, 1)
+        XCTAssertEqual(manager.generateVer(), version)
+        let stream = Stream()
+        let node = "https://www.xabber.com#\(version)"
+        manager.sendIdentity(stream, to: XMPPJID(string: "requester@example.test"), for: "id", node: node)
+        let query = try XCTUnwrap(stream.sent.first?.element(forName: "query"))
+        XCTAssertEqual(query.attributeStringValue(forName: "node"), node)
+        XCTAssertEqual(query.elements(forName: "feature").filter { $0.attributeStringValue(forName: "var") == feature }.count, 1)
     }
 }

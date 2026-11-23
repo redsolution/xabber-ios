@@ -92,6 +92,7 @@ extension Notification.Name {
 
 /// Correlates full PEP snapshots to an account, peer and authenticated stream.
 final class BotCatalogManager {
+    static let notificationFeature = "https://xabber.com/protocol/bot-commands+notify"
     private struct Request {
         let peer: String
         let stream: XMPPStream
@@ -103,6 +104,7 @@ final class BotCatalogManager {
     private static let eventNamespace = "http://jabber.org/protocol/pubsub#event"
     private let owner: String
     private let isCurrent: () -> Bool
+    private let onDiscoveryNeeded: (String, XMPPStream) -> Void
     private let lock = NSLock()
     private var pending: [String: Request] = [:]
     private var revisions: [String: UInt64] = [:]
@@ -110,9 +112,11 @@ final class BotCatalogManager {
     private var generation: UInt64 = 0
     var beforePersistForTesting: (() -> Void)?
 
-    init(owner: String, isCurrent: @escaping () -> Bool) {
+    init(owner: String, isCurrent: @escaping () -> Bool,
+         onDiscoveryNeeded: @escaping (String, XMPPStream) -> Void = { _, _ in }) {
         self.owner = owner
         self.isCurrent = isCurrent
+        self.onDiscoveryNeeded = onDiscoveryNeeded
     }
 
     func fetch(jid: String, on stream: XMPPStream) {
@@ -133,6 +137,7 @@ final class BotCatalogManager {
         items.addAttribute(withName: "node", stringValue: BotCommandsParser.namespace)
         pubsub.addChild(items)
         stream.send(XMPPIQ(iqType: .get, to: XMPPJID(string: peer), elementID: id, child: pubsub))
+        onDiscoveryNeeded(peer, stream)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) { [weak self] in
             guard let self else { return }
             self.lock.lock()

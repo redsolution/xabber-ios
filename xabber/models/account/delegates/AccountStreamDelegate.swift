@@ -538,6 +538,7 @@ extension Account: XMPPStreamDelegate {
         self.cancelDelayedConnectTimer()
         self.notifications.invalidateNotificationSyncSession()
         self.botCatalog.reset()
+        self.disco.clearBotDiscoveryRequests()
         self.push.clearSession()
         self.messageSchedule.clearSession()
         self.vcards.clearSession()

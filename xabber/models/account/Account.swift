@@ -3540,9 +3540,12 @@ final class Account: NSObject {
     var xTokens: XTokenManager
     var disco: ServerDiscoManager
     var presences: PresenceManager
-    lazy var botCatalog = BotCatalogManager(owner: jid) { [weak self] in
+    lazy var botCatalog = BotCatalogManager(owner: jid, isCurrent: { [weak self] in
         self?.presences.canPersistBotCatalog == true
-    }
+    }, onDiscoveryNeeded: { [weak self] peer, stream in
+        guard let self, !self.presences.isKnownBot(jid: peer) else { return }
+        self.disco.requestBotIdentity(stream, jid: peer)
+    })
     var messages: MessageManager
     var roster: RosterManager
     var mam: MessageArchiveManager {
@@ -4594,6 +4597,7 @@ final class Account: NSObject {
     }
     
     func registerModules() {
+        self.disco.registerClientFeature(BotCatalogManager.notificationFeature)
         self.disco.register(mam)
         self.disco.register(csi)
         self.disco.register(push)
