@@ -142,3 +142,69 @@ final class BotCallbackFlights {
         }
     }
 }
+
+/// One-use, in-memory authorization for a locally submitted callback.
+/// The caller's source check must not re-enter this coordinator.
+final class BotCallbackSendPermits {
+    private struct Permit {
+        let generation: UInt64
+        let destination: String
+        let payload: String
+        let deadline: TimeInterval
+        let isCurrent: () -> Bool
+    }
+
+    private let lock = NSLock()
+    private var permits: [String: Permit] = [:]
+    private let clock: () -> TimeInterval
+
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+    }
+
+    func reserve(_ message: XMPPMessage, generation: UInt64, isCurrent: @escaping () -> Bool) -> Bool {
+        guard let id = message.elementID, !id.isEmpty,
+              let to = message.to?.bare, !to.isEmpty,
+              let payload = Self.payload(message) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        let now = clock()
+        permits = permits.filter { $0.value.deadline > now }
+        guard permits[id] == nil, permits.count < 128 else { return false }
+        permits[id] = Permit(generation: generation, destination: to, payload: payload,
+                             deadline: now + 15, isCurrent: isCurrent)
+        return true
+    }
+
+    func authorize(_ message: XMPPMessage, generation: UInt64?) -> Bool {
+        guard let id = message.elementID else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let permit = permits.removeValue(forKey: id) else { return false }
+        return permit.deadline > clock() && generation == permit.generation && message.to?.bare == permit.destination &&
+            Self.payload(message) == permit.payload && permit.isCurrent()
+    }
+
+    func cancel(_ id: String?) {
+        guard let id else { return }
+        lock.lock()
+        permits.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        permits.removeAll()
+        lock.unlock()
+    }
+
+    private static func payload(_ message: XMPPMessage) -> String? {
+        guard message.type == "headline",
+              message.element(forName: "body") == nil,
+              SCEReceivePolicy.children(of: message, named: "private", xmlns: "urn:xmpp:carbons:2").count == 1,
+              SCEReceivePolicy.children(of: message, named: "no-store", xmlns: "urn:xmpp:hints").count == 1 else { return nil }
+        let callbacks = SCEReceivePolicy.children(of: message, named: "callback", xmlns: BotCallbackProtocol.namespace)
+        guard callbacks.count == 1, let callback = callbacks.first else { return nil }
+        return callback.xmlString
+    }
+}

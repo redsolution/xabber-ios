@@ -537,6 +537,7 @@ extension Account: XMPPStreamDelegate {
         )
         self.cancelDelayedConnectTimer()
         self.notifications.invalidateNotificationSyncSession()
+        self.botCallbackSendPermits.clear()
         self.botCatalog.reset()
         self.disco.clearBotDiscoveryRequests()
         self.push.clearSession()
@@ -1093,11 +1094,20 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, willSend message: XMPPMessage) -> XMPPMessage? {
-        guard sender === self.xmppStream else { return message }
+        let isBotCallback = !SCEReceivePolicy.children(of: message, named: "callback",
+                                                        xmlns: BotCallbackProtocol.namespace).isEmpty
+        guard sender === self.xmppStream else { return isBotCallback ? nil : message }
         let stanzaID = message.elementID ?? ""
         let isNormalDisplayed = stanzaID.hasPrefix("ChatMarkers: ") &&
             message.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0") != nil
         let isDeferredDisplayed = stanzaID.hasPrefix("deferred-displayed-")
+        if isBotCallback {
+            guard AccountManager.shared.find(for: jid) === self,
+                  botCallbackSendPermits.authorize(message, generation: archiveEngineConnectionGeneration(for: sender)) else {
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+        }
         if isNormalDisplayed || isDeferredDisplayed {
             guard AccountManager.shared.find(for: jid) === self,
                   let realm = try? WRealm.safe() else {
@@ -1114,7 +1124,7 @@ extension Account: XMPPStreamDelegate {
             }
         }
         guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true,
-            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed)) else { return nil }
+            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed || isBotCallback)) else { return nil }
         self.omemo.queuePreparedOMEMO2Transport(message, finalDelegate: true)
         return message
     }
@@ -1146,6 +1156,10 @@ extension Account: XMPPStreamDelegate {
             error: error
         )
 //        self.messages.changeMessageState(message, to: .error)
+        if !SCEReceivePolicy.children(of: message, named: "callback", xmlns: BotCallbackProtocol.namespace).isEmpty {
+            self.botCallbackSendPermits.cancel(message.elementID)
+            return
+        }
         if self.sendCoordinator.localSendFailed(message: message, error: error) {
             return
         }

@@ -86,6 +86,60 @@ final class BotCallbackProtocolTests: XCTestCase {
         XCTAssertFalse(BotCallbackProtocol.isScopedControl(missing, owner: "alice@example.test"))
     }
 
+    func testUnreadyAccountDoesNotQueueCallback() throws {
+        let owner = "bot-callback-\(UUID().uuidString)@example.test"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "bot-callback-unready"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        XCTAssertNil(account.sendBotCallbackWithoutQueue(peer: "bot@example.test",
+            sourceID: "m", buttonID: nil, data: "x", isCurrent: { true }))
+        XCTAssertEqual(account.startupQueuedStanzaCountForTests, 0)
+        let message = XMPPMessage(from: try XCTUnwrap(BotCallbackProtocol.makeCallback(
+            peer: "bot@example.test", stanzaID: "unsolicited", sourceID: "m", buttonID: nil, data: "x")))
+        XCTAssertNil(account.xmppStream(account.xmppStream, willSend: message))
+        XCTAssertEqual(account.startupQueuedStanzaCountForTests, 0)
+    }
+
+    func testSendPermitRejectsStaleGenerationAndSource() throws {
+        let permits = BotCallbackSendPermits()
+        let payload = try XCTUnwrap(BotCallbackProtocol.makeCallback(peer: "bot@example.test",
+            stanzaID: "callback-id", sourceID: "message", buttonID: "b", data: "payload"))
+        let message = XMPPMessage(from: payload)
+        var sourceIsCurrent = true
+        XCTAssertTrue(permits.reserve(message, generation: 12, isCurrent: { sourceIsCurrent }))
+        XCTAssertFalse(permits.authorize(message, generation: 13))
+        XCTAssertFalse(permits.authorize(message, generation: 12))
+
+        XCTAssertTrue(permits.reserve(message, generation: 12, isCurrent: { sourceIsCurrent }))
+        sourceIsCurrent = false
+        XCTAssertFalse(permits.authorize(message, generation: 12))
+        sourceIsCurrent = true
+        XCTAssertTrue(permits.reserve(message, generation: 12, isCurrent: { sourceIsCurrent }))
+        XCTAssertTrue(permits.authorize(message, generation: 12))
+        XCTAssertFalse(permits.authorize(message, generation: 12))
+    }
+
+    func testExpiredSendPermitDoesNotAuthorize() throws {
+        var now: TimeInterval = 1
+        let permits = BotCallbackSendPermits(clock: { now })
+        let message = XMPPMessage(from: try XCTUnwrap(BotCallbackProtocol.makeCallback(
+            peer: "bot@example.test", stanzaID: "expired", sourceID: "m", buttonID: nil, data: "x")))
+        XCTAssertTrue(permits.reserve(message, generation: 1, isCurrent: { true }))
+        now = 16
+        XCTAssertFalse(permits.authorize(message, generation: 1))
+    }
+
+    func testSendPermitBindsTheStanzaAndIsClearedOnReset() throws {
+        let permits = BotCallbackSendPermits()
+        let original = XMPPMessage(from: try XCTUnwrap(BotCallbackProtocol.makeCallback(peer: "bot@example.test", stanzaID: "callback-id", sourceID: "m", buttonID: nil, data: "x")))
+        let changed = XMPPMessage(from: try XCTUnwrap(BotCallbackProtocol.makeCallback(peer: "other@example.test", stanzaID: "callback-id", sourceID: "m", buttonID: nil, data: "x")))
+        XCTAssertTrue(permits.reserve(original, generation: 1, isCurrent: { true }))
+        XCTAssertFalse(permits.authorize(changed, generation: 1))
+        XCTAssertTrue(permits.reserve(original, generation: 1, isCurrent: { true }))
+        permits.clear()
+        XCTAssertFalse(permits.authorize(original, generation: 1))
+    }
+
     func testFlightsIsolateAccountsAndExpireWithQuarantine() {
         let flights = BotCallbackFlights(timeout: 15, quarantine: 15, limit: 4)
         let first = BotCallbackFlights.Key(owner: "alice", peer: "bot", sourceID: "m")

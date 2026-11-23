@@ -3546,6 +3546,7 @@ final class Account: NSObject {
         guard let self, !self.presences.isKnownBot(jid: peer) else { return }
         self.disco.requestBotIdentity(stream, jid: peer)
     })
+    let botCallbackSendPermits = BotCallbackSendPermits()
     var messages: MessageManager
     var roster: RosterManager
     var mam: MessageArchiveManager {
@@ -4206,6 +4207,42 @@ final class Account: NSObject {
         return .sent(stanzaId: stanzaID)
     }
 
+    /// A transient callback is never admitted to startup or durable queues.
+    /// The caller reserves the source flight before invoking this method.
+    @discardableResult
+    func sendBotCallbackWithoutQueue(peer: String, sourceID: String, buttonID: String?,
+                                     data: String, isCurrent: @escaping () -> Bool) -> PrimaryStreamSendResult? {
+        let stream = xmppStream
+        guard AccountManager.shared.find(for: jid) === self,
+              stream.isAuthenticated,
+              sendReadiness.snapshot.canFlushApplicationStanzas,
+              !isStartupBackgroundTrafficBlocked,
+              let generation = archiveEngineConnectionGeneration(for: stream),
+              isCurrent(),
+              let payload = BotCallbackProtocol.makeCallback(peer: peer, stanzaID: stream.generateUUID,
+                                                              sourceID: sourceID, buttonID: buttonID, data: data)
+        else { return nil }
+        let message = XMPPMessage(from: payload)
+        guard OMEMO2OptOutPolicy.allowsOutgoing(message, owner: jid, storage: omemo.omemo2Storage),
+              omemo.allowsPreparedOMEMO2Transport(message),
+              botCallbackSendPermits.reserve(message, generation: generation, isCurrent: isCurrent)
+        else { return nil }
+        let id = message.elementID ?? ""
+        let result = primaryStreamStanzaTracker.track(stanzaId: id, kind: .message, replayPolicy: .notReplayable)
+        if case .rejected = result {
+            botCallbackSendPermits.cancel(id)
+            return nil
+        }
+        guard stream === xmppStream, archiveEngineConnectionGeneration(for: stream) == generation,
+              sendReadiness.snapshot.canFlushApplicationStanzas, !isStartupBackgroundTrafficBlocked else {
+            botCallbackSendPermits.cancel(id)
+            _ = primaryStreamStanzaTracker.noteSendFiltered(id: id)
+            return nil
+        }
+        stream.send(message)
+        return .sent(stanzaId: id)
+    }
+
 #if DEBUG || CHAT_PERFORMANCE_LAB
     internal var startupQueuedStanzaCountForTests: Int { startupStanzaQueue.queuedCount }
 #endif
@@ -4550,6 +4587,7 @@ final class Account: NSObject {
     }
     
     func resetStream() {
+        self.botCallbackSendPermits.clear()
         self.botCatalog.reset()
         self.disco.clearBotDiscoveryRequests()
         PrivacyProxyClient.shared.streamDidDisconnect(self.xmppStream, owner: self.jid)
