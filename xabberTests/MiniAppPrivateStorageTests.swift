@@ -15,7 +15,7 @@ final class MiniAppPrivateStorageTests: XCTestCase {
         let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
         let namespace = try XCTUnwrap(scope.namespace(key: "state"))
         let read = try XCTUnwrap(MiniAppPrivateStorage.query(namespace: namespace, operation: .get))
-        XCTAssertEqual(read.attributeStringValue(forName: "xmlns"), "jabber:iq:private")
+        XCTAssertEqual(read.uri, "jabber:iq:private")
         let data = try XCTUnwrap(SCEReceivePolicy.children(of: read, named: "data", xmlns: namespace).first)
         XCTAssertEqual(data.stringValue ?? "", "")
         let write = try XCTUnwrap(MiniAppPrivateStorage.query(namespace: namespace, operation: .set("{\"v\":42}")))
@@ -28,5 +28,54 @@ final class MiniAppPrivateStorageTests: XCTestCase {
         XCTAssertNil(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "bad:scope"))
         XCTAssertNil(MiniAppPrivateStorage.Scope(bot: "", appID: "game"))
         XCTAssertNil(MiniAppPrivateStorage.query(namespace: "urn:test", operation: .set(String(repeating: "x", count: 65537))))
+    }
+
+    func testResultIsCorrelatedToOwnIQAndCompletesOnce() throws {
+        let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
+        var sent: XMPPIQ?
+        var values: [String] = []
+        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true },
+            send: { sent = $0; return true })
+        XCTAssertTrue(service.begin(id: "sdk-1", key: "state", operation: .get, now: 0) { result in
+            if case let .value(value) = result, let dictionary = value as? [String: Int] {
+                values.append("\(dictionary["x"] ?? 0)")
+            }
+        })
+        let id = try XCTUnwrap(sent?.elementID)
+        let ns = try XCTUnwrap(scope.namespace(key: "state"))
+        let response = try XCTUnwrap(XMPPIQ(iqType: .result, elementID: id,
+            child: MiniAppPrivateStorage.query(namespace: ns, operation: .set("{\"x\":1}"))))
+        XCTAssertTrue(service.receive(response, now: 1))
+        XCTAssertFalse(service.receive(response, now: 2))
+        XCTAssertEqual(values, ["1"])
+    }
+
+    func testTimeoutAndLogoutCancelPendingAndIgnoreLateReplies() throws {
+        let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
+        var id: String?
+        var errors = 0
+        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true }, send: {
+            id = $0.elementID
+            return true
+        })
+        XCTAssertTrue(service.begin(id: "sdk-1", key: "state", operation: .remove, now: 0) { result in
+            if case .failure = result { errors += 1 }
+        })
+        service.expire(now: 30)
+        service.invalidate()
+        XCTAssertEqual(errors, 1)
+        let response = try XCTUnwrap(XMPPIQ(iqType: .result, elementID: try XCTUnwrap(id), child: nil))
+        XCTAssertFalse(service.receive(response, now: 31))
+    }
+
+    func testSameKeyCannotBeWrittenConcurrently() throws {
+        let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
+        var iq: XMPPIQ?
+        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true }, send: { iq = $0; return true })
+        XCTAssertTrue(service.begin(id: "1", key: "state", operation: .set("1"), now: 0) { _ in })
+        XCTAssertFalse(service.begin(id: "2", key: "state", operation: .remove, now: 1) { _ in })
+        let response = XMPPIQ(iqType: .result, elementID: try XCTUnwrap(iq?.elementID), child: nil)
+        XCTAssertTrue(service.receive(response, now: 2))
+        XCTAssertTrue(service.begin(id: "2", key: "state", operation: .remove, now: 3) { _ in })
     }
 }
