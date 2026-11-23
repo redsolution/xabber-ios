@@ -704,8 +704,9 @@ final class BotCatalogStoreTests: XCTestCase {
 final class BotCatalogTransportTests: XCTestCase {
     private final class Stream: XMPPStream {
         var sent: [DDXMLElement] = []
+        var onSend: (() -> Void)?
         override var isAuthenticated: Bool { true }
-        override func send(_ element: DDXMLElement) { sent.append(element) }
+        override func send(_ element: DDXMLElement) { sent.append(element); onSend?() }
     }
 
     func testFetchAcceptsOnlyCorrelatedPeerAndPersistsSnapshot() throws {
@@ -813,6 +814,55 @@ final class BotCatalogTransportTests: XCTestCase {
         let response = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
         XCTAssertTrue(manager.receive(iq: response, from: stream))
         XCTAssertEqual(resetFinished.wait(timeout: .now() + 2), .success)
+    }
+
+    func testUnsupportedMessageTypesCannotChangeCatalog() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        for type in ["groupchat", "error"] {
+            let message = try XMPPMessage(xmlString: "<message type='\(type)' from='weather@example.test'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></event></message>")
+            XCTAssertFalse(manager.receive(message: message, from: stream))
+        }
+        let realm = try WRealm.safe()
+        XCTAssertNil(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+    }
+
+    func testDelayedEventPreservesCurrentSnapshotAndRequestsFreshState() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let store = BotCatalogStore(owner: "alice@example.test")
+        let peer = "weather@example.test"
+        let original = Data("existing snapshot".utf8)
+        try store.replace(jid: peer, itemID: "current", data: original, realm: realm)
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        let refresh = expectation(description: "delayed event requests a fresh snapshot")
+        stream.onSend = { refresh.fulfill() }
+        let delayed = try XMPPMessage(xmlString: "<message from='weather@example.test'><delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></event></message>")
+        XCTAssertTrue(manager.receive(message: delayed, from: stream))
+        XCTAssertEqual(store.snapshot(jid: peer, realm: realm)?.data, original)
+        wait(for: [refresh], timeout: 3)
+        XCTAssertEqual(stream.sent.count, 1)
+    }
+
+    func testOfflineStorageEventRequestsFreshStateEvenWithoutDelayElement() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        let refresh = expectation(description: "offline storage event requests refresh")
+        stream.onSend = { refresh.fulfill() }
+        let message = try XMPPMessage(xmlString: "<message from='weather@example.test'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></event></message>")
+        XCTAssertTrue(manager.receive(message: message, from: stream, delayed: true))
+        let realm = try WRealm.safe()
+        XCTAssertNil(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+        wait(for: [refresh], timeout: 3)
     }
 }
 

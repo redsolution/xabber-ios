@@ -194,8 +194,9 @@ final class BotCatalogManager {
 
     /// Returns true only when a pure BOTCMD service event was consumed.
     @discardableResult
-    func receive(message: XMPPMessage, from stream: XMPPStream) -> Bool {
+    func receive(message: XMPPMessage, from stream: XMPPStream, delayed: Bool = false) -> Bool {
         guard stream.isAuthenticated, isCurrent(),
+              ["normal", "chat", "headline"].contains(message.type ?? "normal"),
               let sender = message.from?.bare, sender != owner,
               let event = message.element(forName: "event", xmlns: Self.eventNamespace) else { return false }
         if let to = message.to, to.bare != owner || (to.resource != nil && to.full != stream.myJID?.full) {
@@ -215,7 +216,9 @@ final class BotCatalogManager {
             $0.uri == Self.eventNamespace && existing?.itemID != nil &&
                 $0.attributeStringValue(forName: "id") == existing?.itemID
         }
-        if purge == nil, items?.elements(forName: "item").isEmpty != false,
+        let isDelayed = delayed || message.element(forName: "delay", xmlns: "urn:xmpp:delay") != nil ||
+            message.element(forName: "x", xmlns: "jabber:x:delay") != nil
+        if !isDelayed, purge == nil, items?.elements(forName: "item").isEmpty != false,
            !retracts.isEmpty, !retractsCurrent {
             // A retract of a different item does not supersede an in-flight fetch.
             return message.element(forName: "body") == nil
@@ -226,6 +229,12 @@ final class BotCatalogManager {
         let eventGeneration = generation
         lock.unlock()
 
+        if isDelayed {
+            // PEP events have no authoritative revision; a delayed event may
+            // describe an older snapshot than the one already persisted.
+            scheduleRefresh(peer: sender, stream: stream)
+            return message.element(forName: "body") == nil
+        }
         if let items, let (itemID, data) = Self.snapshot(from: items) {
             if existing?.accessDenied == true ||
                 (itemID != "current" && existing?.itemID != nil && existing?.itemID != itemID) {

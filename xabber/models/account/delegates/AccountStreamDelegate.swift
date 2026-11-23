@@ -785,6 +785,10 @@ extension Account: XMPPStreamDelegate {
         }
         //pass delayed message from offline storage, cos it doesnt have unique stanza id
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
+            if sender === self.xmppStream && sender.isAuthenticated,
+               !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message) {
+                _ = self.botCatalog.receive(message: message, from: sender, delayed: true)
+            }
             return
         }
         if sender === self.xmppStream && sender.isAuthenticated,
