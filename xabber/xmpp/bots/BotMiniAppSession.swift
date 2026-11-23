@@ -1,5 +1,13 @@
 import Foundation
 
+enum BotMiniAppMinimizePolicy {
+    static func canResume(identity: BotMiniAppSession.Identity, owner: String, bot: String,
+                          scene: String?, foreground: Bool, accountCurrent: Bool) -> Bool {
+        identity.owner == owner && identity.bot == bot && identity.sceneID == scene &&
+            foreground && accountCurrent
+    }
+}
+
 /// Owned by the presenting scene. Call its methods from the same serial context.
 final class BotMiniAppSession {
     struct Origin: Hashable {

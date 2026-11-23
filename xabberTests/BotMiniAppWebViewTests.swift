@@ -1,8 +1,63 @@
 import XCTest
+import UIKit
 import WebKit
 @testable import xabber
 
 final class BotMiniAppWebViewTests: XCTestCase {
+    func testDisabledAccountCannotKeepMinimizedSession() {
+        XCTAssertFalse(BotMiniAppPresentationPolicy.canKeepSession(
+            accountEnabled: false, botBlocked: false, botEligible: true))
+        XCTAssertTrue(BotMiniAppPresentationPolicy.canKeepSession(
+            accountEnabled: true, botBlocked: false, botEligible: true))
+        XCTAssertFalse(BotMiniAppPresentationPolicy.canKeepSession(
+            accountEnabled: true, botBlocked: true, botEligible: true))
+    }
+    func testMinimizingPreservesPageAndOffersExplicitReconnect() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let session = BotMiniAppSession(identity: identity)
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        controller.loadViewIfNeeded()
+        let minimize = try XCTUnwrap(controller.navigationItem.leftBarButtonItems?.first {
+            $0.accessibilityIdentifier == "bot-mini-app-minimize"
+        })
+        XCTAssertFalse(minimize.isEnabled)
+        let page = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? WKWebView }.first)
+        controller.suspendForMinimize()
+        XCTAssertTrue(controller.view.subviews.contains { $0 === page })
+        XCTAssertNotEqual(session.state, .closed)
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "bot-mini-app-reconnect")
+        controller.close()
+        XCTAssertEqual(session.state, .closed)
+    }
+
+    func testBackgroundSuspensionShowsRecoveryWithoutResending() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let session = BotMiniAppSession(identity: identity)
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data("field=once".utf8)
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
+            request: request, title: "Bot", closeTitle: "Close"))
+        var loads = 0
+        controller.onWebViewCreated = { _ in loads += 1 }
+        controller.loadViewIfNeeded()
+        controller.suspendForBackground()
+        XCTAssertEqual(session.state, .suspended)
+        XCTAssertEqual(loads, 1)
+        XCTAssertTrue(controller.view.subviews.compactMap { $0 as? UITextView }.contains {
+            !$0.isHidden && !($0.text ?? "").isEmpty
+        })
+        XCTAssertNotNil(controller.navigationItem.leftBarButtonItems?.first {
+            $0.accessibilityIdentifier == "bot-mini-app-close"
+        })
+        controller.close()
+        XCTAssertEqual(session.state, .closed)
+    }
     func testReconnectOnlyAllowsGETToOriginalOrigin() throws {
         let origin = try XCTUnwrap(BotMiniAppSession.Origin(url: URL(string: "https://example.test/app")!))
         XCTAssertTrue(BotMiniAppReconnectPolicy.canReopen(url: URL(string: "https://example.test/next"),

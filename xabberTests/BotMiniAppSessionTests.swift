@@ -2,6 +2,21 @@ import XCTest
 @testable import xabber
 
 final class BotMiniAppSessionTests: XCTestCase {
+    func testMinimizedSessionRequiresSameAccountChatAndForegroundScene() throws {
+        let app = try identity()
+        XCTAssertTrue(BotMiniAppMinimizePolicy.canResume(identity: app, owner: app.owner, bot: app.bot,
+                                                         scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResume(identity: app, owner: "other", bot: app.bot,
+                                                          scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResume(identity: app, owner: app.owner, bot: "other",
+                                                          scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResume(identity: app, owner: app.owner, bot: app.bot,
+                                                          scene: "other", foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResume(identity: app, owner: app.owner, bot: app.bot,
+                                                          scene: app.sceneID, foreground: false, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResume(identity: app, owner: app.owner, bot: app.bot,
+                                                          scene: app.sceneID, foreground: true, accountCurrent: false))
+    }
     private func identity(owner: String = "alice@example.org", bot: String = "bot@example.org", app: String? = "game", origin: String = "https://example.org", scene: String = "scene-1") throws -> BotMiniAppSession.Identity {
         try XCTUnwrap(BotMiniAppSession.Identity(owner: owner, bot: bot, appID: app, url: XCTUnwrap(URL(string: origin)), sceneID: scene))
     }

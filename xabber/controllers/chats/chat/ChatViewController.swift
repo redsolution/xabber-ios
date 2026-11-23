@@ -2332,6 +2332,7 @@ struct ChatTimelineStoreSnapshotApplyCoordinator {
 }
 
 class ChatViewController: MessagesViewController {
+    var minimizedBotApp: BotMiniAppMinimizedHandle?
     static let staleDatasourceFallbackPrimary = "stale-datasource-fallback"
 
     #if DEBUG || CHAT_PERFORMANCE_LAB
