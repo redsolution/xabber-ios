@@ -3,6 +3,14 @@ import XCTest
 
 @MainActor
 final class MessageLabelLinkHitTestingTests: XCTestCase {
+    func testBotButtonURLPolicyAcceptsOnlyAbsoluteHTTPSWithoutCredentials() {
+        XCTAssertEqual(BotButtonURLPolicy.validatedURL("https://example.org:8443/a%20b?q=1")?.host, "example.org")
+        for value in ["http://example.org", "//example.org", "javascript:alert(1)",
+                      "https://user:password@example.org", "https:///path", "https://example.org/\nnext"] {
+            XCTAssertNil(BotButtonURLPolicy.validatedURL(value), value)
+        }
+    }
+
     func testAttributedLinkInvokesExactlyOneURLCallback() {
         let (label, delegate) = makeLinkedLabel(destination: "https://one.example")
 
