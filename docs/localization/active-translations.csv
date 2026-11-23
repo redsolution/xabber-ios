@@ -1771,6 +1771,17 @@ message_signing__title__signature_decrypted,Signature decrypted,Подпись �
 message_signing__title__signature_valid,Signature valid,Подпись действительна,Signature valide,Firma válida,التوقيع صالح,签名有效
 message_signing__title__signed_message_info,Signed message info,Сведения о подписанном сообщении,Informations sur le message signé,Información del mensaje firmado,معلومات الرسالة الموقعة,已签名消息信息
 message_signing__title__skip,Skip,Пропустить,Passer,Omitir,تخطي,跳过
+mini_app_access_allow,Allow,Разрешить,Autoriser,Permitir,السماح,允许
+mini_app_access_deny,Open without access,Открыть без доступа,Ouvrir sans accès,Abrir sin acceso,فتح دون وصول,在不授权的情况下打开
+mini_app_access_message,"Allow %@ on %@ to send data to its bot, open chats and access app storage? Saved data may be unavailable if the website changed.","Разрешить %@ на %@ отправлять данные своему боту, открывать чаты и использовать хранилище приложения? Сохранённые данные могут быть недоступны при смене сайта.","Autoriser %@ sur %@ à envoyer des données à son bot, à ouvrir des discussions et à accéder au stockage de l’application ? Les données enregistrées peuvent être indisponibles si le site a changé.","¿Permitir que %@ en %@ envíe datos a su bot, abra chats y acceda al almacenamiento de la aplicación? Es posible que los datos guardados no estén disponibles si el sitio ha cambiado.",هل تسمح لـ %@ على %@ بإرسال البيانات إلى الروبوت وفتح المحادثات والوصول إلى مساحة تخزين التطبيق؟ قد لا تتوفر البيانات المحفوظة إذا تغير الموقع.,允许 %@ 在 %@ 向其机器人发送数据、打开聊天并访问应用存储吗？如果网站发生变化，已保存的数据可能不可用。
+mini_app_access_title,Mini app access,Доступ мини-приложения,Accès de la mini-app,Acceso de la miniaplicación,وصول التطبيق المصغر,小程序访问权限
+mini_app_continue,Continue app,Продолжить,Continuer,Continuar,متابعة التطبيق,继续使用
+mini_app_minimize,Minimize,Свернуть,Réduire,Minimizar,تصغير,最小化
+mini_app_open_failed,Unable to open this page,Не удалось открыть страницу,Impossible d’ouvrir cette page,No se pudo abrir esta página,تعذر فتح هذه الصفحة,无法打开此页面
+mini_app_reconnect,Reopen app,Открыть снова,Rouvrir l’application,Reabrir app,إعادة فتح التطبيق,重新打开应用
+mini_app_reconnect_message,Reopen this page to restore mini-app access?,"Открыть эту страницу снова, чтобы восстановить доступ мини-приложения?",Rouvrir cette page pour rétablir l’accès de la mini-app ?,¿Volver a abrir esta página para restablecer el acceso de la miniaplicación?,هل تريد إعادة فتح هذه الصفحة لاستعادة وصول التطبيق المصغر؟,重新打开此页面以恢复小程序访问权限吗？
+mini_app_reconnect_post_message,Close this page and open the app again from the bot.,Закройте эту страницу и откройте приложение снова через бота.,Fermez cette page et rouvrez l’application depuis le bot.,Cierra esta página y vuelve a abrir la aplicación desde el bot.,أغلق هذه الصفحة وأعد فتح التطبيق من الروبوت.,关闭此页面，然后通过机器人重新打开应用。
+mini_app_reconnect_title,Restore mini-app access,Восстановить доступ мини-приложения,Rétablir l’accès de la mini-app,Restablecer el acceso de la miniaplicación,استعادة وصول التطبيق المصغر,恢复小程序访问权限
 motivating_oneliner,"Ready to rock?
 
 Groovy!

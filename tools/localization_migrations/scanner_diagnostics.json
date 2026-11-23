@@ -2,6 +2,18 @@
   "migrations": [],
   "exclusions": [
     {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "title",
+      "value": "Open mini app fixture",
+      "reason": "Debug-only UI test fixture action."
+    },
+    {
+      "path": "xabber/xmpp/bots/BotWebAppLaunch.swift",
+      "sink": "description",
+      "value": "BotWebAppLaunch.Descriptor(redacted)",
+      "reason": "Redacted internal diagnostic description, not user-visible text."
+    },
+    {
       "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
       "sink": "body",
       "value": "MessageManager.BotKeyboard",
