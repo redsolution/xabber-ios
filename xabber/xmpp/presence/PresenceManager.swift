@@ -24,6 +24,10 @@ import RxSwift
 import XMPPFramework
 import Network
 
+extension Notification.Name {
+    static let botIdentityDidChange = Notification.Name("botIdentityDidChange")
+}
+
 /// Coalesces inbound contact presence before persistence. Ordinary status for
 /// a full JID is last-value-wins, while device-bearing and unavailable stanzas
 /// retain a separate lifecycle lane so reconciliation events are not dropped.
@@ -189,6 +193,39 @@ final class PresenceBatchAccumulator {
 }
 
 class PresenceManager: AbstractXMPPManager {
+
+    private let botIdentityLock = NSLock()
+    private var confirmedBotJIDs: Set<String> = []
+
+    /// Positive evidence is retained across temporary presence and disco failures.
+    /// Each PresenceManager belongs to a single account.
+    func isKnownBot(jid: String) -> Bool {
+        guard let bare = XMPPJID(string: jid)?.bare else { return false }
+        botIdentityLock.lock()
+        defer { botIdentityLock.unlock() }
+        return confirmedBotJIDs.contains(bare)
+    }
+
+    func confirmBot(jid: String) {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return }
+        botIdentityLock.lock()
+        let inserted = confirmedBotJIDs.insert(bare).inserted
+        botIdentityLock.unlock()
+        guard inserted else { return }
+        NotificationCenter.default.post(name: .botIdentityDidChange, object: nil,
+                                        userInfo: ["owner": owner, "jid": bare])
+    }
+
+    func observeBotPresence(_ presence: XMPPPresence) {
+        guard presence.type == nil || presence.type == "available",
+              let from = presence.from,
+              from.bare != owner,
+              presence.element(forName: "group", xmlns: GroupProtocolNamespace.groups) == nil,
+              presence.element(forName: "x", xmlns: "https://xabber.com/protocol/bot") != nil else {
+            return
+        }
+        confirmBot(jid: from.bare)
+    }
 
     private struct PresencePersistenceBatch {
         let id: UInt64

@@ -577,3 +577,33 @@ private final class ServerDiscoCapabilityCapturingStream: XMPPStream {
         discoInfoRequestTargets.filter { $0 == target }.count
     }
 }
+
+final class BotIdentityEvidenceTests: XCTestCase {
+    func testPresenceEvidenceRequiresDirectBotMarkerAndKeepsAccountScope() throws {
+        let first = PresenceManager(withOwner: "alice@example.test", withoutSubscribtion: true)
+        let second = PresenceManager(withOwner: "bob@example.test", withoutSubscribtion: true)
+        let valid = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='weather@example.test/mobile'><x xmlns='https://xabber.com/protocol/bot'><name>Weather</name></x></presence>"))
+        let nested = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='other@example.test/mobile'><wrapper><x xmlns='https://xabber.com/protocol/bot'/></wrapper></presence>"))
+        let wrong = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='wrong@example.test/mobile'><x xmlns='urn:other'/></presence>"))
+
+        first.observeBotPresence(valid)
+        first.observeBotPresence(nested)
+        first.observeBotPresence(wrong)
+
+        XCTAssertTrue(first.isKnownBot(jid: "weather@example.test"))
+        XCTAssertFalse(first.isKnownBot(jid: "other@example.test"))
+        XCTAssertFalse(first.isKnownBot(jid: "wrong@example.test"))
+        XCTAssertFalse(second.isKnownBot(jid: "weather@example.test"))
+    }
+
+    func testDiscoEvidenceRequiresDirectClientBotIdentity() throws {
+        let valid = try XMPPIQ(xmlString: "<iq type='result' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        let unrelated = try XMPPIQ(xmlString: "<iq type='result' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='phone'/></query></iq>")
+        let error = try XMPPIQ(xmlString: "<iq type='error' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        let wrongNamespace = try XMPPIQ(xmlString: "<iq type='result' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity xmlns='urn:other' category='client' type='bot'/></query></iq>")
+        XCTAssertTrue(ServerDiscoManager.containsBotIdentity(valid))
+        XCTAssertFalse(ServerDiscoManager.containsBotIdentity(unrelated))
+        XCTAssertFalse(ServerDiscoManager.containsBotIdentity(error))
+        XCTAssertFalse(ServerDiscoManager.containsBotIdentity(wrongNamespace))
+    }
+}

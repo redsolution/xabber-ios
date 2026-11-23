@@ -30,6 +30,32 @@ extension Notification.Name {
 
 class ServerDiscoManager: AbstractXMPPManager {
 
+    private let botDiscoveryLock = NSLock()
+    private var botDiscoveryRequests: [String: String] = [:]
+
+    static func containsBotIdentity(_ iq: XMPPIQ) -> Bool {
+        guard iq.iqType == .result,
+              let query = iq.element(forName: "query", xmlns: "http://jabber.org/protocol/disco#info") else {
+            return false
+        }
+        return query.elements(forName: "identity").contains {
+            ($0.xmlns() ?? query.xmlns()) == "http://jabber.org/protocol/disco#info" &&
+            $0.attributeStringValue(forName: "category") == "client" &&
+            $0.attributeStringValue(forName: "type") == "bot"
+        }
+    }
+
+    func observeBotIdentity(_ iq: XMPPIQ) {
+        guard let id = iq.elementID, let from = iq.from else { return }
+        botDiscoveryLock.lock()
+        let expected = botDiscoveryRequests[id]
+        let matches = expected == from.full
+        if matches { botDiscoveryRequests.removeValue(forKey: id) }
+        botDiscoveryLock.unlock()
+        guard matches, Self.containsBotIdentity(iq) else { return }
+        AccountManager.shared.find(for: owner)?.presences.confirmBot(jid: from.bare)
+    }
+
     enum PrivacyProxyDiscovery: Equatable {
         case unknown
         case notAdvertised
@@ -1276,6 +1302,9 @@ class ServerDiscoManager: AbstractXMPPManager {
             query.addAttribute(withName: "node", stringValue: node)
         }
         let iq = XMPPIQ(iqType: .get, to: jid, elementID: elementId, child: query)
+        botDiscoveryLock.lock()
+        botDiscoveryRequests[elementId] = jid.full
+        botDiscoveryLock.unlock()
         xmppStream.send(iq)
         self.queryIds.insert(elementId)
     }
@@ -1298,6 +1327,9 @@ class ServerDiscoManager: AbstractXMPPManager {
         // Scheduling disconnect work here would form a weak reference to a deallocating object.
         guard !isDeinitializing else { return }
         cancelCloudDiscoveryForDisconnect()
+        botDiscoveryLock.lock()
+        botDiscoveryRequests.removeAll()
+        botDiscoveryLock.unlock()
         queryIds.removeAll()
     }
 

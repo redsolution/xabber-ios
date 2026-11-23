@@ -611,6 +611,9 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didReceive iq: XMPPIQ) -> Bool {
+        if sender === self.xmppStream && sender.isAuthenticated {
+            self.disco.observeBotIdentity(iq)
+        }
         if sender === self.xmppStream, !self.messageSchedule.rejectsTrackedReplyAuthority(iq),
            let correlated = self.primaryStreamStanzaTracker.noteIQResponse(
             stanzaId: iq.elementID,
@@ -705,6 +708,9 @@ extension Account: XMPPStreamDelegate {
         }
         if self.routeCanonicalGroupPresence(presence) {
             return
+        }
+        if sender.isAuthenticated {
+            self.presences.observeBotPresence(presence)
         }
         if self.presences.read(withPresence: presence) {
             return
