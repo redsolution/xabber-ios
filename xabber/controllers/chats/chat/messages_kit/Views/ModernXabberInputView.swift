@@ -4575,6 +4575,7 @@ class ModernXabberInputView: UIView {
             host.addSubview(botStartButton)
         }
         layoutBotStart()
+        layoutBotReplyPanel()
     }
 
     private func layoutBotStart() {

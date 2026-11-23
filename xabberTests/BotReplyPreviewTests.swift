@@ -89,6 +89,26 @@ final class BotReplyPreviewTests: XCTestCase {
         composer.hideForwardPanel()
         XCTAssertFalse(composer.botReplyPanel.isHidden)
     }
+
+    func testReplyPanelTracksStartVisibilityWithoutLosingDraft() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.textField.text = "draft"
+        composer.configureBotReplyPanel(rows: [[.init(id: "0", label: "Choice")]], placeholder: "Pick", onSelect: { _ in })
+        composer.botReplyPanelEnabled = true
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        composer.botStartAction = {}
+        composer.botStartVisible = true
+        XCTAssertTrue(composer.botReplyPanel.isHidden)
+        XCTAssertEqual(composer.textField.text, "draft")
+        composer.botStartVisible = false
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        XCTAssertEqual(composer.textField.text, "draft")
+    }
     func testPreviewIsDisabledAndDoesNotChangeDraftOrPlaceholder() {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
