@@ -4811,6 +4811,50 @@ final class CreateNewEntityBotTests: XCTestCase {
     }
 }
 
+final class ComposerBotCommandTests: XCTestCase {
+    func testCommandQueryRequiresInitialTokenAndCaretAtItsEnd() {
+        let value = NSAttributedString(string: "/поиск old")
+        XCTAssertEqual(ComposerBotCommandEditor.query(in: value, selectedRange: NSRange(location: 6, length: 0))?.prefix, "поиск")
+        XCTAssertNil(ComposerBotCommandEditor.query(in: value, selectedRange: NSRange(location: 3, length: 0)))
+        XCTAssertNil(ComposerBotCommandEditor.query(in: NSAttributedString(string: "text /find"), selectedRange: NSRange(location: 10, length: 0)))
+    }
+
+    func testSelectingCommandPreservesArgumentsAndAttributes() throws {
+        let source = NSMutableAttributedString(string: "/fi 🌍 city")
+        source.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 4, length: 2))
+        let query = try XCTUnwrap(ComposerBotCommandEditor.query(in: source, selectedRange: NSRange(location: 3, length: 0)))
+        let result = ComposerBotCommandEditor.insert(node: "Find", in: source, query: query, attributes: [:])
+        XCTAssertEqual(result.attributedText.string, "/Find 🌍 city")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 6, length: 0))
+        XCTAssertNotNil(result.attributedText.attribute(.underlineStyle, at: 6, effectiveRange: nil))
+    }
+
+    func testSelectingCommandAddsSpaceToEmptyInput() {
+        let value = NSAttributedString(string: "")
+        let query = ComposerBotCommandQuery(prefix: "", replacementRange: NSRange(location: 0, length: 0))
+        let result = ComposerBotCommandEditor.insert(node: "help", in: value, query: query, attributes: [:])
+        XCTAssertEqual(result.attributedText.string, "/help ")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 6, length: 0))
+    }
+
+    func testCommandPanelSelectsTheDisplayedCommandAndClearsRemovedRows() {
+        let panel = ModernXabberInputView.BotCommandPanel(frame: .zero)
+        let table = UITableView()
+        let first = ComposerBotCommandSuggestion(node: "one", title: "First", detail: nil)
+        let second = ComposerBotCommandSuggestion(node: "two", title: "Second", detail: "Description")
+        var selected: ComposerBotCommandSuggestion?
+        panel.onSelect = { selected = $0 }
+
+        panel.update([first, second])
+        panel.tableView(table, didSelectRowAt: IndexPath(row: 1, section: 0))
+        XCTAssertEqual(selected, second)
+
+        panel.update([])
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertEqual(panel.tableView(table, numberOfRowsInSection: 0), 0)
+    }
+}
+
 @MainActor
 final class ModalPresentationContainmentTests: XCTestCase {
     func testActivateHidesPresenterAndMarksPresentedViewsAsModal() {
@@ -5274,11 +5318,9 @@ final class CreateNewEntityNavigationTests: XCTestCase {
         XCTAssertNil(resolution.routePresenter)
     }
 
-    func testRosterPolicyStillSkipsOnlyMutualContacts() {
-        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(for: .both))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: nil))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .to))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .from))
+    func testRosterPolicyPreservesExistingContacts() {
+        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: true))
+        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: false))
     }
 }
 

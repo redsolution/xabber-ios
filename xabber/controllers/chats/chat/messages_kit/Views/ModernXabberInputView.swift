@@ -1272,6 +1272,52 @@ class ModernXabberInputView: UIView {
         }
     }
 
+    final class BotCommandPanel: UIView, UITableViewDataSource, UITableViewDelegate {
+        private let table = UITableView(frame: .zero, style: .plain)
+        private var commands: [ComposerBotCommandSuggestion] = []
+        var onSelect: ((ComposerBotCommandSuggestion) -> Void)?
+        var tableViewRowCount: Int { commands.count }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .secondarySystemBackground
+            layer.cornerRadius = 14
+            clipsToBounds = true
+            table.backgroundColor = .clear
+            table.dataSource = self
+            table.delegate = self
+            addSubview(table)
+            table.fillSuperview()
+            isHidden = true
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func update(_ commands: [ComposerBotCommandSuggestion]) {
+            self.commands = commands
+            isHidden = commands.isEmpty
+            table.reloadData()
+        }
+
+        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { commands.count }
+
+        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            let command = commands[indexPath.row]
+            cell.textLabel?.text = "/\(command.node) — \(command.title)"
+            cell.detailTextLabel?.text = command.detail
+            cell.textLabel?.adjustsFontForContentSizeCategory = true
+            cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
+            cell.backgroundColor = .clear
+            return cell
+        }
+
+        func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            guard commands.indices.contains(indexPath.row) else { return }
+            onSelect?(commands[indexPath.row])
+        }
+    }
+
     final class MentionSuggestionsPanel: UIView, UITableViewDataSource, UITableViewDelegate {
 
         final class SuggestionCell: UITableViewCell {
@@ -2838,6 +2884,24 @@ class ModernXabberInputView: UIView {
     var mentionAllCandidateProvider: ((String) -> ComposerMentionCandidate?)? = nil
     var mentionMembersCountProvider: (() -> Int)? = nil
     var mentionUsersReloadHandler: (() -> Void)? = nil
+    /// The owner supplies the current account-scoped, localized catalogue.
+    var botCommandSuggestionsProvider: (() -> [ComposerBotCommandSuggestion])? {
+        didSet { refreshBotCommandSuggestions() }
+    }
+    /// The owner disables commands while editing, recording, blocked, or switching chats.
+    var botCommandsAllowed: Bool = false {
+        didSet { refreshBotCommandSuggestions() }
+    }
+    var botCommandScope: ComposerBotCommandScope? {
+        didSet {
+            if botCommandScope != oldValue { hideBotCommands() }
+            refreshBotCommandSuggestions()
+        }
+    }
+    private let botCommandPanel = BotCommandPanel(frame: .zero)
+    private let botCommandButton = UIButton(type: .system)
+    private var botCommandMenuForced = false
+    private var presentedBotCommandScope: ComposerBotCommandScope?
     var groupMentionSenderRole: GroupMemberRole? = nil
     var groupMentionAllCapabilityGranted: Bool = false
     private var currentMentionQuery: ComposerMentionQueryState? = nil
@@ -2895,6 +2959,8 @@ class ModernXabberInputView: UIView {
         super.didMoveToSuperview()
         guard self.superview != nil else {
             self.mentionPanel.removeFromSuperview()
+            self.botCommandPanel.removeFromSuperview()
+            self.botCommandButton.removeFromSuperview()
             self.hideStickerSuggestions()
             return
         }
@@ -3264,6 +3330,13 @@ class ModernXabberInputView: UIView {
         self.recordButton.addTarget(self, action: #selector(self.onRecordButtonTouchUp), for: .touchUpInside)
         self.sendButton.addTarget(self, action: #selector(self.onTextSendButtonTouchUp), for: .touchUpInside)
         self.scheduledMessagesButton.addTarget(self, action: #selector(self.onScheduledMessagesButtonTouchUp), for: .touchUpInside)
+        self.botCommandButton.setTitle("/", for: .normal)
+        self.botCommandButton.accessibilityLabel = L10n.text("bot_commands", fallback: "Bot commands")
+        self.botCommandButton.accessibilityIdentifier = "chat-bot-commands"
+        self.botCommandButton.backgroundColor = .secondarySystemBackground
+        self.botCommandButton.layer.cornerRadius = 16
+        self.botCommandButton.addTarget(self, action: #selector(self.openBotCommandMenu), for: .touchUpInside)
+        self.botCommandPanel.onSelect = { [weak self] item in self?.insertBotCommand(item) }
         self.recordLockButton.addTarget(self, action: #selector(self.onRecordLockButtonTouchUp), for: .touchUpInside)
         self.stateButton.addTarget(self,  action: #selector(self.onStateButtonTouchUp), for: .touchUpInside)
         self.recordPanel.onCancel = { [weak self] in
@@ -3343,6 +3416,7 @@ class ModernXabberInputView: UIView {
         if state != .normal {
             self.hideMentionSuggestions()
             self.hideStickerSuggestions()
+            self.hideBotCommands()
         }
         if state != .pendingOptOut {
             self.stateButton.accessibilityIdentifier = nil
@@ -3856,6 +3930,7 @@ class ModernXabberInputView: UIView {
         self.synchronizeSearchPanelInteractivity()
         self.layoutLiquidGlassAppearance()
         self.layoutStickerSuggestions()
+        self.layoutBotCommands()
         if shouldResetRecordingButton {
             self.lastWidthForRecordingButtonReset = self.bounds.width
             self.resetRecordingButtonPositionAndVisibility(animated: false, enforceVisibility: false)
@@ -4106,6 +4181,7 @@ class ModernXabberInputView: UIView {
         self.delegate?.onTextDidChange(to: trimmedText.isEmpty ? nil : trimmedText)
         self.updateMentionSuggestions()
         self.updateStickerSuggestions()
+        self.refreshBotCommandSuggestions()
     }
 
     func baseComposerAttributes() -> [NSAttributedString.Key: Any] {
@@ -4262,6 +4338,71 @@ class ModernXabberInputView: UIView {
         self.isMentionUsersReloadInFlight = false
         self.mentionPanel.isHidden = true
         self.mentionPanel.removeFromSuperview()
+    }
+
+    func refreshBotCommandSuggestions() {
+        guard botCommandsAllowed, let scope = botCommandScope, state == .normal, textField.isFirstResponder,
+              textField.isEditable, textField.markedTextRange == nil,
+              let text = textField.attributedText, let host = superview,
+              let commands = botCommandSuggestionsProvider?(), !commands.isEmpty else {
+            hideBotCommands()
+            return
+        }
+        let query = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange)
+        guard query != nil || text.length == 0 else {
+            hideBotCommands()
+            return
+        }
+        if botCommandButton.superview !== host { host.addSubview(botCommandButton) }
+        botCommandButton.isHidden = false
+        let matches: [ComposerBotCommandSuggestion]
+        if let query {
+            matches = commands.filter { query.prefix.isEmpty || $0.node.range(of: query.prefix, options: [.anchored, .caseInsensitive]) != nil }
+        } else if botCommandMenuForced && text.length == 0 {
+            matches = commands
+        } else {
+            matches = []
+        }
+        if !matches.isEmpty, botCommandPanel.superview !== host { host.addSubview(botCommandPanel) }
+        presentedBotCommandScope = matches.isEmpty ? nil : scope
+        botCommandPanel.update(matches)
+        layoutBotCommands()
+    }
+
+    private func layoutBotCommands() {
+        guard let host = superview, botCommandButton.superview === host else { return }
+        botCommandButton.frame = convert(CGRect(x: 4, y: -38, width: 32, height: 32), to: host)
+        if !botCommandPanel.isHidden {
+            let height = min(240, CGFloat(botCommandPanel.tableViewRowCount) * 52)
+            botCommandPanel.frame = convert(CGRect(x: 40, y: -height - 8, width: max(180, bounds.width - 84), height: height), to: host)
+        }
+    }
+
+    private func hideBotCommands() {
+        botCommandMenuForced = false
+        presentedBotCommandScope = nil
+        botCommandButton.isHidden = true
+        botCommandPanel.update([])
+    }
+
+    @objc private func openBotCommandMenu() {
+        botCommandMenuForced = true
+        refreshBotCommandSuggestions()
+    }
+
+    private func insertBotCommand(_ command: ComposerBotCommandSuggestion) {
+        guard botCommandsAllowed, let scope = botCommandScope, scope == presentedBotCommandScope,
+              state == .normal, textField.markedTextRange == nil,
+              botCommandSuggestionsProvider?().contains(command) == true,
+              let text = textField.attributedText else { return }
+        let query = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange)
+            ?? (botCommandMenuForced && text.length == 0 ? ComposerBotCommandQuery(prefix: "", replacementRange: NSRange(location: 0, length: 0)) : nil)
+        guard let query else { return }
+        let result = ComposerBotCommandEditor.insert(node: command.node, in: text, query: query, attributes: baseComposerAttributes())
+        applyComposerAttributedText(result.attributedText, selectedRange: result.selectedRange)
+        hideBotCommands()
+        textViewDidChange()
+        textField.becomeFirstResponder()
     }
 
     private func updateMentionSuggestions() {
@@ -5209,6 +5350,7 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
             self.delegate?.composerTextViewDidBeginEditing(textView)
         }
         self.updateStickerSuggestions()
+        self.refreshBotCommandSuggestions()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
@@ -5223,11 +5365,13 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
             self.normalizeTypingAttributesAtCursor()
         }
         self.updateMentionSuggestions()
+        self.refreshBotCommandSuggestions()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
         self.hideMentionSuggestions()
         self.hideStickerSuggestions()
+        self.hideBotCommands()
         if let textView = textView as? InputTextView {
             self.delegate?.composerTextViewDidEndEditing(textView)
         }
@@ -5495,6 +5639,56 @@ struct ComposerMentionQueryState: Equatable {
 struct ComposerTextMutation {
     let attributedText: NSAttributedString
     let selectedRange: NSRange
+}
+
+struct ComposerBotCommandQuery: Equatable {
+    let prefix: String
+    let replacementRange: NSRange
+}
+
+struct ComposerBotCommandSuggestion: Equatable {
+    let node: String
+    let title: String
+    let detail: String?
+}
+
+struct ComposerBotCommandScope: Equatable {
+    let owner: String
+    let jid: String
+    let revision: UInt64
+}
+
+enum ComposerBotCommandEditor {
+    static func query(in attributedText: NSAttributedString, selectedRange: NSRange) -> ComposerBotCommandQuery? {
+        let text = attributedText.string as NSString
+        guard selectedRange.length == 0,
+              selectedRange.location >= 1,
+              selectedRange.location <= text.length,
+              text.character(at: 0) == 47 else { return nil }
+        let prefix = text.substring(with: NSRange(location: 1, length: selectedRange.location - 1))
+        guard !prefix.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        if selectedRange.location < text.length {
+            let next = text.substring(with: NSRange(location: selectedRange.location, length: 1))
+            guard next.rangeOfCharacter(from: .whitespacesAndNewlines) != nil else { return nil }
+        }
+        return ComposerBotCommandQuery(prefix: prefix, replacementRange: NSRange(location: 0, length: selectedRange.location))
+    }
+
+    static func insert(
+        node: String,
+        in attributedText: NSAttributedString,
+        query: ComposerBotCommandQuery,
+        attributes: [NSAttributedString.Key: Any]
+    ) -> ComposerTextMutation {
+        let text = attributedText.string as NSString
+        let remainderLocation = NSMaxRange(query.replacementRange)
+        let needsSpace = remainderLocation == text.length
+        let insertion = "/" + node + (needsSpace ? " " : "")
+        let result = NSMutableAttributedString(attributedString: attributedText)
+        result.replaceCharacters(in: query.replacementRange, with: NSAttributedString(string: insertion, attributes: attributes))
+        let caret = (insertion as NSString).length + (needsSpace ? 0 : 1)
+        return ComposerTextMutation(attributedText: result, selectedRange: NSRange(location: caret, length: 0))
+    }
 }
 
 enum ComposerMentionQueryDetector {
