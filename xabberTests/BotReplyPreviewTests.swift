@@ -4,6 +4,48 @@ import XCTest
 
 @MainActor
 final class BotReplyPreviewTests: XCTestCase {
+    func testReplyPanelScrollsCollapsesAndUsesStableButtonID() {
+        let panel = BotReplyKeyboardPanel()
+        var selected: [String] = []
+        let rows = (0..<12).map { [BotKeyboardGridView.Item(id: "id-\($0)", label: "Row \($0)")] }
+        panel.configure(rows: rows, placeholder: "Choose", onSelect: { selected.append($0) })
+        panel.frame = CGRect(x: 0, y: 0, width: 280, height: 180)
+        panel.layoutIfNeeded()
+        XCTAssertEqual(panel.placeholder, "Choose")
+        XCTAssertGreaterThan(panel.scrollView.contentSize.height, panel.scrollView.bounds.height)
+        panel.grid.buttons[0].sendActions(for: .touchUpInside)
+        XCTAssertEqual(selected, ["id-0"])
+        panel.toggleButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(panel.isExpanded)
+        XCTAssertTrue(panel.scrollView.isHidden)
+        XCTAssertEqual(panel.sizeThatFits(CGSize(width: 280, height: 180)).height, 44)
+        panel.toggleButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isExpanded)
+        XCTAssertFalse(panel.scrollView.isHidden)
+    }
+
+    func testDefaultOffReplyPanelKeepsDraftAndRestoresPlaceholder() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.textField.text = "draft"
+        let original = composer.textField.placeholder
+        composer.configureBotReplyPanel(rows: [[.init(id: "a", label: "A")]], placeholder: "Choose", onSelect: { _ in })
+        XCTAssertTrue(composer.botReplyPanel.isHidden)
+        XCTAssertEqual(composer.textField.placeholder, original)
+        composer.botReplyPanelEnabled = true
+        composer.updateBotOverlayLayout()
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        XCTAssertEqual(composer.textField.placeholder, "Choose")
+        XCTAssertEqual(composer.textField.text, "draft")
+        composer.botReplyPanelEnabled = false
+        XCTAssertTrue(composer.botReplyPanel.isHidden)
+        XCTAssertEqual(composer.textField.placeholder, original)
+        XCTAssertEqual(composer.textField.text, "draft")
+    }
     func testPreviewIsDisabledAndDoesNotChangeDraftOrPlaceholder() {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

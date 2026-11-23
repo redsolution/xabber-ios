@@ -2899,6 +2899,17 @@ class ModernXabberInputView: UIView {
         }
     }
     private let botCommandPanel = BotCommandPanel(frame: .zero)
+    /// Disabled until the owner supplies a verified reply snapshot and router.
+    var botReplyPanelEnabled = false { didSet { layoutBotReplyPanel() } }
+    private(set) lazy var botReplyPanel: BotReplyKeyboardPanel = {
+        let panel = BotReplyKeyboardPanel()
+        panel.isHidden = true
+        panel.onSizeChange = { [weak self] in self?.layoutBotReplyPanel() }
+        return panel
+    }()
+    private var botReplyObstruction: CGFloat = 0
+    private var botReplySavedPlaceholder: String?
+    private var botReplyAppliedPlaceholder: String?
     #if DEBUG
     let botReplyPreviewPanel: BotReplyKeyboardPreviewPanel = {
         let panel = BotReplyKeyboardPreviewPanel()
@@ -2982,6 +2993,7 @@ class ModernXabberInputView: UIView {
             self.botCommandPanel.removeFromSuperview()
             self.botCommandButton.removeFromSuperview()
             self.botStartButton.removeFromSuperview()
+            self.botReplyPanel.removeFromSuperview()
             #if DEBUG
             self.botReplyPreviewPanel.removeFromSuperview()
             #endif
@@ -2997,12 +3009,15 @@ class ModernXabberInputView: UIView {
             botCommandPanel.removeFromSuperview()
             botCommandButton.removeFromSuperview()
             botStartButton.removeFromSuperview()
+            botReplyPanel.removeFromSuperview()
+            setBotReplyPresentation(visible: false, obstruction: 0)
             #if DEBUG
             botReplyPreviewPanel.removeFromSuperview()
             #endif
         } else {
             refreshBotCommandSuggestions()
             updateBotStartControl()
+            layoutBotReplyPanel()
             #if DEBUG
             layoutBotReplyPreview()
             #endif
@@ -3448,6 +3463,7 @@ class ModernXabberInputView: UIView {
                 onComposerStateChange?(state)
             }
             updateBotStartControl()
+            layoutBotReplyPanel()
             #if DEBUG
             layoutBotReplyPreview()
             #endif
@@ -3673,7 +3689,7 @@ class ModernXabberInputView: UIView {
             keyboardHeight: self.keyboardHeight
         )
 
-        self.delegate?.onHeightChanged(to: inputHeight, bar: 0)
+        self.delegate?.onHeightChanged(to: inputHeight + botReplyObstruction, bar: 0)
     }
     
     public final func updateBottomPanels(withOffset offset: CGFloat) {
@@ -3980,6 +3996,7 @@ class ModernXabberInputView: UIView {
         self.layoutStickerSuggestions()
         self.layoutBotCommands()
         self.layoutBotStart()
+        self.layoutBotReplyPanel()
         #if DEBUG
         self.layoutBotReplyPreview()
         #endif
@@ -4407,9 +4424,54 @@ class ModernXabberInputView: UIView {
     func updateBotOverlayLayout() {
         layoutBotCommands()
         layoutBotStart()
+        layoutBotReplyPanel()
         #if DEBUG
         layoutBotReplyPreview()
         #endif
+    }
+
+    func configureBotReplyPanel(rows: [[BotKeyboardGridView.Item]], placeholder: String?,
+                                onSelect: @escaping (String) -> Void) {
+        botReplyPanel.configure(rows: rows, placeholder: placeholder, onSelect: onSelect)
+        layoutBotReplyPanel()
+    }
+
+    private func layoutBotReplyPanel() {
+        guard botReplyPanelEnabled, !botReplyPanel.grid.buttons.isEmpty,
+              state == .normal, !isSelectionPanelShowed,
+              botCommandPanel.isHidden, botCommandButton.isHidden, botStartButton.isHidden,
+              let host = botOverlayHost else {
+            botReplyPanel.isHidden = true
+            setBotReplyPresentation(visible: false, obstruction: 0)
+            return
+        }
+        if botReplyPanel.superview !== host { host.addSubview(botReplyPanel) }
+        let composerFrame = convert(bounds, to: host)
+        let safe = host.bounds.inset(by: host.safeAreaInsets)
+        let width = min(max(0, composerFrame.width - 16), safe.width)
+        let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
+        let height = botReplyPanel.sizeThatFits(CGSize(width: width, height: availableHeight)).height
+        let x = min(max(safe.minX, composerFrame.minX + 8), safe.maxX - width)
+        botReplyPanel.frame = CGRect(x: x, y: composerFrame.minY - height - 8, width: width, height: height)
+        botReplyPanel.isHidden = height <= 0
+        setBotReplyPresentation(visible: height > 0, obstruction: height > 0 ? height + 8 : 0)
+    }
+
+    private func setBotReplyPresentation(visible: Bool, obstruction: CGFloat) {
+        let requested = visible ? botReplyPanel.placeholder : nil
+        if let applied = botReplyAppliedPlaceholder, applied != requested {
+            if textField.placeholder == applied { textField.placeholder = botReplySavedPlaceholder }
+            botReplyAppliedPlaceholder = nil
+            botReplySavedPlaceholder = nil
+        }
+        if let requested, botReplyAppliedPlaceholder == nil {
+            botReplySavedPlaceholder = textField.placeholder
+            botReplyAppliedPlaceholder = requested
+            textField.placeholder = requested
+        }
+        guard botReplyObstruction != obstruction else { return }
+        botReplyObstruction = obstruction
+        notifyHeightChangedForCurrentContext()
     }
 
     #if DEBUG
@@ -4470,6 +4532,7 @@ class ModernXabberInputView: UIView {
         botCommandPanel.update(matches)
         layoutBotCommands()
         updateBotStartControl()
+        layoutBotReplyPanel()
         #if DEBUG
         layoutBotReplyPreview()
         #endif
@@ -4495,6 +4558,7 @@ class ModernXabberInputView: UIView {
         botCommandButton.isHidden = true
         botCommandPanel.update([])
         updateBotStartControl()
+        layoutBotReplyPanel()
         #if DEBUG
         layoutBotReplyPreview()
         #endif
@@ -4873,7 +4937,7 @@ class ModernXabberInputView: UIView {
         
         //UIView.animate(withDuration: 0.16, delay: 0.0, options: [.curveEaseIn]) {
         UIView.performWithoutAnimation {
-            self.delegate?.onHeightChanged(to: inputHeight, bar: 0)
+            self.delegate?.onHeightChanged(to: inputHeight + self.botReplyObstruction, bar: 0)
             self.update(screenHeight: self.screenHeight, keyboardHeight: self.keyboardHeight)
         }
         self.setNeedsLayout()
