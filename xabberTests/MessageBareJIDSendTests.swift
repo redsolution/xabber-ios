@@ -130,6 +130,73 @@ final class MessageBareJIDSendTests: XCTestCase {
         XCTAssertEqual(try WRealm.safe().objects(BotKeyboardReplyReceipt.self).count, 2)
     }
 
+    func testOneTimeAdmissionPersistsQueueAndStanzaInSameRealmTransaction() throws {
+        let saved = Realm.Configuration.defaultConfiguration
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BotReplyCrash-\(UUID().uuidString).realm")
+        var configuration = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        configuration.fileURL = url
+        Realm.Configuration.defaultConfiguration = configuration
+        defer {
+            Realm.Configuration.defaultConfiguration = saved
+            try? Realm.deleteFiles(for: configuration)
+        }
+        let owner = "owner@example.test"
+        let peer = "bot@example.test"
+        let admitted: String = try autoreleasepool {
+            try makeReplySource(owner: owner, peer: peer, primary: "source")
+            let manager = MessageManager(withOwner: owner, activeStream: false)
+            defer { manager.updateSendingMessagesTimer?.invalidate() }
+            return manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1,
+                keyboardIndex: 0, buttonIndex: 0, isCurrent: { true })
+        }
+        XCTAssertFalse(admitted.isEmpty)
+        try autoreleasepool {
+            let realm = try WRealm.safe()
+            let primary = MessageStorageItem.genPrimary(messageId: admitted, owner: owner)
+            let queue = try XCTUnwrap(realm.objects(OutgoingMessageQueueItem.self)
+                .filter("owner == %@ AND messagePrimary == %@", owner, primary).first)
+            let stored = try XCTUnwrap(realm.object(ofType: MessageStanzaStorageItem.self,
+                                                    forPrimaryKey: primary + "_stanza"))
+            let document = try DDXMLDocument(xmlString: queue.stanzaXML, options: 0)
+            let stanza = try XCTUnwrap(document.rootElement())
+            XCTAssertEqual(queue.originId, admitted)
+            XCTAssertEqual(stanza.attributeStringValue(forName: "to"), peer)
+            XCTAssertEqual(stanza.attributeStringValue(forName: "from"), owner)
+            XCTAssertEqual(stanza.attributeStringValue(forName: "id"), admitted)
+            XCTAssertEqual(stanza.element(forName: "body")?.stringValue, "Payload")
+            XCTAssertEqual(stanza.element(forName: "origin-id", xmlns: "urn:xmpp:sid:0")?.attributeStringValue(forName: "id"), admitted)
+            XCTAssertEqual(stored.stanza, queue.stanzaXML)
+            AccountSendCoordinator.restoreRecoverableRegularMessages(owner: owner)
+            XCTAssertEqual(realm.objects(OutgoingMessageQueueItem.self).filter("owner == %@", owner).count, 1)
+            XCTAssertEqual(realm.objects(BotKeyboardReplyReceipt.self).first?.messageID, admitted)
+        }
+    }
+
+    func testMultipleOrMixedKeyboardsCannotAdmitReply() throws {
+        let owner = "owner@example.test"
+        let peer = "bot@example.test"
+        try makeReplySource(owner: owner, peer: peer, primary: "source")
+        let realm = try WRealm.safe()
+        let source = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: "source"))
+        let extra = MessageReferenceStorageItem()
+        extra.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: "Other", action: .send("Other"), documentIndex: 0)
+        try extra.setBotKeyboard(BotKeyboard(kind: .reply, begin: 0, end: 5, language: nil,
+            oneTime: true, placeholder: nil, rows: [[button]], hasRejectedButtons: false))
+        try realm.write { source.references.append(extra) }
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        XCTAssertTrue(manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1,
+            keyboardIndex: 0, buttonIndex: 0, isCurrent: { true }).isEmpty)
+        try realm.write {
+            try extra.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 5, language: nil,
+                oneTime: false, placeholder: nil, rows: [[button]], hasRejectedButtons: false))
+        }
+        XCTAssertTrue(manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1,
+            keyboardIndex: 0, buttonIndex: 0, isCurrent: { true }).isEmpty)
+        XCTAssertTrue(realm.objects(BotKeyboardReplyReceipt.self).isEmpty)
+    }
+
     func testRepeatableKeyboardAcceptsEachUserAction() throws {
         let owner = "owner@example.test"
         let peer = "bot@example.test"

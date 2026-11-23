@@ -93,6 +93,16 @@ extension MessageManager {
         let date: Date
     }
 
+    /// Shared by normal sending and the atomic bot-reply admission.
+    private static func completeStoredTextStanza(_ stanza: XMPPMessage, body: String,
+                                                  messageID: String, owner: String) {
+        let bodyElement = DDXMLElement(name: "body", xmlns: "jabber:client")
+        bodyElement.stringValue = body
+        stanza.addChild(bodyElement)
+        stanza.addOriginId(messageID)
+        stanza.addAttribute(withName: "from", stringValue: owner)
+    }
+
     internal static func outboundDestinationJID(
         for opponent: String,
         conversationType: ClientSynchronizationManager.ConversationType,
@@ -369,9 +379,7 @@ extension MessageManager {
                 contentElements = forwardedItems.map(\.referenceElement) + mentions + shiftReferenceRanges(item.createReferences(), by: offset)
             }
             for element in contentElements { stanzaToSave.addChild(element.copy() as! DDXMLElement) }
-            let savedBody = DDXMLElement(name: "body", xmlns: "jabber:client")
-            savedBody.stringValue = contentBody
-            stanzaToSave.addChild(savedBody)
+            Self.completeStoredTextStanza(stanzaToSave, body: contentBody, messageID: item.messageId, owner: owner)
 
             var encryptedAuthoredTime: Omemo2PayloadCodec.AuthoredTime?
             switch conversationType {
@@ -402,10 +410,7 @@ extension MessageManager {
             }
 
             stanza.addOriginId(item.messageId)
-            stanzaToSave.addOriginId(item.messageId)
-            
             stanza.addAttribute(withName: "from", stringValue: owner)
-            stanzaToSave.addAttribute(withName: "from", stringValue: owner)
             let missRetryElementOnResend = item.messageErrorCode == "405"
             let isDeliveryReceiptTimeoutRetry = retry && item.messageErrorCode == AccountSendCoordinator.deliveryReceiptTimeoutErrorCode
             let shouldUseDurableRegularQueue = item.conversationType == .regular && item.displayAs == .text
@@ -1449,6 +1454,27 @@ extension MessageManager {
                 guard instance.save(commitTransaction: false) else {
                     throw NSError(domain: "MessageManager.OutgoingAdmission", code: 1)
                 }
+                if botKeyboardAdmission != nil {
+                    guard let destination = Self.outboundDestinationJID(
+                        for: conversationJID, conversationType: .regular, resource: nil
+                    ) else { throw NSError(domain: "MessageManager.BotKeyboard", code: 2) }
+                    let stanza = XMPPMessage(messageType: .chat, to: destination,
+                                             elementID: instance.messageId, child: nil)
+                    stanza.setXmlns("jabber:client")
+                    Self.completeStoredTextStanza(stanza, body: body, messageID: instance.messageId, owner: owner)
+                    instance.originalStanza = stanza
+                    instance.storeStanza(in: realm)
+                    let queued = OutgoingMessageQueueItem()
+                    queued.configure(owner: owner, conversationJid: conversationJID,
+                                     conversationType: .regular, messagePrimary: instance.primary,
+                                     originId: instance.messageId, stanzaXML: stanza.xmlString,
+                                     createdAt: instance.date, replayRequired: false)
+                    realm.add(queued)
+                    instance.trustedSource = realm.object(
+                        ofType: LastChatsStorageItem.self,
+                        forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: owner, conversationType: .regular)
+                    )?.isSynced ?? false
+                }
                 if isReport {
                     instance.markDeleted()
                 }
@@ -1473,6 +1499,10 @@ extension MessageManager {
                 )
             }
             let admittedMessageID = instance.messageId
+            if botKeyboardAdmission != nil {
+                AccountManager.shared.find(for: self.owner)?.sendCoordinator.persistedRegularMessageAvailable()
+                return admittedMessageID
+            }
             self.processSender(
                 item: instance.primary,
                 childs: childs,
@@ -1494,7 +1524,7 @@ extension MessageManager {
               source.owner == owner, source.opponent == peer, source.conversationType == .regular,
               !source.outgoing, !source.isDeleted, source.botKeyboardRevision == admission.revision else { return nil }
         let keyboards = source.references.compactMap { $0.botKeyboard }
-        guard keyboards.indices.contains(admission.keyboardIndex) else { return nil }
+        guard keyboards.count == 1, keyboards.indices.contains(admission.keyboardIndex) else { return nil }
         let keyboard = keyboards[admission.keyboardIndex]
         guard keyboard.kind == .reply else { return nil }
         let buttons = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == admission.buttonIndex }

@@ -2378,6 +2378,13 @@ final class AccountSendCoordinator {
         }
     }
 
+    /// A sender that committed a queue item together with its message can
+    /// wake the normal scheduler after that transaction has succeeded.
+    func persistedRegularMessageAvailable() {
+        notifyPendingOutgoingCount()
+        drainReadyQueue()
+    }
+
     func accountDidBecomeSendReady() {
         AccountSendCoordinator.restoreRecoverableRegularMessages(owner: environment.owner)
         notifyPendingOutgoingCount()
