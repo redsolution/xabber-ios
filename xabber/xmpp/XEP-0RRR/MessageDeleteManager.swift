@@ -312,6 +312,13 @@ class MessageDeleteManager: AbstractXMPPManager {
             ($0.attributeStringValue(forName: "xml:lang"),
              $0.attributeStringValue(forName: "lang"))
         }
+        let originalReferences = SCEReceivePolicy.children(
+            of: messages[0], named: "reference", xmlns: BotKeyboardParser.referencesNamespace
+        )
+        let originalReferenceLanguages = originalReferences.map {
+            ($0.attributeStringValue(forName: "xml:lang"),
+             $0.attributeStringValue(forName: "lang"))
+        }
         let messageContainer = messages[0].copy() as! DDXMLElement
         // Ciphertext never grants permission to apply its plaintext siblings.
         // Only the receive pipeline can provide evidence for reconstructed edits.
@@ -395,9 +402,7 @@ class MessageDeleteManager: AbstractXMPPManager {
                     // Keep expanded content QNames explicit while translating
                     // the server codec's message wrapper into a client source.
                     let normalized = DDXMLElement(name: "message", xmlns: SCEReceivePolicy.client)
-                    for namespace in messageContainer.namespaces ?? [] where namespace.name?.isEmpty == false {
-                        normalized.addNamespace(namespace.copy() as! DDXMLNode)
-                    }
+                    SCEReceivePolicy.copyDeclaredNamespaces(from: messageContainer, to: normalized)
                     for attribute in messageContainer.attributes ?? [] {
                         normalized.addAttribute(attribute.copy() as! DDXMLNode)
                     }
@@ -419,6 +424,19 @@ class MessageDeleteManager: AbstractXMPPManager {
                                 body.addAttribute(withName: "lang", stringValue: unqualified)
                             }
                             body.addAttribute(withName: "xml:lang", stringValue: language)
+                        }
+                    }
+                    let normalizedReferences = SCEReceivePolicy.children(
+                        of: normalized, named: "reference", xmlns: BotKeyboardParser.referencesNamespace
+                    )
+                    if normalizedReferences.count == originalReferenceLanguages.count {
+                        for (reference, languages) in zip(normalizedReferences, originalReferenceLanguages) {
+                            guard let language = languages.0 else { continue }
+                            reference.removeAttribute(forName: "lang")
+                            if let unqualified = languages.1 {
+                                reference.addAttribute(withName: "lang", stringValue: unqualified)
+                            }
+                            reference.addAttribute(withName: "xml:lang", stringValue: language)
                         }
                     }
                     if normalized.attribute(forName: "to") == nil {

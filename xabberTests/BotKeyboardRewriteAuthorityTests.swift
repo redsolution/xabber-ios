@@ -62,7 +62,7 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         let realm = try WRealm.safe()
         try realm.write { row.references.removeAll() }
         let keyboard = """
-        <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='5'>
+        <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='5' xml:lang='ru'>
           <keyboard xmlns='https://xabber.com/protocol/bot-ui'><button type='send' label='Go' data='Go'/></keyboard>
         </reference>
         """
@@ -74,6 +74,25 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         XCTAssertTrue(manager.readRewriteNotify(try notification(from: owner, extra: keyboard)))
         XCTAssertEqual(row.body, "after")
         XCTAssertEqual(row.references.filter { $0.kind == .keyboard }.count, 1)
+        XCTAssertEqual(row.references.first?.botKeyboard?.language, "ru")
+    }
+
+    func testCanonicalElementCopyPreservesLanguageAndOtherNamespacedAttributes() throws {
+        let document = try DDXMLDocument(xmlString: """
+        <reference xmlns='https://xabber.com/protocol/references' xmlns:other='urn:example:test'
+                   xml:lang='ru' other:marker='present'><other:child/></reference>
+        """, options: 0)
+        let source = try XCTUnwrap(document.rootElement())
+        let copy = SCEReceivePolicy.canonicalElementCopy(source)
+        let roundTripDocument = try DDXMLDocument(xmlString: copy.xmlString, options: 0)
+        let roundTrip = try XCTUnwrap(roundTripDocument.rootElement())
+        let attributes = try XCTUnwrap(roundTrip.attributes)
+        XCTAssertTrue(attributes.contains { $0.localName == "lang" &&
+            $0.uri == "http://www.w3.org/XML/1998/namespace" && $0.stringValue == "ru" })
+        XCTAssertTrue(attributes.contains { $0.localName == "marker" &&
+            $0.uri == "urn:example:test" && $0.stringValue == "present" })
+        XCTAssertEqual((roundTrip.children ?? []).compactMap { $0 as? DDXMLElement }.first?.uri,
+                       "urn:example:test")
     }
 
     func testSpoofedOwnerAndConflictingInnerSenderDoNotMutateOrAdvanceVersion() throws {
