@@ -162,6 +162,12 @@ final class BotWebAppLaunchCoordinator<Value> {
         flights.cancelUnsent(token)
     }
 
+    func hasPending(scope: BotWebAppLaunchFlights.Scope) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending[scope].map { $0.deadline > clock() } ?? false
+    }
+
     func clear(owner: String) {
         lock.lock()
         defer { lock.unlock() }
@@ -244,5 +250,20 @@ final class BotWebAppLaunchCoordinator<Value> {
             guard let item, item.isCurrent() else { return }
             item.onFailure(reason)
         }
+    }
+}
+
+/// Keeps an uncorrelated second command from being sent while an earlier
+/// command to the same bot is awaiting its launch response.
+enum BotWebAppComposerAdmission {
+    static func perform<Value>(scope: BotWebAppLaunchFlights.Scope,
+                               attempt: BotWebAppLaunchFlights.Token?,
+                               coordinator: BotWebAppLaunchCoordinator<Value>,
+                               send: () -> Void, blocked: () -> Void) {
+        guard attempt != nil || !coordinator.hasPending(scope: scope) else {
+            blocked()
+            return
+        }
+        send()
     }
 }

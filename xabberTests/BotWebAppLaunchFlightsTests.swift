@@ -2,6 +2,45 @@ import XCTest
 @testable import xabber
 
 final class BotWebAppLaunchFlightsTests: XCTestCase {
+    func testPendingStateIsScopedAndExpires() throws {
+        var now: TimeInterval = 0
+        let coordinator = BotWebAppLaunchCoordinator<String>(clock: { now }, schedule: { $0() },
+            scheduleTimeout: { _, _ in })
+        let alice = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "bot")
+        let bob = BotWebAppLaunchFlights.Scope(owner: "bob", bot: "bot")
+        XCTAssertFalse(coordinator.hasPending(scope: alice))
+        _ = try XCTUnwrap(coordinator.begin(scope: alice, stream: 1, scene: "a",
+                                            isCurrent: { true }, deliver: { _, _ in }))
+        XCTAssertTrue(coordinator.hasPending(scope: alice))
+        XCTAssertFalse(coordinator.hasPending(scope: bob))
+        XCTAssertNil(coordinator.begin(scope: alice, stream: 1, scene: "a",
+                                       isCurrent: { true }, deliver: { _, _ in }))
+        now = 15
+        XCTAssertFalse(coordinator.hasPending(scope: alice))
+    }
+
+    func testComposerDoesNotSendSecondCommandDuringPendingLaunch() throws {
+        let coordinator = BotWebAppLaunchCoordinator<String>(clock: { 0 }, schedule: { $0() },
+            scheduleTimeout: { _, _ in })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "bot")
+        let first = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "a",
+            isCurrent: { true }, deliver: { _, _ in }))
+        var sends = 0
+        var failures = 0
+        BotWebAppComposerAdmission.perform(scope: scope, attempt: first, coordinator: coordinator,
+            send: { sends += 1 }, blocked: { failures += 1 })
+        let duplicate = coordinator.begin(scope: scope, stream: 1, scene: "a",
+                                          isCurrent: { true }, deliver: { _, _ in })
+        BotWebAppComposerAdmission.perform(scope: scope, attempt: duplicate, coordinator: coordinator,
+            send: { sends += 1 }, blocked: { failures += 1 })
+        XCTAssertEqual(sends, 1)
+        XCTAssertEqual(failures, 1)
+        coordinator.cancelUnsent(first)
+        BotWebAppComposerAdmission.perform(scope: scope, attempt: nil, coordinator: coordinator,
+            send: { sends += 1 }, blocked: { failures += 1 })
+        XCTAssertEqual(sends, 2)
+    }
+
     func testTimeoutReportsOnceAndLateReplyCannotOpen() throws {
         var now: TimeInterval = 0
         var timers: [() -> Void] = []

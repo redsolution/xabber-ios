@@ -1241,6 +1241,7 @@ extension ChatViewController: XabberInputBarDelegate {
         let recordingSession = self.activeAudioRecordingSessionID
         var webAppAttempt: BotWebAppLaunchFlights.Token?
         var webAppAccount: Account?
+        var webAppScope: BotWebAppLaunchFlights.Scope?
         self.isComposerSendAdmissionInFlight = true
         if primary == nil {
             self.beginSendToLocalRowSignpost()
@@ -1297,8 +1298,8 @@ extension ChatViewController: XabberInputBarDelegate {
             completion("")
             return
         }
-        if primary == nil, conversationType == .regular, forwarded.isEmpty,
-           payload.references.isEmpty, let node = currentBotWebAppNode(for: payload.body),
+        if primary == nil, conversationType == .regular,
+           let node = currentBotWebAppNode(for: payload.body),
            let scene = viewIfLoaded?.window?.windowScene, scene.activationState == .foregroundActive,
            let peer = XMPPJID(string: jid)?.bare {
             let commandText = payload.body
@@ -1313,39 +1314,53 @@ extension ChatViewController: XabberInputBarDelegate {
                 return true
             }
             webAppAccount = account
-            webAppAttempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
-                                                 appID: node, isCurrent: current)
-        }
-        account.action { user, _ in
-            guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
-                completion("")
-                return
+            webAppScope = BotWebAppLaunchFlights.Scope(owner: owner, bot: peer)
+            if forwarded.isEmpty, payload.references.isEmpty {
+                webAppAttempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
+                                                     appID: node, isCurrent: current)
             }
-            user.messages.readLastMessage(jid: jid, conversationType: conversationType)
-            if let primary {
-                let accepted = user.messages.editSimpleMessage(
+        }
+        let send = {
+            account.action { user, _ in
+                guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
+                    completion("")
+                    return
+                }
+                user.messages.readLastMessage(jid: jid, conversationType: conversationType)
+                if let primary {
+                    let accepted = user.messages.editSimpleMessage(
+                        payload.body,
+                        primary: primary,
+                        references: payload.references,
+                        groupMentionIntent: payload.groupMentionIntent,
+                        groupMentionSenderRole: payload.groupMentionSenderRole,
+                        groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
+                    )
+                    completion(accepted ? primary : "")
+                    return
+                }
+                let messageID = user.messages.sendSimpleMessage(
                     payload.body,
-                    primary: primary,
+                    to: jid,
+                    forwarded: forwarded,
+                    conversationType: conversationType,
                     references: payload.references,
+                    forwardIntent: forwardIntent,
                     groupMentionIntent: payload.groupMentionIntent,
                     groupMentionSenderRole: payload.groupMentionSenderRole,
                     groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
                 )
-                completion(accepted ? primary : "")
-                return
+                completion(messageID)
             }
-            let messageID = user.messages.sendSimpleMessage(
-                payload.body,
-                to: jid,
-                forwarded: forwarded,
-                conversationType: conversationType,
-                references: payload.references,
-                forwardIntent: forwardIntent,
-                groupMentionIntent: payload.groupMentionIntent,
-                groupMentionSenderRole: payload.groupMentionSenderRole,
-                groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
-            )
-            completion(messageID)
+        }
+        if let scope = webAppScope {
+            BotWebAppComposerAdmission.perform(scope: scope, attempt: webAppAttempt,
+                coordinator: account.botWebAppLaunches, send: send, blocked: {
+                    completion("")
+                    self.showBotWebAppFailure()
+                })
+        } else {
+            send()
         }
     }
 }
