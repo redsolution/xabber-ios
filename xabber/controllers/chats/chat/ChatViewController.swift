@@ -2135,6 +2135,7 @@ struct ChatTimelineStorePresentationEpoch: Equatable {
     let inSearchMode: Bool
     let revealedSensitiveMediaPrimaries: Set<String>
     let canPinMessages: Bool
+    var botInlineAllowed: Bool = false
 }
 
 enum ChatTimelineStorePresentationEpochPolicy {
@@ -2711,6 +2712,7 @@ class ChatViewController: MessagesViewController {
         ChatCommittedTimelineLocalPresentationToken?
     var committedTimelineSensitiveRevealRemapPending = false
     var committedTimelineSensitiveRevealRemapRetryCount = 0
+    var committedTimelineBotInlineRemapPending = false
     var archiveWindowAtomicApplyRetryCount = 0
     var archiveWindowAtomicApplyRetryWorkItem: DispatchWorkItem?
     var archiveHistoryFailureVisibleSnapshot: ChatArchiveFailureVisibleSnapshot?
@@ -5793,6 +5795,7 @@ class ChatViewController: MessagesViewController {
         committedTimelineLocalPresentationToken = nil
         committedTimelineSensitiveRevealRemapPending = false
         committedTimelineSensitiveRevealRemapRetryCount = 0
+        committedTimelineBotInlineRemapPending = false
         let bindingGeneration =
             timelineStoreSnapshotApplyCoordinator.replaceBinding()
         guard let session = timelineSession else { return }
@@ -5937,7 +5940,8 @@ class ChatViewController: MessagesViewController {
             inSearchMode: mappingContext.inSearchMode,
             revealedSensitiveMediaPrimaries:
                 mappingContext.revealedSensitiveMediaPrimaries,
-            canPinMessages: mappingContext.canPinMessages
+            canPinMessages: mappingContext.canPinMessages,
+            botInlineAllowed: mappingContext.botInlineAllowed
         )
     }
 
@@ -6321,6 +6325,7 @@ class ChatViewController: MessagesViewController {
         committedTimelineLocalPresentationToken = nil
         committedTimelineSensitiveRevealRemapPending = false
         committedTimelineSensitiveRevealRemapRetryCount = 0
+        committedTimelineBotInlineRemapPending = false
         timelineStoreSnapshotApplyCoordinator.invalidateBinding()
     }
 
@@ -10027,6 +10032,12 @@ extension ChatViewController {
         observeBotCommandCatalog()
     }
 
+    #if DEBUG || CHAT_PERFORMANCE_LAB
+    internal func setBotCommandObservationForTests(active: Bool) {
+        if active { observeBotCommandCatalog() } else { stopObservingBotCommandCatalog() }
+    }
+    #endif
+
     private func observeBotCommandCatalog() {
         stopObservingBotCommandCatalog()
         guard conversationType == .regular, !owner.isEmpty,
@@ -10038,6 +10049,28 @@ extension ChatViewController {
         let generation = botCommandObservationGeneration
         let results = realm.objects(BotCatalogStorageItem.self).filter("owner == %@ AND jid == %@", owner, bare)
         let receiptKey = [bare, owner].prp()
+        var observedInlineEligibility =
+            BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true &&
+            realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+        let refreshInline: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let allowed = BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true &&
+                realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+            let changed = allowed != observedInlineEligibility
+            observedInlineEligibility = allowed
+            let displayedStateIsStale = self.datasource.contains {
+                !$0.isFakeMessage && $0.botKeyboards.contains(where: { $0.kind == .inline }) &&
+                    $0.botKeyboardPreviewEnabled != allowed
+            }
+            if changed || displayedStateIsStale {
+                self.requestBotInlineKeyboardRemap()
+            }
+        }
         let refreshReply: () -> Void = { [weak self, weak account] in
             guard let self, let account,
                   self.botCommandObservationGeneration == generation,
@@ -10191,6 +10224,7 @@ extension ChatViewController {
             self.xabberInputView?.refreshBotCommandSuggestions()
             refreshStart()
             refreshReply()
+            refreshInline()
             if !blocked {
                 account.action { user, stream in user.botCatalog.fetch(jid: bare, on: stream) }
             }
@@ -10248,6 +10282,7 @@ extension ChatViewController {
             self.xabberInputView?.refreshBotCommandSuggestions()
             refreshStart()
             refreshReply()
+            refreshInline()
         }
     }
 }

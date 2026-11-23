@@ -2510,6 +2510,97 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
                 searchText: "archive"
             )
         ))
+        XCTAssertFalse(ChatTimelineStorePresentationEpochPolicy.isCurrent(
+            captured,
+            current: storePresentationEpoch(
+                datasourceGeneration: 10,
+                layoutGeneration: 3,
+                width: 320,
+                searchText: nil,
+                botInlineAllowed: true
+            )
+        ))
+    }
+
+    @MainActor
+    func testInlineKeyboardRemapsWhenIdentityAndBlockChangeWithoutMovingTimeline() async throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(
+            inMemoryIdentifier: "inline-remap-\(UUID().uuidString)"
+        )
+        let previousAccounts = AccountManager.shared.users
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "inline-remap-account"))
+        AccountManager.shared.users = previousAccounts.filter { $0.jid != conversation.owner } + [account]
+        defer {
+            account.queue.sync {}
+            AccountManager.shared.users = previousAccounts
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let realm = try WRealm.safe()
+        let controller = try controllerWithCommittedMessage()
+        let item = message(primary: "p10", archiveID: "10")
+        item.messageId = "retained-message"
+        item.body = "Previously authenticated and committed content"
+        item.legacyBody = item.body
+        let reference = MessageReferenceStorageItem()
+        reference.primary = "inline-reference"
+        reference.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: "Go", action: .send("Go"), documentIndex: 0)
+        try reference.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 2,
+            language: nil, oneTime: false, placeholder: nil, rows: [[button]], hasRejectedButtons: false))
+        BotKeyboardReferenceAdmission.markValidated(reference)
+        item.references.append(reference)
+        item.botKeyboardRevision = 1
+        try realm.write { realm.add(item) }
+        let session = makeTimelineSession(store: ChatArchiveBoundaryDecisionStore(items: [item.freeze()]))
+        controller.timelineSession = session
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(makeSnapshot(generation: 7)))
+        controller.datasource = controller.mapDataset(dataset: session.snapshot.items)
+        XCTAssertEqual(controller.datasource.first { $0.primary == item.primary }?.botKeyboardPreviewEnabled, false)
+        XCTAssertEqual(controller.datasource.first { $0.primary == item.primary }?.botKeyboards.count, 1)
+        XCTAssertTrue(controller.datasource.contains { $0.isFakeMessage }, "The real mapping includes a date separator")
+        let generation = session.snapshot.generation
+        controller.setBotCommandObservationForTests(active: true)
+        defer { controller.setBotCommandObservationForTests(active: false) }
+
+        let shown = expectation(description: "identity confirmation remaps the committed message")
+        var didShow = false
+        controller.datasourceDidSetForTests = { rows in
+            if !didShow, rows.first(where: { $0.primary == item.primary })?.botKeyboardPreviewEnabled == true {
+                didShow = true
+                shown.fulfill()
+            }
+        }
+        try BotCatalogStore(owner: conversation.owner).confirmBot(jid: conversation.jid, realm: realm)
+        await fulfillment(of: [shown], timeout: 3)
+        XCTAssertEqual(session.snapshot.generation, generation)
+
+        let hidden = expectation(description: "blocking remaps the committed message")
+        var didHide = false
+        controller.datasourceDidSetForTests = { rows in
+            if !didHide, rows.first(where: { $0.primary == item.primary })?.botKeyboardPreviewEnabled == false {
+                didHide = true
+                hidden.fulfill()
+            }
+        }
+        let block = BlockStorageItem()
+        block.set(jid: conversation.jid, owner: conversation.owner)
+        try realm.write { realm.add(block) }
+        await fulfillment(of: [hidden], timeout: 3)
+        XCTAssertEqual(session.snapshot.generation, generation)
+
+        let shownAgain = expectation(description: "unblocking restores the committed keyboard")
+        var didShowAgain = false
+        controller.datasourceDidSetForTests = { rows in
+            if !didShowAgain, rows.first(where: { $0.primary == item.primary })?.botKeyboardPreviewEnabled == true {
+                didShowAgain = true
+                shownAgain.fulfill()
+            }
+        }
+        try realm.write { realm.delete(block) }
+        await fulfillment(of: [shownAgain], timeout: 3)
+        XCTAssertEqual(session.snapshot.generation, generation)
+        controller.datasourceDidSetForTests = nil
     }
 
     func testStoreMappingCarriesPresentationEpochAndRemapsStaleResult() throws {
@@ -4411,7 +4502,8 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         datasourceGeneration: UInt64,
         layoutGeneration: Int,
         width: CGFloat,
-        searchText: String?
+        searchText: String?,
+        botInlineAllowed: Bool = false
     ) -> ChatTimelineStorePresentationEpoch {
         ChatTimelineStorePresentationEpoch(
             datasourceGeneration: datasourceGeneration,
@@ -4435,7 +4527,8 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             ),
             inSearchMode: searchText != nil,
             revealedSensitiveMediaPrimaries: [],
-            canPinMessages: false
+            canPinMessages: false,
+            botInlineAllowed: botInlineAllowed
         )
     }
 

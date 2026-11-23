@@ -4142,10 +4142,17 @@ extension ChatViewController {
         drainPendingCommittedTimelineSensitiveRevealRemap()
     }
 
+    internal func requestBotInlineKeyboardRemap() {
+        assert(Thread.isMainThread)
+        committedTimelineBotInlineRemapPending = true
+        committedTimelineSensitiveRevealRemapRetryCount = 0
+        drainPendingCommittedTimelineSensitiveRevealRemap()
+    }
+
     internal func drainPendingCommittedTimelineSensitiveRevealRemap() {
         assert(Thread.isMainThread)
         guard !anchorTransactionGate.snapshot.positioningStarted,
-              committedTimelineSensitiveRevealRemapPending,
+              committedTimelineSensitiveRevealRemapPending || committedTimelineBotInlineRemapPending,
               committedTimelineLocalPresentationToken == nil,
               timelineBoundaryRequest == nil,
               proofScopedLocalTargetRequest == nil,
@@ -4218,18 +4225,18 @@ extension ChatViewController {
                         )
                     )
                 let expectedPrimaryIDs = Set(base.items.map(\.primary))
-                let mappedPrimaryIDs = Set(
-                    mappingResult.datasource.map(\.primary)
-                )
+                let mappedMessages = mappingResult.datasource.filter { !$0.isFakeMessage }
+                let mappedPrimaryIDs = Set(mappedMessages.map(\.primary))
                 guard remainsCurrent,
                       expectedPrimaryIDs == mappedPrimaryIDs,
-                      base.items.count == mappingResult.datasource.count else {
+                      base.items.count == mappedMessages.count else {
                     if self.committedTimelineLocalPresentationToken == token {
                         let hasNewRevealRequest =
                             self.timelineSession === session &&
-                            mappingContext
-                                .revealedSensitiveMediaPrimaries !=
-                            self.revealedSensitiveMediaPrimaries
+                            (mappingContext.revealedSensitiveMediaPrimaries !=
+                                self.revealedSensitiveMediaPrimaries ||
+                             mappingContext.botInlineAllowed !=
+                                self.captureDatasourceMappingContext().botInlineAllowed)
                         let remainsInCommittedScope =
                             self.timelineSession === session &&
                             self.archiveWindowApplyGeneration ==
@@ -4261,6 +4268,9 @@ extension ChatViewController {
                         }
                         self.committedTimelineSensitiveRevealRemapPending =
                             shouldRetry
+                        if !shouldRetry && remainsInCommittedScope {
+                            self.committedTimelineBotInlineRemapPending = false
+                        }
                         self.finishCommittedTimelineLocalPresentation(
                             id: token.id
                         )
@@ -4320,7 +4330,9 @@ extension ChatViewController {
                         }
                         let hasNewRevealRequest =
                             mappingContext.revealedSensitiveMediaPrimaries !=
-                                self.revealedSensitiveMediaPrimaries
+                                self.revealedSensitiveMediaPrimaries ||
+                            mappingContext.botInlineAllowed !=
+                                self.captureDatasourceMappingContext().botInlineAllowed
                         let remainsInCommittedScope =
                             session.map { currentSession in
                                 self.timelineSession === currentSession &&
@@ -4355,6 +4367,9 @@ extension ChatViewController {
                         }
                         self.committedTimelineSensitiveRevealRemapPending =
                             shouldRequeue
+                        if !shouldRequeue && remainsInCommittedScope {
+                            self.committedTimelineBotInlineRemapPending = false
+                        }
                         self.finishCommittedTimelineLocalPresentation(
                             id: token.id
                         )
@@ -4378,6 +4393,9 @@ extension ChatViewController {
                             return
                         }
                         self.committedTimelineSensitiveRevealRemapPending = false
+                        self.committedTimelineBotInlineRemapPending =
+                            mappingContext.botInlineAllowed !=
+                                self.captureDatasourceMappingContext().botInlineAllowed
                         self.committedTimelineSensitiveRevealRemapRetryCount = 0
                         self.finishCommittedTimelineLocalPresentation(
                             id: token.id
@@ -4403,7 +4421,8 @@ extension ChatViewController {
             inSearchMode: mappingContext.inSearchMode,
             revealedSensitiveMediaPrimaries:
                 mappingContext.revealedSensitiveMediaPrimaries,
-            canPinMessages: mappingContext.canPinMessages
+            canPinMessages: mappingContext.canPinMessages,
+            botInlineAllowed: mappingContext.botInlineAllowed
         )
     }
 
