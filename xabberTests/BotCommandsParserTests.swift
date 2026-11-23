@@ -3,6 +3,7 @@ import XMPPFramework
 @testable import xabber
 
 final class BotCommandsParserTests: XCTestCase {
+    private var documents: [DDXMLDocument] = []
     func testParsesOrderedCommandsAndLocalizedMetadata() throws {
         let xml = try element("""
         <commands xmlns='https://xabber.com/protocol/bot-commands'>
@@ -70,6 +71,44 @@ final class BotCommandsParserTests: XCTestCase {
     }
 
     private func element(_ xml: String) throws -> DDXMLElement {
-        try DDXMLElement(xmlString: xml)
+        let document = try DDXMLDocument(xmlString: xml, options: 0)
+        documents.append(document)
+        return try XCTUnwrap(document.rootElement())
+    }
+}
+
+final class BotCommandsProjectionTests: XCTestCase {
+    private var documents: [DDXMLDocument] = []
+    func testProjectsLocalizedCommandsAndExcludesUnknownKinds() throws {
+        let xml = try element("""
+        <commands xmlns='https://xabber.com/protocol/bot-commands'>
+          <command node='help'><name>Help</name><name xml:lang='ru'>Помощь</name></command>
+          <command node='game' kind='webapp'><name>Game</name></command>
+          <command node='future' kind='unsupported'><name>Future</name></command>
+        </commands>
+        """)
+        let commands = try XCTUnwrap(BotCommandsParser.parse(xml))
+        let snapshot = BotCatalogSnapshot(isBot: true, itemID: "current", data: try JSONEncoder().encode(commands), accessDenied: false)
+        let items = BotCommandsProjection.suggestions(snapshot: snapshot, languageTag: "ru", eligible: true)
+        XCTAssertEqual(items.map(\.node), ["help", "game"])
+        XCTAssertEqual(items.first?.title, "Помощь")
+    }
+
+    func testIgnoresUnavailableDeniedAndIneligibleCatalogs() throws {
+        let snapshot = BotCatalogSnapshot(isBot: true, itemID: "current", data: Data("broken".utf8), accessDenied: false)
+        XCTAssertTrue(BotCommandsProjection.suggestions(snapshot: nil, languageTag: "en", eligible: true).isEmpty)
+        XCTAssertTrue(BotCommandsProjection.suggestions(snapshot: snapshot, languageTag: "en", eligible: true).isEmpty)
+        let xml = try element("<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='help'><name>Help</name></command></commands>")
+        let data = try JSONEncoder().encode(try XCTUnwrap(BotCommandsParser.parse(xml)))
+        let denied = BotCatalogSnapshot(isBot: true, itemID: "current", data: data, accessDenied: true)
+        let available = BotCatalogSnapshot(isBot: true, itemID: "current", data: data, accessDenied: false)
+        XCTAssertTrue(BotCommandsProjection.suggestions(snapshot: denied, languageTag: "en", eligible: true).isEmpty)
+        XCTAssertTrue(BotCommandsProjection.suggestions(snapshot: available, languageTag: "en", eligible: false).isEmpty)
+    }
+
+    private func element(_ xml: String) throws -> DDXMLElement {
+        let document = try DDXMLDocument(xmlString: xml, options: 0)
+        documents.append(document)
+        return try XCTUnwrap(document.rootElement())
     }
 }

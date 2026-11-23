@@ -2570,6 +2570,7 @@ class ChatViewController: MessagesViewController {
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
             xabberInputView?.stickerOwner = stickerSelectionOwner
+            rebindBotCommandCatalogIfVisible()
         }
     }
 
@@ -2579,6 +2580,7 @@ class ChatViewController: MessagesViewController {
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
+            rebindBotCommandCatalogIfVisible()
         }
     }
 
@@ -2589,6 +2591,7 @@ class ChatViewController: MessagesViewController {
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
             xabberInputView?.stickerOwner = stickerSelectionOwner
+            rebindBotCommandCatalogIfVisible()
         }
     }
 
@@ -2845,6 +2848,13 @@ class ChatViewController: MessagesViewController {
     lazy var scheduledMessageActionCoordinator = ScheduledMessageActionCoordinator(service: scheduledMessageService)
     var sendOptionsContextMenu: ContextMenu?
     private var scheduledMessagesComposerButtonToken: NotificationToken?
+    private var botCommandCatalogToken: NotificationToken?
+    private var botCommandAccountStatus: Disposable?
+    private var botCommandSnapshot: BotCatalogSnapshot?
+    private var botCommandLanguage: String?
+    private var botCommandSuggestions: [ComposerBotCommandSuggestion] = []
+    private var botCommandObservationGeneration: UInt64 = 0
+    private var botCommandCatalogRevision: UInt64 = 0
     
 // ForwardedMessages
     var forwardedIds: BehaviorRelay<Set<String>> = BehaviorRelay(value: Set<String>())
@@ -8997,6 +9007,7 @@ class ChatViewController: MessagesViewController {
 
         self.lowPrioritySubscribtions()
         self.observeScheduledMessagesForComposerButton()
+        self.observeBotCommandCatalog()
         self.setupEncryptedChat()
         UIView.performWithoutAnimation {
             self.configureNavbar()
@@ -9268,6 +9279,7 @@ class ChatViewController: MessagesViewController {
         self.certificateUpdateTimer?.invalidate()
         self.certificateUpdateTimer = nil
         self.pendingNavigationTransitionWork.removeAll(keepingCapacity: false)
+        self.stopObservingBotCommandCatalog()
         self.scheduledMessagesComposerButtonToken?.invalidate()
         self.scheduledMessagesComposerButtonToken = nil
         self.readVisiblePresentationCoordinator.invalidatePresentation()
@@ -9416,6 +9428,7 @@ class ChatViewController: MessagesViewController {
         self.archiveLiveIncomingAdmissionTask?.cancel()
         self.archiveWindowActivityTask?.cancel()
         self.archiveSearchStateTask?.cancel()
+        self.stopObservingBotCommandCatalog()
         self.scheduledMessagesComposerButtonToken?.invalidate()
         self.unsubscribe()
         self.removeObservers()
@@ -9853,4 +9866,106 @@ extension ChatViewController: TappedPhotoInMediaGalleryDelegate {
         navigationController?.popViewController(animated: true)
     }
     
+}
+
+
+/// Converts immutable catalog snapshots into composer data without retaining Realm objects.
+enum BotCommandsProjection {
+    static func suggestions(snapshot: BotCatalogSnapshot?, languageTag: String, eligible: Bool) -> [ComposerBotCommandSuggestion] {
+        guard eligible, let snapshot, snapshot.isBot, !snapshot.accessDenied,
+              let data = snapshot.data,
+              let commands = try? JSONDecoder().decode([BotCommand].self, from: data) else { return [] }
+        return commands.filter(\.isExecutable).map { command in
+            ComposerBotCommandSuggestion(node: command.node,
+                                         title: command.localizedName(languageTag: languageTag),
+                                         detail: command.localizedDescription(languageTag: languageTag))
+        }
+    }
+}
+
+extension ChatViewController {
+    private func stopObservingBotCommandCatalog() {
+        botCommandObservationGeneration &+= 1
+        botCommandCatalogToken?.invalidate()
+        botCommandCatalogToken = nil
+        botCommandAccountStatus?.dispose()
+        botCommandAccountStatus = nil
+        botCommandSnapshot = nil
+        botCommandLanguage = nil
+        botCommandSuggestions = []
+        if isViewLoaded {
+            xabberInputView?.botCommandsAllowed = false
+            xabberInputView?.botCommandScope = nil
+            xabberInputView?.botCommandSuggestionsProvider = nil
+        }
+    }
+
+    private func rebindBotCommandCatalogIfVisible() {
+        guard isViewLoaded else { return }
+        stopObservingBotCommandCatalog()
+        guard view.window != nil else { return }
+        observeBotCommandCatalog()
+    }
+
+    private func observeBotCommandCatalog() {
+        stopObservingBotCommandCatalog()
+        guard conversationType == .regular, !owner.isEmpty,
+              let bare = XMPPJID(string: jid)?.bare, bare != owner,
+              XMPPJID(string: bare)?.isServer == false,
+              let account = AccountManager.shared.find(for: owner),
+              let realm = try? WRealm.safe(),
+              realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bare, owner].prp()) == nil else { return }
+        let owner = self.owner
+        let generation = botCommandObservationGeneration
+        let results = realm.objects(BotCatalogStorageItem.self).filter("owner == %@ AND jid == %@", owner, bare)
+        xabberInputView?.botCommandSuggestionsProvider = { [weak self, weak account] in
+            guard let self, let account,
+                  AccountManager.shared.find(for: owner) === account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  let realm = try? WRealm.safe(),
+                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bare, owner].prp()) == nil else { return [] }
+            let language = LocalizationRuntime.shared.context.locale.identifier
+            if self.botCommandLanguage != language {
+                self.botCommandSuggestions = BotCommandsProjection.suggestions(snapshot: self.botCommandSnapshot, languageTag: language, eligible: true)
+                self.botCommandLanguage = language
+            }
+            return self.botCommandSuggestions
+        }
+        botCommandAccountStatus = account.statusState.asObservable()
+            .map { $0 != .offline }
+            .distinctUntilChanged()
+            .observe(on: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self, weak account] online in
+                guard let self, let account,
+                      self.botCommandObservationGeneration == generation,
+                      self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                      AccountManager.shared.find(for: owner) === account else { return }
+                self.botCommandCatalogRevision &+= 1
+                self.xabberInputView?.botCommandScope = ComposerBotCommandScope(
+                    owner: owner, jid: bare, revision: self.botCommandCatalogRevision
+                )
+                guard online else { return }
+                account.action { user, stream in
+                    user.botCatalog.fetch(jid: bare, on: stream)
+                }
+            })
+        botCommandCatalogToken = results.observe { [weak self, weak account] _ in
+            guard let self, let account,
+                  AccountManager.shared.find(for: owner) === account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular, let realm = try? WRealm.safe() else { return }
+            self.botCommandSnapshot = BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)
+            self.botCommandLanguage = nil
+            self.botCommandCatalogRevision &+= 1
+            self.xabberInputView?.botCommandScope = ComposerBotCommandScope(
+                owner: owner, jid: bare, revision: self.botCommandCatalogRevision
+            )
+            self.xabberInputView?.botCommandsAllowed = self.botCommandSnapshot?.isBot == true
+                && self.botCommandSnapshot?.accessDenied == false
+            self.xabberInputView?.refreshBotCommandSuggestions()
+        }
+    }
 }
