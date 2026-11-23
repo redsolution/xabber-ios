@@ -537,6 +537,7 @@ extension Account: XMPPStreamDelegate {
         )
         self.cancelDelayedConnectTimer()
         self.notifications.invalidateNotificationSyncSession()
+        self.botCatalog.reset()
         self.push.clearSession()
         self.messageSchedule.clearSession()
         self.vcards.clearSession()
@@ -611,6 +612,10 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didReceive iq: XMPPIQ) -> Bool {
+        if sender === self.xmppStream && sender.isAuthenticated,
+           self.botCatalog.receive(iq: iq, from: sender) {
+            return true
+        }
         if sender === self.xmppStream && sender.isAuthenticated {
             self.disco.observeBotIdentity(iq)
         }
@@ -779,6 +784,11 @@ extension Account: XMPPStreamDelegate {
         }
         //pass delayed message from offline storage, cos it doesnt have unique stanza id
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
+            return
+        }
+        if sender === self.xmppStream && sender.isAuthenticated,
+           !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message),
+           self.botCatalog.receive(message: message, from: sender) {
             return
         }
         let archiveDisposition = self.mam.observeOriginalArchiveResult(message, from: sender)

@@ -450,6 +450,10 @@ class PresenceManager: AbstractXMPPManager {
         return !isPresencePersistenceInvalidated && presencePersistenceGeneration == generation
     }
 
+    var canPersistBotCatalog: Bool {
+        activePresencePersistenceGeneration() != nil
+    }
+
     private func cancelPendingPresencePersistence(permanently: Bool) {
         presencePersistenceStateLock.lock()
         presencePersistenceGeneration &+= 1

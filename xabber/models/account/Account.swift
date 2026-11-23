@@ -3540,6 +3540,9 @@ final class Account: NSObject {
     var xTokens: XTokenManager
     var disco: ServerDiscoManager
     var presences: PresenceManager
+    lazy var botCatalog = BotCatalogManager(owner: jid) { [weak self] in
+        self?.presences.canPersistBotCatalog == true
+    }
     var messages: MessageManager
     var roster: RosterManager
     var mam: MessageArchiveManager {
