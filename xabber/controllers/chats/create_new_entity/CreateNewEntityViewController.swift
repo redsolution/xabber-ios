@@ -27,6 +27,26 @@ struct CreateNewEntityBotRouteResolution {
     let routePresenter: UIViewController?
 }
 
+enum CreateNewEntityBotAccountPolicy {
+    enum Selection: Equatable {
+        case unavailable
+        case selected(String)
+        case choose([String])
+    }
+
+    static func initialSelection(from accounts: [String]) -> Selection {
+        switch accounts.count {
+        case 0: return .unavailable
+        case 1: return .selected(accounts[0])
+        default: return .choose(accounts)
+        }
+    }
+
+    static func isAvailable(_ owner: String, in accounts: [String]) -> Bool {
+        accounts.contains(owner)
+    }
+}
+
 enum CreateNewEntityBotRoutePolicy {
     static func resolve(
         currentController: UIViewController,
@@ -81,8 +101,8 @@ class CreateNewEntityViewController: UIViewController {
         )
     ] }
 
-    static func shouldEnsureRoster(for subscription: RosterStorageItem.Subsccribtion?) -> Bool {
-        return subscription != .both
+    static func shouldEnsureRoster(hasRosterItem: Bool) -> Bool {
+        return !hasRosterItem
     }
 
     struct Datasource {
@@ -125,6 +145,7 @@ class CreateNewEntityViewController: UIViewController {
     private var botSelectionInProgress: Bool = false
     private var hasCompletedBotSelectionRoute: Bool = false
     private var isCreateEntityVisible: Bool = false
+    private var pendingBotSelection: (bot: BotDefinition, owner: String?)?
     
     private static func datasource(
         title: String,
@@ -252,24 +273,22 @@ class CreateNewEntityViewController: UIViewController {
         ) ?? .regular
     }
 
-    private func existingRosterSubscription(owner: String, jid: String) -> RosterStorageItem.Subsccribtion? {
-        do {
-            let realm = try WRealm.safe()
-            return realm
-                .object(
-                    ofType: RosterStorageItem.self,
-                    forPrimaryKey: RosterStorageItem.genPrimary(jid: jid, owner: owner)
-                )?
-                .subscribtion
-        } catch {
-            DDLogDebug("CreateNewEntityViewController: \(#function). \(error.localizedDescription)")
-        }
-        return nil
+    private func hasRosterItem(owner: String, jid: String) throws -> Bool {
+        let realm = try WRealm.safe()
+        return realm.object(
+            ofType: RosterStorageItem.self,
+            forPrimaryKey: RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        ) != nil
     }
 
-    private func openBotChat(owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType) {
+    private func openBotChat(account: Account, jid: String, conversationType: ClientSynchronizationManager.ConversationType) {
+        let owner = account.jid
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            guard AccountManager.shared.find(for: owner) === account else {
+                self.showBotSelectionError(L10n.text("dialog_add_contact__error__text_no_accounts", fallback: "No connected accounts found."))
+                return
+            }
             let presentingViewController = self.navigationController?.presentingViewController ?? self.presentationController?.presentingViewController
             let exitAction = NavigationExitPolicy.action(
                 for: NavigationExitPolicyContext(destination: self, route: .currentNavigationPush)
@@ -294,6 +313,7 @@ class CreateNewEntityViewController: UIViewController {
 
             let route: (UIViewController) -> Void = { [weak self] presenter in
                 guard let self else { return }
+                guard AccountManager.shared.find(for: owner) === account else { return }
                 if let delegate = self.leftMenuSelectRootCategoryDelegate {
                     delegate.openChatlistWithChat(owner: owner, jid: jid, conversationType: conversationType, configure: nil)
                 } else {
@@ -347,30 +367,62 @@ class CreateNewEntityViewController: UIViewController {
             return
         }
 
-        guard let owner = AccountManager.shared.users.first?.jid,
-              let account = AccountManager.shared.find(for: owner) else {
+        let accounts = AccountManager.shared.users.map(\.jid)
+        switch CreateNewEntityBotAccountPolicy.initialSelection(from: accounts) {
+        case .unavailable:
             showBotSelectionError(
                 "No connected accounts found.".localizeString(
                     id: "dialog_add_contact__error__text_no_accounts",
                     arguments: []
                 )
             )
+        case .selected(let owner):
+            beginBotSelection(bot, owner: owner)
+        case .choose(let owners):
+            guard let navigationController else { return }
+            setBotSelectionInProgress(true)
+            pendingBotSelection = (bot, nil)
+            let selector = NewContactSelectAccountViewController()
+            selector.configure(
+                owners,
+                title: L10n.text("choose_account", fallback: "Select account"),
+                header: nil,
+                footer: nil,
+                current: owners[0]
+            ) { [weak self] owner in
+                self?.pendingBotSelection = (bot, owner)
+            }
+            navigationController.pushViewController(selector, animated: true)
+        }
+    }
+
+    private func beginBotSelection(_ bot: BotDefinition, owner: String) {
+        guard CreateNewEntityBotAccountPolicy.isAvailable(owner, in: AccountManager.shared.users.map(\.jid)),
+              let account = AccountManager.shared.find(for: owner) else {
+            showBotSelectionError(L10n.text("dialog_add_contact__error__text_no_accounts", fallback: "No connected accounts found."))
             return
         }
-
+        let jid = bot.jid
         let conversationType = self.conversationType()
         setBotSelectionInProgress(true)
         hasCompletedBotSelectionRoute = false
 
-        if !Self.shouldEnsureRoster(for: existingRosterSubscription(owner: owner, jid: jid)) {
-            account.action { user, _ in
-                user.lastChats.initChat(jid: jid, conversationType: conversationType)
-                self.openBotChat(owner: owner, jid: jid, conversationType: conversationType)
+        account.action { [weak self] user, stream in
+            guard let self else { return }
+            guard AccountManager.shared.find(for: owner) === user else {
+                self.showBotSelectionError(L10n.text("dialog_add_contact__error__text_no_accounts", fallback: "No connected accounts found."))
+                return
             }
-            return
-        }
-
-        account.action { user, stream in
+            do {
+                if !Self.shouldEnsureRoster(hasRosterItem: try self.hasRosterItem(owner: owner, jid: jid)) {
+                    user.lastChats.initChat(jid: jid, conversationType: conversationType)
+                    self.openBotChat(account: user, jid: jid, conversationType: conversationType)
+                    return
+                }
+            } catch {
+                self.showBotSelectionError(L10n.text("unexpected_error", fallback: "Unexpected error"))
+                return
+            }
             user.presences.subscribe(stream, jid: jid)
             user.presences.subscribed(stream, jid: jid)
             user.roster.setContact(
@@ -379,9 +431,9 @@ class CreateNewEntityViewController: UIViewController {
                 nickname: bot.title,
                 shouldAddSystemMessage: true
             ) { _, error, result in
-                if result {
+                if result, AccountManager.shared.find(for: owner) === user {
                     user.lastChats.initChat(jid: jid, conversationType: conversationType)
-                    self.openBotChat(owner: owner, jid: jid, conversationType: conversationType)
+                    self.openBotChat(account: user, jid: jid, conversationType: conversationType)
                 } else {
                     DDLogDebug("CreateNewEntityViewController: failed to add bot \(jid) to roster: \(error ?? "unknown")")
                     self.showBotSelectionError("Unexpected error".localizeString(id: "unexpected_error", arguments: []))
@@ -419,6 +471,14 @@ class CreateNewEntityViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         isCreateEntityVisible = true
+        if let pending = pendingBotSelection {
+            pendingBotSelection = nil
+            if let owner = pending.owner {
+                beginBotSelection(pending.bot, owner: owner)
+            } else {
+                setBotSelectionInProgress(false)
+            }
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {

@@ -4791,16 +4791,23 @@ final class CreateNewEntityBotTests: XCTestCase {
         )
     }
 
-    func testBotRosterPolicySkipsAlreadyMutualContacts() {
-        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(for: .both))
+    func testBotAccountSelectionRequiresAnAccount() {
+        XCTAssertEqual(CreateNewEntityBotAccountPolicy.initialSelection(from: []), .unavailable)
     }
 
-    func testBotRosterPolicyRequiresRosterEnsureWhenMissingOrNotMutual() {
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: nil))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: RosterStorageItem.Subsccribtion.none))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .to))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .from))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .undefined))
+    func testBotAccountSelectionUsesOnlyAvailableAccountOrAsksUser() {
+        XCTAssertEqual(CreateNewEntityBotAccountPolicy.initialSelection(from: ["one@example.org"]), .selected("one@example.org"))
+        XCTAssertEqual(CreateNewEntityBotAccountPolicy.initialSelection(from: ["one@example.org", "two@example.org"]), .choose(["one@example.org", "two@example.org"]))
+    }
+
+    func testBotAccountSelectionRejectsRemovedOwner() {
+        XCTAssertFalse(CreateNewEntityBotAccountPolicy.isAvailable("two@example.org", in: ["one@example.org"]))
+        XCTAssertTrue(CreateNewEntityBotAccountPolicy.isAvailable("two@example.org", in: ["one@example.org", "two@example.org"]))
+    }
+
+    func testBotRosterPolicyOnlyAddsMissingContact() {
+        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: false))
+        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: true))
     }
 }
 
