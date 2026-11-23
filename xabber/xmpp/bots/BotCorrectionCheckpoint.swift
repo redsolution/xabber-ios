@@ -100,6 +100,40 @@ enum BotCorrectionCheckpointStore {
         return Snapshot(generation: row.generation, cursor: row.cursor, unknown: row.unknown, pendingCount: pending)
     }
 
+    @discardableResult
+    static func markUnknown(scope: Scope, generation: Int64, in realm: Realm) throws -> Bool {
+        guard realm.isInWriteTransaction else { throw Failure.transactionRequired }
+        guard let row = realm.object(ofType: BotCorrectionCheckpoint.self, forPrimaryKey: key(scope)),
+              row.owner == scope.owner, row.archive == scope.archive else { throw Failure.invalidScope }
+        guard generation == row.generation, generation > 0 else { return false }
+        row.unknown = true
+        return true
+    }
+
+    /// A second stream has no independently provable ordering relative to the
+    /// leader. Only an exact already-recorded duplicate is safe to ignore.
+    static func observePassive(scope: Scope, generation: Int64, version: String,
+                               payload: Data, in realm: Realm) throws -> EnqueueResult {
+        guard realm.isInWriteTransaction else { throw Failure.transactionRequired }
+        guard let row = realm.object(ofType: BotCorrectionCheckpoint.self, forPrimaryKey: key(scope)),
+              row.owner == scope.owner, row.archive == scope.archive else { throw Failure.invalidScope }
+        guard generation == row.generation, generation > 0 else { return .stale }
+        guard !row.unknown else { return .unknown }
+        guard !version.isEmpty, version.utf8.count <= 1024,
+              !payload.isEmpty, payload.count <= maxPayloadBytes else {
+            row.unknown = true
+            return .unknown
+        }
+        let eventKey = encoded([row.primary, version])
+        guard let event = realm.object(ofType: BotCorrectionEvent.self, forPrimaryKey: eventKey),
+              event.owner == scope.owner, event.checkpoint == row.primary,
+              event.version == version, event.payload == payload else {
+            row.unknown = true
+            return .unknown
+        }
+        return .duplicate
+    }
+
     /// Payload must be a bounded, canonical, already-authorized representation.
     /// Versions are opaque and are compared only for equality.
     static func enqueue(scope: Scope, generation: Int64, version: String, payload: Data,

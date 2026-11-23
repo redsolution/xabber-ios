@@ -3,8 +3,8 @@ import XMPPFramework
 
 /// Parsed wire facts only. Authentication and encrypted content verification
 /// are separate responsibilities of the stream and receive pipelines.
-struct LegacyCorrectionEvent: Equatable {
-    enum Kind: Equatable {
+struct LegacyCorrectionEvent: Equatable, Codable {
+    enum Kind: Equatable, Codable {
         /// XML is the original outer stanza, retained to preserve all namespace
         /// declarations and language attributes. It may contain private text.
         case replace(id: String, originalStanzaXML: String)
