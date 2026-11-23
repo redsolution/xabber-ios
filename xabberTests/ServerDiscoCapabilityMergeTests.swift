@@ -1,6 +1,7 @@
 import XCTest
 import XMPPFramework
 import RxSwift
+import RealmSwift
 @testable import xabber
 
 final class ServerDiscoCapabilityMergeTests: XCTestCase {
@@ -579,6 +580,20 @@ private final class ServerDiscoCapabilityCapturingStream: XMPPStream {
 }
 
 final class BotIdentityEvidenceTests: XCTestCase {
+    private var previousConfiguration: Realm.Configuration!
+
+    override func setUp() {
+        super.setUp()
+        previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+    }
+
+    override func tearDown() {
+        Realm.Configuration.defaultConfiguration = previousConfiguration
+        previousConfiguration = nil
+        super.tearDown()
+    }
+
     func testPresenceEvidenceRequiresDirectBotMarkerAndKeepsAccountScope() throws {
         let first = PresenceManager(withOwner: "alice@example.test", withoutSubscribtion: true)
         let second = PresenceManager(withOwner: "bob@example.test", withoutSubscribtion: true)
@@ -594,6 +609,15 @@ final class BotIdentityEvidenceTests: XCTestCase {
         XCTAssertFalse(first.isKnownBot(jid: "other@example.test"))
         XCTAssertFalse(first.isKnownBot(jid: "wrong@example.test"))
         XCTAssertFalse(second.isKnownBot(jid: "weather@example.test"))
+        XCTAssertTrue(PresenceManager(withOwner: "alice@example.test", withoutSubscribtion: true)
+            .isKnownBot(jid: "weather@example.test"))
+    }
+
+    func testInvalidatedAccountCannotRecreateIdentity() throws {
+        let manager = PresenceManager(withOwner: "alice@example.test", withoutSubscribtion: true)
+        manager.invalidatePendingPresencePersistence()
+        manager.confirmBot(jid: "weather@example.test")
+        XCTAssertFalse(manager.isKnownBot(jid: "weather@example.test"))
     }
 
     func testDiscoEvidenceRequiresDirectClientBotIdentity() throws {
@@ -605,5 +629,37 @@ final class BotIdentityEvidenceTests: XCTestCase {
         XCTAssertFalse(ServerDiscoManager.containsBotIdentity(unrelated))
         XCTAssertFalse(ServerDiscoManager.containsBotIdentity(error))
         XCTAssertFalse(ServerDiscoManager.containsBotIdentity(wrongNamespace))
+    }
+}
+
+final class BotCatalogStoreTests: XCTestCase {
+    func testAccountScopedSnapshotsReplaceAndPersistIdentity() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let alice = BotCatalogStore(owner: "alice@example.test")
+        let bob = BotCatalogStore(owner: "bob@example.test")
+        let jid = "weather@example.test"
+
+        try alice.confirmBot(jid: jid, realm: realm)
+        try alice.replace(jid: jid, itemID: "current", data: Data("first".utf8), realm: realm)
+        try bob.replace(jid: jid, itemID: "current", data: Data("other".utf8), realm: realm)
+        try alice.replace(jid: jid, itemID: "current", data: Data("[]".utf8), realm: realm)
+
+        let restored = BotCatalogStore(owner: "alice@example.test")
+        let snapshot = try XCTUnwrap(restored.snapshot(jid: jid, realm: realm))
+        XCTAssertTrue(snapshot.isBot)
+        XCTAssertEqual(snapshot.data, Data("[]".utf8))
+        XCTAssertEqual(bob.snapshot(jid: jid, realm: realm)?.data, Data("other".utf8))
+    }
+
+    func testDeniedAccessHidesSnapshotUntilFreshRead() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let store = BotCatalogStore(owner: "alice@example.test")
+        let jid = "weather@example.test"
+        try store.replace(jid: jid, itemID: "current", data: Data("one".utf8), realm: realm)
+        try store.deny(jid: jid, realm: realm)
+        XCTAssertNil(store.snapshot(jid: jid, realm: realm)?.data)
+        XCTAssertTrue(store.snapshot(jid: jid, realm: realm)?.isBot == true)
+        try store.replace(jid: jid, itemID: "current", data: Data("two".utf8), realm: realm)
+        XCTAssertEqual(store.snapshot(jid: jid, realm: realm)?.data, Data("two".utf8))
     }
 }

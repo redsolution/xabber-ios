@@ -38,7 +38,8 @@ enum XabberRealmSchema {
     /// Schema 28 added a default-false deferred displayed intent. Schema 29
     /// preserves intermediate schema-28 intents and initializes new metadata.
     /// Schema 30 adds per-message normal marker tracking and acknowledged proof.
-    static let current: UInt64 = 30
+    /// Schema 31 adds account-scoped bot identity and command snapshots.
+    static let current: UInt64 = 31
 }
 
 

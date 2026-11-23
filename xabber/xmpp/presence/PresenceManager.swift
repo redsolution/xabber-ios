@@ -194,26 +194,32 @@ final class PresenceBatchAccumulator {
 
 class PresenceManager: AbstractXMPPManager {
 
-    private let botIdentityLock = NSLock()
-    private var confirmedBotJIDs: Set<String> = []
-
     /// Positive evidence is retained across temporary presence and disco failures.
     /// Each PresenceManager belongs to a single account.
     func isKnownBot(jid: String) -> Bool {
-        guard let bare = XMPPJID(string: jid)?.bare else { return false }
-        botIdentityLock.lock()
-        defer { botIdentityLock.unlock() }
-        return confirmedBotJIDs.contains(bare)
+        guard let realm = try? WRealm.safe() else { return false }
+        return BotCatalogStore(owner: owner).snapshot(jid: jid, realm: realm)?.isBot == true
     }
 
     func confirmBot(jid: String) {
-        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return }
-        botIdentityLock.lock()
-        let inserted = confirmedBotJIDs.insert(bare).inserted
-        botIdentityLock.unlock()
-        guard inserted else { return }
-        NotificationCenter.default.post(name: .botIdentityDidChange, object: nil,
-                                        userInfo: ["owner": owner, "jid": bare])
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner,
+              let generation = activePresencePersistenceGeneration() else { return }
+        do {
+            let realm = try WRealm.safe()
+            let store = BotCatalogStore(owner: owner)
+            var changed = false
+            try realm.write {
+                guard isPresencePersistenceActive(generation: generation) else { return }
+                changed = store.snapshot(jid: bare, realm: realm)?.isBot != true
+                if changed { try store.confirmBot(jid: bare, realm: realm) }
+            }
+            if changed {
+                NotificationCenter.default.post(name: .botIdentityDidChange, object: nil,
+                                                userInfo: ["owner": owner, "jid": bare])
+            }
+        } catch {
+            DDLogDebug("PresenceManager: failed to persist bot identity")
+        }
     }
 
     func observeBotPresence(_ presence: XMPPPresence) {
