@@ -284,6 +284,15 @@ class MessageDeleteManager: AbstractXMPPManager {
         let replace = replacements[0]
         let messages = SCEReceivePolicy.rewriteMessages(in: replace)
         guard messages.count == 1 else { return false }
+        // KissXML's detached attribute copy drops the reserved xml prefix.
+        // Capture language on the original tree before copying the message.
+        let originalBodies = (messages[0].children?.compactMap { $0 as? DDXMLElement } ?? [])
+            .filter { $0.localName == "body" &&
+                ($0.uri == SCEReceivePolicy.client || $0.uri == messages[0].uri) }
+        let originalBodyLanguages = originalBodies.map {
+            ($0.attributeStringValue(forName: "xml:lang"),
+             $0.attributeStringValue(forName: "lang"))
+        }
         let messageContainer = messages[0].copy() as! DDXMLElement
         // Ciphertext never grants permission to apply its plaintext siblings.
         // Only the receive pipeline can provide evidence for reconstructed edits.
@@ -300,6 +309,9 @@ class MessageDeleteManager: AbstractXMPPManager {
                 let bodies = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: messageContainer.uri ?? "")
                 for body in bodies {
                     let clientBody = DDXMLElement(name: "body", xmlns: SCEReceivePolicy.client)
+                    for attribute in body.attributes ?? [] {
+                        clientBody.addAttribute(attribute.copy() as! DDXMLNode)
+                    }
                     clientBody.stringValue = body.stringValue
                     body.detach()
                     messageContainer.addChild(clientBody)
@@ -321,9 +333,44 @@ class MessageDeleteManager: AbstractXMPPManager {
         }
         do {
             let realm = try  WRealm.safe()
-            if let instance = realm
+            let candidates = realm
                 .objects(MessageStorageItem.self)
-                .filter("owner == %@ AND opponent == %@ AND archivedId == %@", owner, conversation, stanzaId).first {
+                .filter("owner == %@ AND opponent == %@ AND archivedId == %@", owner, conversation, stanzaId)
+            let sourceHasKeyboard = candidates.contains { row in
+                row.references.contains { $0.kind == .keyboard }
+            }
+            let replacementHasKeyboard = SCEReceivePolicy.children(
+                of: messageContainer, named: "reference",
+                xmlns: BotKeyboardParser.referencesNamespace
+            ).contains { reference in
+                !SCEReceivePolicy.children(of: reference, named: "keyboard",
+                                           xmlns: BotKeyboardParser.namespace).isEmpty
+            }
+            let hasKeyboard = sourceHasKeyboard || replacementHasKeyboard
+            var instance = candidates.first
+            if hasKeyboard {
+                // This is an address and target check. The account stream
+                // must independently authenticate the incoming notification.
+                let strictType: ClientSynchronizationManager.ConversationType? = conversationTypeRaw == "regular"
+                    ? .regular : ClientSynchronizationManager.ConversationType(rawValue: conversationTypeRaw)
+                guard let ownerJID = XMPPJID(string: owner),
+                      let from = message.from, let to = message.to,
+                      (from.full == ownerJID.bare || from.full == ownerJID.domain),
+                      to.bare == ownerJID.bare,
+                      XMPPJID(string: conversation)?.bare == conversation,
+                      let strictType, strictType == conversationType
+                else { return true }
+                let matching = candidates.filter("conversationType_ == %@", conversationType.rawValue)
+                guard matching.count == 1, let target = matching.first else { return true }
+                let expectedFrom = target.outgoing ? owner : conversation
+                let expectedTo = target.outgoing ? conversation : owner
+                if let innerFrom = messageContainer.attributeStringValue(forName: "from"),
+                   XMPPJID(string: innerFrom)?.bare != expectedFrom { return true }
+                if let innerTo = messageContainer.attributeStringValue(forName: "to"),
+                   XMPPJID(string: innerTo)?.bare != expectedTo { return true }
+                instance = target
+            }
+            if let instance {
                 try realm.write {
                     if instance.isInvalidated { return }
                     // Keep expanded content QNames explicit while translating
@@ -342,8 +389,28 @@ class MessageDeleteManager: AbstractXMPPManager {
                             normalized.addChild(child.copy() as! DDXMLNode)
                         }
                     }
+                    let normalizedBodies = SCEReceivePolicy.children(
+                        of: normalized, named: "body", xmlns: SCEReceivePolicy.client
+                    )
+                    if normalizedBodies.count == originalBodyLanguages.count {
+                        for (body, languages) in zip(normalizedBodies, originalBodyLanguages) {
+                            guard let language = languages.0 else { continue }
+                            body.removeAttribute(forName: "lang")
+                            if let unqualified = languages.1 {
+                                body.addAttribute(withName: "lang", stringValue: unqualified)
+                            }
+                            body.addAttribute(withName: "xml:lang", stringValue: language)
+                        }
+                    }
                     if normalized.attribute(forName: "to") == nil {
                         normalized.addAttribute(withName: "to", stringValue: instance.outgoing ? instance.opponent : owner)
+                    }
+                    if hasKeyboard && normalized.attribute(forName: "from") == nil {
+                        normalized.addAttribute(withName: "from", stringValue: instance.outgoing ? owner : instance.opponent)
+                    }
+                    if hasKeyboard && conversationType == .regular &&
+                        normalized.attribute(forName: "type") == nil {
+                        normalized.addAttribute(withName: "type", stringValue: "chat")
                     }
                     if normalized.attribute(forName: "id") == nil, instance.messageId.isNotEmpty {
                         normalized.addAttribute(withName: "id", stringValue: instance.messageId)
