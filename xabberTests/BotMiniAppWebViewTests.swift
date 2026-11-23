@@ -12,13 +12,13 @@ final class BotMiniAppWebViewTests: XCTestCase {
         XCTAssertTrue(first.userContentController.userScripts.isEmpty)
     }
 
-    func testControllerRejectsPostUntilRedirectSafetyIsVerified() throws {
+    func testControllerAcceptsValidatedPost() throws {
         let url = try XCTUnwrap(URL(string: "https://example.org/app"))
         let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org", bot: "bot@example.org", appID: nil, url: url, sceneID: "test"))
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = Data("token=secret".utf8)
-        XCTAssertNil(BotMiniAppViewController(session: BotMiniAppSession(identity: identity), request: request, title: "Bot", closeTitle: "Close"))
+        XCTAssertNotNil(BotMiniAppViewController(session: BotMiniAppSession(identity: identity), request: request, title: "Bot", closeTitle: "Close"))
     }
 
     func testPresentationRequiresCurrentForegroundSceneAndAccount() {
@@ -43,50 +43,108 @@ final class BotMiniAppWebViewTests: XCTestCase {
         context.isPresenting = true
         XCTAssertFalse(BotMiniAppPresentationPolicy.canPresent(context))
     }
+
+    func testFailureRetainsFallbackOnlyUntilClose() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org", bot: "bot@example.org", appID: nil, url: url, sceneID: "test"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity), request: URLRequest(url: url), title: "Bot", closeTitle: "Close", fallback: "Open example"))
+        controller.loadViewIfNeeded()
+        controller.showFailure(.navigation)
+        XCTAssertEqual(controller.visibleFallback, "Open example")
+        controller.close()
+        XCTAssertNil(controller.visibleFallback)
+    }
 }
 
 /// Run against the disposable HTTPS redirect fixture described in the stage-3
 /// plan. The receiving endpoint counts POSTs independently of WebKit events.
-final class BotMiniAppPostRedirectProbeTests: XCTestCase, WKNavigationDelegate {
-    private var initialAction = true
-
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if initialAction {
-            initialAction = false
-            decisionHandler(.allow)
-        } else {
-            decisionHandler(.cancel)
+final class BotMiniAppPostRedirectProbeTests: XCTestCase {
+    func test307And308NeverForwardPostBodyAfterNavigationCancellation() throws {
+        let base = try XCTUnwrap(URL(string: "https://127.0.0.1:18443"))
+        guard fixtureRead(base.appendingPathComponent("health")) == "ok" else {
+            throw XCTSkip("Disposable HTTPS fixture not available")
+        }
+        XCTAssertEqual(fixtureRead(try XCTUnwrap(URL(string: "https://localhost:18443/health"))), "ok")
+        for path in ["start307", "start308", "start307cross", "start308cross"] {
+            XCTAssertEqual(fixtureRead(base.appendingPathComponent("reset")), "ok")
+            let url = base.appendingPathComponent(path)
+            let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org", bot: "bot@example.org", appID: nil, url: url, sceneID: "test"))
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.httpBody = Data("marker=fixture-only".utf8)
+            let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity), request: request, title: "Bot", closeTitle: "Close"))
+            controller.loadViewIfNeeded()
+            let waitForNetwork = expectation(description: "Redirect processing \(path)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { waitForNetwork.fulfill() }
+            wait(for: [waitForNetwork], timeout: 5)
+            XCTAssertEqual(fixtureRead(base.appendingPathComponent("result")), "1,0", path)
+            controller.close()
         }
     }
 
-    func test307DoesNotForwardPostBodyAfterNavigationCancellation() throws {
+    func testRealSDKInitializesInNativeContainer() throws {
         let base = try XCTUnwrap(URL(string: "https://127.0.0.1:18443"))
-        let ready = expectation(description: "HTTPS fixture available")
-        var available = false
-        URLSession.shared.dataTask(with: base.appendingPathComponent("health")) { _, response, _ in
-            available = (response as? HTTPURLResponse)?.statusCode == 200
-            ready.fulfill()
-        }.resume()
-        wait(for: [ready], timeout: 5)
-        guard available else { throw XCTSkip("Disposable HTTPS fixture not available") }
+        guard fixtureRead(base.appendingPathComponent("health")) == "ok" else {
+            throw XCTSkip("Disposable HTTPS fixture not available")
+        }
+        let url = base.appendingPathComponent("app")
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org", bot: "bot@example.org", appID: nil, url: url, sceneID: "test"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity), request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        controller.loadViewIfNeeded()
+        let view = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? WKWebView }.first)
+        let loaded = expectation(description: "Actual SDK ready")
+        func poll(_ count: Int) {
+            view.evaluateJavaScript("window.XabberApp && window.XabberApp.isReady ? JSON.stringify(window.XabberApp.capabilities) : ''") { value, _ in
+                if let value = value as? String, value.contains("theme"), value.contains("close") {
+                    loaded.fulfill()
+                } else if count > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { poll(count - 1) }
+                }
+            }
+        }
+        poll(100)
+        wait(for: [loaded], timeout: 15)
+        controller.close()
+    }
 
-        let view = WKWebView(frame: .zero, configuration: BotMiniAppWebViewFactory.makeConfiguration())
-        view.navigationDelegate = self
-        var request = URLRequest(url: base.appendingPathComponent("start"))
+    func testPostLoadsWithoutRedirectAndReachesOriginalEndpointOnce() throws {
+        let base = try XCTUnwrap(URL(string: "https://127.0.0.1:18443"))
+        guard fixtureRead(base.appendingPathComponent("health")) == "ok" else {
+            throw XCTSkip("Disposable HTTPS fixture not available")
+        }
+        XCTAssertEqual(fixtureRead(base.appendingPathComponent("reset")), "ok")
+        let url = base.appendingPathComponent("postok")
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org", bot: "bot@example.org", appID: nil, url: url, sceneID: "test"))
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.httpBody = Data("marker=fixture-only".utf8)
-        view.load(request)
-        let waitForNetwork = expectation(description: "Redirect processing")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { waitForNetwork.fulfill() }
-        wait(for: [waitForNetwork], timeout: 5)
-        let result = expectation(description: "Read recipient counters")
-        var counters = ""
-        URLSession.shared.dataTask(with: base.appendingPathComponent("result")) { data, _, _ in
-            counters = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            result.fulfill()
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity), request: request, title: "Bot", closeTitle: "Close"))
+        controller.loadViewIfNeeded()
+        let view = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? WKWebView }.first)
+        let loaded = expectation(description: "POST page loaded")
+        func poll(_ count: Int) {
+            view.evaluateJavaScript("document.body && document.body.innerText") { value, _ in
+                if (value as? String)?.contains("POST OK") == true {
+                    loaded.fulfill()
+                } else if count > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { poll(count - 1) }
+                }
+            }
+        }
+        poll(100)
+        wait(for: [loaded], timeout: 15)
+        XCTAssertEqual(fixtureRead(base.appendingPathComponent("result")), "1,0")
+        controller.close()
+    }
+
+    private func fixtureRead(_ url: URL) -> String? {
+        let finished = expectation(description: "Fixture response")
+        var result: String?
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            result = data.flatMap { String(data: $0, encoding: .utf8) }
+            finished.fulfill()
         }.resume()
-        wait(for: [result], timeout: 5)
-        XCTAssertEqual(counters, "1,0", "Fixture counts initial and redirected POSTs separately")
+        wait(for: [finished], timeout: 5)
+        return result
     }
 }

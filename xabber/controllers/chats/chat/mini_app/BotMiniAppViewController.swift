@@ -31,7 +31,7 @@ enum BotMiniAppPresenter {
     /// correlated by the caller. This is the final presentation-time check.
     static func present(_ descriptor: BotWebAppLaunch.Descriptor, from chat: ChatViewController,
                         account: Account, owner: String, bot: String, sceneID: String,
-                        requiresConfirmation: Bool, isCurrent: @escaping () -> Bool,
+                        appID: String? = nil, requiresConfirmation: Bool, isCurrent: @escaping () -> Bool,
                         completion: @escaping (Result) -> Void) {
         guard Thread.isMainThread, let url = descriptor.request.url,
               let bare = XMPPJID(string: bot)?.bare, bare == bot,
@@ -49,7 +49,7 @@ enum BotMiniAppPresenter {
             accountMatches: AccountManager.shared.find(for: owner) === account,
             botEligible: botEligible, isCurrent: isCurrent(), isPresenting: chat.presentedViewController != nil)
         guard BotMiniAppPresentationPolicy.canPresent(context),
-              let identity = BotMiniAppSession.Identity(owner: owner, bot: bot, appID: nil, url: url, sceneID: sceneID) else {
+              let identity = BotMiniAppSession.Identity(owner: owner, bot: bot, appID: requiresConfirmation ? nil : appID, url: url, sceneID: sceneID) else {
             completion(.unavailable)
             return
         }
@@ -62,14 +62,15 @@ enum BotMiniAppPresenter {
                 animated: true, confirmAfterDismissal: true) { approved in
                     guard approved else { completion(.unavailable); return }
                     present(descriptor, from: chat, account: account, owner: owner, bot: bot,
-                            sceneID: sceneID, requiresConfirmation: false, isCurrent: isCurrent,
+                            sceneID: sceneID, appID: nil, requiresConfirmation: false, isCurrent: isCurrent,
                             completion: completion)
                 }
             return
         }
         guard let controller = BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
                                                         request: descriptor.request, title: bot,
-                                                        closeTitle: L10n.text("common__action__close", fallback: "Close")) else {
+                                                        closeTitle: L10n.text("common__action__close", fallback: "Close"),
+                                                        fallback: descriptor.fallback) else {
             completion(.unsupportedMethod)
             return
         }
@@ -102,8 +103,7 @@ enum BotMiniAppWebViewFactory {
     }
 }
 
-/// A scene-owned web surface. POST must remain disabled until redirects are
-/// verified on an actual HTTPS server and cannot forward the initial body.
+/// A scene-owned web surface with one controlled initial navigation.
 final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UIAdaptivePresentationControllerDelegate {
     enum Failure {
         case navigation
@@ -118,28 +118,56 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     var onDocumentInvalidated: (() -> Void)?
     var onDocumentCommitted: ((WKWebView, UUID) -> Void)?
 
-    private let request: URLRequest
+    private var request: URLRequest?
+    private let initialURL: URL
+    private let initialMethod: String
+    private var initialAdmitted = false
+    private var postInFlight = false
     private let policy: BotMiniAppNavigationPolicy
     private let closeTitle: String
+    private var fallback: String?
+    private var failureView: UITextView?
     private var webView: WKWebView?
     private var document: UUID?
     private var currentNavigation: WKNavigation?
+    private var sceneObserver: NSObjectProtocol?
+    private var bridgeTransport: MiniAppBridgeTransport?
+    private var bridgeRouter: MiniAppBridgeRouter?
     private var closed = false
 
-    init?(session: BotMiniAppSession, request: URLRequest, title: String, closeTitle: String) {
-        guard (request.httpMethod ?? "GET").uppercased() == "GET", request.httpBody == nil,
-              request.httpBodyStream == nil, let url = request.url,
+    init?(session: BotMiniAppSession, request: URLRequest, title: String, closeTitle: String, fallback: String = "") {
+        let method = (request.httpMethod ?? "GET").uppercased()
+        guard ["GET", "POST"].contains(method), request.httpBodyStream == nil,
+              (method != "GET" || request.httpBody == nil), let url = request.url,
               let origin = BotMiniAppSession.Origin(url: url), origin == session.identity.origin,
               let policy = BotMiniAppNavigationPolicy(initialURL: url) else { return nil }
         self.session = session
         self.request = request
+        self.initialURL = url
+        self.initialMethod = method
         self.policy = policy
         self.closeTitle = closeTitle
+        self.fallback = fallback
         super.init(nibName: nil, bundle: nil)
         self.title = title
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    deinit {
+        if let sceneObserver { NotificationCenter.default.removeObserver(sceneObserver) }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard sceneObserver == nil, let scene = view.window?.windowScene else { return }
+        sceneObserver = NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification,
+                                                                object: scene, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.invalidateBridge()
+            self.session.suspend()
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -159,20 +187,51 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
         self.webView = webView
+        let router = MiniAppBridgeRouter(bot: session.identity.bot, capabilities: ["theme", "close"],
+                                         theme: themeParameters(), send: { [weak self] payload in
+            self?.bridgeTransport?.send(payload) { _ in }
+        }, close: { [weak self] in self?.close() })
+        bridgeRouter = router
+        bridgeTransport = MiniAppBridgeTransport(webView: webView, origin: initialURL) { [weak self] message in
+            self?.bridgeRouter?.handle(message)
+        }
+        let failureView = UITextView()
+        failureView.isEditable = false
+        failureView.font = UIFont.preferredFont(forTextStyle: .body)
+        failureView.adjustsFontForContentSizeCategory = true
+        failureView.accessibilityIdentifier = "bot-mini-app-error"
+        failureView.backgroundColor = .systemBackground
+        failureView.isHidden = true
+        failureView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(failureView)
+        NSLayoutConstraint.activate([
+            failureView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            failureView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            failureView.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            failureView.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor)
+        ])
+        self.failureView = failureView
         onWebViewCreated?(webView)
-        webView.load(request)
+        if let request { webView.load(request) }
+        request = nil
         presentationController?.delegate = self
     }
 
     @objc func close() {
         guard !closed else { return }
         closed = true
+        invalidateBridge()
         onDocumentInvalidated?()
         session.close()
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.removeFromSuperview()
         webView = nil
+        failureView?.text = nil
+        failureView?.removeFromSuperview()
+        failureView = nil
+        fallback = nil
+        request = nil
         document = nil
         currentNavigation = nil
         onExternalLink = nil
@@ -182,6 +241,8 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         onDocumentCommitted = nil
         let callback = onClose
         onClose = nil
+        if let sceneObserver { NotificationCenter.default.removeObserver(sceneObserver) }
+        sceneObserver = nil
         callback?()
     }
 
@@ -195,11 +256,26 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
             decisionHandler(.cancel)
             return
         }
+        if target.isMainFrame && !initialAdmitted {
+            guard action.request.url == initialURL,
+                  (action.request.httpMethod ?? "GET").uppercased() == initialMethod else {
+                decisionHandler(.cancel)
+                return
+            }
+            initialAdmitted = true
+            postInFlight = initialMethod == "POST"
+            document = session.beginDocument()
+            decisionHandler(.allow)
+            return
+        }
         switch policy.decide(url: action.request.url, isMainFrame: target.isMainFrame,
-                             isUserInitiated: action.navigationType == .linkActivated, postInFlight: false) {
+                             isUserInitiated: action.navigationType == .linkActivated, postInFlight: postInFlight) {
         case .allow:
             if target.isMainFrame {
-                if document != nil { onDocumentInvalidated?() }
+                if document != nil {
+                    invalidateBridge()
+                    onDocumentInvalidated?()
+                }
                 document = session.beginDocument()
             }
             decisionHandler(.allow)
@@ -207,13 +283,17 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
             decisionHandler(.cancel)
             if let url = action.request.url { onExternalLink?(url) }
         case .cancel:
+            let rejectedRedirect = postInFlight && target.isMainFrame
             decisionHandler(.cancel)
+            if rejectedRedirect { showFailure(.navigation) }
         }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard navigation === currentNavigation, let document = document,
               session.didFinishDocument(document) else { return }
+        postInFlight = false
+        bridgeTransport?.activate()
         onDocumentCommitted?(webView, document)
     }
 
@@ -223,17 +303,53 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard navigation === currentNavigation else { return }
-        onFailure?(.navigation)
+        showFailure(.navigation)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard navigation === currentNavigation else { return }
-        onFailure?(.navigation)
+        showFailure(.navigation)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         onDocumentInvalidated?()
+        invalidateBridge()
         session.suspend()
-        onFailure?(.webProcessTerminated)
+        showFailure(.webProcessTerminated)
+    }
+
+    var visibleFallback: String? {
+        guard failureView?.isHidden == false else { return nil }
+        return fallback
+    }
+
+    func showFailure(_ failure: Failure) {
+        guard !closed else { return }
+        postInFlight = false
+        invalidateBridge()
+        let message = L10n.text("common__error__internal", fallback: "Unable to open this page")
+        failureView?.text = [message, fallback].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        failureView?.isHidden = false
+        UIAccessibility.post(notification: .screenChanged, argument: failureView)
+        onFailure?(failure)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
+        bridgeRouter?.updateTheme(themeParameters())
+    }
+
+    private func themeParameters() -> [String: String] {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        return ["bg_color": dark ? "#000000" : "#ffffff",
+                "text_color": dark ? "#ffffff" : "#000000"]
+    }
+
+    private func invalidateBridge() {
+        bridgeRouter?.invalidate()
+        bridgeTransport?.invalidate()
+        bridgeRouter = nil
+        bridgeTransport = nil
     }
 }
