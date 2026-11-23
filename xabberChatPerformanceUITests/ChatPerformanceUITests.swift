@@ -132,6 +132,38 @@ final class ChatPerformanceUITests: XCTestCase {
         XCTAssertFalse(reply.exists && reply.isHittable)
     }
 
+    func testMiniAppPresenterOpensSDKPageAndReturnsToChat() throws {
+        let fixtureURL = ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_FIXTURE_URL"] ?? "https://127.0.0.1:18443/app"
+        let health = expectation(description: "HTTPS fixture is available")
+        var fixtureAvailable = false
+        URLSession.shared.dataTask(with: URL(string: "https://127.0.0.1:18443/health")!) { _, response, _ in
+            fixtureAvailable = (response as? HTTPURLResponse)?.statusCode == 200
+            health.fulfill()
+        }.resume()
+        wait(for: [health], timeout: 5)
+        guard fixtureAvailable else {
+            throw XCTSkip("Disposable HTTPS mini-app fixture not available")
+        }
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_FIXTURE_URL": fixtureURL
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+        let open = app.buttons["chat.bot.fixture.open-mini-app"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let close = app.buttons["bot-mini-app-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 15))
+        close.tap()
+        XCTAssertTrue(app.textViews["chat.composer.text_field"].waitForExistence(timeout: 10))
+    }
+
     func testSmallHistoryOpensWithBoundedFirstFrame() {
         launch(scale: "small")
 

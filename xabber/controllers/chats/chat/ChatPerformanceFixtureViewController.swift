@@ -893,6 +893,22 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     }
     override func viewDidAppear(_ animated: Bool) {
         if isBotUIFixture { super.viewDidAppear(animated) }
+        if isBotUIFixture && ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_UI_FIXTURE"] == "1" {
+            let button = UIBarButtonItem(title: "Open mini app fixture", style: .plain, target: self, action: #selector(openMiniAppFixture))
+            button.accessibilityIdentifier = "chat.bot.fixture.open-mini-app"
+            navigationItem.rightBarButtonItem = button
+        }
+    }
+
+    @objc private func openMiniAppFixture() {
+        guard isBotUIFixture, ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_UI_FIXTURE"] == "1",
+              let raw = ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_FIXTURE_URL"],
+              let url = URL(string: raw), let scene = view.window?.windowScene,
+              let account = AccountManager.shared.find(for: owner) else { return }
+        let descriptor = BotWebAppLaunch.Descriptor(fallback: "Fixture unavailable", request: URLRequest(url: url))
+        BotMiniAppPresenter.present(descriptor, from: self, account: account, owner: owner, bot: jid,
+                                    sceneID: scene.session.persistentIdentifier, requiresConfirmation: false,
+                                    isCurrent: { [weak self] in self?.view.window?.windowScene === scene }) { _ in }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
