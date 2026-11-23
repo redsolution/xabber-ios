@@ -1,5 +1,96 @@
 import UIKit
 import WebKit
+import XMPPFramework
+
+enum BotMiniAppPresentationPolicy {
+    struct Context {
+        var expectedScene: String
+        var actualScene: String?
+        var isForeground: Bool
+        var accountMatches: Bool
+        var botEligible: Bool
+        var isCurrent: Bool
+        var isPresenting: Bool
+    }
+
+    static func canPresent(_ context: Context) -> Bool {
+        !context.expectedScene.isEmpty && context.actualScene == context.expectedScene &&
+            context.isForeground && context.accountMatches && context.botEligible &&
+            context.isCurrent && !context.isPresenting
+    }
+}
+
+enum BotMiniAppPresenter {
+    enum Result {
+        case presented
+        case unavailable
+        case unsupportedMethod
+    }
+
+    /// The descriptor and action must already have been authenticated and
+    /// correlated by the caller. This is the final presentation-time check.
+    static func present(_ descriptor: BotWebAppLaunch.Descriptor, from chat: ChatViewController,
+                        account: Account, owner: String, bot: String, sceneID: String,
+                        requiresConfirmation: Bool, isCurrent: @escaping () -> Bool,
+                        completion: @escaping (Result) -> Void) {
+        guard Thread.isMainThread, let url = descriptor.request.url,
+              let bare = XMPPJID(string: bot)?.bare, bare == bot,
+              chat.owner == owner, XMPPJID(string: chat.jid)?.bare == bot,
+              chat.conversationType == .regular, let realm = try? WRealm.safe() else {
+            completion(.unavailable)
+            return
+        }
+        let scene = chat.viewIfLoaded?.window?.windowScene
+        let botEligible = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bot, owner].prp()) == nil &&
+            BotCatalogStore(owner: owner).snapshot(jid: bot, realm: realm)?.isBot == true
+        let context = BotMiniAppPresentationPolicy.Context(
+            expectedScene: sceneID, actualScene: scene?.session.persistentIdentifier,
+            isForeground: scene?.activationState == .foregroundActive,
+            accountMatches: AccountManager.shared.find(for: owner) === account,
+            botEligible: botEligible, isCurrent: isCurrent(), isPresenting: chat.presentedViewController != nil)
+        guard BotMiniAppPresentationPolicy.canPresent(context),
+              let identity = BotMiniAppSession.Identity(owner: owner, bot: bot, appID: nil, url: url, sceneID: sceneID) else {
+            completion(.unavailable)
+            return
+        }
+        if requiresConfirmation {
+            YesNoPresenter().present(in: chat,
+                title: L10n.text("open_this_link", fallback: "Open this link?"),
+                message: identity.origin.host,
+                yesText: L10n.text("common__action__open", fallback: "Open"),
+                noText: L10n.text("common__action__cancel", fallback: "Cancel"),
+                animated: true, confirmAfterDismissal: true) { approved in
+                    guard approved else { completion(.unavailable); return }
+                    present(descriptor, from: chat, account: account, owner: owner, bot: bot,
+                            sceneID: sceneID, requiresConfirmation: false, isCurrent: isCurrent,
+                            completion: completion)
+                }
+            return
+        }
+        guard let controller = BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+                                                        request: descriptor.request, title: bot,
+                                                        closeTitle: L10n.text("common__action__close", fallback: "Close")) else {
+            completion(.unsupportedMethod)
+            return
+        }
+        let navigation = UINavigationController(rootViewController: controller)
+        controller.onClose = { [weak navigation] in navigation?.dismiss(animated: true) }
+        controller.onExternalLink = { [weak controller] url in
+            guard let controller, isCurrent() else { return }
+            YesNoPresenter().present(in: controller,
+                title: L10n.text("open_this_link", fallback: "Open this link?"),
+                message: url.host ?? "",
+                yesText: L10n.text("common__action__open", fallback: "Open"),
+                noText: L10n.text("common__action__cancel", fallback: "Cancel"),
+                animated: true, confirmAfterDismissal: true) { approved in
+                    guard approved, isCurrent(), controller.session.state != .closed else { return }
+                    UIApplication.shared.open(url, options: [:])
+                }
+        }
+        chat.present(navigation, animated: true) { navigation.presentationController?.delegate = controller }
+        completion(.presented)
+    }
+}
 
 enum BotMiniAppWebViewFactory {
     static func makeConfiguration() -> WKWebViewConfiguration {
@@ -23,7 +114,9 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     var onExternalLink: ((URL) -> Void)?
     var onFailure: ((Failure) -> Void)?
     var onClose: (() -> Void)?
+    var onWebViewCreated: ((WKWebView) -> Void)?
     var onDocumentInvalidated: (() -> Void)?
+    var onDocumentCommitted: ((WKWebView, UUID) -> Void)?
 
     private let request: URLRequest
     private let policy: BotMiniAppNavigationPolicy
@@ -66,8 +159,8 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
         self.webView = webView
-        document = session.beginDocument()
-        if document != nil { webView.load(request) }
+        onWebViewCreated?(webView)
+        webView.load(request)
         presentationController?.delegate = self
     }
 
@@ -84,7 +177,9 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         currentNavigation = nil
         onExternalLink = nil
         onFailure = nil
+        onWebViewCreated = nil
         onDocumentInvalidated = nil
+        onDocumentCommitted = nil
         let callback = onClose
         onClose = nil
         callback?()
@@ -104,7 +199,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
                              isUserInitiated: action.navigationType == .linkActivated, postInFlight: false) {
         case .allow:
             if target.isMainFrame {
-                onDocumentInvalidated?()
+                if document != nil { onDocumentInvalidated?() }
                 document = session.beginDocument()
             }
             decisionHandler(.allow)
@@ -116,14 +211,14 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard navigation === currentNavigation else { return }
-        if let document = document { _ = session.didFinishDocument(document) }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard navigation === currentNavigation, let document = document,
+              session.didFinishDocument(document) else { return }
+        onDocumentCommitted?(webView, document)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         currentNavigation = navigation
-        document = session.beginDocument()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
