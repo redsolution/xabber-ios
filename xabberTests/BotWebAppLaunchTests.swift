@@ -66,4 +66,15 @@ final class BotWebAppLaunchTests: XCTestCase {
         XCTAssertEqual(BotWebAppLaunch.parse(try stanza("<webapp-launch xmlns='https://xabber.com/protocol/webapp'><url href='https://example.test'/></webapp-launch>")), .invalid)
         XCTAssertEqual(BotWebAppLaunch.parse(try stanza(payload("<url href='https://example.test'/>") + payload("<url href='https://example.test'/>"))), .invalid)
     }
+
+    func testScopedControlOnlyConsumesDirectLaunchOwnedByAccount() throws {
+        let body = payload("<url href='https://example.test'/>")
+        let incoming = try stanza(body)
+        incoming.addAttribute(withName: "from", stringValue: "bot@example.test/device")
+        incoming.addAttribute(withName: "to", stringValue: "alice@example.test/ios")
+        XCTAssertTrue(BotWebAppLaunch.isScopedControl(incoming, owner: "alice@example.test"))
+        XCTAssertFalse(BotWebAppLaunch.isScopedControl(incoming, owner: "bob@example.test"))
+        let ordinary = try stanza("<body>hello</body>")
+        XCTAssertFalse(BotWebAppLaunch.isScopedControl(ordinary, owner: "alice@example.test"))
+    }
 }

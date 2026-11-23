@@ -880,6 +880,12 @@ extension Account: XMPPStreamDelegate {
             } else {
                 controlLeaf = message.to?.bare == self.jid ? message : nil
             }
+            if let controlLeaf, BotWebAppLaunch.isScopedControl(controlLeaf, owner: self.jid) {
+                // The user-visible launch route is attached separately. A
+                // malformed or replayed service stanza is never chat history.
+                didIntentionallyConsumeArchiveResult = didObserveArchiveResult
+                return
+            }
             if let controlLeaf, BotCallbackProtocol.isScopedControl(controlLeaf, owner: self.jid) {
                 if !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message),
                    let generation = archiveEngineConnectionGeneration(for: sender),

@@ -768,6 +768,7 @@ enum PushNotificationArchiveParser {
         // A typed hint cannot turn a call or destructive server control into a visible headline.
         guard !nodes.contains(where: {
             ["propose", "accept", "reject", "retract", "proceed", "finish", "displayed"].contains($0.localName ?? "")
+                || ($0.localName == "webapp-launch" && $0.uri == "https://xabber.com/protocol/webapp")
                 || ($0.localName == "revoke" && $0.uri == "https://xabber.com/protocol/devices")
                 || (["replace", "retract-message", "retract-user", "retract-all"].contains($0.localName ?? "")
                     && ["https://xabber.com/protocol/rewrite", "https://xabber.com/protocol/rewrite#notify"].contains($0.uri ?? ""))
@@ -809,6 +810,11 @@ enum PushNotificationArchiveParser {
             return nil
         }
         let message = envelope.message
+        if directChildren(of: message).contains(where: {
+            $0.localName == "webapp-launch" && $0.uri == "https://xabber.com/protocol/webapp"
+        }) {
+            return nil
+        }
         if SCEReceivePolicy.hasOMEMO2(message) {
             return parseVisibleMessage(message, archiveMessage: archiveMessage, owner: owner,
                                        timestamp: envelope.timestamp, unverifiedOMEMO: true, archiveResultID: archiveResultID)

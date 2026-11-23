@@ -23,6 +23,17 @@ enum BotWebAppLaunch {
         case launch(Descriptor)
     }
 
+    /// Recognition protects history even when the envelope is malformed.
+    /// It is not authorization to present or execute the launch.
+    static func isScopedControl(_ message: DDXMLElement, owner: String) -> Bool {
+        guard message.localName == "message",
+              !SCEReceivePolicy.children(of: message, named: "webapp-launch", xmlns: namespace).isEmpty,
+              let from = message.attributeStringValue(forName: "from").flatMap({ XMPPJID(string: $0)?.bare }),
+              let to = message.attributeStringValue(forName: "to").flatMap({ XMPPJID(string: $0)?.bare })
+        else { return false }
+        return from == owner || to == owner
+    }
+
     static func parse(_ message: DDXMLElement) -> Result {
         guard message.localName == "message" else { return .notLaunch }
         let launches = SCEReceivePolicy.children(of: message, named: "webapp-launch", xmlns: namespace)
