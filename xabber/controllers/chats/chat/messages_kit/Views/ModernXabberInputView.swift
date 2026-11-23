@@ -2899,6 +2899,14 @@ class ModernXabberInputView: UIView {
         }
     }
     private let botCommandPanel = BotCommandPanel(frame: .zero)
+    #if DEBUG
+    let botReplyPreviewPanel: BotReplyKeyboardPreviewPanel = {
+        let panel = BotReplyKeyboardPreviewPanel()
+        panel.isHidden = true
+        return panel
+    }()
+    private var botReplyPreviewRows: [[String]] = []
+    #endif
     private let botCommandButton = UIButton(type: .system)
     private var botCommandMenuForced = false
     private var presentedBotCommandScope: ComposerBotCommandScope?
@@ -2974,6 +2982,9 @@ class ModernXabberInputView: UIView {
             self.botCommandPanel.removeFromSuperview()
             self.botCommandButton.removeFromSuperview()
             self.botStartButton.removeFromSuperview()
+            #if DEBUG
+            self.botReplyPreviewPanel.removeFromSuperview()
+            #endif
             self.hideStickerSuggestions()
             return
         }
@@ -2986,9 +2997,15 @@ class ModernXabberInputView: UIView {
             botCommandPanel.removeFromSuperview()
             botCommandButton.removeFromSuperview()
             botStartButton.removeFromSuperview()
+            #if DEBUG
+            botReplyPreviewPanel.removeFromSuperview()
+            #endif
         } else {
             refreshBotCommandSuggestions()
             updateBotStartControl()
+            #if DEBUG
+            layoutBotReplyPreview()
+            #endif
         }
     }
 
@@ -3431,6 +3448,9 @@ class ModernXabberInputView: UIView {
                 onComposerStateChange?(state)
             }
             updateBotStartControl()
+            #if DEBUG
+            layoutBotReplyPreview()
+            #endif
         }
     }
     
@@ -3960,6 +3980,9 @@ class ModernXabberInputView: UIView {
         self.layoutStickerSuggestions()
         self.layoutBotCommands()
         self.layoutBotStart()
+        #if DEBUG
+        self.layoutBotReplyPreview()
+        #endif
         if shouldResetRecordingButton {
             self.lastWidthForRecordingButtonReset = self.bounds.width
             self.resetRecordingButtonPositionAndVisibility(animated: false, enforceVisibility: false)
@@ -4384,7 +4407,40 @@ class ModernXabberInputView: UIView {
     func updateBotOverlayLayout() {
         layoutBotCommands()
         layoutBotStart()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
     }
+
+    #if DEBUG
+    /// Test-only visual fixture. The buttons never execute and the composer
+    /// text and placeholder remain owned by the normal input flow.
+    func setBotReplyPreview(rows: [[String]]) {
+        botReplyPreviewRows = rows.filter { !$0.isEmpty }
+        botReplyPreviewPanel.configure(rows: botReplyPreviewRows)
+        layoutBotReplyPreview()
+    }
+
+    private func layoutBotReplyPreview() {
+        guard !botReplyPreviewRows.isEmpty, state == .normal,
+              botCommandPanel.isHidden, botCommandButton.isHidden,
+              botStartButton.isHidden, let host = botOverlayHost else {
+            botReplyPreviewPanel.isHidden = true
+            return
+        }
+        if botReplyPreviewPanel.superview !== host { host.addSubview(botReplyPreviewPanel) }
+        let composerFrame = convert(bounds, to: host)
+        let safe = host.bounds.inset(by: host.safeAreaInsets)
+        let width = min(max(0, composerFrame.width - 16), safe.width)
+        let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
+        let height = botReplyPreviewPanel.sizeThatFits(CGSize(width: width, height: availableHeight)).height
+        botReplyPreviewPanel.isHidden = height <= 0
+        let originX = min(max(safe.minX, composerFrame.minX + 8), safe.maxX - width)
+        botReplyPreviewPanel.frame = CGRect(x: originX,
+                                            y: composerFrame.minY - height - 8,
+                                            width: width, height: height)
+    }
+    #endif
 
     func refreshBotCommandSuggestions() {
         guard botCommandsAllowed, let scope = botCommandScope, state == .normal, textField.isFirstResponder,
@@ -4414,6 +4470,9 @@ class ModernXabberInputView: UIView {
         botCommandPanel.update(matches)
         layoutBotCommands()
         updateBotStartControl()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
     }
 
     private func layoutBotCommands() {
@@ -4436,6 +4495,9 @@ class ModernXabberInputView: UIView {
         botCommandButton.isHidden = true
         botCommandPanel.update([])
         updateBotStartControl()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
     }
 
     private func updateBotStartControl() {
