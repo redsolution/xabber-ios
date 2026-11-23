@@ -3438,6 +3438,15 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 })
                 .disposed(by: datasetBag)
 
+            Observable
+                .collection(from: realm.objects(BotCatalogStorageItem.self).filter("owner IN %@", enabledOwners))
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+                .skip(1)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.resource)
+                })
+                .disposed(by: datasetBag)
+
             canUpdateDataset = true
             runDatasetUpdateTask()
             
@@ -4484,6 +4493,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         if resourcesByIdentity[key] == nil { resourcesByIdentity[key] = resource }
                     }
             }
+            let botPrimaryKeys = Set(realm.objects(BotCatalogStorageItem.self)
+                .filter("owner IN %@ AND isBot == true", collectionOwners).map(\.primary))
             let enabledAccountCount = max(enabledAccounts.value.count, AccountManager.shared.users.count)
             
             let invites = showsSpecialMessageBanners
@@ -4631,11 +4642,12 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 let primaryResource = item.rosterItem.flatMap {
                     resourcesByIdentity[[$0.owner, $0.jid].prp()]
                 }
+                let isBot = botPrimaryKeys.contains([item.jid, item.owner].prp())
                 let fingerprint = Self.rowFingerprint(chat: item, message: presentationLastMessage,
                     projection: synchronizedPreview, resource: primaryResource,
                     devices: signalDeviceStateByKey[self.datasourceKey(jid: item.jid, owner: item.owner)] ?? [],
                     requiresVerification: verificationRequiredKeys.contains(self.datasourceKey(jid: item.jid, owner: item.owner)),
-                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? ""))
+                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? "") + "|bot:" + String(isBot))
                 if let cached = self.rowRenderCache[item.primary], cached.fingerprint == fingerprint {
                     self.syncLatencyWorkCounter.record(.rowHit)
                     return cached.row
@@ -4838,7 +4850,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     isMute: item.isMuted,
                     isSynced: item.isSynced,
                     status: isSavedConversation ? SavedMessagesChatListPresentationPolicy.status : primaryResource?.status ?? .offline,
-                    entity: isSavedConversation ? SavedMessagesChatListPresentationPolicy.entity : primaryResource?.entity ?? .contact,
+                    entity: isSavedConversation ? SavedMessagesChatListPresentationPolicy.entity : BotBadgeProjection.entity(
+                        resource: primaryResource?.entity, isBot: isBot, conversationType: item.conversationType
+                    ),
                     conversationType: item.conversationType,
                     unread: presentationLastMessage?.outgoing ?? false ? 0 : item.unread,
                     unreadString: nil,

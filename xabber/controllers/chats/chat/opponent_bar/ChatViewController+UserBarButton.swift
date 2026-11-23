@@ -431,6 +431,25 @@ enum ChatNavigationAvatarItemFactory {
         return item
     }
 
+    static func updateBotBadge(_ isBot: Bool, on item: UIBarButtonItem?) {
+        guard let button = item?.customView as? RoundedAvatarButton else { return }
+        let tag = 756_119
+        if isBot {
+            let badge = (button.viewWithTag(tag) as? RoundedStatusView) ?? RoundedStatusView()
+            badge.tag = tag
+            badge.isUserInteractionEnabled = false
+            badge.setStatus(status: .offline, entity: .bot)
+            badge.frame = CGRect(x: controlSize / 2, y: controlSize / 2, width: 14, height: 14)
+            if badge.superview == nil { button.addSubview(badge) }
+        } else {
+            button.viewWithTag(tag)?.removeFromSuperview()
+        }
+        let label = "Chat info".localizeString(id: "chat_info", arguments: [])
+        let bot = "Bot".localizeString(id: "chat_resource_bot", arguments: [])
+        button.accessibilityLabel = isBot ? "\(label), \(bot)" : label
+        item?.accessibilityLabel = button.accessibilityLabel
+    }
+
     static func updateImage(_ image: UIImage?, on item: UIBarButtonItem?) {
         guard let item else { return }
         let resolvedImage = (image ?? fallbackImage())
@@ -638,6 +657,21 @@ extension ChatViewController {
 
         do {
             let realm = try WRealm.safe()
+            if conversationType == .regular {
+                let observedOwner = owner
+                let observedJID = jid
+                Observable.collection(from: realm.objects(BotCatalogStorageItem.self)
+                    .filter("owner == %@ AND jid == %@", observedOwner, observedJID))
+                    .observe(on: MainScheduler.asyncInstance)
+                    .subscribe(onNext: { [weak self] results in
+                        guard let self,
+                              self.owner == observedOwner, self.jid == observedJID,
+                              self.conversationType == .regular else { return }
+                        ChatNavigationAvatarItemFactory.updateBotBadge(results.first?.isBot == true,
+                                                                        on: self.navigationAvatarItem)
+                    })
+                    .disposed(by: navigationAvatarBag)
+            }
             if conversationType == .group {
                 let observation = try GroupRepository(realm: realm).observeProjection(
                     owner: owner,

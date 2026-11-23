@@ -112,3 +112,23 @@ final class BotCommandsProjectionTests: XCTestCase {
         return try XCTUnwrap(document.rootElement())
     }
 }
+
+@MainActor
+final class BotBadgeProjectionTests: XCTestCase {
+    func testBotEvidenceOnlyOverridesRegularContact() {
+        XCTAssertEqual(BotBadgeProjection.entity(resource: .contact, isBot: true, conversationType: .regular), .bot)
+        XCTAssertEqual(BotBadgeProjection.entity(resource: nil, isBot: true, conversationType: .regular), .bot)
+        XCTAssertEqual(BotBadgeProjection.entity(resource: .contact, isBot: false, conversationType: .regular), .contact)
+        XCTAssertEqual(BotBadgeProjection.entity(resource: .groupchat, isBot: true, conversationType: .regular), .groupchat)
+        XCTAssertEqual(BotBadgeProjection.entity(resource: .contact, isBot: true, conversationType: .omemo), .contact)
+        XCTAssertEqual(BotBadgeProjection.entity(resource: .contact, isBot: true, conversationType: .saved), .contact)
+    }
+
+    func testOfflineBotBadgeHasVisibleColorAndReuseClearsIt() {
+        let view = RoundedStatusView()
+        view.setStatus(status: .offline, entity: .bot)
+        XCTAssertNotEqual(view.color, .clear)
+        view.setStatus(status: .offline, entity: .contact)
+        XCTAssertEqual(view.color, .clear)
+    }
+}

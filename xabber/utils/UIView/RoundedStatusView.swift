@@ -95,7 +95,7 @@ class RoundedStatusView: UIView {
             case .online:
                 self.color = MDCPalette.green.tint700 | .systemGreen
             case .offline:
-                if [.groupchat, .incognitoChat, .server, .privateChat, .issue].contains(entity) {
+                if [.groupchat, .incognitoChat, .server, .privateChat, .issue, .bot].contains(entity) {
                     self.color = MDCPalette.grey.tint500 | .systemGray
                 } else {
                     self.color = .clear
@@ -182,5 +182,16 @@ class RoundedStatusView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = bounds.height / 2
+    }
+}
+
+
+/// Keeps bot identity account-scoped and preserves specialized conversation entities.
+enum BotBadgeProjection {
+    static func entity(resource: RosterItemEntity?, isBot: Bool,
+                       conversationType: ClientSynchronizationManager.ConversationType) -> RosterItemEntity {
+        let fallback = resource ?? .contact
+        guard conversationType == .regular, fallback == .contact, isBot else { return fallback }
+        return .bot
     }
 }
