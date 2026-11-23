@@ -3760,6 +3760,7 @@ class ModernXabberInputView: UIView {
     private func showContextPreview(mode: ComposerContextPreviewView.Mode) {
         let wasShowingContextPreview = self.isContextPreviewShowed
         self.activeContextPreviewMode = mode
+        self.layoutBotReplyPanel()
         self.topInset = LiquidGlassMetrics.contextPreviewReservedHeight
         self.contextPreviewPanel.configure(mode: mode)
         self.contextPreviewPanel.isHidden = false
@@ -3780,6 +3781,7 @@ class ModernXabberInputView: UIView {
             return
         }
         self.activeContextPreviewMode = nil
+        self.layoutBotReplyPanel()
         self.topInset = 0
         self.update(screenHeight: self.screenHeight, keyboardHeight: self.keyboardHeight, animate: true) {
             self.contextPreviewPanel.isHidden = true
@@ -4438,7 +4440,7 @@ class ModernXabberInputView: UIView {
 
     private func layoutBotReplyPanel() {
         guard botReplyPanelEnabled, !botReplyPanel.grid.buttons.isEmpty,
-              state == .normal, !isSelectionPanelShowed,
+              state == .normal, !isSelectionPanelShowed, !isContextPreviewShowed,
               botCommandPanel.isHidden, botStartButton.isHidden,
               let host = botOverlayHost else {
             botReplyPanel.isHidden = true

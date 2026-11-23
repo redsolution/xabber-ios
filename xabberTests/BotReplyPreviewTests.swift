@@ -59,10 +59,35 @@ final class BotReplyPreviewTests: XCTestCase {
         composer.botCommandsAllowed = true
         composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
         composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
-        composer.textField.becomeFirstResponder()
+        _ = composer.textField.becomeFirstResponder()
         composer.refreshBotCommandSuggestions()
         XCTAssertFalse(composer.botReplyPanel.isHidden)
         XCTAssertGreaterThanOrEqual(composer.botReplyPanel.frame.minX, composer.frame.minX + 36)
+    }
+
+    func testReplyPanelHidesDuringEditAndForwardWithoutLosingDraft() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: 844, keyboardHeight: 0, animate: false)
+        composer.textField.text = "draft"
+        composer.configureBotReplyPanel(rows: [[.init(id: "0", label: "Choice")]], placeholder: "Pick", onSelect: { _ in })
+        composer.botReplyPanelEnabled = true
+        composer.updateBotOverlayLayout()
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        composer.showEditPanel()
+        XCTAssertTrue(composer.botReplyPanel.isHidden)
+        XCTAssertEqual(composer.textField.text, "draft")
+        composer.hideEditPanel()
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        composer.showForwardPanel()
+        XCTAssertTrue(composer.botReplyPanel.isHidden)
+        XCTAssertEqual(composer.textField.text, "draft")
+        composer.hideForwardPanel()
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
     }
     func testPreviewIsDisabledAndDoesNotChangeDraftOrPlaceholder() {
         let host = UIViewController()
