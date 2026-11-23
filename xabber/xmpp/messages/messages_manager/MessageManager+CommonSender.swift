@@ -1277,7 +1277,8 @@ extension MessageManager {
         forwardOptions: ForwardSendOptions = .init(),
         groupMentionIntent: GroupMessageMentionIntent? = nil,
         groupMentionSenderRole: GroupMemberRole? = nil,
-        groupMentionAllCapabilityGranted: Bool = false
+        groupMentionAllCapabilityGranted: Bool = false,
+        preserveDraft: Bool = false
     ) -> String {
         guard optOutAllowsOutgoing(to: jid) else { return "" }
         if !forwarded.isEmpty && !isReport {
@@ -1351,12 +1352,16 @@ extension MessageManager {
             }
             
             try realm.write {
-                _ = instance.save(commitTransaction: false)
+                guard instance.save(commitTransaction: false) else {
+                    throw NSError(domain: "MessageManager.OutgoingAdmission", code: 1)
+                }
                 if isReport {
                     instance.markDeleted()
                 }
                 let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))
-                chat?.draftMessage = nil
+                if !preserveDraft {
+                    chat?.draftMessage = nil
+                }
             }
             if !isReport {
                 publishLocalOutgoingAdmission(
@@ -1365,6 +1370,7 @@ extension MessageManager {
                     conversationType: conversationType
                 )
             }
+            let admittedMessageID = instance.messageId
             self.processSender(
                 item: instance.primary,
                 childs: childs,
@@ -1372,11 +1378,11 @@ extension MessageManager {
                 groupMentionSenderRole: groupMentionSenderRole,
                 groupMentionAllCapabilityGranted: groupMentionAllCapabilityGranted
             )
+            return admittedMessageID
         } catch {
             DDLogDebug("cant store new message item")
             return ""
         }
-        return originalId
     }
 
     /// Admit the scheduled payload to the ordinary outgoing lane using a new

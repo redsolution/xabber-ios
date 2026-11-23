@@ -24,6 +24,56 @@ final class MessageBareJIDSendTests: XCTestCase {
         super.tearDown()
     }
 
+    func testBotStartPreservesPersistedDraftAndReturnsStoredMessageID() throws {
+        let owner = "owner@example.test"
+        let jid = "bot@example.test"
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.draftMessage = "Unsent draft"
+        try realm.write { realm.add(chat) }
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+
+        let messageID = manager.sendSimpleMessage(
+            "/start", to: jid, forwarded: [], conversationType: .regular,
+            preserveDraft: true
+        )
+
+        let stored = try XCTUnwrap(realm.object(
+            ofType: MessageStorageItem.self,
+            forPrimaryKey: MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
+        ))
+        XCTAssertEqual(stored.body, "/start")
+        XCTAssertEqual(stored.opponent, jid)
+        XCTAssertEqual(chat.draftMessage, "Unsent draft")
+    }
+
+    func testOrdinaryTextSendStillClearsPersistedDraft() throws {
+        let owner = "owner@example.test"
+        let jid = "bot@example.test"
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.draftMessage = "Sent draft"
+        try realm.write { realm.add(chat) }
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+
+        let messageID = manager.sendSimpleMessage(
+            "Sent draft", to: jid, forwarded: [], conversationType: .regular
+        )
+
+        XCTAssertFalse(messageID.isEmpty)
+        XCTAssertNil(chat.draftMessage)
+    }
+
     func testRegularTextSendWithFullJIDStoresAndQueuesBareDestination() throws {
         let owner = "owner@example.test"
         let fullContactJID = "contact@example.test/iPhone"
