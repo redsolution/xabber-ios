@@ -24,6 +24,126 @@ final class MessageBareJIDSendTests: XCTestCase {
         super.tearDown()
     }
 
+    private func makeReplySource(owner: String, peer: String, primary: String, oneTime: Bool = true) throws {
+        let realm = try WRealm.safe()
+        let source = MessageStorageItem()
+        source.primary = primary
+        source.owner = owner
+        source.opponent = peer
+        source.conversationType = .regular
+        source.outgoing = false
+        source.botKeyboardRevision = 1
+        let ref = MessageReferenceStorageItem()
+        ref.owner = owner
+        ref.jid = peer
+        ref.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: "Display", action: .send("Payload"), documentIndex: 0)
+        try ref.setBotKeyboard(BotKeyboard(kind: .reply, begin: 0, end: 5, language: nil,
+                                           oneTime: oneTime, placeholder: nil,
+                                           rows: [[button]], hasRejectedButtons: false))
+        source.references.append(ref)
+        try realm.write { realm.add(source) }
+    }
+
+    func testOneTimeKeyboardAdmissionIsAtomicAndKeepsDraft() throws {
+        let owner = "owner@example.test"
+        let peer = "bot@example.test"
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.draftMessage = "Keep draft"
+        try realm.write { realm.add(chat) }
+        try makeReplySource(owner: owner, peer: peer, primary: "source")
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        let first = manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1,
+                                                  keyboardIndex: 0, buttonIndex: 0, isCurrent: { true })
+        let second = manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1,
+                                                   keyboardIndex: 0, buttonIndex: 0, isCurrent: { true })
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(realm.objects(BotKeyboardReplyReceipt.self).count, 1)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND opponent == %@ AND outgoing == true AND body == %@", owner, peer, "Payload").count, 1)
+        XCTAssertEqual(chat.draftMessage, "Keep draft")
+        XCTAssertEqual(realm.objects(BotKeyboardReplyReceipt.self).first?.messageID, first)
+    }
+
+    func testOneTimeKeyboardRejectsStaleOrRevokedAction() throws {
+        let owner = "owner@example.test"
+        let peer = "bot@example.test"
+        try makeReplySource(owner: owner, peer: peer, primary: "source")
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        XCTAssertTrue(manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 2,
+                                                    keyboardIndex: 0, buttonIndex: 0, isCurrent: { true }).isEmpty)
+        var checks = 0
+        XCTAssertTrue(manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1,
+            keyboardIndex: 0, buttonIndex: 0, isCurrent: { checks += 1; return checks == 1 }).isEmpty)
+        let realm = try WRealm.safe()
+        XCTAssertEqual(realm.objects(BotKeyboardReplyReceipt.self).count, 0)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("outgoing == true").count, 0)
+    }
+
+    func testOneTimeReplyReceiptSurvivesRealmReopen() throws {
+        let saved = Realm.Configuration.defaultConfiguration
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BotReply-\(UUID().uuidString).realm")
+        var configuration = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        configuration.fileURL = url
+        Realm.Configuration.defaultConfiguration = configuration
+        defer {
+            Realm.Configuration.defaultConfiguration = saved
+            try? Realm.deleteFiles(for: configuration)
+        }
+        let owner = "owner@example.test"
+        let peer = "bot@example.test"
+        let original: String = try autoreleasepool {
+            try makeReplySource(owner: owner, peer: peer, primary: "source")
+            let manager = MessageManager(withOwner: owner, activeStream: false)
+            defer { manager.updateSendingMessagesTimer?.invalidate() }
+            return manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1, keyboardIndex: 0, buttonIndex: 0, isCurrent: { true })
+        }
+        XCTAssertFalse(original.isEmpty)
+        try autoreleasepool {
+            let manager = MessageManager(withOwner: owner, activeStream: false)
+            defer { manager.updateSendingMessagesTimer?.invalidate() }
+            let repeated = manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1, keyboardIndex: 0, buttonIndex: 0, isCurrent: { true })
+            XCTAssertEqual(repeated, original)
+            let realm = try WRealm.safe()
+            XCTAssertEqual(realm.objects(BotKeyboardReplyReceipt.self).count, 1)
+            XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("outgoing == true").count, 1)
+        }
+    }
+
+    func testOneTimeReplyDoesNotCrossAccounts() throws {
+        let peer = "bot@example.test"
+        try makeReplySource(owner: "a@example.test", peer: peer, primary: "source-a")
+        try makeReplySource(owner: "b@example.test", peer: peer, primary: "source-b")
+        let a = MessageManager(withOwner: "a@example.test", activeStream: false)
+        let b = MessageManager(withOwner: "b@example.test", activeStream: false)
+        defer { a.updateSendingMessagesTimer?.invalidate(); b.updateSendingMessagesTimer?.invalidate() }
+        XCTAssertTrue(a.sendBotKeyboardReply(to: peer, sourcePrimary: "source-b", revision: 1, keyboardIndex: 0, buttonIndex: 0, isCurrent: { true }).isEmpty)
+        XCTAssertFalse(a.sendBotKeyboardReply(to: peer, sourcePrimary: "source-a", revision: 1, keyboardIndex: 0, buttonIndex: 0, isCurrent: { true }).isEmpty)
+        XCTAssertFalse(b.sendBotKeyboardReply(to: peer, sourcePrimary: "source-b", revision: 1, keyboardIndex: 0, buttonIndex: 0, isCurrent: { true }).isEmpty)
+        XCTAssertEqual(try WRealm.safe().objects(BotKeyboardReplyReceipt.self).count, 2)
+    }
+
+    func testRepeatableKeyboardAcceptsEachUserAction() throws {
+        let owner = "owner@example.test"
+        let peer = "bot@example.test"
+        try makeReplySource(owner: owner, peer: peer, primary: "source", oneTime: false)
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        let first = manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1, keyboardIndex: 0, buttonIndex: 0, isCurrent: { true })
+        let second = manager.sendBotKeyboardReply(to: peer, sourcePrimary: "source", revision: 1, keyboardIndex: 0, buttonIndex: 0, isCurrent: { true })
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertFalse(second.isEmpty)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(try WRealm.safe().objects(BotKeyboardReplyReceipt.self).count, 0)
+    }
+
     func testBotStartPreservesPersistedDraftAndReturnsStoredMessageID() throws {
         let owner = "owner@example.test"
         let jid = "bot@example.test"

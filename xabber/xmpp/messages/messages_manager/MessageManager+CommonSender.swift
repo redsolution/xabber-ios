@@ -37,6 +37,31 @@ final class BotStartReceipt: Object {
     override class func primaryKey() -> String? { "primary" }
 }
 
+/// Identifies a one-time reply and the outgoing message admitted with it.
+final class BotKeyboardReplyReceipt: Object {
+    @objc dynamic var primary = ""
+    @objc dynamic var owner = ""
+    @objc dynamic var jid = ""
+    @objc dynamic var sourcePrimary = ""
+    @objc dynamic var revision: Int64 = 0
+    @objc dynamic var messageID = ""
+
+    override class func primaryKey() -> String? { "primary" }
+
+    static func key(owner: String, peer: String, source: String, revision: Int64) -> String {
+        [owner, peer, source, String(revision)].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+}
+
+/// Internal admission context for a previously selected keyboard reply.
+public struct BotKeyboardReplyAdmission {
+    let sourcePrimary: String
+    let revision: Int64
+    let keyboardIndex: Int
+    let buttonIndex: Int
+    let isCurrent: () -> Bool
+}
+
 private enum MessageMediaUploadTrace {
     static func log(_ event: String, details: [(String, Any?)] = []) {
         let renderedDetails = details.compactMap { key, value -> String? in
@@ -1291,12 +1316,17 @@ extension MessageManager {
         groupMentionSenderRole: GroupMemberRole? = nil,
         groupMentionAllCapabilityGranted: Bool = false,
         preserveDraft: Bool = false,
-        botStartIsCurrent: (() -> Bool)? = nil
+        botStartIsCurrent: (() -> Bool)? = nil,
+        botKeyboardAdmission: BotKeyboardReplyAdmission? = nil
     ) -> String {
         guard optOutAllowsOutgoing(to: jid) else { return "" }
         if let botStartIsCurrent {
             guard botStartIsCurrent(), body == BotStartReceipt.commandText, conversationType == .regular,
                   forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
+        }
+        if botKeyboardAdmission != nil {
+            guard botStartIsCurrent == nil, conversationType == .regular, forwarded.isEmpty,
+                  references.isEmpty, childs.isEmpty, !isReport, preserveDraft else { return "" }
         }
         if !forwarded.isEmpty && !isReport {
             switch sendForwardingMessage(body, to: jid, forwarded: forwarded, conversationType: conversationType,
@@ -1360,7 +1390,7 @@ extension MessageManager {
             instance.updatePrimary()
             let prevMessageInstance = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))?.lastMessage
             let prevMessageId = prevMessageInstance?.messageId
-            if let prevMessageId = prevMessageId, isReport == false, botStartIsCurrent == nil {
+            if let prevMessageId = prevMessageId, isReport == false, botStartIsCurrent == nil, botKeyboardAdmission == nil {
                 if !(prevMessageInstance?.outgoing ?? true) {
                     AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
                         user.chatMarkers.displayed(stream, message: prevMessageId)
@@ -1369,6 +1399,7 @@ extension MessageManager {
             }
             
             var existingBotStartMessageID: String?
+            var existingKeyboardMessageID: String?
             try realm.write {
                 if let botStartIsCurrent {
                     guard botStartIsCurrent() else {
@@ -1391,6 +1422,30 @@ extension MessageManager {
                     }
                     receipt.messageID = instance.messageId
                 }
+                if let admission = botKeyboardAdmission {
+                    guard admission.isCurrent(),
+                          let selected = Self.botKeyboardReply(in: realm, owner: owner, peer: conversationJID, admission: admission),
+                          selected.body == body else {
+                        throw NSError(domain: "MessageManager.BotKeyboard", code: 1)
+                    }
+                    if selected.oneTime {
+                        let key = BotKeyboardReplyReceipt.key(owner: owner, peer: conversationJID,
+                                                              source: admission.sourcePrimary, revision: admission.revision)
+                        if let existing = realm.object(ofType: BotKeyboardReplyReceipt.self, forPrimaryKey: key),
+                           !existing.messageID.isEmpty {
+                            existingKeyboardMessageID = existing.messageID
+                            return
+                        }
+                        let receipt = BotKeyboardReplyReceipt()
+                        receipt.primary = key
+                        receipt.owner = owner
+                        receipt.jid = conversationJID
+                        receipt.sourcePrimary = admission.sourcePrimary
+                        receipt.revision = admission.revision
+                        receipt.messageID = instance.messageId
+                        realm.add(receipt, update: .modified)
+                    }
+                }
                 guard instance.save(commitTransaction: false) else {
                     throw NSError(domain: "MessageManager.OutgoingAdmission", code: 1)
                 }
@@ -1403,7 +1458,8 @@ extension MessageManager {
                 }
             }
             if let existingBotStartMessageID { return existingBotStartMessageID }
-            if let prevMessageId = prevMessageId, botStartIsCurrent != nil,
+            if let existingKeyboardMessageID { return existingKeyboardMessageID }
+            if let prevMessageId = prevMessageId, (botStartIsCurrent != nil || botKeyboardAdmission != nil),
                !(prevMessageInstance?.outgoing ?? true) {
                 AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
                     user.chatMarkers.displayed(stream, message: prevMessageId)
@@ -1429,6 +1485,34 @@ extension MessageManager {
             DDLogDebug("cant store new message item")
             return ""
         }
+    }
+
+    private static func botKeyboardReply(in realm: Realm, owner: String, peer: String,
+                                         admission: BotKeyboardReplyAdmission) -> (body: String, oneTime: Bool)? {
+        guard !admission.sourcePrimary.isEmpty, admission.revision > 0,
+              let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: admission.sourcePrimary),
+              source.owner == owner, source.opponent == peer, source.conversationType == .regular,
+              !source.outgoing, !source.isDeleted, source.botKeyboardRevision == admission.revision else { return nil }
+        let keyboards = source.references.compactMap { $0.botKeyboard }
+        guard keyboards.indices.contains(admission.keyboardIndex) else { return nil }
+        let keyboard = keyboards[admission.keyboardIndex]
+        guard keyboard.kind == .reply else { return nil }
+        let buttons = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == admission.buttonIndex }
+        guard buttons.count == 1, case .send(let body) = buttons[0].action, !body.isEmpty else { return nil }
+        return (body, keyboard.oneTime)
+    }
+
+    func sendBotKeyboardReply(to jid: String, sourcePrimary: String, revision: Int64,
+                              keyboardIndex: Int, buttonIndex: Int,
+                              isCurrent: @escaping () -> Bool) -> String {
+        guard let peer = XMPPJID(string: jid)?.bare, peer != owner, isCurrent(),
+              let realm = try? WRealm.safe() else { return "" }
+        let admission = BotKeyboardReplyAdmission(sourcePrimary: sourcePrimary, revision: revision,
+                                                   keyboardIndex: keyboardIndex, buttonIndex: buttonIndex,
+                                                   isCurrent: isCurrent)
+        guard let reply = Self.botKeyboardReply(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
+        return sendSimpleMessage(reply.body, to: peer, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botKeyboardAdmission: admission)
     }
 
     func sendBotStart(to jid: String, isCurrent: @escaping () -> Bool) -> String {
