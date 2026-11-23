@@ -54,4 +54,39 @@ final class MiniAppBridgeRouterTests: XCTestCase {
         router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(["type": "xabber:close"])))
         XCTAssertEqual(closes, 0)
     }
+
+    func testSendDataReturnsResultAndClosesOnlyAfterAcceptedSubmission() throws {
+        var messages: [[String: Any]] = []
+        var closes = 0
+        var submissions = 0
+        let router = MiniAppBridgeRouter(bot: "bot@example.test", capabilities: ["sendData", "close"],
+            theme: [:], send: { messages.append($0) }, close: { closes += 1 },
+            sendData: { id, value, close in
+                submissions += 1
+                XCTAssertEqual(id, "req-1")
+                XCTAssertEqual(value as? String, "ok")
+                return .accepted(close: close)
+            })
+        let request = try XCTUnwrap(MiniAppBridgeMessage.parse(
+            ["type": "xabber:send-data", "id": "req-1", "data": "ok", "close": true]))
+        router.handle(request)
+        XCTAssertEqual(submissions, 1)
+        XCTAssertEqual(messages.last?["type"] as? String, "xabber:send-data:result")
+        XCTAssertEqual(messages.last?["id"] as? String, "req-1")
+        XCTAssertEqual(messages.last?["ok"] as? Bool, true)
+        XCTAssertEqual(closes, 1)
+    }
+
+    func testStorageIgnoresLateCompletionAfterInvalidation() throws {
+        var messages: [[String: Any]] = []
+        var complete: ((MiniAppPrivateStorageService.Result) -> Void)?
+        let router = MiniAppBridgeRouter(bot: "bot@example.test", capabilities: ["storage"],
+            theme: [:], send: { messages.append($0) }, close: {},
+            storage: { _, _, _, _, callback in complete = callback })
+        router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(
+            ["type": "xabber:storage:get", "id": "req-1", "key": "state"])))
+        router.invalidate()
+        complete?(.value("value"))
+        XCTAssertTrue(messages.isEmpty)
+    }
 }
