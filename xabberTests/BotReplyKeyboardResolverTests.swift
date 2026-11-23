@@ -1,4 +1,5 @@
 import XCTest
+import RealmSwift
 @testable import xabber
 
 final class BotReplyKeyboardResolverTests: XCTestCase {
@@ -55,4 +56,62 @@ final class BotReplyKeyboardResolverTests: XCTestCase {
         XCTAssertEqual(BotReplyKeyboardResolver.resolve(scope: scope, historyComplete: true,
                         sources: [one, other]), .unknown)
     }
+    func testPersistedRemovalBoundaryPreventsOlderReplyFromResurrecting() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let old = source("old", time: 1, state: .reply(dismissed: false))
+        let removed = source("new", time: 2, revision: 2, state: .removed)
+        try realm.write { XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(removed, in: realm)) }
+        let boundary = try XCTUnwrap(BotReplyKeyboardBoundaryStore.load(scope: scope, in: realm))
+        XCTAssertEqual(BotReplyKeyboardResolver.resolve(scope: scope, historyComplete: true,
+                                                        sources: [old, boundary]), .none)
+        XCTAssertEqual(BotReplyKeyboardResolver.resolve(scope: scope, historyComplete: false,
+                                                        sources: [old, boundary]), .unknown)
+    }
+
+    func testBoundaryNeverRegressesAndIsScopedToOwner() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let newer = source("new", time: 2, revision: 2, state: .removed)
+        let older = source("old", time: 1, revision: 7, state: .removed)
+        let otherScope = BotReplyKeyboardResolver.Scope(owner: "other@example.org", peer: scope.peer)
+        let other = BotReplyKeyboardResolver.Source(scope: otherScope, id: "other", position: older.position,
+                                                     revision: 1, state: .removed)
+        try realm.write {
+            XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(newer, in: realm))
+            XCTAssertFalse(BotReplyKeyboardBoundaryStore.advance(older, in: realm))
+            XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(other, in: realm))
+        }
+        XCTAssertEqual(BotReplyKeyboardBoundaryStore.load(scope: scope, in: realm)?.id, "new")
+        XCTAssertEqual(BotReplyKeyboardBoundaryStore.load(scope: otherScope, in: realm)?.id, "other")
+        try realm.write { BotReplyKeyboardBoundaryStore.remove(scope: scope, in: realm) }
+        XCTAssertNil(BotReplyKeyboardBoundaryStore.load(scope: scope, in: realm))
+        XCTAssertNotNil(BotReplyKeyboardBoundaryStore.load(scope: otherScope, in: realm))
+    }
+
+    func testInvalidPersistedBoundaryIsReportedInsteadOfFallingBackToOldReply() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let removed = source("new", time: 2, revision: 2, state: .removed)
+        try realm.write {
+            XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(removed, in: realm))
+            realm.objects(BotReplyKeyboardBoundary.self).first?.revision = -1
+        }
+        XCTAssertEqual(BotReplyKeyboardBoundaryStore.read(scope: scope, in: realm), .invalid)
+        try realm.write { XCTAssertFalse(BotReplyKeyboardBoundaryStore.advance(removed, in: realm)) }
+    }
+
+    func testBoundarySurvivesFileReopen() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BotBoundary-\(UUID().uuidString).realm")
+        var configuration = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        configuration.fileURL = url
+        defer { try? Realm.deleteFiles(for: configuration) }
+        try autoreleasepool {
+            let realm = try Realm(configuration: configuration)
+            let removed = source("new", time: 2, revision: 2, state: .removed)
+            try realm.write { XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(removed, in: realm)) }
+        }
+        try autoreleasepool {
+            let realm = try Realm(configuration: configuration)
+            XCTAssertEqual(BotReplyKeyboardBoundaryStore.load(scope: scope, in: realm)?.id, "new")
+        }
+    }
+
 }

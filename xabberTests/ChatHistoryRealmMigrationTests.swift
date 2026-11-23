@@ -23,7 +23,7 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
     }
 
     func testCurrentSchemaIsNonDestructiveAndIndexesActualHistoryPredicates() {
-        XCTAssertEqual(XabberRealmSchema.current, 35)
+        XCTAssertEqual(XabberRealmSchema.current, 36)
         let configuration = makeRealmMigrationConfiguration(
             scheme: XabberRealmSchema.current
         )
@@ -52,6 +52,26 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
             "associatedJid",
             "date"
         ]))
+    }
+
+    func testSchema35AddsEmptyReplyBoundary() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 35)
+        old.objectTypes = [BotKeyboardReplyReceipt.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let receipt = BotKeyboardReplyReceipt()
+            receipt.primary = "kept"
+            receipt.owner = "owner@example.test"
+            receipt.messageID = "message"
+            try realm.write { realm.add(receipt) }
+        }
+        var updated = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        updated.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: updated)
+            XCTAssertEqual(realm.object(ofType: BotKeyboardReplyReceipt.self, forPrimaryKey: "kept")?.messageID, "message")
+            XCTAssertTrue(realm.objects(BotReplyKeyboardBoundary.self).isEmpty)
+        }
     }
 
     func testSchema34AddsReplyReceiptsWithoutLosingStartReceipt() throws {

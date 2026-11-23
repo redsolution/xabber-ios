@@ -1,4 +1,5 @@
 import Foundation
+import RealmSwift
 
 /// Projects the active reply keyboard from a complete, scoped history snapshot.
 /// Callers retain removal boundaries even after the source message disappears.
@@ -50,5 +51,92 @@ enum BotReplyKeyboardResolver {
             return .active(id: latest.id, revision: latest.revision)
         }
         return .none
+    }
+}
+
+/// A removed controlling source must remain visible to the resolver after its
+/// message has left Realm. This row does not prove completeness of the tail.
+final class BotReplyKeyboardBoundary: Object {
+    @objc dynamic var primary = ""
+    @objc dynamic var owner = ""
+    @objc dynamic var jid = ""
+    @objc dynamic var sourceID = ""
+    @objc dynamic var positionPrimary = ""
+    @objc dynamic var positionMessageID = ""
+    @objc dynamic var date = Date(timeIntervalSince1970: 0)
+    @objc dynamic var revision: Int64 = 0
+
+    override class func primaryKey() -> String? { "primary" }
+}
+
+enum BotReplyKeyboardBoundaryStore {
+    enum ReadResult: Equatable {
+        case absent
+        case invalid
+        case boundary(BotReplyKeyboardResolver.Source)
+    }
+
+    private static func key(_ scope: BotReplyKeyboardResolver.Scope) -> String {
+        [scope.owner, scope.peer].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    static func read(scope: BotReplyKeyboardResolver.Scope, in realm: Realm) -> ReadResult {
+        guard let row = realm.object(ofType: BotReplyKeyboardBoundary.self, forPrimaryKey: key(scope)) else {
+            return .absent
+        }
+        guard !scope.owner.isEmpty, !scope.peer.isEmpty, row.owner == scope.owner, row.jid == scope.peer,
+              !row.sourceID.isEmpty, !row.positionPrimary.isEmpty, row.revision > 0 else { return .invalid }
+        let position = MessageHistoryOrderKey(primary: row.positionPrimary, archivedId: nil,
+                                               messageId: row.positionMessageID, date: row.date)
+        return .boundary(.init(scope: scope, id: row.sourceID, position: position,
+                               revision: UInt64(row.revision), state: .removed))
+    }
+
+    static func load(scope: BotReplyKeyboardResolver.Scope, in realm: Realm) -> BotReplyKeyboardResolver.Source? {
+        guard case .boundary(let value) = read(scope: scope, in: realm) else { return nil }
+        return value
+    }
+
+    /// Must be called in the same write transaction that removes the source.
+    /// False means that no boundary was advanced.
+    @discardableResult
+    static func advance(_ source: BotReplyKeyboardResolver.Source, in realm: Realm) -> Bool {
+        guard realm.isInWriteTransaction, source.state == .removed,
+              !source.scope.owner.isEmpty, !source.scope.peer.isEmpty,
+              !source.id.isEmpty, !source.position.primary.isEmpty,
+              source.revision > 0, source.revision <= UInt64(Int64.max) else { return false }
+        switch read(scope: source.scope, in: realm) {
+        case .invalid:
+            return false
+        case .boundary(let old):
+            if source.position < old.position { return false }
+            if source.position == old.position {
+                guard source.id == old.id, source.revision > old.revision else { return false }
+            }
+        case .absent:
+            break
+        }
+        let row: BotReplyKeyboardBoundary
+        if let existing = realm.object(ofType: BotReplyKeyboardBoundary.self, forPrimaryKey: key(source.scope)) {
+            row = existing
+        } else {
+            row = BotReplyKeyboardBoundary()
+            row.primary = key(source.scope)
+        }
+        row.owner = source.scope.owner
+        row.jid = source.scope.peer
+        row.sourceID = source.id
+        row.positionPrimary = source.position.primary
+        row.positionMessageID = source.position.messageId
+        row.date = source.position.date
+        row.revision = Int64(source.revision)
+        realm.add(row, update: .modified)
+        return true
+    }
+
+    static func remove(scope: BotReplyKeyboardResolver.Scope, in realm: Realm) {
+        guard realm.isInWriteTransaction,
+              let row = realm.object(ofType: BotReplyKeyboardBoundary.self, forPrimaryKey: key(scope)) else { return }
+        realm.delete(row)
     }
 }

@@ -113,6 +113,7 @@ final class AccountDeletionCleanupTests: XCTestCase {
             ClientDiscoStorageItem(),
             BotStartReceipt(),
             BotKeyboardReplyReceipt(),
+            BotReplyKeyboardBoundary(),
             ShowedNotificationRequests(),
             XMPPMessageScheduleStorageItem(),
             XMPPAbuseConfigStorageItem(),

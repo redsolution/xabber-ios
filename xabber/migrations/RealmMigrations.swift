@@ -43,7 +43,8 @@ enum XabberRealmSchema {
     /// Schema 33 stores versioned keyboard payloads on message references.
     /// Schema 34 stores original callback identity and keyboard revision.
     /// Schema 35 persists account-scoped one-time bot reply admissions.
-    static let current: UInt64 = 35
+    /// Schema 36 persists a removed reply keyboard source boundary.
+    static let current: UInt64 = 36
 }
 
 
