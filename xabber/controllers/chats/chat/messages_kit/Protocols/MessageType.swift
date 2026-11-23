@@ -22,6 +22,18 @@ import Foundation
 import CoreLocation
 import MaterialComponents.MDCPalettes
 
+struct BotKeyboardInlineHandle: Equatable {
+    let sourcePrimary: String
+    let revision: Int64
+    let referenceIndex: Int
+    let buttonIndex: Int
+}
+
+struct BotKeyboardInlinePreviewButton: Equatable {
+    let label: String
+    let handle: BotKeyboardInlineHandle
+}
+
 protocol MessageType {
     var primary: String { get }
     var jid: String { get }
@@ -60,12 +72,14 @@ protocol MessageType {
     var avatarUrl: String? { get }
     var attributedAuthor: NSAttributedString? { get }
     var botKeyboardPreviewRows: [[String]] { get }
+    var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] { get }
     
 //    var queryIds: String? { get }
 }
 
 extension MessageType {
     var botKeyboardPreviewRows: [[String]] { [] }
+    var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] { [] }
     var reservesAvatarSpace: Bool {
         withAvatar
     }

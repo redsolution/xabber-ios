@@ -191,6 +191,25 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
                           ChatMessageLayoutKey(message: { var copy = message; copy.botKeyboardPreviewEnabled = false; return copy }(), context: context(width: 390)))
     }
 
+    func testInlinePreviewCarriesOriginalReferenceAndDocumentIndices() {
+        var message = makeDatasource(primary: "source", text: "Fallback")
+        let button = BotKeyboard.Button(id: nil, label: "Go", action: .send("data"), documentIndex: 7)
+        let reply = BotKeyboard(kind: .reply, begin: 0, end: 8, language: nil, oneTime: false,
+                                placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        let inline = BotKeyboard(kind: .inline, begin: 0, end: 8, language: nil, oneTime: false,
+                                 placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        message.botKeyboards = [reply, inline]
+        message.botKeyboardRevision = 4
+        XCTAssertTrue(message.botKeyboardInlinePreviewRows.isEmpty)
+        message.botKeyboardPreviewEnabled = true
+        XCTAssertTrue(message.botKeyboardInlinePreviewRows.isEmpty)
+        message.botKeyboardPreviewTapEnabled = true
+        XCTAssertEqual(message.botKeyboardInlinePreviewRows.first?.first?.handle,
+                       BotKeyboardInlineHandle(sourcePrimary: "source", revision: 4, referenceIndex: 1, buttonIndex: 7))
+        if case .attributedText(let body) = message.kind { XCTAssertEqual(body.string, "Fallback") }
+        else { XCTFail("expected fallback") }
+    }
+
     func testExactPrimaryRevisionInvalidationLeavesOtherResidentLayout() throws {
         let first = makeDatasource(primary: "first")
         let second = makeDatasource(primary: "second")

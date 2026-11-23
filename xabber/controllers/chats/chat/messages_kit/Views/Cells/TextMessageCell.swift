@@ -1044,13 +1044,32 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         reuseInlineViews: Bool,
         configuresInteractiveContent: Bool
     ) {
-        let keyboardRows = message.botKeyboardPreviewRows
-        let items = keyboardRows.enumerated().map { rowIndex, row in
-            row.enumerated().map { columnIndex, label in
-                BotKeyboardGridView.Item(id: "\(rowIndex)-\(columnIndex)", label: label, enabled: false)
+        #if DEBUG
+        let previewButtons = message.botKeyboardInlinePreviewRows
+        #else
+        let previewButtons: [[BotKeyboardInlinePreviewButton]] = []
+        #endif
+        var handles: [String: BotKeyboardInlineHandle] = [:]
+        let items: [[BotKeyboardGridView.Item]]
+        if previewButtons.isEmpty {
+            items = message.botKeyboardPreviewRows.enumerated().map { rowIndex, row in
+                row.enumerated().map { columnIndex, label in
+                    BotKeyboardGridView.Item(id: "\(rowIndex)-\(columnIndex)", label: label, enabled: false)
+                }
+            }
+        } else {
+            items = previewButtons.enumerated().map { rowIndex, row in
+                row.enumerated().map { columnIndex, button in
+                    let id = "\(rowIndex)-\(columnIndex)"
+                    handles[id] = button.handle
+                    return BotKeyboardGridView.Item(id: id, label: button.label, enabled: configuresInteractiveContent)
+                }
             }
         }
-        botKeyboardGrid.configure(rows: items, onTap: { _ in })
+        botKeyboardGrid.configure(rows: items, onTap: { [weak self] id in
+            guard let self, let handle = handles[id], self.messagePrimary == handle.sourcePrimary else { return }
+            self.delegate?.didTapBotKeyboard(handle)
+        })
         botKeyboardGrid.isHidden = items.isEmpty
         messageLabel.configure {
             switch message.kind {

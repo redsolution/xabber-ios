@@ -2508,11 +2508,30 @@ class ChatViewController: MessagesViewController {
         var attributedAuthor: NSAttributedString? = nil
         var botKeyboards: [BotKeyboard] = []
         var botKeyboardPreviewEnabled = false
+        var botKeyboardPreviewTapEnabled = false
+        var botKeyboardRevision: Int64 = 0
 
         var botKeyboardPreviewRows: [[String]] {
             #if DEBUG
             guard botKeyboardPreviewEnabled else { return [] }
             return botKeyboards.filter { $0.kind == .inline }.flatMap { $0.rows.map { $0.map(\.label) } }
+            #else
+            return []
+            #endif
+        }
+
+        var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] {
+            #if DEBUG
+            guard botKeyboardPreviewEnabled, botKeyboardPreviewTapEnabled, botKeyboardRevision > 0 else { return [] }
+            return botKeyboards.enumerated().filter { $0.element.kind == .inline }.flatMap { referenceIndex, keyboard in
+                keyboard.rows.map { row in
+                    row.map { button in
+                        BotKeyboardInlinePreviewButton(label: button.label,
+                            handle: BotKeyboardInlineHandle(sourcePrimary: primary, revision: botKeyboardRevision,
+                                referenceIndex: referenceIndex, buttonIndex: button.documentIndex))
+                    }
+                }
+            }
             #else
             return []
             #endif
@@ -2540,6 +2559,8 @@ class ChatViewController: MessagesViewController {
                 a.messageWarningText == b.messageWarningText &&
                 a.botKeyboards == b.botKeyboards &&
                 a.botKeyboardPreviewEnabled == b.botKeyboardPreviewEnabled &&
+                a.botKeyboardPreviewTapEnabled == b.botKeyboardPreviewTapEnabled &&
+                a.botKeyboardRevision == b.botKeyboardRevision &&
                 a.selectedSearchResultId == b.selectedSearchResultId &&
                 a.queryIds == b.queryIds &&
 //                a.tailed == b.tailed &&

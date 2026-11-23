@@ -897,6 +897,7 @@ struct ChatMessageDisplaySnapshot {
     let owner: String
     let opponent: String
     let conversationType: ClientSynchronizationManager.ConversationType
+    let botKeyboardRevision: Int64
     let outgoing: Bool
     let messageId: String
     let displayAs: MessageStorageItem.MessageDisplayType
@@ -923,6 +924,7 @@ struct ChatMessageDisplaySnapshot {
     init(item: MessageStorageItem, presentation: SavedMessageDisplayPolicy.Presentation) {
         let storedSticker = item.recoverStoredStickerReference()
         self.primary = item.primary
+        self.botKeyboardRevision = item.botKeyboardRevision
         self.owner = item.owner
         self.opponent = item.opponent
         self.conversationType = item.conversationType
@@ -1997,6 +1999,7 @@ struct ChatMessageRichStorageRevision: Hashable {
     ) -> ChatMessageRichStorageRevision {
         var hasher = ChatDisplayModelRevisionHasher()
         hasher.combine(item.primary)
+        hasher.combine(UInt64(bitPattern: item.botKeyboardRevision))
         hasher.combine(item.messageId)
         hasher.combine(item.owner)
         hasher.combine(item.opponent)
@@ -4230,6 +4233,8 @@ struct ChatMessageLayoutSignature: Equatable {
     let forwards: [ForwardSignature]
     let botKeyboards: [BotKeyboard]
     let botKeyboardPreviewEnabled: Bool
+    let botKeyboardPreviewTapEnabled: Bool
+    let botKeyboardRevision: Int64
 
     struct ForwardSignature: Equatable {
         let primary: String
@@ -4274,6 +4279,8 @@ struct ChatMessageLayoutSignature: Equatable {
         self.forwards = message.forwards.map(ForwardSignature.init)
         self.botKeyboards = message.botKeyboards
         self.botKeyboardPreviewEnabled = message.botKeyboardPreviewEnabled
+        self.botKeyboardPreviewTapEnabled = message.botKeyboardPreviewTapEnabled
+        self.botKeyboardRevision = message.botKeyboardRevision
     }
 
     private static func cellKind(for kind: MessageKind) -> CellKind {
@@ -9171,7 +9178,8 @@ extension ChatViewController {
                 avatarUrl: withAvatar ? presentation.displayAvatarSource : nil,
                 attributedAuthor: attributedAuthor,
                 botKeyboards: context.conversationType == .regular && !presentation.displayOutgoing && !presentation.isSavedMessage
-                    ? presentation.visibleReferences.compactMap(\.botKeyboard) : []
+                    ? presentation.visibleReferences.compactMap(\.botKeyboard) : [],
+                botKeyboardRevision: snapshot.botKeyboardRevision
             ))
         }
         if cancellationToken?.isCancelled == true {

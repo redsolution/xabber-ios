@@ -492,6 +492,8 @@ private enum ChatMessageLayoutRevision {
         hasher.combine(String(describing: message.indicator))
         hasher.combine(message.messageWarningText)
         hasher.combine(message.botKeyboardPreviewEnabled)
+        hasher.combine(message.botKeyboardPreviewTapEnabled)
+        hasher.combine(String(message.botKeyboardRevision))
         for keyboard in message.botKeyboards {
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
