@@ -403,7 +403,7 @@ extension ChatViewController: MessageCellDelegate {
         let owner = self.owner
         let sceneID = scene.session.persistentIdentifier
         let stream = account.xmppStream
-        guard stream.isAuthenticated, account.sendReadiness.snapshot.canFlushApplicationStanzas,
+        guard BotWebAppLaunch.runtimeEnabled, stream.isAuthenticated, account.sendReadiness.snapshot.canFlushApplicationStanzas,
               let generation = account.archiveEngineConnectionGeneration(for: stream) else { return nil }
         let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: peer)
         return account.botWebAppLaunches.begin(
@@ -483,6 +483,13 @@ extension ChatViewController: MessageCellDelegate {
         }
         switch selection.0 {
         case .webapp(let command):
+            if !BotWebAppLaunch.runtimeEnabled {
+                let admitted = account.messages.sendBotKeyboardInline(to: peer, sourcePrimary: handle.sourcePrimary,
+                    revision: handle.revision, keyboardIndex: handle.referenceIndex,
+                    buttonIndex: handle.buttonIndex, isCurrent: isCurrent)
+                if admitted.isEmpty { showFailure() }
+                return
+            }
             let appID = command.dropFirst().split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
             guard let attempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
                                                       appID: appID,
