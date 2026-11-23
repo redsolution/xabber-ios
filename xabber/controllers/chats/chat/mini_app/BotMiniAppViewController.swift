@@ -20,6 +20,13 @@ enum BotMiniAppPresentationPolicy {
     }
 }
 
+enum BotMiniAppAccess {
+    static func storageAllowed(identity: BotMiniAppSession.Identity, approved: Bool,
+                               bindings: MiniAppOriginBindings) -> Bool {
+        approved && bindings.acceptFirstOrigin(identity)
+    }
+}
+
 enum BotMiniAppPresenter {
     enum Result {
         case presented
@@ -32,6 +39,7 @@ enum BotMiniAppPresenter {
     static func present(_ descriptor: BotWebAppLaunch.Descriptor, from chat: ChatViewController,
                         account: Account, owner: String, bot: String, sceneID: String,
                         appID: String? = nil, requiresConfirmation: Bool, isCurrent: @escaping () -> Bool,
+                        accessApproved: Bool? = nil,
                         completion: @escaping (Result) -> Void) {
         guard Thread.isMainThread, let url = descriptor.request.url,
               let bare = XMPPJID(string: bot)?.bare, bare == bot,
@@ -63,9 +71,38 @@ enum BotMiniAppPresenter {
                     guard approved else { completion(.unavailable); return }
                     present(descriptor, from: chat, account: account, owner: owner, bot: bot,
                             sceneID: sceneID, appID: nil, requiresConfirmation: false, isCurrent: isCurrent,
-                            completion: completion)
+                            accessApproved: false, completion: completion)
                 }
             return
+        }
+        if identity.appID != nil, accessApproved == nil {
+            let message = L10n.format("mini_app_access_message",
+                fallback: "Allow %@ on %@ to send data to its bot, open chats and access app storage? Saved data may be unavailable if the website changed.",
+                arguments: [bot, identity.origin.host])
+            let alert = UIAlertController(title: L10n.text("mini_app_access_title", fallback: "Mini app access"),
+                                          message: message, preferredStyle: .alert)
+            let resolve: (Bool) -> Void = { [weak alert, weak chat, weak account] approved in
+                guard let alert, let chat, let account else { completion(.unavailable); return }
+                alert.dismiss(animated: true) {
+                    present(descriptor, from: chat, account: account, owner: owner, bot: bot,
+                            sceneID: sceneID, appID: appID, requiresConfirmation: false,
+                            isCurrent: isCurrent, accessApproved: approved, completion: completion)
+                }
+            }
+            alert.addAction(UIAlertAction(title: L10n.text("mini_app_access_deny", fallback: "Open without access"), style: .cancel) { _ in resolve(false) })
+            alert.addAction(UIAlertAction(title: L10n.text("mini_app_access_allow", fallback: "Allow"), style: .default) { _ in resolve(true) })
+            chat.present(alert, animated: true)
+            return
+        }
+        let approved = accessApproved == true
+        let storageAllowed = BotMiniAppAccess.storageAllowed(identity: identity, approved: approved, bindings: MiniAppOriginBindings())
+        let sessionIsCurrent: () -> Bool = { [weak scene, weak account] in
+            guard let scene, let account, scene.activationState == .foregroundActive,
+                  scene.session.persistentIdentifier == sceneID,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return false }
+            return realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bot, owner].prp()) == nil &&
+                BotCatalogStore(owner: owner).snapshot(jid: bot, realm: realm)?.isBot == true
         }
         guard let controller = BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
                                                         request: descriptor.request, title: bot,
@@ -74,17 +111,35 @@ enum BotMiniAppPresenter {
             completion(.unsupportedMethod)
             return
         }
+        if approved {
+            controller.configureAccount(account, storageAllowed: storageAllowed, isCurrent: sessionIsCurrent)
+        }
         let navigation = UINavigationController(rootViewController: controller)
         controller.onClose = { [weak navigation] in navigation?.dismiss(animated: true) }
+        controller.onNavigate = { [weak controller, weak navigation, weak scene, weak account] jid, isGroup in
+            guard let controller, let navigation, let scene, let account, sessionIsCurrent(),
+                  scene.activationState == .foregroundActive,
+                  scene.session.persistentIdentifier == sceneID,
+                  AccountManager.shared.find(for: owner) === account else { return }
+            controller.onClose = nil
+            controller.close()
+            navigation.dismiss(animated: true) { [weak scene, weak account] in
+                guard let scene, let account, sessionIsCurrent(), scene.activationState == .foregroundActive,
+                      scene.session.persistentIdentifier == sceneID,
+                      AccountManager.shared.find(for: owner) === account,
+                      let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator else { return }
+                _ = coordinator.route(.chat(owner: owner, jid: jid, conversationType: isGroup ? .group : .regular))
+            }
+        }
         controller.onExternalLink = { [weak controller] url in
-            guard let controller, isCurrent() else { return }
+            guard let controller, sessionIsCurrent() else { return }
             YesNoPresenter().present(in: controller,
                 title: L10n.text("open_this_link", fallback: "Open this link?"),
                 message: url.host ?? "",
                 yesText: L10n.text("common__action__open", fallback: "Open"),
                 noText: L10n.text("common__action__cancel", fallback: "Cancel"),
                 animated: true, confirmAfterDismissal: true) { approved in
-                    guard approved, isCurrent(), controller.session.state != .closed else { return }
+                    guard approved, sessionIsCurrent(), controller.session.state != .closed else { return }
                     UIApplication.shared.open(url, options: [:])
                 }
         }
@@ -114,6 +169,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     var onExternalLink: ((URL) -> Void)?
     var onFailure: ((Failure) -> Void)?
     var onClose: (() -> Void)?
+    var onNavigate: ((String, Bool) -> Void)?
     var onWebViewCreated: ((WKWebView) -> Void)?
     var onDocumentInvalidated: (() -> Void)?
     var onDocumentCommitted: ((WKWebView, UUID) -> Void)?
@@ -133,6 +189,10 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     private var sceneObserver: NSObjectProtocol?
     private var bridgeTransport: MiniAppBridgeTransport?
     private var bridgeRouter: MiniAppBridgeRouter?
+    private var accountBinding: MiniAppAccountBinding?
+    private weak var bindingAccount: Account?
+    private var bindingStorageAllowed = false
+    private var bindingIsCurrent: (() -> Bool)?
     private var closed = false
 
     init?(session: BotMiniAppSession, request: URLRequest, title: String, closeTitle: String, fallback: String = "") {
@@ -153,6 +213,13 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     }
 
     required init?(coder: NSCoder) { return nil }
+
+    func configureAccount(_ account: Account, storageAllowed: Bool, isCurrent: @escaping () -> Bool) {
+        guard !isViewLoaded else { return }
+        bindingAccount = account
+        bindingStorageAllowed = storageAllowed
+        bindingIsCurrent = isCurrent
+    }
 
     deinit {
         if let sceneObserver { NotificationCenter.default.removeObserver(sceneObserver) }
@@ -187,10 +254,29 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
         self.webView = webView
-        let router = MiniAppBridgeRouter(bot: session.identity.bot, capabilities: ["theme", "close"],
+        if let account = bindingAccount {
+            accountBinding = MiniAppAccountBinding(account: account, session: session, storageAllowed: bindingStorageAllowed) { [weak self] in
+                guard let self, self.session.state == .displayed, self.bindingIsCurrent?() == true,
+                      let scene = self.viewIfLoaded?.window?.windowScene else { return false }
+                return scene.activationState == .foregroundActive && scene.session.persistentIdentifier == self.session.identity.sceneID
+            }
+        }
+        let capabilities = ["theme", "close"] + (accountBinding == nil ? [] : ["sendData", "navigate"]) + (accountBinding != nil && bindingStorageAllowed ? ["storage"] : [])
+        let router = MiniAppBridgeRouter(bot: session.identity.bot, capabilities: capabilities,
                                          theme: themeParameters(), send: { [weak self] payload in
             self?.bridgeTransport?.send(payload) { _ in }
-        }, close: { [weak self] in self?.close() })
+        }, close: { [weak self] in self?.close() },
+        sendData: { [weak self] id, value, close in self?.accountBinding?.sendData(id: id, value: value, close: close) },
+        storage: { [weak self] type, id, key, value, completion in
+            guard let binding = self?.accountBinding else { completion(.failure); return }
+            binding.storage(type: type, id: id, key: key, value: value, completion: completion)
+        }, sendWithCompletion: { [weak self] payload, completion in
+            guard let transport = self?.bridgeTransport else { completion(false); return }
+            transport.send(payload, completion: completion)
+        }, owner: session.identity.owner, navigate: { [weak self] jid, isGroup in
+            guard self?.accountBinding?.isCurrent == true else { return }
+            self?.onNavigate?(jid, isGroup)
+        })
         bridgeRouter = router
         bridgeTransport = MiniAppBridgeTransport(webView: webView, origin: initialURL) { [weak self] message in
             self?.bridgeRouter?.handle(message)
@@ -241,6 +327,9 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         onDocumentCommitted = nil
         let callback = onClose
         onClose = nil
+        onNavigate = nil
+        bindingAccount = nil
+        bindingIsCurrent = nil
         if let sceneObserver { NotificationCenter.default.removeObserver(sceneObserver) }
         sceneObserver = nil
         callback?()
@@ -327,7 +416,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         guard !closed else { return }
         postInFlight = false
         invalidateBridge()
-        let message = L10n.text("common__error__internal", fallback: "Unable to open this page")
+        let message = L10n.text("mini_app_open_failed", fallback: "Unable to open this page")
         failureView?.text = [message, fallback].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         failureView?.isHidden = false
         UIAccessibility.post(notification: .screenChanged, argument: failureView)
@@ -347,6 +436,8 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     }
 
     private func invalidateBridge() {
+        accountBinding?.invalidate()
+        accountBinding = nil
         bridgeRouter?.invalidate()
         bridgeTransport?.invalidate()
         bridgeRouter = nil

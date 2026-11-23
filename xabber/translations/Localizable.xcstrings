@@ -82255,6 +82255,211 @@
         }
       }
     },
+      "mini_app_access_allow": {
+        "extractionState": "manual",
+        "localizations": {
+          "ar": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "السماح"
+            }
+          },
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Allow"
+            }
+          },
+          "es": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Permitir"
+            }
+          },
+          "fr": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Autoriser"
+            }
+          },
+          "ru": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Разрешить"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "允许"
+            }
+          }
+        }
+      },
+      "mini_app_access_deny": {
+        "extractionState": "manual",
+        "localizations": {
+          "ar": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "فتح دون وصول"
+            }
+          },
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Open without access"
+            }
+          },
+          "es": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Abrir sin acceso"
+            }
+          },
+          "fr": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Ouvrir sans accès"
+            }
+          },
+          "ru": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Открыть без доступа"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "在不授权的情况下打开"
+            }
+          }
+        }
+      },
+      "mini_app_access_message": {
+        "extractionState": "manual",
+        "localizations": {
+          "ar": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "هل تسمح لـ %@ على %@ بإرسال البيانات إلى الروبوت وفتح المحادثات والوصول إلى مساحة تخزين التطبيق؟ قد لا تتوفر البيانات المحفوظة إذا تغير الموقع."
+            }
+          },
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Allow %@ on %@ to send data to its bot, open chats and access app storage? Saved data may be unavailable if the website changed."
+            }
+          },
+          "es": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "¿Permitir que %@ en %@ envíe datos a su bot, abra chats y acceda al almacenamiento de la aplicación? Es posible que los datos guardados no estén disponibles si el sitio ha cambiado."
+            }
+          },
+          "fr": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Autoriser %@ sur %@ à envoyer des données à son bot, à ouvrir des discussions et à accéder au stockage de l’application ? Les données enregistrées peuvent être indisponibles si le site a changé."
+            }
+          },
+          "ru": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Разрешить %@ на %@ отправлять данные своему боту, открывать чаты и использовать хранилище приложения? Сохранённые данные могут быть недоступны при смене сайта."
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "允许 %@ 在 %@ 向其机器人发送数据、打开聊天并访问应用存储吗？如果网站发生变化，已保存的数据可能不可用。"
+            }
+          }
+        }
+      },
+      "mini_app_access_title": {
+        "extractionState": "manual",
+        "localizations": {
+          "ar": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "وصول التطبيق المصغر"
+            }
+          },
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Mini app access"
+            }
+          },
+          "es": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Acceso de la miniaplicación"
+            }
+          },
+          "fr": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Accès de la mini-app"
+            }
+          },
+          "ru": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Доступ мини-приложения"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "小程序访问权限"
+            }
+          }
+        }
+      },
+      "mini_app_open_failed": {
+        "extractionState": "manual",
+        "localizations": {
+          "ar": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "تعذر فتح هذه الصفحة"
+            }
+          },
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Unable to open this page"
+            }
+          },
+          "es": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "No se pudo abrir esta página"
+            }
+          },
+          "fr": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Impossible d’ouvrir cette page"
+            }
+          },
+          "ru": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Не удалось открыть страницу"
+            }
+          },
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "无法打开此页面"
+            }
+          }
+        }
+      },
     "muc_role_moderator": {
       "extractionState": "manual",
       "localizations": {

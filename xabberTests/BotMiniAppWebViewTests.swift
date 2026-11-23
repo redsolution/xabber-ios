@@ -54,6 +54,20 @@ final class BotMiniAppWebViewTests: XCTestCase {
         controller.close()
         XCTAssertNil(controller.visibleFallback)
     }
+
+    func testStorageConsentBindsFirstOriginAndRejectsChangedOrigin() throws {
+        let suite = "miniapp-consent-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let bindings = MiniAppOriginBindings(defaults: defaults)
+        let first = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org", bot: "bot@example.org", appID: "game", url: XCTUnwrap(URL(string: "https://one.example")), sceneID: "test"))
+        let changed = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org", bot: "bot@example.org", appID: "game", url: XCTUnwrap(URL(string: "https://two.example")), sceneID: "test"))
+        XCTAssertFalse(BotMiniAppAccess.storageAllowed(identity: first, approved: false, bindings: bindings))
+        XCTAssertFalse(bindings.matches(first))
+        XCTAssertTrue(BotMiniAppAccess.storageAllowed(identity: first, approved: true, bindings: bindings))
+        XCTAssertFalse(BotMiniAppAccess.storageAllowed(identity: changed, approved: true, bindings: bindings))
+        XCTAssertTrue(bindings.matches(first))
+    }
 }
 
 /// Run against the disposable HTTPS redirect fixture described in the stage-3
