@@ -1,0 +1,102 @@
+import Foundation
+import XMPPFramework
+
+/// Parses a launch envelope only. The caller must authenticate the sender,
+/// recipient and current user interaction before loading the resulting request.
+enum BotWebAppLaunch {
+    static let namespace = "https://xabber.com/protocol/webapp"
+    private static let maximumURLBytes = 8192
+    private static let maximumBodyBytes = 65536
+    private static let maximumFields = 128
+
+    struct Descriptor: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+        let fallback: String
+        let request: URLRequest
+
+        var description: String { "BotWebAppLaunch.Descriptor(redacted)" }
+        var debugDescription: String { description }
+    }
+
+    enum Result: Equatable {
+        case notLaunch
+        case invalid
+        case launch(Descriptor)
+    }
+
+    static func parse(_ message: DDXMLElement) -> Result {
+        guard message.localName == "message" else { return .notLaunch }
+        let launches = SCEReceivePolicy.children(of: message, named: "webapp-launch", xmlns: namespace)
+        guard !launches.isEmpty else { return .notLaunch }
+        guard launches.count == 1,
+              message.attributeStringValue(forName: "type") == "headline",
+              SCEReceivePolicy.children(of: message, named: "private", xmlns: "urn:xmpp:carbons:2").count == 1,
+              SCEReceivePolicy.children(of: message, named: "no-store", xmlns: "urn:xmpp:hints").count == 1,
+              let bodies = message.elements(forName: "body") as? [DDXMLElement],
+              bodies.count == 1,
+              let fallback = bodies.first?.stringValue, fallback.utf8.count <= maximumBodyBytes,
+              let launch = launches.first else { return .invalid }
+        let urls = SCEReceivePolicy.children(of: launch, named: "url", xmlns: namespace)
+        guard urls.count == 1, let element = urls.first,
+              let href = element.attributeStringValue(forName: "href"),
+              let url = validURL(href) else { return .invalid }
+        let method = element.attributeStringValue(forName: "method") ?? "get"
+        let fields = SCEReceivePolicy.children(of: element, named: "field", xmlns: namespace)
+        guard fields.count <= maximumFields else { return .invalid }
+        var request = URLRequest(url: url)
+        switch method {
+        case "get":
+            guard fields.isEmpty else { return .invalid }
+            request.httpMethod = "GET"
+        case "post":
+            guard !fields.isEmpty else { return .invalid }
+            var pairs: [String] = []
+            var total = 0
+            for field in fields {
+                guard let name = field.attributeStringValue(forName: "name"),
+                      (field.children ?? []).allSatisfy({ !($0 is DDXMLElement) }) else { return .invalid }
+                let value = field.stringValue ?? ""
+                guard name.utf8.count <= maximumBodyBytes,
+                      value.utf8.count <= maximumBodyBytes else { return .invalid }
+                let pair = formEncode(name) + "=" + formEncode(value)
+                total += pair.utf8.count + (pairs.isEmpty ? 0 : 1)
+                guard total <= maximumBodyBytes else { return .invalid }
+                pairs.append(pair)
+            }
+            request.httpMethod = "POST"
+            request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data(pairs.joined(separator: "&").utf8)
+        default:
+            return .invalid
+        }
+        return .launch(Descriptor(fallback: fallback, request: request))
+    }
+
+    private static func validURL(_ href: String) -> URL? {
+        guard href.utf8.count <= maximumURLBytes,
+              !href.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),
+              let components = URLComponents(string: href),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              let url = components.url, url.absoluteString == href else { return nil }
+        return url
+    }
+
+    private static func formEncode(_ value: String) -> String {
+        let hex = Array("0123456789ABCDEF".utf8)
+        var result = [UInt8]()
+        for byte in value.utf8 {
+            switch byte {
+            case 65...90, 97...122, 48...57, 42, 45, 46, 95:
+                result.append(byte)
+            case 32:
+                result.append(43)
+            default:
+                result.append(37)
+                result.append(hex[Int(byte >> 4)])
+                result.append(hex[Int(byte & 15)])
+            }
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+}

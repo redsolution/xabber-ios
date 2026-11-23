@@ -1,0 +1,69 @@
+import XCTest
+import XMPPFramework
+@testable import xabber
+
+final class BotWebAppLaunchTests: XCTestCase {
+    private var documents: [DDXMLDocument] = []
+
+    private func stanza(_ body: String, type: String = "headline",
+                        hints: String = "<private xmlns='urn:xmpp:carbons:2'/><no-store xmlns='urn:xmpp:hints'/>") throws -> DDXMLElement {
+        let xml = "<message type='\(type)'>\(hints)\(body)</message>"
+        let document = try DDXMLDocument(xmlString: xml, options: 0)
+        documents.append(document)
+        return try XCTUnwrap(document.rootElement())
+    }
+
+    private func payload(_ url: String) -> String {
+        "<body>Open app</body><webapp-launch xmlns='https://xabber.com/protocol/webapp'>\(url)</webapp-launch>"
+    }
+
+    func testGetPreservesURLAndCreatesNoBody() throws {
+        let message = try stanza(payload("<url href='https://example.test/app?a=1&amp;a=2#frag'/>"))
+        guard case let .launch(launch) = BotWebAppLaunch.parse(message) else {
+            return XCTFail("Expected launch")
+        }
+        XCTAssertEqual(launch.request.url?.absoluteString, "https://example.test/app?a=1&a=2#frag")
+        XCTAssertEqual(launch.request.httpMethod, "GET")
+        XCTAssertNil(launch.request.httpBody)
+        XCTAssertEqual(launch.fallback, "Open app")
+    }
+
+    func testPostPreservesOrderedDuplicateFieldsAndUtf8() throws {
+        let url = "<url href='https://example.test' method='post'><field name='x'> a+b&amp;</field><field name='x'>☃</field><field name='empty'></field></url>"
+        guard case let .launch(launch) = BotWebAppLaunch.parse(try stanza(payload(url))) else {
+            return XCTFail("Expected launch")
+        }
+        XCTAssertEqual(launch.request.httpMethod, "POST")
+        XCTAssertEqual(launch.request.value(forHTTPHeaderField: "Content-Type"), "application/x-www-form-urlencoded; charset=utf-8")
+        XCTAssertEqual(String(data: try XCTUnwrap(launch.request.httpBody), encoding: .utf8), "x=+a%2Bb%26&x=%E2%98%83&empty=")
+    }
+
+    func testControlRecognitionRequiresDirectNamespacedElement() throws {
+        XCTAssertEqual(BotWebAppLaunch.parse(try stanza("<body>normal</body>")), .notLaunch)
+        XCTAssertEqual(BotWebAppLaunch.parse(try stanza("<outer><webapp-launch xmlns='https://xabber.com/protocol/webapp'/></outer>")), .notLaunch)
+        XCTAssertEqual(BotWebAppLaunch.parse(try stanza("<webapp-launch xmlns='wrong'/>")), .notLaunch)
+        XCTAssertEqual(BotWebAppLaunch.parse(try stanza(payload("<url href='https://example.test'/>"), type: "chat")), .invalid)
+        XCTAssertEqual(BotWebAppLaunch.parse(try stanza(payload("<url href='https://example.test'/>"), hints: "")), .invalid)
+    }
+
+    func testRejectsInvalidMethodsUrlsAndFieldShapes() throws {
+        let bad = [
+            "<url href='http://example.test'/>",
+            "<url href='https://user@example.test'/>",
+            "<url href='https://example.test' method='GET'/>",
+            "<url href='https://example.test' method='get'><field name='x'>1</field></url>",
+            "<url href='https://example.test' method='post'/>",
+            "<url href='https://example.test' method='post'><field>1</field></url>",
+            "<url href='https://example.test' method='post'><field name='x'><nested/></field></url>",
+            "<url href='https://example.test'/><url href='https://example.test'/>"
+        ]
+        for item in bad {
+            XCTAssertEqual(BotWebAppLaunch.parse(try stanza(payload(item))), .invalid, item)
+        }
+    }
+
+    func testRejectsMissingFallbackAndDuplicatePayload() throws {
+        XCTAssertEqual(BotWebAppLaunch.parse(try stanza("<webapp-launch xmlns='https://xabber.com/protocol/webapp'><url href='https://example.test'/></webapp-launch>")), .invalid)
+        XCTAssertEqual(BotWebAppLaunch.parse(try stanza(payload("<url href='https://example.test'/>") + payload("<url href='https://example.test'/>"))), .invalid)
+    }
+}
