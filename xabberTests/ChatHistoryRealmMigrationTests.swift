@@ -23,7 +23,7 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
     }
 
     func testCurrentSchemaIsNonDestructiveAndIndexesActualHistoryPredicates() {
-        XCTAssertEqual(XabberRealmSchema.current, 36)
+        XCTAssertEqual(XabberRealmSchema.current, 37)
         let configuration = makeRealmMigrationConfiguration(
             scheme: XabberRealmSchema.current
         )
@@ -52,6 +52,27 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
             "associatedJid",
             "date"
         ]))
+    }
+
+    func testSchema36AddsEmptyCorrectionJournalWithoutLosingBoundary() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 36)
+        old.objectTypes = [BotReplyKeyboardBoundary.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let boundary = BotReplyKeyboardBoundary()
+            boundary.primary = "kept"
+            boundary.owner = "owner@example.test"
+            boundary.sourceID = "message"
+            try realm.write { realm.add(boundary) }
+        }
+        var updated = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        updated.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: updated)
+            XCTAssertEqual(realm.object(ofType: BotReplyKeyboardBoundary.self, forPrimaryKey: "kept")?.sourceID, "message")
+            XCTAssertTrue(realm.objects(BotCorrectionCheckpoint.self).isEmpty)
+            XCTAssertTrue(realm.objects(BotCorrectionEvent.self).isEmpty)
+        }
     }
 
     func testSchema35AddsEmptyReplyBoundary() throws {

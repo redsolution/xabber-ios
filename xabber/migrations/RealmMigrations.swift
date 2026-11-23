@@ -44,7 +44,8 @@ enum XabberRealmSchema {
     /// Schema 34 stores original callback identity and keyboard revision.
     /// Schema 35 persists account-scoped one-time bot reply admissions.
     /// Schema 36 persists a removed reply keyboard source boundary.
-    static let current: UInt64 = 36
+    /// Schema 37 introduces scoped correction checkpoints and their journal.
+    static let current: UInt64 = 37
 }
 
 
