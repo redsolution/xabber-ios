@@ -485,6 +485,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }()
 
     let warningLabel = MessageContentCell.makeMessageWarningLabel()
+    let botKeyboardGrid = BotKeyboardGridView()
 
     var avatarPipeline: ChatAvatarServing = ChatAvatarPipeline.shared
     private(set) var representedAvatarIdentity: TextMessageCellAvatarIdentity?
@@ -524,6 +525,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         layoutFilesView(with: attributes)
         layoutLabelView(with: attributes)
         layoutWarningLabel(with: attributes)
+        layoutBotKeyboardGrid(with: attributes)
         layoutTimeMarker(with: attributes)
         ChatMessageFrameGeometryValidator.assertValid(
             frames: [
@@ -537,6 +539,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 .init(name: "files", frame: filesView.frame),
                 .init(name: "text", frame: labelContainer.frame),
                 .init(name: "warning", frame: warningLabel.frame),
+                .init(name: "bot keyboard", frame: botKeyboardGrid.frame),
                 .init(name: "time", frame: timeMarker.frame)
             ],
             containerBounds: CGRect(origin: .zero, size: attributes.messageContainerSize)
@@ -855,6 +858,17 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             size: attributes.warningInlineViewSize
         )
     }
+
+    func layoutBotKeyboardGrid(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.botKeyboardInlineViewSize != .zero else {
+            botKeyboardGrid.frame = .zero
+            return
+        }
+        botKeyboardGrid.frame = CGRect(
+            origin: CGPoint(x: 0, y: warningLabel.frame.maxY + 6),
+            size: attributes.botKeyboardInlineViewSize
+        )
+    }
     
     public override func prepareForReuse() {
         
@@ -875,6 +889,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
+        botKeyboardGrid.configure(rows: [], onTap: { _ in })
+        botKeyboardGrid.isHidden = true
     }
     
     
@@ -891,6 +907,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         
         containerView.addSubview(labelContainer)
         containerView.addSubview(warningLabel)
+        containerView.addSubview(botKeyboardGrid)
         containerView.addSubview(timeMarker)
         labelContainer.addSubview(messageLabel)
     }
@@ -1027,6 +1044,14 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         reuseInlineViews: Bool,
         configuresInteractiveContent: Bool
     ) {
+        let keyboardRows = message.botKeyboardPreviewRows
+        let items = keyboardRows.enumerated().map { rowIndex, row in
+            row.enumerated().map { columnIndex, label in
+                BotKeyboardGridView.Item(id: "\(rowIndex)-\(columnIndex)", label: label, enabled: false)
+            }
+        }
+        botKeyboardGrid.configure(rows: items, onTap: { _ in })
+        botKeyboardGrid.isHidden = items.isEmpty
         messageLabel.configure {
             switch message.kind {
                 case .attributedText(let text):

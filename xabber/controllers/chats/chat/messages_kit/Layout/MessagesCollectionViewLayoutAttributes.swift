@@ -43,6 +43,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
     public var filesInlineViewSize: CGSize = .zero
     public var textInlineViewSize: CGSize = .zero
     public var warningInlineViewSize: CGSize = .zero
+    public var botKeyboardInlineViewSize: CGSize = .zero
     public var authorInlineSize: CGSize = .zero
     public var tail: String = "none"
     public var cornerRadius: String = "16"
@@ -81,6 +82,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
         copy.filesInlineViewSize = filesInlineViewSize
         copy.textInlineViewSize = textInlineViewSize
         copy.warningInlineViewSize = warningInlineViewSize
+        copy.botKeyboardInlineViewSize = botKeyboardInlineViewSize
         copy.authorInlineSize = authorInlineSize
         copy.tail = tail
         copy.tailWidth = tailWidth
@@ -118,6 +120,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
             && attributes.filesInlineViewSize == filesInlineViewSize
             && attributes.textInlineViewSize == textInlineViewSize
             && attributes.warningInlineViewSize == warningInlineViewSize
+            && attributes.botKeyboardInlineViewSize == botKeyboardInlineViewSize
             && attributes.tail == tail
             && attributes.tailWidth == tailWidth
             && attributes.timeMarkerSize == timeMarkerSize
@@ -157,6 +160,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
         combine(filesInlineViewSize, into: &hasher)
         combine(textInlineViewSize, into: &hasher)
         combine(warningInlineViewSize, into: &hasher)
+        combine(botKeyboardInlineViewSize, into: &hasher)
         combine(authorInlineSize, into: &hasher)
         hasher.combine(tail)
         hasher.combine(cornerRadius)

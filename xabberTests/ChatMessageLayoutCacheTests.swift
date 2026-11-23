@@ -176,6 +176,21 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         XCTAssertNotEqual(ChatMessageLayoutSignature(first), ChatMessageLayoutSignature(second))
     }
 
+    func testInlineKeyboardPreviewRequiresExplicitFlagAndReservesHeight() {
+        var message = makeDatasource(primary: "keyboard-preview", text: "Pick")
+        let button = BotKeyboard.Button(id: nil, label: "Choose", action: .send("value"), documentIndex: 0)
+        message.botKeyboards = [BotKeyboard(kind: .inline, begin: 0, end: 4, language: nil,
+                                            oneTime: false, placeholder: nil, rows: [[button]], hasRejectedButtons: false)]
+        let hidden = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        XCTAssertEqual(hidden.botKeyboardInlineViewSize, .zero)
+        message.botKeyboardPreviewEnabled = true
+        let shown = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        XCTAssertGreaterThanOrEqual(shown.botKeyboardInlineViewSize.height, 44)
+        XCTAssertGreaterThan(shown.cellSize.height, hidden.cellSize.height)
+        XCTAssertNotEqual(ChatMessageLayoutKey(message: message, context: context(width: 390)),
+                          ChatMessageLayoutKey(message: { var copy = message; copy.botKeyboardPreviewEnabled = false; return copy }(), context: context(width: 390)))
+    }
+
     func testExactPrimaryRevisionInvalidationLeavesOtherResidentLayout() throws {
         let first = makeDatasource(primary: "first")
         let second = makeDatasource(primary: "second")

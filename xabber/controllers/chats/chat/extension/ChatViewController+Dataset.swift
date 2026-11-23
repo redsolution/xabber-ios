@@ -4229,6 +4229,7 @@ struct ChatMessageLayoutSignature: Equatable {
     let audios: [String]
     let forwards: [ForwardSignature]
     let botKeyboards: [BotKeyboard]
+    let botKeyboardPreviewEnabled: Bool
 
     struct ForwardSignature: Equatable {
         let primary: String
@@ -4272,6 +4273,7 @@ struct ChatMessageLayoutSignature: Equatable {
         self.audios = message.audios.map(\.primary)
         self.forwards = message.forwards.map(ForwardSignature.init)
         self.botKeyboards = message.botKeyboards
+        self.botKeyboardPreviewEnabled = message.botKeyboardPreviewEnabled
     }
 
     private static func cellKind(for kind: MessageKind) -> CellKind {

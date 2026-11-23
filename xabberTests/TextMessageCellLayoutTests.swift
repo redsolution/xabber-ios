@@ -39,6 +39,18 @@ final class TextMessageCellLayoutTests: XCTestCase {
         XCTAssertFalse(cell.labelContainer.frame.intersects(cell.warningLabel.frame))
     }
 
+    func testKeyboardPreviewBeginsAfterMessageContent() {
+        let cell = makeCell()
+        let attributes = makeAttributes(textSize: CGSize(width: 210, height: 84))
+        attributes.warningInlineViewSize = CGSize(width: 210, height: 34)
+        attributes.botKeyboardInlineViewSize = CGSize(width: 240, height: 50)
+        cell.layoutLabelView(with: attributes)
+        cell.layoutWarningLabel(with: attributes)
+        cell.layoutBotKeyboardGrid(with: attributes)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.minY, cell.warningLabel.frame.maxY + 6)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.size, attributes.botKeyboardInlineViewSize)
+    }
+
     func testRepeatedApplyWithSameAttributesDoesNotMoveFrames() {
         let cell = makeCell()
         let attributes = makeAttributes(textSize: CGSize(width: 180, height: 42))

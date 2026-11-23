@@ -87,6 +87,21 @@ enum ChatMessageLayoutCalculator {
                 text: message.messageWarningText,
                 maxWidth: maxWidth
             )
+            let keyboardRows = message.botKeyboardPreviewRows
+            let keyboardSize: CGSize
+            if keyboardRows.isEmpty {
+                keyboardSize = .zero
+            } else {
+                let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(rawValue: context.contentSizeCategory))
+                let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+                let labels = keyboardRows.flatMap { $0 }
+                let keyboardLayout = BotKeyboardGridGeometry.layout(
+                    rowCounts: keyboardRows.map(\.count), width: maxWidth, rightToLeft: false
+                ) { index, width in
+                    BotKeyboardGridGeometry.buttonHeight(label: labels[index], width: width, font: font)
+                }
+                keyboardSize = CGSize(width: maxWidth, height: keyboardLayout.height)
+            }
             let forwards = attachmentLayouts(message.forwards)
             let isImageMessage = message.images.isNotEmpty ||
                 message.videos.isNotEmpty || message.locations.isNotEmpty
@@ -139,6 +154,10 @@ enum ChatMessageLayoutCalculator {
                 }
             }
 
+            if keyboardSize.height > 0 {
+                container.width = max(container.width, keyboardSize.width)
+                container.height += keyboardSize.height + 6 + timeMarkerSize.height
+            }
             container.width += messageContainerPadding.horizontal + CommonMessageSizeCalculator.tailWidth
             container.width = max(
                 container.width,
@@ -178,6 +197,7 @@ enum ChatMessageLayoutCalculator {
             layout.filesInlineViewSize = filesSize
             layout.textInlineViewSize = labelSize
             layout.warningInlineViewSize = warningSize
+            layout.botKeyboardInlineViewSize = keyboardSize
             layout.authorInlineSize = authorSize
             layout.side = message.isOutgoing ? .right : .left
             layout.tail = message.tailed ? context.messageStyle : "no_tail"

@@ -59,6 +59,18 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertNil(cell.representedAvatarIdentity)
     }
 
+    func testKeyboardPreviewIsDisabledAndClearedOnReuse() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        var message = makeMessage(primary: "keyboard-preview")
+        message.botKeyboardPreviewRows = [["Choose"]]
+        configure(cell, with: message)
+        XCTAssertEqual(cell.botKeyboardGrid.buttons.count, 1)
+        XCTAssertFalse(cell.botKeyboardGrid.buttons[0].isEnabled)
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.botKeyboardGrid.buttons.isEmpty)
+        XCTAssertTrue(cell.botKeyboardGrid.isHidden)
+    }
+
     func testAttachmentReconfigurationReusesFileViewWhenIdentityMatches() throws {
         let loader = FakeAvatarLoader()
         let cell = makeCell(loader: loader)
@@ -293,5 +305,6 @@ private struct ReuseTestMessage: MessageType {
     var timeMarkerText: NSAttributedString { NSAttributedString(string: "12:00") }
     var indicator: IndicatorType { .none }
     let avatarUrl: String?
+    var botKeyboardPreviewRows: [[String]] = []
     var attributedAuthor: NSAttributedString? { nil }
 }

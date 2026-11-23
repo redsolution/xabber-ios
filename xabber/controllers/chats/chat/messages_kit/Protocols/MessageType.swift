@@ -59,11 +59,13 @@ protocol MessageType {
     var indicator: IndicatorType { get }
     var avatarUrl: String? { get }
     var attributedAuthor: NSAttributedString? { get }
+    var botKeyboardPreviewRows: [[String]] { get }
     
 //    var queryIds: String? { get }
 }
 
 extension MessageType {
+    var botKeyboardPreviewRows: [[String]] { [] }
     var reservesAvatarSpace: Bool {
         withAvatar
     }

@@ -2507,6 +2507,16 @@ class ChatViewController: MessagesViewController {
         var avatarUrl: String?
         var attributedAuthor: NSAttributedString? = nil
         var botKeyboards: [BotKeyboard] = []
+        var botKeyboardPreviewEnabled = false
+
+        var botKeyboardPreviewRows: [[String]] {
+            #if DEBUG
+            guard botKeyboardPreviewEnabled else { return [] }
+            return botKeyboards.filter { $0.kind == .inline }.flatMap { $0.rows.map { $0.map(\.label) } }
+            #else
+            return []
+            #endif
+        }
         
         static func compareContent(_ a: ChatViewController.Datasource, _ b: ChatViewController.Datasource) -> Bool {
             return a.primary == b.primary &&
@@ -2529,6 +2539,7 @@ class ChatViewController: MessagesViewController {
                 ChatViewController.Datasource.iconForMetadata(for: a.errorMetadata) == ChatViewController.Datasource.iconForMetadata(for: b.errorMetadata) &&
                 a.messageWarningText == b.messageWarningText &&
                 a.botKeyboards == b.botKeyboards &&
+                a.botKeyboardPreviewEnabled == b.botKeyboardPreviewEnabled &&
                 a.selectedSearchResultId == b.selectedSearchResultId &&
                 a.queryIds == b.queryIds &&
 //                a.tailed == b.tailed &&
