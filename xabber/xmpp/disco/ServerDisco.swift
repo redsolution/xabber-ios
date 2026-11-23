@@ -172,6 +172,9 @@ class ServerDiscoManager: AbstractXMPPManager {
 
     deinit {
         isDeinitializing = true
+        // Publish an owner-only snapshot before the base deinitializer skips
+        // clearSession; the notification closure does not retain this manager.
+        resetGroupServiceDiscovery()
         cloudDiscoveryLock.lock()
         let timeoutWorkItem = activeCloudDiscoveryQuery?.timeoutWorkItem
         let graceWorkItem = accountOwnerCapabilityDiscovery?.graceWorkItem
