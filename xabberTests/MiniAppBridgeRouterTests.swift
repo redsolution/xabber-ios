@@ -83,6 +83,22 @@ final class MiniAppBridgeRouterTests: XCTestCase {
         XCTAssertEqual(responses.map { $0["error"] as? String }, ["invalid", "invalid"])
     }
 
+    func testStorageSetWithoutValueUsesWebCompatibleNull() throws {
+        var receivedValue: Any?
+        var responses: [[String: Any]] = []
+        let router = MiniAppBridgeRouter(bot: "bot@example.test", capabilities: ["storage"],
+            theme: [:], send: { responses.append($0) }, close: {},
+            storage: { _, _, _, value, completion in
+                receivedValue = value
+                completion(.success)
+            })
+        router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(
+            ["type": "xabber:storage:set", "id": "1", "key": "state"])))
+        XCTAssertTrue(receivedValue is NSNull)
+        XCTAssertEqual(responses.first?["id"] as? String, "1")
+        XCTAssertNil(responses.first?["error"])
+    }
+
     func testSendDataReturnsResultAndClosesOnlyAfterAcceptedSubmission() throws {
         var messages: [[String: Any]] = []
         var closes = 0

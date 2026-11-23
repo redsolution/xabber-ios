@@ -88,12 +88,12 @@ final class MiniAppBridgeRouter {
                 send(["type": "xabber:storage:result", "id": id, "error": "unsupported"])
                 return
             }
-            guard let key = message.fields["key"] as? String,
-                  message.type != "xabber:storage:set" || message.fields["value"] != nil else {
+            guard let key = message.fields["key"] as? String else {
                 send(["type": "xabber:storage:result", "id": id, "error": "invalid"])
                 return
             }
-            storage(message.type, id, key, message.fields["value"]) { [weak self] result in
+            let value = message.type == "xabber:storage:set" ? (message.fields["value"] ?? NSNull()) : nil
+            storage(message.type, id, key, value) { [weak self] result in
                 guard let self, self.active else { return }
                 var response: [String: Any] = ["type": "xabber:storage:result", "id": id]
                 switch result {
