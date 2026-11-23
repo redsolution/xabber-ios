@@ -1,4 +1,5 @@
 import Foundation
+import XMPPFramework
 
 /// The caller validates the WebKit source before handing a message to this
 /// document-scoped router and invalidates it when that document goes away.
@@ -11,24 +12,35 @@ final class MiniAppBridgeRouter {
     private let close: () -> Void
     private let sendData: SendData?
     private let storage: Storage?
+    private let sendWithCompletion: ([String: Any], @escaping (Bool) -> Void) -> Void
+    private let owner: String?
+    private let navigate: ((String, Bool) -> Void)?
     private var theme: [String: String]
     private var ready = false
     private var active = true
 
     init(bot: String, capabilities: [String], theme: [String: String],
          send: @escaping ([String: Any]) -> Void, close: @escaping () -> Void,
-         sendData: SendData? = nil, storage: Storage? = nil) {
+         sendData: SendData? = nil, storage: Storage? = nil,
+         sendWithCompletion: (([String: Any], @escaping (Bool) -> Void) -> Void)? = nil,
+         owner: String? = nil, navigate: ((String, Bool) -> Void)? = nil) {
         self.bot = bot
         // Only advertise operations implemented by this router.
         self.capabilities = capabilities.filter {
             $0 == "theme" || $0 == "close" || ($0 == "sendData" && sendData != nil) ||
-                ($0 == "storage" && storage != nil)
+                ($0 == "storage" && storage != nil) || ($0 == "navigate" && owner != nil && navigate != nil)
         }
         self.theme = theme
         self.send = send
         self.close = close
         self.sendData = sendData
         self.storage = storage
+        self.sendWithCompletion = sendWithCompletion ?? { payload, completion in
+            send(payload)
+            completion(true)
+        }
+        self.owner = owner
+        self.navigate = navigate
     }
 
     func handle(_ message: MiniAppBridgeMessage) {
@@ -50,10 +62,14 @@ final class MiniAppBridgeRouter {
             guard let result = sendData(id, data, closeAfterSend) else { return }
             switch result {
             case let .accepted(closeAfterSuccess):
-                send(["type": "xabber:send-data:result", "id": id, "ok": true])
                 if closeAfterSuccess {
-                    active = false
-                    close()
+                    sendWithCompletion(["type": "xabber:send-data:result", "id": id, "ok": true]) { [weak self] delivered in
+                        guard let self, self.active, delivered else { return }
+                        self.active = false
+                        self.close()
+                    }
+                } else {
+                    send(["type": "xabber:send-data:result", "id": id, "ok": true])
                 }
             case .invalid:
                 send(["type": "xabber:send-data:result", "id": id, "error": "invalid"])
@@ -74,6 +90,10 @@ final class MiniAppBridgeRouter {
                 }
                 self.send(response)
             }
+        case "xabber:navigate", "xabber-navigate":
+            guard capabilities.contains("navigate"), let owner, let navigate,
+                  let target = Self.navigationTarget(message.fields, owner: owner) else { return }
+            navigate(target.jid, target.group)
         default:
             break
         }
@@ -88,5 +108,17 @@ final class MiniAppBridgeRouter {
 
     func invalidate() {
         active = false
+    }
+
+    private static func navigationTarget(_ fields: [String: Any], owner: String) -> (jid: String, group: Bool)? {
+        let action = fields["action"] as? String
+        guard action == nil || action == "open-chat" || action == "open-group" else { return nil }
+        var value = (fields["jid"] as? String) ?? (fields["link"] as? String) ?? (fields["uri"] as? String) ?? ""
+        if value.lowercased().hasPrefix("xmpp:") { value.removeFirst(5) }
+        guard !value.contains("?"), !value.contains("#"), !value.contains("/"),
+              !value.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }),
+              let jid = XMPPJID(string: value), jid.user != nil,
+              jid.resource == nil, jid.bare != owner else { return nil }
+        return (jid.bare, action == "open-group")
     }
 }

@@ -77,6 +77,44 @@ final class MiniAppBridgeRouterTests: XCTestCase {
         XCTAssertEqual(closes, 1)
     }
 
+    func testSendDataWaitsForAcknowledgementDeliveryBeforeClosing() throws {
+        var delivered: ((Bool) -> Void)?
+        var closes = 0
+        let router = MiniAppBridgeRouter(bot: "bot@example.test", capabilities: ["sendData", "close"],
+            theme: [:], send: { _ in }, close: { closes += 1 },
+            sendData: { _, _, close in .accepted(close: close) },
+            sendWithCompletion: { _, completion in delivered = completion })
+        router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(
+            ["type": "xabber:send-data", "id": "1", "data": "ok", "close": true])))
+        XCTAssertEqual(closes, 0)
+        delivered?(true)
+        XCTAssertEqual(closes, 1)
+        delivered?(true)
+        XCTAssertEqual(closes, 1)
+    }
+
+    func testNavigationAllowsBoundBareJIDAndRejectsOwnOrUnsafeActions() throws {
+        var destinations: [(String, Bool)] = []
+        let router = MiniAppBridgeRouter(bot: "bot@example.test", capabilities: ["navigate"],
+            theme: [:], send: { _ in }, close: {}, owner: "user@example.test",
+            navigate: { destinations.append(($0, $1)) })
+        for fields: [String: Any] in [
+            ["type": "xabber:navigate", "action": "open-chat", "jid": "friend@example.test"],
+            ["type": "xabber:navigate", "action": "open-group", "jid": "group@example.test"],
+            ["type": "xabber:navigate", "action": "open-chat", "jid": "user@example.test"],
+            ["type": "xabber:navigate", "action": "open-chat", "jid": "friend@example.test/mobile"],
+            ["type": "xabber:navigate", "action": "open-contacts"],
+            ["type": "xabber:navigate", "link": "https://example.test"]
+        ] {
+            router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(fields)))
+        }
+        XCTAssertEqual(destinations.count, 2)
+        XCTAssertEqual(destinations[0].0, "friend@example.test")
+        XCTAssertFalse(destinations[0].1)
+        XCTAssertEqual(destinations[1].0, "group@example.test")
+        XCTAssertTrue(destinations[1].1)
+    }
+
     func testStorageIgnoresLateCompletionAfterInvalidation() throws {
         var messages: [[String: Any]] = []
         var complete: ((MiniAppPrivateStorageService.Result) -> Void)?
