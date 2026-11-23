@@ -109,8 +109,10 @@ final class MiniAppPrivateStorageService {
             iqType = .set
         }
         consumedIDs.insert(id)
+        // The shipped SDK rejects requests after 15 seconds. Leave time for
+        // the timer and WebKit reply to deliver our terminal result first.
         pending[iqID] = Pending(namespace: namespace, isRead: isRead,
-                                deadline: now + 30, completion: completion)
+                                deadline: now + 12, completion: completion)
         let iq = XMPPIQ(iqType: iqType, elementID: iqID, child: query)
         guard isActive(), send(iq) else {
             pending.removeValue(forKey: iqID)

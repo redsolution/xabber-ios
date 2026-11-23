@@ -61,11 +61,24 @@ final class MiniAppPrivateStorageTests: XCTestCase {
         XCTAssertTrue(service.begin(id: "sdk-1", key: "state", operation: .remove, now: 0) { result in
             if case .failure = result { errors += 1 }
         })
-        service.expire(now: 30)
+        service.expire(now: 12)
         service.invalidate()
         XCTAssertEqual(errors, 1)
         let response = try XCTUnwrap(XMPPIQ(iqType: .result, elementID: try XCTUnwrap(id), child: nil))
         XCTAssertFalse(service.receive(response, now: 31))
+    }
+
+    func testStorageDeadlineExpiresBeforeSDKRequestTimeout() throws {
+        let scope = try XCTUnwrap(MiniAppPrivateStorage.Scope(bot: "bot@example.test", appID: "game"))
+        var failures = 0
+        let service = MiniAppPrivateStorageService(scope: scope, isActive: { true }, send: { _ in true })
+        XCTAssertTrue(service.begin(id: "1", key: "state", operation: .get, now: 0) {
+            if case .failure = $0 { failures += 1 }
+        })
+        service.expire(now: 11)
+        XCTAssertEqual(failures, 0)
+        service.expire(now: 12)
+        XCTAssertEqual(failures, 1)
     }
 
     func testSameKeyCannotBeWrittenConcurrently() throws {
