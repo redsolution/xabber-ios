@@ -175,6 +175,7 @@
 		A134BC050000000000000001 /* BotReplyKeyboardResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC050000000000000002 /* BotReplyKeyboardResolverTests.swift */; };
 		A134BC060000000000000001 /* BotKeyboardStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC060000000000000002 /* BotKeyboardStorageTests.swift */; };
 		A134BC070000000000000001 /* BotKeyboardActionPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC070000000000000002 /* BotKeyboardActionPolicyTests.swift */; };
+		A134BC080000000000000001 /* BotKeyboardFallbackProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC080000000000000002 /* BotKeyboardFallbackProjectionTests.swift */; };
 		A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC020000000000000002 /* BotCallbackProtocolTests.swift */; };
 		A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000002 /* BotCommandsParserTests.swift */; };
 		E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */; };
@@ -1005,6 +1006,7 @@
 		A134BC030000000000000003 /* BotKeyboardParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC030000000000000004 /* BotKeyboardParser.swift */; };
 		A134BC050000000000000003 /* BotReplyKeyboardResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC050000000000000004 /* BotReplyKeyboardResolver.swift */; };
 		A134BC070000000000000003 /* BotKeyboardActionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC070000000000000004 /* BotKeyboardActionPolicy.swift */; };
+		A134BC080000000000000003 /* BotKeyboardFallbackProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC080000000000000004 /* BotKeyboardFallbackProjection.swift */; };
 		A134BC020000000000000003 /* BotCallbackProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC020000000000000004 /* BotCallbackProtocol.swift */; };
 		A134BC010000000000000003 /* BotCommandsParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC010000000000000004 /* BotCommandsParser.swift */; };
 		66D27DB6235842C400130FE0 /* ClientSynchronizationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66D27DB5235842C400130FE0 /* ClientSynchronizationManager.swift */; };
@@ -1496,6 +1498,7 @@
 		A134BC050000000000000002 /* BotReplyKeyboardResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotReplyKeyboardResolverTests.swift; sourceTree = "<group>"; };
 		A134BC060000000000000002 /* BotKeyboardStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardStorageTests.swift; sourceTree = "<group>"; };
 		A134BC070000000000000002 /* BotKeyboardActionPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardActionPolicyTests.swift; sourceTree = "<group>"; };
+		A134BC080000000000000002 /* BotKeyboardFallbackProjectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardFallbackProjectionTests.swift; sourceTree = "<group>"; };
 		A134BC020000000000000002 /* BotCallbackProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCallbackProtocolTests.swift; sourceTree = "<group>"; };
 		A134BC010000000000000002 /* BotCommandsParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotCommandsParserTests.swift; sourceTree = "<group>"; };
 		52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyProxyDiscoveryTests.swift; sourceTree = "<group>"; };
@@ -2329,6 +2332,7 @@
 		A134BC030000000000000004 /* BotKeyboardParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotKeyboardParser.swift; sourceTree = "<group>"; };
 		A134BC050000000000000004 /* BotReplyKeyboardResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotReplyKeyboardResolver.swift; sourceTree = "<group>"; };
 		A134BC070000000000000004 /* BotKeyboardActionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotKeyboardActionPolicy.swift; sourceTree = "<group>"; };
+		A134BC080000000000000004 /* BotKeyboardFallbackProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotKeyboardFallbackProjection.swift; sourceTree = "<group>"; };
 		A134BC020000000000000004 /* BotCallbackProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotCallbackProtocol.swift; sourceTree = "<group>"; };
 		A134BC010000000000000004 /* BotCommandsParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../bots/BotCommandsParser.swift; sourceTree = "<group>"; };
 		66D27DB5235842C400130FE0 /* ClientSynchronizationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSynchronizationManager.swift; sourceTree = "<group>"; };
@@ -4760,6 +4764,7 @@
 				A134BC050000000000000002 /* BotReplyKeyboardResolverTests.swift */,
 				A134BC060000000000000002 /* BotKeyboardStorageTests.swift */,
 				A134BC070000000000000002 /* BotKeyboardActionPolicyTests.swift */,
+				A134BC080000000000000002 /* BotKeyboardFallbackProjectionTests.swift */,
 				A134BC020000000000000002 /* BotCallbackProtocolTests.swift */,
 				A134BC010000000000000002 /* BotCommandsParserTests.swift */,
 				52F225C9DB1E4C38A5594516 /* PrivacyProxyDiscoveryTests.swift */,
@@ -5293,6 +5298,7 @@
 				A134BC030000000000000004 /* BotKeyboardParser.swift */,
 				A134BC050000000000000004 /* BotReplyKeyboardResolver.swift */,
 				A134BC070000000000000004 /* BotKeyboardActionPolicy.swift */,
+				A134BC080000000000000004 /* BotKeyboardFallbackProjection.swift */,
 				A134BC020000000000000004 /* BotCallbackProtocol.swift */,
 				A134BC010000000000000004 /* BotCommandsParser.swift */,
 				66D27DB5235842C400130FE0 /* ClientSynchronizationManager.swift */,
@@ -6961,6 +6967,7 @@
 				A134BC030000000000000003 /* BotKeyboardParser.swift in Sources */,
 				A134BC050000000000000003 /* BotReplyKeyboardResolver.swift in Sources */,
 				A134BC070000000000000003 /* BotKeyboardActionPolicy.swift in Sources */,
+				A134BC080000000000000003 /* BotKeyboardFallbackProjection.swift in Sources */,
 				A134BC020000000000000003 /* BotCallbackProtocol.swift in Sources */,
 				A134BC010000000000000003 /* BotCommandsParser.swift in Sources */,
 				66D27DB6235842C400130FE0 /* ClientSynchronizationManager.swift in Sources */,
@@ -7248,6 +7255,7 @@
 				A134BC050000000000000001 /* BotReplyKeyboardResolverTests.swift in Sources */,
 				A134BC060000000000000001 /* BotKeyboardStorageTests.swift in Sources */,
 				A134BC070000000000000001 /* BotKeyboardActionPolicyTests.swift in Sources */,
+				A134BC080000000000000001 /* BotKeyboardFallbackProjectionTests.swift in Sources */,
 				A134BC020000000000000001 /* BotCallbackProtocolTests.swift in Sources */,
 				A134BC010000000000000001 /* BotCommandsParserTests.swift in Sources */,
 				E93AB85716FB495BAEA78A23 /* PrivacyProxyDiscoveryTests.swift in Sources */,
