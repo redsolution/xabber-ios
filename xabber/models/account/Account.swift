@@ -5445,6 +5445,9 @@ final class Account: NSObject {
  *    if @hard is true, session close without sending unavailable presence to server
  **/
     func disconnect(hard: Bool = false, cause: AccountDisconnectCause? = nil) {
+        // Callers may remove the stream delegate before disconnecting, so
+        // cancellation cannot depend on a later stream callback.
+        self.botWebAppLaunches.clear(owner: jid)
         let gracefulRequestID = self.cancelPendingGracefulDisconnect()
         let wasDisconnected = self.xmppStream.isDisconnected
         let resolvedCause = cause ?? .intentionalShutdown

@@ -19,6 +19,36 @@ final class BotWebAppLaunchFlightsTests: XCTestCase {
         XCTAssertFalse(coordinator.hasPending(scope: alice))
     }
 
+    func testAccountDisconnectImmediatelyInvalidatesPendingLaunch() throws {
+        let owner = "launch-disconnect-\(UUID().uuidString)@example.test"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "launch-disconnect-test"))
+        let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: "bot@example.test")
+        _ = try XCTUnwrap(account.botWebAppLaunches.begin(scope: scope, stream: 1, scene: "scene",
+            isCurrent: { true }, deliver: { _, _ in XCTFail("disconnected launch") }))
+        XCTAssertTrue(account.botWebAppLaunches.hasPending(scope: scope))
+        account.disconnect(hard: true, cause: .accountDeletion)
+        XCTAssertFalse(account.botWebAppLaunches.hasPending(scope: scope))
+    }
+
+    func testAccountDisconnectCancelsAlreadyScheduledLaunchDelivery() throws {
+        let owner = "launch-disconnect-\(UUID().uuidString)@example.test"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "launch-delivery-disconnect-test"))
+        let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: "bot@example.test")
+        let delivered = expectation(description: "launch is cancelled")
+        delivered.isInverted = true
+        let descriptor = BotWebAppLaunch.Descriptor(fallback: "Open",
+            request: URLRequest(url: try XCTUnwrap(URL(string: "https://example.test"))))
+        let receiveAndDisconnect = {
+            XCTAssertNotNil(account.botWebAppLaunches.begin(scope: scope, stream: 1, scene: "scene",
+                isCurrent: { true }, deliver: { _, _ in delivered.fulfill() }))
+            XCTAssertTrue(account.botWebAppLaunches.receive(scope: scope, stream: 1, value: descriptor))
+            account.disconnect(hard: true, cause: .accountDeletion)
+        }
+        if Thread.isMainThread { receiveAndDisconnect() }
+        else { DispatchQueue.main.sync(execute: receiveAndDisconnect) }
+        wait(for: [delivered], timeout: 0.2)
+    }
+
     func testComposerDoesNotSendSecondCommandDuringPendingLaunch() throws {
         let coordinator = BotWebAppLaunchCoordinator<String>(clock: { 0 }, schedule: { $0() },
             scheduleTimeout: { _, _ in })

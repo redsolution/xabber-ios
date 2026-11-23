@@ -410,6 +410,7 @@ extension ChatViewController: MessageCellDelegate {
             scope: scope, stream: generation, scene: sceneID, appID: appID,
             isCurrent: { [weak account, weak stream] in
                 guard let account, let stream, account.xmppStream === stream,
+                      stream.isAuthenticated, account.sendReadiness.snapshot.canFlushApplicationStanzas,
                       account.archiveEngineConnectionGeneration(for: stream) == generation else { return false }
                 return isCurrent()
             },
