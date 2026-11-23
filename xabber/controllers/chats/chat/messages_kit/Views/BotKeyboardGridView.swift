@@ -1,5 +1,60 @@
 import UIKit
 
+/// Pure geometry shared by collection layout preparation and the visible view.
+/// The height callback must measure the button at the supplied width without
+/// constructing or touching views, so this function can run off the main queue.
+enum BotKeyboardGridGeometry {
+    struct Layout {
+        let frames: [CGRect]
+        let height: CGFloat
+    }
+
+    static let spacing: CGFloat = 6
+    static let minimumWidth: CGFloat = 88
+    static let minimumHeight: CGFloat = 44
+    static let contentInset: CGFloat = 8
+
+    static func buttonHeight(label: String, width: CGFloat, font: UIFont) -> CGFloat {
+        let textWidth = max(1, width - contentInset * 2)
+        let textHeight = (label as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font], context: nil
+        ).height
+        return ceil(textHeight) + contentInset * 2
+    }
+
+    static func layout(rowCounts: [Int], width: CGFloat, rightToLeft: Bool,
+                       buttonHeight: (Int, CGFloat) -> CGFloat) -> Layout {
+        guard width.isFinite, width > 0, rowCounts.allSatisfy({ $0 >= 0 }) else {
+            return Layout(frames: [], height: 0)
+        }
+        let maxRowCount = rowCounts.max() ?? 0
+        guard maxRowCount > 0 else { return Layout(frames: [], height: 0) }
+        let columns = max(1, Int(min(CGFloat(maxRowCount), (width + spacing) / (minimumWidth + spacing))))
+        var frames: [CGRect] = []
+        var index = 0
+        var y: CGFloat = 0
+        for rowCount in rowCounts {
+            var remaining = rowCount
+            while remaining > 0 {
+                let count = min(columns, remaining)
+                let cellWidth = (width - CGFloat(count - 1) * spacing) / CGFloat(count)
+                let heights = (index..<(index + count)).map { buttonHeight($0, cellWidth) }
+                let height = max(minimumHeight, heights.filter { $0.isFinite && $0 >= 0 }.max() ?? minimumHeight)
+                for offset in 0..<count {
+                    let column = rightToLeft ? count - 1 - offset : offset
+                    frames.append(CGRect(x: CGFloat(column) * (cellWidth + spacing), y: y, width: cellWidth, height: height))
+                }
+                y += height + spacing
+                index += count
+                remaining -= count
+            }
+        }
+        return Layout(frames: frames, height: max(0, y - spacing))
+    }
+}
+
 /// Presents already validated button labels. The owner resolves the opaque IDs
 /// against the current message revision when a button is activated.
 final class BotKeyboardGridView: UIView {
@@ -10,9 +65,6 @@ final class BotKeyboardGridView: UIView {
         var busy: Bool = false
     }
 
-    private let spacing: CGFloat = 6
-    private let minimumWidth: CGFloat = 88
-    private let minimumHeight: CGFloat = 44
     private var rows: [[Item]] = []
     private var action: ((String) -> Void)?
     private(set) var buttons: [UIButton] = []
@@ -34,7 +86,8 @@ final class BotKeyboardGridView: UIView {
                 button.titleLabel?.adjustsFontForContentSizeCategory = true
                 button.titleLabel?.numberOfLines = 0
                 button.titleLabel?.textAlignment = .center
-                button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+                let inset = BotKeyboardGridGeometry.contentInset
+                button.contentEdgeInsets = UIEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
                 button.backgroundColor = .secondarySystemBackground
                 button.layer.cornerRadius = 8
                 button.isEnabled = item.enabled && !item.busy
@@ -98,40 +151,19 @@ final class BotKeyboardGridView: UIView {
     }
 
     private func arrange(width: CGFloat, apply: Bool) -> CGFloat {
-        let maximumColumns = CGFloat(max(1, buttons.count))
-        let columns = max(1, Int(min(maximumColumns, (width + spacing) / (minimumWidth + spacing))))
-        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        var buttonIndex = 0
-        var y: CGFloat = 0
-        for row in rows {
-            var remaining = row.count
-            while remaining > 0 {
-                let count = min(columns, remaining)
-                let cellWidth = (width - CGFloat(count - 1) * spacing) / CGFloat(count)
-                let rowButtons = Array(buttons[buttonIndex..<(buttonIndex + count)])
-                let height = max(minimumHeight, rowButtons.map { button in
-                    let text = button.title(for: .normal) ?? ""
-                    let font = button.titleLabel?.font ?? .preferredFont(forTextStyle: .body)
-                    let textWidth = max(1, cellWidth - button.contentEdgeInsets.left - button.contentEdgeInsets.right)
-                    let textHeight = (text as NSString).boundingRect(
-                        with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-                        options: [.usesLineFragmentOrigin, .usesFontLeading],
-                        attributes: [.font: font],
-                        context: nil
-                    ).height
-                    return ceil(textHeight) + button.contentEdgeInsets.top + button.contentEdgeInsets.bottom
-                }.max() ?? minimumHeight)
-                if apply {
-                    for (offset, button) in rowButtons.enumerated() {
-                        let column = rtl ? count - 1 - offset : offset
-                        button.frame = CGRect(x: CGFloat(column) * (cellWidth + spacing), y: y, width: cellWidth, height: height)
-                    }
-                }
-                y += height + spacing
-                buttonIndex += count
-                remaining -= count
-            }
+        let layout = BotKeyboardGridGeometry.layout(
+            rowCounts: rows.map(\.count), width: width,
+            rightToLeft: effectiveUserInterfaceLayoutDirection == .rightToLeft
+        ) { index, cellWidth in
+            let button = buttons[index]
+            return BotKeyboardGridGeometry.buttonHeight(
+                label: button.title(for: .normal) ?? "", width: cellWidth,
+                font: button.titleLabel?.font ?? .preferredFont(forTextStyle: .body)
+            )
         }
-        return max(0, y - spacing)
+        if apply {
+            for (button, frame) in zip(buttons, layout.frames) { button.frame = frame }
+        }
+        return layout.height
     }
 }

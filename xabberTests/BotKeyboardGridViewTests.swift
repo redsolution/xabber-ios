@@ -60,4 +60,41 @@ final class BotKeyboardGridViewTests: XCTestCase {
         XCTAssertEqual(view.buttons[0].titleLabel?.numberOfLines, 0)
         XCTAssertEqual(view.buttons[0].accessibilityLabel, label)
     }
+
+    func testPureGeometryWrapsRowsAndPreservesOrder() {
+        let result = BotKeyboardGridGeometry.layout(rowCounts: [3, 1], width: 190, rightToLeft: false) { index, _ in
+            index == 1 ? 60 : 20
+        }
+        XCTAssertEqual(result.frames.count, 4)
+        XCTAssertEqual(result.frames[0].height, 60)
+        XCTAssertEqual(result.frames[1].height, 60)
+        XCTAssertEqual(result.frames[2].height, 44)
+        XCTAssertGreaterThan(result.frames[3].minY, result.frames[2].minY)
+        XCTAssertEqual(result.height, result.frames[3].maxY)
+    }
+
+    func testPureGeometryHandlesEmptyAndInvalidWidths() {
+        for width in [CGFloat.zero, -.infinity, .infinity, .nan] {
+            let result = BotKeyboardGridGeometry.layout(rowCounts: [1], width: width, rightToLeft: false) { _, _ in 44 }
+            XCTAssertTrue(result.frames.isEmpty)
+            XCTAssertEqual(result.height, 0)
+        }
+        let empty = BotKeyboardGridGeometry.layout(rowCounts: [], width: 200, rightToLeft: false) { _, _ in 44 }
+        XCTAssertEqual(empty.height, 0)
+    }
+
+    func testPureGeometryMatchesViewFrames() {
+        let view = BotKeyboardGridView()
+        let items = [[item("First"), item("Second"), item("Third")]]
+        view.configure(rows: items, onTap: { _ in })
+        view.frame = CGRect(x: 0, y: 0, width: 190, height: 200)
+        view.layoutIfNeeded()
+        let font = view.buttons[0].titleLabel!.font!
+        let labels = items.flatMap { $0.map(\.label) }
+        let expected = BotKeyboardGridGeometry.layout(rowCounts: items.map(\.count), width: 190, rightToLeft: false) { index, width in
+            BotKeyboardGridGeometry.buttonHeight(label: labels[index], width: width, font: font)
+        }
+        XCTAssertEqual(view.buttons.map(\.frame), expected.frames)
+        XCTAssertEqual(view.sizeThatFits(CGSize(width: 190, height: 1000)).height, expected.height)
+    }
 }
