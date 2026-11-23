@@ -111,6 +111,7 @@ final class BotCatalogManager {
     private var scheduledRefreshes: Set<String> = []
     private var generation: UInt64 = 0
     var beforePersistForTesting: (() -> Void)?
+    var afterValidationForTesting: (() -> Void)?
 
     init(owner: String, isCurrent: @escaping () -> Bool,
          onDiscoveryNeeded: @escaping (String, XMPPStream) -> Void = { _, _ in }) {
@@ -280,15 +281,20 @@ final class BotCatalogManager {
         do {
             let realm = try WRealm.safe()
             var committed = false
+            var lockHeld = false
+            defer { if lockHeld { lock.unlock() } }
             beforePersistForTesting?()
             try realm.write {
                 lock.lock()
+                lockHeld = true
                 let valid = generation == expectedGeneration && revisions[peer, default: 0] == revision
-                lock.unlock()
                 guard valid && isCurrent() else { return }
+                afterValidationForTesting?()
                 try mutation(BotCatalogStore(owner: owner), realm)
                 committed = true
             }
+            lock.unlock()
+            lockHeld = false
             if committed {
                 NotificationCenter.default.post(name: .botCatalogDidChange, object: nil,
                                                 userInfo: ["owner": owner, "jid": peer])
