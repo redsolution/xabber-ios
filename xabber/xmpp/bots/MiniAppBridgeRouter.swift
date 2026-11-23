@@ -55,9 +55,15 @@ final class MiniAppBridgeRouter {
             active = false
             close()
         case "xabber:send-data":
-            guard let sendData, capabilities.contains("sendData"),
-                  let id = message.fields["id"] as? String, !id.isEmpty,
-                  let data = message.fields["data"] else { return }
+            guard let id = message.fields["id"] as? String, !id.isEmpty else { return }
+            guard let sendData, capabilities.contains("sendData") else {
+                send(["type": "xabber:send-data:result", "id": id, "error": "unsupported"])
+                return
+            }
+            guard let data = message.fields["data"], !(data is NSNull) else {
+                send(["type": "xabber:send-data:result", "id": id, "error": "invalid"])
+                return
+            }
             let closeAfterSend = message.fields["close"] as? Bool ?? false
             guard let result = sendData(id, data, closeAfterSend) else { return }
             switch result {
@@ -77,9 +83,16 @@ final class MiniAppBridgeRouter {
                 send(["type": "xabber:send-data:result", "id": id, "error": "io"])
             }
         case "xabber:storage:get", "xabber:storage:set", "xabber:storage:remove":
-            guard let storage, capabilities.contains("storage"),
-                  let id = message.fields["id"] as? String, !id.isEmpty,
-                  let key = message.fields["key"] as? String else { return }
+            guard let id = message.fields["id"] as? String, !id.isEmpty else { return }
+            guard let storage, capabilities.contains("storage") else {
+                send(["type": "xabber:storage:result", "id": id, "error": "unsupported"])
+                return
+            }
+            guard let key = message.fields["key"] as? String,
+                  message.type != "xabber:storage:set" || message.fields["value"] != nil else {
+                send(["type": "xabber:storage:result", "id": id, "error": "invalid"])
+                return
+            }
             storage(message.type, id, key, message.fields["value"]) { [weak self] result in
                 guard let self, self.active else { return }
                 var response: [String: Any] = ["type": "xabber:storage:result", "id": id]

@@ -55,6 +55,34 @@ final class MiniAppBridgeRouterTests: XCTestCase {
         XCTAssertEqual(closes, 0)
     }
 
+    func testUnavailableOperationsFailPromptlyWithCorrelatedErrors() throws {
+        var responses: [[String: Any]] = []
+        let router = MiniAppBridgeRouter(bot: "bot@example.test", capabilities: [],
+                                         theme: [:], send: { responses.append($0) }, close: {})
+        router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(
+            ["type": "xabber:send-data", "id": "send-1", "data": "hello"])))
+        router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(
+            ["type": "xabber:storage:get", "id": "storage-1", "key": "state"])))
+        XCTAssertEqual(responses.count, 2)
+        XCTAssertEqual(responses[0]["type"] as? String, "xabber:send-data:result")
+        XCTAssertEqual(responses[0]["id"] as? String, "send-1")
+        XCTAssertEqual(responses[0]["error"] as? String, "unsupported")
+        XCTAssertEqual(responses[1]["type"] as? String, "xabber:storage:result")
+        XCTAssertEqual(responses[1]["id"] as? String, "storage-1")
+        XCTAssertEqual(responses[1]["error"] as? String, "unsupported")
+    }
+
+    func testMalformedRequestsReceiveInvalidError() throws {
+        var responses: [[String: Any]] = []
+        let router = MiniAppBridgeRouter(bot: "bot@example.test", capabilities: ["sendData", "storage"],
+            theme: [:], send: { responses.append($0) }, close: {},
+            sendData: { _, _, _ in XCTFail("malformed request"); return .invalid },
+            storage: { _, _, _, _, _ in XCTFail("malformed request") })
+        router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(["type": "xabber:send-data", "id": "1"])))
+        router.handle(try XCTUnwrap(MiniAppBridgeMessage.parse(["type": "xabber:storage:get", "id": "2"])))
+        XCTAssertEqual(responses.map { $0["error"] as? String }, ["invalid", "invalid"])
+    }
+
     func testSendDataReturnsResultAndClosesOnlyAfterAcceptedSubmission() throws {
         var messages: [[String: Any]] = []
         var closes = 0
