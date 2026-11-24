@@ -63,6 +63,13 @@ final class BotKeyboardGridView: UIView {
         case inlineGlass
     }
 
+    struct InlineCornerRadii: Equatable {
+        var topLeft: CGFloat = 16
+        var topRight: CGFloat = 16
+        var bottomLeft: CGFloat = 16
+        var bottomRight: CGFloat = 16
+    }
+
     struct Item: Equatable {
         let id: String
         let label: String
@@ -75,15 +82,42 @@ final class BotKeyboardGridView: UIView {
     private(set) var buttons: [UIButton] = []
     private var previousWidth: CGFloat = 0
     private let style: Style
+    private var inlineSurface: UIVisualEffectView?
+    private let inlineSurfaceMask = CAShapeLayer()
+    private let inlineSeparators = CAShapeLayer()
+    private(set) var inlineCornerRadii = InlineCornerRadii()
 
     init(frame: CGRect = .zero, style: Style = .standard) {
         self.style = style
         super.init(frame: frame)
+        setupInlineSurfaceIfNeeded()
     }
 
     required init?(coder: NSCoder) {
         style = .standard
         super.init(coder: coder)
+    }
+
+    private func setupInlineSurfaceIfNeeded() {
+        guard case .inlineGlass = style else { return }
+        let surface = UIVisualEffectView(frame: bounds)
+        surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface.isUserInteractionEnabled = false
+        surface.isAccessibilityElement = false
+        XabberGlassStyle.applySurface(to: surface, cornerStyle: .fixed(0))
+        insertSubview(surface, at: 0)
+        inlineSurface = surface
+
+        inlineSeparators.fillColor = UIColor.clear.cgColor
+        inlineSeparators.strokeColor = UIColor.separator.withAlphaComponent(0.4).cgColor
+        layer.addSublayer(inlineSeparators)
+    }
+
+    func setInlineCornerRadii(topLeft: CGFloat, topRight: CGFloat, bottomLeft: CGFloat, bottomRight: CGFloat) {
+        func validRadius(_ value: CGFloat) -> CGFloat { value.isFinite ? max(0, value) : 0 }
+        inlineCornerRadii = InlineCornerRadii(topLeft: validRadius(topLeft), topRight: validRadius(topRight),
+                                             bottomLeft: validRadius(bottomLeft), bottomRight: validRadius(bottomRight))
+        setNeedsLayout()
     }
 
     func configure(rows: [[Item]], onTap: @escaping (String) -> Void) {
@@ -111,12 +145,6 @@ final class BotKeyboardGridView: UIView {
                 case .inlineGlass:
                     button.backgroundColor = .clear
                     button.tintColor = .label
-                    let surface = UIVisualEffectView(frame: button.bounds)
-                    surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                    surface.isUserInteractionEnabled = false
-                    surface.isAccessibilityElement = false
-                    XabberGlassStyle.applySurface(to: surface, cornerStyle: .fixed(12))
-                    button.insertSubview(surface, at: 0)
                 }
                 button.isEnabled = item.enabled && !item.busy
                 button.addTarget(self, action: #selector(buttonTapped(_:)), for: .touchUpInside)
@@ -156,6 +184,7 @@ final class BotKeyboardGridView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0 else { return }
+        updateInlineSurfaceCorners()
         if previousWidth != bounds.width {
             previousWidth = bounds.width
             invalidateIntrinsicContentSize()
@@ -165,6 +194,9 @@ final class BotKeyboardGridView: UIView {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            inlineSeparators.strokeColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.4).cgColor
+        }
         if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
             invalidateIntrinsicContentSize()
             setNeedsLayout()
@@ -191,7 +223,63 @@ final class BotKeyboardGridView: UIView {
         }
         if apply {
             for (button, frame) in zip(buttons, layout.frames) { button.frame = frame }
+            updateInlineSeparators(frames: layout.frames, width: width)
         }
         return layout.height
+    }
+
+    private func updateInlineSurfaceCorners() {
+        guard let surface = inlineSurface else { return }
+        surface.frame = bounds
+        let radii = inlineCornerRadii
+        if #available(iOS 26.0, *) {
+            surface.cornerConfiguration = .corners(topLeftRadius: .fixed(Double(radii.topLeft)),
+                                                   topRightRadius: .fixed(Double(radii.topRight)),
+                                                   bottomLeftRadius: .fixed(Double(radii.bottomLeft)),
+                                                   bottomRightRadius: .fixed(Double(radii.bottomRight)))
+        } else {
+            let maxRadius = max(0, min(bounds.width, bounds.height) / 2)
+            let tl = min(radii.topLeft, maxRadius)
+            let tr = min(radii.topRight, maxRadius)
+            let bl = min(radii.bottomLeft, maxRadius)
+            let br = min(radii.bottomRight, maxRadius)
+            let w = bounds.width, h = bounds.height
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: tl, y: 0))
+            path.addLine(to: CGPoint(x: w - tr, y: 0))
+            path.addQuadCurve(to: CGPoint(x: w, y: tr), controlPoint: CGPoint(x: w, y: 0))
+            path.addLine(to: CGPoint(x: w, y: h - br))
+            path.addQuadCurve(to: CGPoint(x: w - br, y: h), controlPoint: CGPoint(x: w, y: h))
+            path.addLine(to: CGPoint(x: bl, y: h))
+            path.addQuadCurve(to: CGPoint(x: 0, y: h - bl), controlPoint: CGPoint(x: 0, y: h))
+            path.addLine(to: CGPoint(x: 0, y: tl))
+            path.addQuadCurve(to: CGPoint(x: tl, y: 0), controlPoint: .zero)
+            path.close()
+            inlineSurfaceMask.frame = surface.bounds
+            inlineSurfaceMask.path = path.cgPath
+            surface.layer.mask = inlineSurfaceMask
+        }
+    }
+
+    private func updateInlineSeparators(frames: [CGRect], width: CGFloat) {
+        guard inlineSurface != nil else { return }
+        let path = UIBezierPath()
+        let rows = Dictionary(grouping: frames, by: { $0.minY }).sorted { $0.key < $1.key }
+        for (index, entry) in rows.enumerated() {
+            let row = entry.value.sorted { $0.minX < $1.minX }
+            for (left, right) in zip(row, row.dropFirst()) {
+                let x = (left.maxX + right.minX) / 2
+                path.move(to: CGPoint(x: x, y: left.minY))
+                path.addLine(to: CGPoint(x: x, y: left.maxY))
+            }
+            if index + 1 < rows.count, let first = row.first {
+                let y = (first.maxY + rows[index + 1].key) / 2
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: width, y: y))
+            }
+        }
+        inlineSeparators.frame = bounds
+        inlineSeparators.lineWidth = 1 / max(1, traitCollection.displayScale)
+        inlineSeparators.path = path.cgPath
     }
 }

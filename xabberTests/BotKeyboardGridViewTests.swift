@@ -7,25 +7,41 @@ final class BotKeyboardGridViewTests: XCTestCase {
         .init(id: id ?? label, label: label, enabled: enabled, busy: busy)
     }
 
-    func testInlineButtonsUseGlassWithoutBlockingActions() throws {
+    func testInlineButtonsShareGlassWithoutBlockingActions() throws {
         let view = BotKeyboardGridView(style: .inlineGlass)
         var selected: [String] = []
-        view.configure(rows: [[item("Open", id: "open")]], onTap: { selected.append($0) })
+        view.configure(rows: [[item("Open", id: "open"), item("Help", id: "help")]], onTap: { selected.append($0) })
         view.frame = CGRect(x: 0, y: 0, width: 200, height: 44)
         view.layoutIfNeeded()
 
-        let button = try XCTUnwrap(view.buttons.first)
-        let surface = try XCTUnwrap(button.subviews.compactMap { $0 as? UIVisualEffectView }.first)
-        XCTAssertEqual(button.backgroundColor, .clear)
+        let surface = try XCTUnwrap(view.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        XCTAssertEqual(view.subviews.compactMap { $0 as? UIVisualEffectView }.count, 1)
+        XCTAssertTrue(view.buttons.allSatisfy { $0.backgroundColor == .clear })
+        XCTAssertTrue(view.buttons.allSatisfy { !$0.subviews.contains { $0 is UIVisualEffectView } })
         XCTAssertFalse(surface.isUserInteractionEnabled)
-        XCTAssertEqual(surface.frame, button.bounds)
+        XCTAssertEqual(surface.frame, view.bounds)
         if #available(iOS 26.0, *) {
             XCTAssertTrue(surface.effect is UIGlassEffect)
         } else {
             XCTAssertTrue(surface.effect is UIBlurEffect)
         }
-        button.sendActions(for: .touchUpInside)
-        XCTAssertEqual(selected, ["open"])
+        view.buttons.forEach { $0.sendActions(for: .touchUpInside) }
+        XCTAssertEqual(selected, ["open", "help"])
+    }
+
+    func testInlineGlassUsesConfiguredIndividualBubbleCorners() throws {
+        let view = BotKeyboardGridView(style: .inlineGlass)
+        view.setInlineCornerRadii(topLeft: 4, topRight: 8, bottomLeft: 12, bottomRight: 16)
+        view.configure(rows: [[item("First"), item("Second")]], onTap: { _ in })
+        view.frame = CGRect(x: 0, y: 0, width: 200, height: 44)
+        view.layoutIfNeeded()
+        let surface = try XCTUnwrap(view.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        if #available(iOS 26.0, *) {
+            XCTAssertEqual(surface.cornerConfiguration, .corners(topLeftRadius: .fixed(4), topRightRadius: .fixed(8), bottomLeftRadius: .fixed(12), bottomRightRadius: .fixed(16)))
+        } else {
+            let mask = try XCTUnwrap(surface.layer.mask as? CAShapeLayer)
+            XCTAssertNotNil(mask.path)
+        }
     }
 
     func testDefaultKeyboardKeepsReplyButtonAppearance() throws {
