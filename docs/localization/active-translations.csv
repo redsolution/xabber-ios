@@ -1777,6 +1777,7 @@ mini_app_access_message,"Allow %@ on %@ to send data to its bot, open chats and 
 mini_app_access_title,Mini app access,Доступ мини-приложения,Accès de la mini-app,Acceso de la miniaplicación,وصول التطبيق المصغر,小程序访问权限
 mini_app_continue,Continue app,Продолжить,Continuer,Continuar,متابعة التطبيق,继续使用
 mini_app_minimize,Minimize,Свернуть,Réduire,Minimizar,تصغير,最小化
+mini_app_open,Open mini app,Открыть мини-приложение,Ouvrir la mini-app,Abrir miniaplicación,فتح التطبيق المصغر,打开小程序
 mini_app_open_failed,Unable to open this page,Не удалось открыть страницу,Impossible d’ouvrir cette page,No se pudo abrir esta página,تعذر فتح هذه الصفحة,无法打开此页面
 mini_app_reconnect,Reopen app,Открыть снова,Rouvrir l’application,Reabrir app,إعادة فتح التطبيق,重新打开应用
 mini_app_reconnect_message,Reopen this page to restore mini-app access?,"Открыть эту страницу снова, чтобы восстановить доступ мини-приложения?",Rouvrir cette page pour rétablir l’accès de la mini-app ?,¿Volver a abrir esta página para restablecer el acceso de la miniaplicación?,هل تريد إعادة فتح هذه الصفحة لاستعادة وصول التطبيق المصغر؟,重新打开此页面以恢复小程序访问权限吗？

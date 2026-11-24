@@ -108,13 +108,17 @@ private struct ChatBoundMediaReference {
 }
 
 extension ChatViewController {
-    private var botInlineScopeLease: BotInlineScopeLease {
+    var botInlineScopeLease: BotInlineScopeLease {
         if let lease = objc_getAssociatedObject(self, &botInlineLeaseAssociation) as? BotInlineScopeLease {
             return lease
         }
         let lease = BotInlineScopeLease()
         objc_setAssociatedObject(self, &botInlineLeaseAssociation, lease, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return lease
+    }
+
+    func invalidateBotInlineScopeLease() {
+        (objc_getAssociatedObject(self, &botInlineLeaseAssociation) as? BotInlineScopeLease)?.invalidate()
     }
 
     internal func cancelMediaOpening() {

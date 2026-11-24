@@ -1,6 +1,14 @@
 import Foundation
 
 enum BotMiniAppMinimizePolicy {
+    static func canResumeComposer(identity: BotMiniAppSession.Identity, appID: String,
+                                  owner: String, bot: String, scene: String?, foreground: Bool,
+                                  accountCurrent: Bool) -> Bool {
+        !appID.isEmpty && identity.appID == appID &&
+            canResume(identity: identity, owner: owner, bot: bot, scene: scene,
+                      foreground: foreground, accountCurrent: accountCurrent)
+    }
+
     static func canResume(identity: BotMiniAppSession.Identity, owner: String, bot: String,
                           scene: String?, foreground: Bool, accountCurrent: Bool) -> Bool {
         identity.owner == owner && identity.bot == bot && identity.sceneID == scene &&

@@ -208,6 +208,25 @@ final class BotMiniAppSessionTests: XCTestCase {
         XCTAssertFalse(BotMiniAppMinimizePolicy.canResume(identity: app, owner: app.owner, bot: app.bot,
                                                           scene: app.sceneID, foreground: true, accountCurrent: false))
     }
+
+    func testComposerResumeRequiresTheSameNonemptyPublishedAppID() throws {
+        let app = try identity(app: "dashboard")
+        XCTAssertTrue(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
+            owner: app.owner, bot: app.bot, scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "other",
+            owner: app.owner, bot: app.bot, scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "",
+            owner: app.owner, bot: app.bot, scene: app.sceneID, foreground: true, accountCurrent: true))
+        let ambiguous = try identity(app: nil)
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: ambiguous, appID: "dashboard",
+            owner: ambiguous.owner, bot: ambiguous.bot, scene: ambiguous.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
+            owner: "other", bot: app.bot, scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
+            owner: app.owner, bot: app.bot, scene: "other", foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
+            owner: app.owner, bot: app.bot, scene: app.sceneID, foreground: false, accountCurrent: true))
+    }
     private func identity(owner: String = "alice@example.org", bot: String = "bot@example.org", app: String? = "game", origin: String = "https://example.org", scene: String = "scene-1") throws -> BotMiniAppSession.Identity {
         try XCTUnwrap(BotMiniAppSession.Identity(owner: owner, bot: bot, appID: app, url: XCTUnwrap(URL(string: origin)), sceneID: scene))
     }

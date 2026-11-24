@@ -152,7 +152,7 @@
           "argumentCount": 0,
           "fallback": "About",
           "formatSignature": [],
-          "line": 104,
+          "line": 105,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -2199,7 +2199,7 @@
           "argumentCount": 0,
           "fallback": "Connected devices",
           "formatSignature": [],
-          "line": 101,
+          "line": 102,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -4354,7 +4354,7 @@
           "argumentCount": 0,
           "fallback": "Debug",
           "formatSignature": [],
-          "line": 1161,
+          "line": 1172,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -4709,7 +4709,7 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
-          "line": 1154,
+          "line": 1165,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -5710,7 +5710,7 @@
           "argumentCount": 0,
           "fallback": "Mark as read",
           "formatSignature": [],
-          "line": 487,
+          "line": 525,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -11907,7 +11907,7 @@
           "argumentCount": 0,
           "fallback": "Unable to record sound because the permission has not been granted. This can be changed in your settings.",
           "formatSignature": [],
-          "line": 525,
+          "line": 524,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -11993,7 +11993,7 @@
           "argumentCount": 0,
           "fallback": "Unable to play sound at the moment, please try again",
           "formatSignature": [],
-          "line": 667,
+          "line": 671,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -12007,7 +12007,7 @@
           "argumentCount": 0,
           "fallback": "Unable to play sound at the moment, please try again",
           "formatSignature": [],
-          "line": 145,
+          "line": 144,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -12057,7 +12057,7 @@
           "argumentCount": 0,
           "fallback": "Unable to record sound at the moment, please try again",
           "formatSignature": [],
-          "line": 207,
+          "line": 206,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -12071,7 +12071,7 @@
           "argumentCount": 0,
           "fallback": "Unable to record sound at the moment, please try again",
           "formatSignature": [],
-          "line": 338,
+          "line": 337,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -12085,7 +12085,7 @@
           "argumentCount": 0,
           "fallback": "Unable to record sound at the moment, please try again",
           "formatSignature": [],
-          "line": 396,
+          "line": 395,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -12099,7 +12099,7 @@
           "argumentCount": 0,
           "fallback": "Unable to record sound at the moment, please try again",
           "formatSignature": [],
-          "line": 438,
+          "line": 437,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -12875,7 +12875,7 @@
           "argumentCount": 0,
           "fallback": "Bot commands",
           "formatSignature": [],
-          "line": 3392,
+          "line": 3463,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -12911,7 +12911,7 @@
           "argumentCount": 0,
           "fallback": "Hide keyboard",
           "formatSignature": [],
-          "line": 53,
+          "line": 61,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/BotReplyKeyboardPreviewPanel.swift",
           "surfaces": [
@@ -12947,7 +12947,7 @@
           "argumentCount": 0,
           "fallback": "Show keyboard",
           "formatSignature": [],
-          "line": 54,
+          "line": 62,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/BotReplyKeyboardPreviewPanel.swift",
           "surfaces": [
@@ -12983,7 +12983,7 @@
           "argumentCount": 0,
           "fallback": "Start",
           "formatSignature": [],
-          "line": 2929,
+          "line": 2959,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -13019,7 +13019,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10170,
+          "line": 10293,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -14522,7 +14522,7 @@
           "argumentCount": 0,
           "fallback": "Can`t delete message: unexpected error",
           "formatSignature": [],
-          "line": 627,
+          "line": 688,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -14558,7 +14558,7 @@
           "argumentCount": 0,
           "fallback": "Can`t delete message:",
           "formatSignature": [],
-          "line": 551,
+          "line": 612,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -14681,7 +14681,7 @@
           "argumentCount": 0,
           "fallback": "Interface",
           "formatSignature": [],
-          "line": 1147,
+          "line": 1158,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -15119,7 +15119,7 @@
           "argumentCount": 0,
           "fallback": "Server",
           "formatSignature": [],
-          "line": 5498,
+          "line": 5512,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -15133,7 +15133,7 @@
           "argumentCount": 0,
           "fallback": "Server",
           "formatSignature": [],
-          "line": 470,
+          "line": 472,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift",
           "surfaces": [
@@ -15169,7 +15169,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 4779,
+          "line": 4808,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -15303,7 +15303,7 @@
           "argumentCount": 0,
           "fallback": "Unable to send file.",
           "formatSignature": [],
-          "line": 695,
+          "line": 699,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -15447,7 +15447,7 @@
           "argumentCount": 0,
           "fallback": "Messages aren’t loaded yet",
           "formatSignature": [],
-          "line": 4344,
+          "line": 4355,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -15519,7 +15519,7 @@
           "argumentCount": 0,
           "fallback": "Burn message after",
           "formatSignature": [],
-          "line": 605,
+          "line": 604,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -15533,7 +15533,7 @@
           "argumentCount": 0,
           "fallback": "Burn message after",
           "formatSignature": [],
-          "line": 691,
+          "line": 690,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -15569,7 +15569,7 @@
           "argumentCount": 0,
           "fallback": "Check contact’s devices",
           "formatSignature": [],
-          "line": 3562,
+          "line": 3632,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -15605,7 +15605,7 @@
           "argumentCount": 0,
           "fallback": "Check my devices",
           "formatSignature": [],
-          "line": 3564,
+          "line": 3634,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -15641,7 +15641,7 @@
           "argumentCount": 0,
           "fallback": "Identity verification",
           "formatSignature": [],
-          "line": 3546,
+          "line": 3616,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -15677,7 +15677,7 @@
           "argumentCount": 0,
           "fallback": "No users found",
           "formatSignature": [],
-          "line": 1418,
+          "line": 1420,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -15799,7 +15799,7 @@
           "argumentCount": 0,
           "fallback": "Update signature",
           "formatSignature": [],
-          "line": 3531,
+          "line": 3601,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -15835,7 +15835,7 @@
           "argumentCount": 0,
           "fallback": "Manage Cloud Storage",
           "formatSignature": [],
-          "line": 705,
+          "line": 709,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -15871,7 +15871,7 @@
           "argumentCount": 0,
           "fallback": "Message sending error",
           "formatSignature": [],
-          "line": 710,
+          "line": 714,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -15907,7 +15907,7 @@
           "argumentCount": 0,
           "fallback": "Resend",
           "formatSignature": [],
-          "line": 700,
+          "line": 704,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -15921,7 +15921,7 @@
           "argumentCount": 0,
           "fallback": "Resend",
           "formatSignature": [],
-          "line": 901,
+          "line": 905,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -15957,7 +15957,7 @@
           "argumentCount": 0,
           "fallback": "Text was copied to clipboard",
           "formatSignature": [],
-          "line": 284,
+          "line": 288,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -16281,7 +16281,7 @@
           "argumentCount": 0,
           "fallback": "Generate digital signature for message",
           "formatSignature": [],
-          "line": 552,
+          "line": 551,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -16697,7 +16697,7 @@
           "argumentCount": 0,
           "fallback": "Update signature",
           "formatSignature": [],
-          "line": 704,
+          "line": 708,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -16747,7 +16747,7 @@
           "argumentCount": 0,
           "fallback": "Add sticker packs",
           "formatSignature": [],
-          "line": 77,
+          "line": 76,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -16783,7 +16783,7 @@
           "argumentCount": 0,
           "fallback": "Hide sticker panel",
           "formatSignature": [],
-          "line": 264,
+          "line": 255,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -16991,7 +16991,7 @@
           "argumentCount": 0,
           "fallback": "Installing…",
           "formatSignature": [],
-          "line": 431,
+          "line": 422,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -17027,7 +17027,7 @@
           "argumentCount": 0,
           "fallback": "Keyboard",
           "formatSignature": [],
-          "line": 260,
+          "line": 251,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -17221,7 +17221,7 @@
           "argumentCount": 0,
           "fallback": "Sticker packs",
           "formatSignature": [],
-          "line": 256,
+          "line": 247,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -17379,7 +17379,7 @@
           "argumentCount": 0,
           "fallback": "Starter packs",
           "formatSignature": [],
-          "line": 296,
+          "line": 287,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -17415,7 +17415,7 @@
           "argumentCount": 0,
           "fallback": "Stickers",
           "formatSignature": [],
-          "line": 2787,
+          "line": 2794,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -17465,7 +17465,7 @@
           "argumentCount": 0,
           "fallback": "Sticker pack unavailable",
           "formatSignature": [],
-          "line": 329,
+          "line": 320,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -17912,7 +17912,7 @@
           "argumentCount": 0,
           "fallback": "Open application settings",
           "formatSignature": [],
-          "line": 526,
+          "line": 525,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -17998,7 +17998,7 @@
           "argumentCount": 0,
           "fallback": "Loading earlier messages",
           "formatSignature": [],
-          "line": 8915,
+          "line": 8927,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -21139,7 +21139,7 @@
           "argumentCount": 0,
           "fallback": "File transfer unavailable",
           "formatSignature": [],
-          "line": 183,
+          "line": 187,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -21153,7 +21153,7 @@
           "argumentCount": 0,
           "fallback": "File transfer unavailable",
           "formatSignature": [],
-          "line": 1351,
+          "line": 1355,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -21898,7 +21898,7 @@
           "argumentCount": 0,
           "fallback": "Send failed",
           "formatSignature": [],
-          "line": 440,
+          "line": 444,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -21912,7 +21912,7 @@
           "argumentCount": 0,
           "fallback": "Send failed",
           "formatSignature": [],
-          "line": 458,
+          "line": 462,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -22023,7 +22023,7 @@
           "argumentCount": 0,
           "fallback": "Everyone",
           "formatSignature": [],
-          "line": 5776,
+          "line": 5933,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22197,7 +22197,7 @@
           "argumentCount": 0,
           "fallback": "Lock recording",
           "formatSignature": [],
-          "line": 5167,
+          "line": 5318,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22234,7 +22234,7 @@
           "argumentCount": 0,
           "fallback": "Record voice message",
           "formatSignature": [],
-          "line": 2691,
+          "line": 2698,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22248,7 +22248,7 @@
           "argumentCount": 0,
           "fallback": "Record voice message",
           "formatSignature": [],
-          "line": 4885,
+          "line": 5036,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22263,7 +22263,7 @@
           "domain": "chatComposerVoiceAction",
           "fallback": "Record voice message",
           "formatSignature": [],
-          "line": 4886,
+          "line": 5037,
           "origin": "generatedPattern",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22300,7 +22300,7 @@
           "argumentCount": 0,
           "fallback": "Hold to record, slide left to cancel, or slide up to lock",
           "formatSignature": [],
-          "line": 2695,
+          "line": 2702,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22314,7 +22314,7 @@
           "argumentCount": 0,
           "fallback": "Hold to record, slide left to cancel, or slide up to lock",
           "formatSignature": [],
-          "line": 4893,
+          "line": 5044,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22350,7 +22350,7 @@
           "argumentCount": 0,
           "fallback": "Slide up to lock recording",
           "formatSignature": [],
-          "line": 5175,
+          "line": 5326,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22386,7 +22386,7 @@
           "argumentCount": 0,
           "fallback": "Recording locked",
           "formatSignature": [],
-          "line": 5152,
+          "line": 5303,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22422,7 +22422,7 @@
           "argumentCount": 0,
           "fallback": "Locked",
           "formatSignature": [],
-          "line": 5156,
+          "line": 5307,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22458,7 +22458,7 @@
           "argumentCount": 0,
           "fallback": "Double-tap to stop recording",
           "formatSignature": [],
-          "line": 5161,
+          "line": 5312,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22494,7 +22494,7 @@
           "argumentCount": 0,
           "fallback": "Unlocked",
           "formatSignature": [],
-          "line": 5171,
+          "line": 5322,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22530,7 +22530,7 @@
           "argumentCount": 0,
           "fallback": "Send message",
           "formatSignature": [],
-          "line": 2713,
+          "line": 2720,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22568,7 +22568,7 @@
           "domain": "chatComposerVoiceAction",
           "fallback": "Send voice message",
           "formatSignature": [],
-          "line": 4886,
+          "line": 5037,
           "origin": "generatedPattern",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22582,7 +22582,7 @@
           "argumentCount": 0,
           "fallback": "Send voice message",
           "formatSignature": [],
-          "line": 4886,
+          "line": 5037,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -22877,7 +22877,7 @@
           "argumentCount": 0,
           "fallback": "Chat info",
           "formatSignature": [],
-          "line": 416,
+          "line": 417,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/opponent_bar/ChatViewController+UserBarButton.swift",
           "surfaces": [
@@ -22891,7 +22891,7 @@
           "argumentCount": 0,
           "fallback": "Chat info",
           "formatSignature": [],
-          "line": 447,
+          "line": 448,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/opponent_bar/ChatViewController+UserBarButton.swift",
           "surfaces": [
@@ -23934,7 +23934,7 @@
           "argumentCount": 0,
           "fallback": "Forwarded message",
           "formatSignature": [],
-          "line": 4748,
+          "line": 4777,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -24247,7 +24247,7 @@
           "argumentCount": 0,
           "fallback": "Incoming call",
           "formatSignature": [],
-          "line": 230,
+          "line": 251,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Layout/ChatMessageLayoutCalculator.swift",
           "surfaces": [
@@ -24311,7 +24311,7 @@
           "argumentCount": 0,
           "fallback": "Missed call",
           "formatSignature": [],
-          "line": 229,
+          "line": 250,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Layout/ChatMessageLayoutCalculator.swift",
           "surfaces": [
@@ -24375,7 +24375,7 @@
           "argumentCount": 0,
           "fallback": "Outgoing call",
           "formatSignature": [],
-          "line": 232,
+          "line": 253,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Layout/ChatMessageLayoutCalculator.swift",
           "surfaces": [
@@ -24673,7 +24673,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 4628,
+          "line": 4650,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -25005,7 +25005,7 @@
           "argumentCount": 0,
           "fallback": "Message text",
           "formatSignature": [],
-          "line": 479,
+          "line": 517,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -25700,7 +25700,7 @@
           "argumentCount": 0,
           "fallback": "Reply",
           "formatSignature": [],
-          "line": 476,
+          "line": 514,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -25736,7 +25736,7 @@
           "argumentCount": 0,
           "fallback": "Bot",
           "formatSignature": [],
-          "line": 448,
+          "line": 449,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/opponent_bar/ChatViewController+UserBarButton.swift",
           "surfaces": [
@@ -28075,7 +28075,7 @@
           "argumentCount": 0,
           "fallback": "Send",
           "formatSignature": [],
-          "line": 478,
+          "line": 516,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -28161,7 +28161,7 @@
           "argumentCount": 0,
           "fallback": "Slide to cancel",
           "formatSignature": [],
-          "line": 1994,
+          "line": 1996,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -30965,7 +30965,7 @@
           "argumentCount": 0,
           "fallback": "Add",
           "formatSignature": [],
-          "line": 435,
+          "line": 426,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -31071,7 +31071,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 5320,
+          "line": 5334,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31085,7 +31085,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 519,
+          "line": 523,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -31099,7 +31099,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 712,
+          "line": 716,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -31113,7 +31113,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 1335,
+          "line": 1339,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -31141,7 +31141,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 529,
+          "line": 528,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -31155,7 +31155,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 607,
+          "line": 606,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -31169,7 +31169,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 2017,
+          "line": 2019,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -31211,7 +31211,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 568,
+          "line": 694,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -31835,7 +31835,7 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 6548,
+          "line": 6565,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31863,7 +31863,21 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 560,
+          "line": 191,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "init",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Close",
+          "formatSignature": [],
+          "line": 686,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -32027,7 +32041,7 @@
           "argumentCount": 0,
           "fallback": "Copy",
           "formatSignature": [],
-          "line": 909,
+          "line": 913,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32041,7 +32055,7 @@
           "argumentCount": 0,
           "fallback": "Copy",
           "formatSignature": [],
-          "line": 927,
+          "line": 931,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32055,7 +32069,7 @@
           "argumentCount": 0,
           "fallback": "Copy",
           "formatSignature": [],
-          "line": 1604,
+          "line": 1606,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -32183,7 +32197,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 4282,
+          "line": 4293,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -32197,7 +32211,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 701,
+          "line": 705,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32211,7 +32225,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 706,
+          "line": 710,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32225,7 +32239,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 903,
+          "line": 907,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32239,7 +32253,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 921,
+          "line": 925,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32253,7 +32267,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 938,
+          "line": 942,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32267,7 +32281,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 1592,
+          "line": 1594,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -32527,7 +32541,7 @@
           "argumentCount": 0,
           "fallback": "Done",
           "formatSignature": [],
-          "line": 724,
+          "line": 723,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -32577,7 +32591,7 @@
           "argumentCount": 0,
           "fallback": "Edit",
           "formatSignature": [],
-          "line": 910,
+          "line": 914,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32725,7 +32739,7 @@
           "argumentCount": 0,
           "fallback": "Forward",
           "formatSignature": [],
-          "line": 908,
+          "line": 912,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32739,7 +32753,7 @@
           "argumentCount": 0,
           "fallback": "Forward",
           "formatSignature": [],
-          "line": 926,
+          "line": 930,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32753,7 +32767,7 @@
           "argumentCount": 0,
           "fallback": "Forward",
           "formatSignature": [],
-          "line": 1608,
+          "line": 1610,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -32803,7 +32817,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 432,
+          "line": 436,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -32817,7 +32831,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 531,
+          "line": 535,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33035,7 +33049,7 @@
           "argumentCount": 0,
           "fallback": "Open",
           "formatSignature": [],
-          "line": 518,
+          "line": 522,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33049,7 +33063,7 @@
           "argumentCount": 0,
           "fallback": "Open",
           "formatSignature": [],
-          "line": 1335,
+          "line": 1339,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33177,7 +33191,7 @@
           "argumentCount": 0,
           "fallback": "Reply",
           "formatSignature": [],
-          "line": 907,
+          "line": 911,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33191,7 +33205,7 @@
           "argumentCount": 0,
           "fallback": "Reply",
           "formatSignature": [],
-          "line": 925,
+          "line": 929,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33205,7 +33219,7 @@
           "argumentCount": 0,
           "fallback": "Reply",
           "formatSignature": [],
-          "line": 1600,
+          "line": 1602,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -33269,7 +33283,7 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 433,
+          "line": 424,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -33283,7 +33297,7 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 704,
+          "line": 708,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33509,7 +33523,7 @@
           "argumentCount": 0,
           "fallback": "Select",
           "formatSignature": [],
-          "line": 911,
+          "line": 915,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33523,7 +33537,7 @@
           "argumentCount": 0,
           "fallback": "Select",
           "formatSignature": [],
-          "line": 928,
+          "line": 932,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -33601,7 +33615,7 @@
           "argumentCount": 0,
           "fallback": "Share",
           "formatSignature": [],
-          "line": 1596,
+          "line": 1598,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -36542,7 +36556,7 @@
           "argumentCount": 0,
           "fallback": "Connected devices",
           "formatSignature": [],
-          "line": 277,
+          "line": 278,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -36556,7 +36570,7 @@
           "argumentCount": 0,
           "fallback": "Connected devices",
           "formatSignature": [],
-          "line": 312,
+          "line": 313,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -47641,7 +47655,7 @@
           "argumentCount": 0,
           "fallback": "Editing",
           "formatSignature": [],
-          "line": 865,
+          "line": 871,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
           "surfaces": [
@@ -48522,7 +48536,7 @@
           "argumentCount": 0,
           "fallback": "End User License Agreement",
           "formatSignature": [],
-          "line": 1105,
+          "line": 1116,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -49900,7 +49914,7 @@
           "argumentCount": 0,
           "fallback": "Unpin",
           "formatSignature": [],
-          "line": 961,
+          "line": 965,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -54410,7 +54424,7 @@
           "argumentCount": 0,
           "fallback": "Away",
           "formatSignature": [],
-          "line": 169,
+          "line": 172,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/presence/ResourceStorageItem.swift",
           "surfaces": [
@@ -54460,7 +54474,7 @@
           "argumentCount": 0,
           "fallback": "Away for long time",
           "formatSignature": [],
-          "line": 167,
+          "line": 170,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/presence/ResourceStorageItem.swift",
           "surfaces": [
@@ -54510,7 +54524,7 @@
           "argumentCount": 0,
           "fallback": "Busy",
           "formatSignature": [],
-          "line": 171,
+          "line": 174,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/presence/ResourceStorageItem.swift",
           "surfaces": [
@@ -54596,7 +54610,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 165,
+          "line": 168,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/presence/ResourceStorageItem.swift",
           "surfaces": [
@@ -54646,7 +54660,7 @@
           "argumentCount": 0,
           "fallback": "Online",
           "formatSignature": [],
-          "line": 173,
+          "line": 176,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/presence/ResourceStorageItem.swift",
           "surfaces": [
@@ -54732,7 +54746,7 @@
           "argumentCount": 0,
           "fallback": "Ready to chat",
           "formatSignature": [],
-          "line": 175,
+          "line": 178,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/presence/ResourceStorageItem.swift",
           "surfaces": [
@@ -58279,7 +58293,7 @@
           "argumentCount": 0,
           "fallback": "last seen recently",
           "formatSignature": [],
-          "line": 4111,
+          "line": 4122,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -58293,7 +58307,7 @@
           "argumentCount": 0,
           "fallback": "last seen recently",
           "formatSignature": [],
-          "line": 407,
+          "line": 409,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift",
           "surfaces": [
@@ -58417,7 +58431,7 @@
           "argumentCount": 0,
           "fallback": "Location",
           "formatSignature": [],
-          "line": 1577,
+          "line": 1581,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -58533,7 +58547,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 6339,
+          "line": 6368,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -58729,7 +58743,7 @@
           "argumentCount": 0,
           "fallback": "Unable to open attachment picker.",
           "formatSignature": [],
-          "line": 778,
+          "line": 642,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/extension/ChatViewController+InputBar.swift",
           "surfaces": [
@@ -58765,7 +58779,7 @@
           "argumentCount": 0,
           "fallback": "Premium is required to send images.",
           "formatSignature": [],
-          "line": 764,
+          "line": 768,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -58873,7 +58887,7 @@
           "argumentCount": 0,
           "fallback": "File transfer is unavailable for this account.",
           "formatSignature": [],
-          "line": 193,
+          "line": 125,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/extension/ChatViewController+InputBar.swift",
           "surfaces": [
@@ -59188,7 +59202,7 @@
           "argumentCount": 0,
           "fallback": "Internal error",
           "formatSignature": [],
-          "line": 286,
+          "line": 290,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -59202,7 +59216,7 @@
           "argumentCount": 0,
           "fallback": "Internal error",
           "formatSignature": [],
-          "line": 304,
+          "line": 308,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -59598,7 +59612,7 @@
           "argumentCount": 0,
           "fallback": "Can`t find any OMEMO device",
           "formatSignature": [],
-          "line": 716,
+          "line": 777,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -59612,7 +59626,7 @@
           "argumentCount": 0,
           "fallback": "Can`t find any OMEMO device",
           "formatSignature": [],
-          "line": 337,
+          "line": 343,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
           "surfaces": [
@@ -60246,7 +60260,7 @@
           "argumentCount": 0,
           "fallback": "message not found",
           "formatSignature": [],
-          "line": 540,
+          "line": 601,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -60282,7 +60296,7 @@
           "argumentCount": 0,
           "fallback": "Message was encrypted by OMEMO",
           "formatSignature": [],
-          "line": 772,
+          "line": 833,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -60296,7 +60310,7 @@
           "argumentCount": 0,
           "fallback": "Message was encrypted by OMEMO",
           "formatSignature": [],
-          "line": 405,
+          "line": 411,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
           "surfaces": [
@@ -60346,7 +60360,7 @@
           "argumentCount": 0,
           "fallback": "Pin",
           "formatSignature": [],
-          "line": 959,
+          "line": 963,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -60910,7 +60924,7 @@
           "argumentCount": 0,
           "fallback": "Continue app",
           "formatSignature": [],
-          "line": 188,
+          "line": 187,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -60946,7 +60960,7 @@
           "argumentCount": 0,
           "fallback": "Minimize",
           "formatSignature": [],
-          "line": 372,
+          "line": 498,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -60980,9 +60994,45 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Open mini app",
+          "formatSignature": [],
+          "line": 2949,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "updatePulseOverlayZOrder",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Open mini app"
+      },
+      "fallbacks": [
+        "Open mini app"
+      ],
+      "formatSignature": [],
+      "key": "mini_app_open",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Unable to open this page",
           "formatSignature": [],
-          "line": 627,
+          "line": 753,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61018,7 +61068,7 @@
           "argumentCount": 0,
           "fallback": "Reopen app",
           "formatSignature": [],
-          "line": 484,
+          "line": 610,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61032,7 +61082,7 @@
           "argumentCount": 0,
           "fallback": "Reopen app",
           "formatSignature": [],
-          "line": 542,
+          "line": 668,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61046,7 +61096,7 @@
           "argumentCount": 0,
           "fallback": "Reopen app",
           "formatSignature": [],
-          "line": 569,
+          "line": 695,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61082,7 +61132,7 @@
           "argumentCount": 0,
           "fallback": "Reopen this page to restore mini-app access?",
           "formatSignature": [],
-          "line": 566,
+          "line": 692,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61118,7 +61168,7 @@
           "argumentCount": 0,
           "fallback": "Close this page and open the app again from the bot.",
           "formatSignature": [],
-          "line": 361,
+          "line": 487,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61132,7 +61182,7 @@
           "argumentCount": 0,
           "fallback": "Close this page and open the app again from the bot.",
           "formatSignature": [],
-          "line": 558,
+          "line": 684,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61168,7 +61218,7 @@
           "argumentCount": 0,
           "fallback": "Restore mini-app access",
           "formatSignature": [],
-          "line": 557,
+          "line": 683,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61182,7 +61232,7 @@
           "argumentCount": 0,
           "fallback": "Restore mini-app access",
           "formatSignature": [],
-          "line": 565,
+          "line": 691,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -62541,7 +62591,7 @@
           "argumentCount": 0,
           "fallback": "not acceptable",
           "formatSignature": [],
-          "line": 537,
+          "line": 598,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -62577,7 +62627,7 @@
           "argumentCount": 0,
           "fallback": "not allowed",
           "formatSignature": [],
-          "line": 534,
+          "line": 595,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -65076,7 +65126,7 @@
           "argumentCount": 0,
           "fallback": "Review encryption request",
           "formatSignature": [],
-          "line": 3503,
+          "line": 3573,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -65104,7 +65154,7 @@
           "argumentCount": 0,
           "fallback": "Review encryption request",
           "formatSignature": [],
-          "line": 2035,
+          "line": 2062,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
           "surfaces": [
@@ -65420,7 +65470,7 @@
           "argumentCount": 0,
           "fallback": "Open",
           "formatSignature": [],
-          "line": 1585,
+          "line": 1589,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -65485,7 +65535,7 @@
           "argumentCount": 0,
           "fallback": "Open this file",
           "formatSignature": [],
-          "line": 1335,
+          "line": 1339,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -65549,7 +65599,7 @@
           "argumentCount": 0,
           "fallback": "Open this link?",
           "formatSignature": [],
-          "line": 516,
+          "line": 520,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -70841,7 +70891,7 @@
           "argumentCount": 0,
           "fallback": "Report Media",
           "formatSignature": [],
-          "line": 915,
+          "line": 919,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -70855,7 +70905,7 @@
           "argumentCount": 0,
           "fallback": "Report Media",
           "formatSignature": [],
-          "line": 932,
+          "line": 936,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -70905,7 +70955,7 @@
           "argumentCount": 0,
           "fallback": "Report Message",
           "formatSignature": [],
-          "line": 912,
+          "line": 916,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -70919,7 +70969,7 @@
           "argumentCount": 0,
           "fallback": "Report Message",
           "formatSignature": [],
-          "line": 929,
+          "line": 933,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift",
           "surfaces": [
@@ -72970,7 +73020,7 @@
           "argumentCount": 0,
           "fallback": "Scheduled editing is not supported.",
           "formatSignature": [],
-          "line": 1171,
+          "line": 1168,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -73006,7 +73056,7 @@
           "argumentCount": 0,
           "fallback": "Scheduled messages are unavailable in encrypted chats.",
           "formatSignature": [],
-          "line": 1178,
+          "line": 1175,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -73042,7 +73092,7 @@
           "argumentCount": 0,
           "fallback": "Only text messages can be scheduled right now.",
           "formatSignature": [],
-          "line": 1173,
+          "line": 1170,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -73093,7 +73143,7 @@
           "argumentCount": 0,
           "fallback": "Schedule Message",
           "formatSignature": [],
-          "line": 624,
+          "line": 615,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -73107,7 +73157,7 @@
           "argumentCount": 0,
           "fallback": "Schedule Message",
           "formatSignature": [],
-          "line": 736,
+          "line": 727,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPickerViewController.swift",
           "surfaces": [
@@ -73186,7 +73236,7 @@
           "argumentCount": 0,
           "fallback": "Could not schedule message.",
           "formatSignature": [],
-          "line": 1180,
+          "line": 1177,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -73200,7 +73250,7 @@
           "argumentCount": 0,
           "fallback": "Could not schedule message.",
           "formatSignature": [],
-          "line": 1194,
+          "line": 1191,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -73392,7 +73442,7 @@
           "argumentCount": 0,
           "fallback": "Scheduled messages are unavailable on this server.",
           "formatSignature": [],
-          "line": 1169,
+          "line": 1166,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -73406,7 +73456,7 @@
           "argumentCount": 0,
           "fallback": "Scheduled messages are unavailable on this server.",
           "formatSignature": [],
-          "line": 1187,
+          "line": 1184,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -73910,7 +73960,7 @@
           "argumentCount": 0,
           "fallback": "Could not send sticker.",
           "formatSignature": [],
-          "line": 1097,
+          "line": 1094,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -74032,7 +74082,7 @@
           "argumentCount": 0,
           "fallback": "The server may have accepted the message. Check Scheduled Messages before trying again.",
           "formatSignature": [],
-          "line": 1189,
+          "line": 1186,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -74709,7 +74759,7 @@
           "argumentCount": 0,
           "fallback": "Scheduled Messages",
           "formatSignature": [],
-          "line": 2772,
+          "line": 2779,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ModernXabberInputView.swift",
           "surfaces": [
@@ -74916,7 +74966,7 @@
           "argumentCount": 0,
           "fallback": "Search",
           "formatSignature": [],
-          "line": 6663,
+          "line": 6680,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -75130,7 +75180,7 @@
           "argumentCount": 0,
           "fallback": "Search this chat",
           "formatSignature": [],
-          "line": 4338,
+          "line": 4349,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -76828,7 +76878,7 @@
           "argumentCount": 0,
           "fallback": "Language",
           "formatSignature": [],
-          "line": 1169,
+          "line": 1180,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -77233,7 +77283,7 @@
           "argumentCount": 0,
           "fallback": "Protect the app with a passcode. If you forget it, you will need to reinstall the app.",
           "formatSignature": [],
-          "line": 1081,
+          "line": 1092,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78505,7 +78555,7 @@
           "argumentCount": 0,
           "fallback": "Attempts",
           "formatSignature": [],
-          "line": 1088,
+          "line": 1099,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78555,7 +78605,7 @@
           "argumentCount": 0,
           "fallback": "Auto-Lock",
           "formatSignature": [],
-          "line": 1087,
+          "line": 1098,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78641,7 +78691,7 @@
           "argumentCount": 0,
           "fallback": "Biometrics",
           "formatSignature": [],
-          "line": 1083,
+          "line": 1094,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78691,7 +78741,7 @@
           "argumentCount": 0,
           "fallback": "Change Passcode",
           "formatSignature": [],
-          "line": 1082,
+          "line": 1093,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78727,7 +78777,7 @@
           "argumentCount": 0,
           "fallback": "Cloud storage",
           "formatSignature": [],
-          "line": 1056,
+          "line": 1067,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78763,7 +78813,7 @@
           "argumentCount": 0,
           "fallback": "Devices",
           "formatSignature": [],
-          "line": 1042,
+          "line": 1053,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78777,7 +78827,7 @@
           "argumentCount": 0,
           "fallback": "Devices",
           "formatSignature": [],
-          "line": 1048,
+          "line": 1059,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78891,7 +78941,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock",
           "formatSignature": [],
-          "line": 1080,
+          "line": 1091,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78955,7 +79005,7 @@
           "argumentCount": 0,
           "fallback": "Premium",
           "formatSignature": [],
-          "line": 1075,
+          "line": 1086,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79083,7 +79133,7 @@
           "argumentCount": 0,
           "fallback": "Profile, status, password",
           "formatSignature": [],
-          "line": 1041,
+          "line": 1052,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79097,7 +79147,7 @@
           "argumentCount": 0,
           "fallback": "Profile, status, password",
           "formatSignature": [],
-          "line": 1047,
+          "line": 1058,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79133,7 +79183,7 @@
           "argumentCount": 0,
           "fallback": "Show attempts left",
           "formatSignature": [],
-          "line": 1089,
+          "line": 1100,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79183,7 +79233,7 @@
           "argumentCount": 0,
           "fallback": "Turn Passcode Off",
           "formatSignature": [],
-          "line": 1084,
+          "line": 1095,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79219,7 +79269,7 @@
           "argumentCount": 0,
           "fallback": "YubiKey signature",
           "formatSignature": [],
-          "line": 1099,
+          "line": 1110,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -81127,7 +81177,7 @@
           "argumentCount": 0,
           "fallback": "Safety and Reporting",
           "formatSignature": [],
-          "line": 1112,
+          "line": 1123,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -85464,7 +85514,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10130,
+          "line": 10240,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85478,7 +85528,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10172,
+          "line": 10295,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85534,7 +85584,7 @@
           "argumentCount": 0,
           "fallback": "unexpected error",
           "formatSignature": [],
-          "line": 551,
+          "line": 612,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -86167,7 +86217,7 @@
           "argumentCount": 0,
           "fallback": "Country name",
           "formatSignature": [],
-          "line": 176,
+          "line": 177,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86181,7 +86231,7 @@
           "argumentCount": 0,
           "fallback": "Country name",
           "formatSignature": [],
-          "line": 190,
+          "line": 191,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86245,7 +86295,7 @@
           "argumentCount": 0,
           "fallback": "Extended address",
           "formatSignature": [],
-          "line": 171,
+          "line": 172,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86259,7 +86309,7 @@
           "argumentCount": 0,
           "fallback": "Extended address",
           "formatSignature": [],
-          "line": 185,
+          "line": 186,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86323,7 +86373,7 @@
           "argumentCount": 0,
           "fallback": "Locality",
           "formatSignature": [],
-          "line": 173,
+          "line": 174,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86337,7 +86387,7 @@
           "argumentCount": 0,
           "fallback": "Locality",
           "formatSignature": [],
-          "line": 187,
+          "line": 188,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86401,7 +86451,7 @@
           "argumentCount": 0,
           "fallback": "Postal code",
           "formatSignature": [],
-          "line": 175,
+          "line": 176,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86415,7 +86465,7 @@
           "argumentCount": 0,
           "fallback": "Postal code",
           "formatSignature": [],
-          "line": 189,
+          "line": 190,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86479,7 +86529,7 @@
           "argumentCount": 0,
           "fallback": "PO box",
           "formatSignature": [],
-          "line": 170,
+          "line": 171,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86493,7 +86543,7 @@
           "argumentCount": 0,
           "fallback": "PO box",
           "formatSignature": [],
-          "line": 184,
+          "line": 185,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86557,7 +86607,7 @@
           "argumentCount": 0,
           "fallback": "Region",
           "formatSignature": [],
-          "line": 174,
+          "line": 175,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86571,7 +86621,7 @@
           "argumentCount": 0,
           "fallback": "Region",
           "formatSignature": [],
-          "line": 188,
+          "line": 189,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86635,7 +86685,7 @@
           "argumentCount": 0,
           "fallback": "Street",
           "formatSignature": [],
-          "line": 172,
+          "line": 173,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86649,7 +86699,7 @@
           "argumentCount": 0,
           "fallback": "Street",
           "formatSignature": [],
-          "line": 186,
+          "line": 187,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86749,7 +86799,7 @@
           "argumentCount": 0,
           "fallback": "Bio",
           "formatSignature": [],
-          "line": 146,
+          "line": 147,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86813,7 +86863,7 @@
           "argumentCount": 0,
           "fallback": "Birthday",
           "formatSignature": [],
-          "line": 123,
+          "line": 124,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86899,7 +86949,7 @@
           "argumentCount": 0,
           "fallback": "Company",
           "formatSignature": [],
-          "line": 130,
+          "line": 131,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86949,7 +86999,7 @@
           "argumentCount": 0,
           "fallback": "Description",
           "formatSignature": [],
-          "line": 145,
+          "line": 146,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -86999,7 +87049,7 @@
           "argumentCount": 0,
           "fallback": "Email",
           "formatSignature": [],
-          "line": 160,
+          "line": 161,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87077,7 +87127,7 @@
           "argumentCount": 0,
           "fallback": "Surname",
           "formatSignature": [],
-          "line": 107,
+          "line": 108,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87143,7 +87193,7 @@
           "argumentCount": 0,
           "fallback": "Full name",
           "formatSignature": [],
-          "line": 108,
+          "line": 109,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87221,7 +87271,7 @@
           "argumentCount": 0,
           "fallback": "First name",
           "formatSignature": [],
-          "line": 105,
+          "line": 106,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87272,7 +87322,7 @@
           "argumentCount": 0,
           "fallback": "Home address",
           "formatSignature": [],
-          "line": 169,
+          "line": 170,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87322,7 +87372,7 @@
           "argumentCount": 0,
           "fallback": "Job",
           "formatSignature": [],
-          "line": 127,
+          "line": 128,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87386,7 +87436,7 @@
           "argumentCount": 0,
           "fallback": "Middle name",
           "formatSignature": [],
-          "line": 106,
+          "line": 107,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87464,7 +87514,7 @@
           "argumentCount": 0,
           "fallback": "Nickname",
           "formatSignature": [],
-          "line": 117,
+          "line": 118,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87514,7 +87564,7 @@
           "argumentCount": 0,
           "fallback": "Unit",
           "formatSignature": [],
-          "line": 131,
+          "line": 132,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87578,7 +87628,7 @@
           "argumentCount": 0,
           "fallback": "Role",
           "formatSignature": [],
-          "line": 129,
+          "line": 130,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87628,7 +87678,7 @@
           "argumentCount": 0,
           "fallback": "Phone",
           "formatSignature": [],
-          "line": 150,
+          "line": 151,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87678,7 +87728,7 @@
           "argumentCount": 0,
           "fallback": "Job title",
           "formatSignature": [],
-          "line": 128,
+          "line": 129,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87728,7 +87778,7 @@
           "argumentCount": 0,
           "fallback": "Home",
           "formatSignature": [],
-          "line": 152,
+          "line": 153,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87778,7 +87828,7 @@
           "argumentCount": 0,
           "fallback": "Mobile",
           "formatSignature": [],
-          "line": 153,
+          "line": 154,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87828,7 +87878,7 @@
           "argumentCount": 0,
           "fallback": "Personal",
           "formatSignature": [],
-          "line": 162,
+          "line": 163,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87878,7 +87928,7 @@
           "argumentCount": 0,
           "fallback": "Work",
           "formatSignature": [],
-          "line": 151,
+          "line": 152,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87892,7 +87942,7 @@
           "argumentCount": 0,
           "fallback": "Work",
           "formatSignature": [],
-          "line": 161,
+          "line": 162,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -87992,7 +88042,7 @@
           "argumentCount": 0,
           "fallback": "Website",
           "formatSignature": [],
-          "line": 139,
+          "line": 140,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -88042,7 +88092,7 @@
           "argumentCount": 0,
           "fallback": "Work address",
           "formatSignature": [],
-          "line": 183,
+          "line": 184,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/vcard_info/vCardInfoViewController.swift",
           "surfaces": [
@@ -88875,7 +88925,7 @@
           "argumentCount": 0,
           "fallback": "Voice message",
           "formatSignature": [],
-          "line": 107,
+          "line": 106,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/delegate/action/ChatViewController+XabberInputBarDelegate.swift",
           "surfaces": [
@@ -99241,9 +99291,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1924,
+    "activeKeys": 1925,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3461,
+    "catalogKeys": 3462,
     "catalogOnlyKeys": 1537,
     "computedFallbacks": 12,
     "directLookups": 0,

@@ -296,6 +296,28 @@ final class BotMiniAppMinimizedHandle: NSObject {
         chat.setMinimizedBotAppReservedHeight(visible ? 56 : 0)
     }
 
+    /// Restore only the session represented by the currently published command.
+    /// A matching but temporarily covered chat consumes the tap without
+    /// starting another session. A matching invalid session is closed; a
+    /// different application's minimized session is left untouched.
+    @discardableResult
+    func resumeForComposer(appID: String) -> Bool {
+        guard let controller, controller.session.identity.appID == appID, !appID.isEmpty else { return false }
+        guard let chat, let account, let scene,
+              controller.session.state != .closed,
+              BotMiniAppMinimizePolicy.canResumeComposer(identity: controller.session.identity,
+                appID: appID, owner: chat.owner, bot: XMPPJID(string: chat.jid)?.bare ?? "",
+                scene: scene.session.persistentIdentifier, foreground: scene.activationState == .foregroundActive,
+                accountCurrent: AccountManager.shared.find(for: chat.owner) === account && isCurrent()),
+              chat.viewIfLoaded?.window?.windowScene === scene else {
+            finish()
+            return false
+        }
+        guard chat.presentedViewController == nil else { return true }
+        resume()
+        return true
+    }
+
     @objc private func resume() {
         guard let chat, let account, let scene, let navigation, let controller,
               BotMiniAppMinimizePolicy.canResume(identity: controller.session.identity,

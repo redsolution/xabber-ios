@@ -9930,6 +9930,10 @@ extension ChatViewController: TappedPhotoInMediaGalleryDelegate {
 
 /// Converts immutable catalog snapshots into composer data without retaining Realm objects.
 enum BotCommandsProjection {
+    static func firstWebAppNode(snapshot: BotCatalogSnapshot?) -> String? {
+        BotMiniAppCommandSelection.firstNode(in: snapshot)
+    }
+
     static func webAppNode(snapshot: BotCatalogSnapshot?, text: String) -> String? {
         guard text.first == "/", let snapshot, snapshot.isBot, !snapshot.accessDenied,
               let data = snapshot.data,
@@ -10037,6 +10041,7 @@ extension ChatViewController {
 
     private func stopObservingBotCommandCatalog() {
         botCommandObservationGeneration &+= 1
+        invalidateBotInlineScopeLease()
         botStartVisibilityRefresh = nil
         botStartHistoryToken?.invalidate()
         botStartHistoryToken = nil
@@ -10065,6 +10070,8 @@ extension ChatViewController {
             xabberInputView?.botCommandsAllowed = false
             xabberInputView?.botCommandScope = nil
             xabberInputView?.botCommandSuggestionsProvider = nil
+            xabberInputView?.botMiniAppAvailable = false
+            xabberInputView?.botMiniAppAction = nil
             xabberInputView?.botStartVisible = false
             xabberInputView?.botStartEnabled = false
             xabberInputView?.botStartAction = nil
@@ -10097,6 +10104,76 @@ extension ChatViewController {
         let generation = botCommandObservationGeneration
         let results = realm.objects(BotCatalogStorageItem.self).filter("owner == %@ AND jid == %@", owner, bare)
         let receiptKey = [bare, owner].prp()
+        let refreshMiniApp: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            let snapshot = BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)
+            self.xabberInputView?.botMiniAppAvailable = !blocked &&
+                BotCommandsProjection.firstWebAppNode(snapshot: snapshot) != nil
+        }
+        xabberInputView?.botMiniAppAction = { [weak self, weak account] in
+            guard let self, let account, Thread.isMainThread,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  !self.isInSelectionMode.value, !self.inSearchMode.value,
+                  let scene = self.viewIfLoaded?.window?.windowScene,
+                  scene.activationState == .foregroundActive,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe(),
+                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,
+                  let node = BotCommandsProjection.firstWebAppNode(
+                    snapshot: BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)) else { return }
+            if self.minimizedBotApp?.resumeForComposer(appID: node) == true { return }
+
+            let lease = self.botInlineScopeLease
+            let leaseToken = lease.watch(scene)
+
+            let uiIsCurrent: () -> Bool = { [weak self, weak account, weak scene] in
+                guard let self, let account, let scene, Thread.isMainThread,
+                      lease.isCurrent(leaseToken),
+                      self.botCommandObservationGeneration == generation,
+                      self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                      self.conversationType == .regular,
+                      self.viewIfLoaded?.window?.windowScene === scene,
+                      scene.activationState == .foregroundActive,
+                      AccountManager.shared.find(for: owner) === account,
+                      let realm = try? WRealm.safe(),
+                      realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil else { return false }
+                return BotCommandsProjection.firstWebAppNode(
+                    snapshot: BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)) == node
+            }
+            guard let attempt = self.beginBotWebAppAttempt(account: account, peer: bare, scene: scene,
+                                                           appID: node, isCurrent: uiIsCurrent) else {
+                self.showBotWebAppFailure()
+                return
+            }
+            account.action { user, stream in
+                let senderIsCurrent: () -> Bool = { [weak account, weak stream] in
+                    guard let account, let stream, user === account,
+                          lease.isCurrent(leaseToken),
+                          AccountManager.shared.find(for: owner) === account,
+                          user.presences.canPersistBotCatalog else { return false }
+                    return BotStartConnectionPolicy.isCurrent(expected: attempt.stream,
+                        actual: user.archiveEngineConnectionGeneration(for: stream),
+                        sameStream: stream === user.xmppStream,
+                        authenticated: stream.isAuthenticated) &&
+                        user.sendReadiness.snapshot.canFlushApplicationStanzas
+                }
+                let id = user.messages.sendBotWebAppCommand(to: bare, node: node, isCurrent: senderIsCurrent)
+                guard id.isEmpty else { return }
+                account.botWebAppLaunches.cancelUnsent(attempt)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, uiIsCurrent() else { return }
+                    self.showBotWebAppFailure()
+                }
+            }
+        }
         var observedInlineEligibility =
             BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true &&
             realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
@@ -10295,6 +10372,7 @@ extension ChatViewController {
             self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
                 && self.botCommandSnapshot?.accessDenied == false
             self.xabberInputView?.refreshBotCommandSuggestions()
+            refreshMiniApp()
             refreshStart()
             refreshReply()
             refreshInline()
@@ -10353,6 +10431,7 @@ extension ChatViewController {
             self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
                 && self.botCommandSnapshot?.accessDenied == false
             self.xabberInputView?.refreshBotCommandSuggestions()
+            refreshMiniApp()
             refreshStart()
             refreshReply()
             refreshInline()

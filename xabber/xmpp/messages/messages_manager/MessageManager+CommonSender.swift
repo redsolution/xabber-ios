@@ -63,6 +63,12 @@ public struct BotKeyboardReplyAdmission {
     let isInline: Bool
 }
 
+/// Revalidates a published mini-app command in the outgoing Realm transaction.
+public struct BotWebAppCommandAdmission {
+    let node: String
+    let isCurrent: () -> Bool
+}
+
 private enum MessageMediaUploadTrace {
     static func log(_ event: String, details: [(String, Any?)] = []) {
         let renderedDetails = details.compactMap { key, value -> String? in
@@ -1323,7 +1329,8 @@ extension MessageManager {
         groupMentionAllCapabilityGranted: Bool = false,
         preserveDraft: Bool = false,
         botStartIsCurrent: (() -> Bool)? = nil,
-        botKeyboardAdmission: BotKeyboardReplyAdmission? = nil
+        botKeyboardAdmission: BotKeyboardReplyAdmission? = nil,
+        botWebAppAdmission: BotWebAppCommandAdmission? = nil
     ) -> String {
         guard optOutAllowsOutgoing(to: jid) else { return "" }
         if let botStartIsCurrent {
@@ -1331,8 +1338,14 @@ extension MessageManager {
                   forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
         }
         if botKeyboardAdmission != nil {
-            guard botStartIsCurrent == nil, conversationType == .regular, forwarded.isEmpty,
+            guard botStartIsCurrent == nil, botWebAppAdmission == nil, conversationType == .regular, forwarded.isEmpty,
                   references.isEmpty, childs.isEmpty, !isReport, preserveDraft else { return "" }
+        }
+        if let admission = botWebAppAdmission {
+            guard botStartIsCurrent == nil, botKeyboardAdmission == nil,
+                  admission.isCurrent(), body == "/" + admission.node,
+                  conversationType == .regular, forwarded.isEmpty, references.isEmpty,
+                  childs.isEmpty, !isReport, preserveDraft else { return "" }
         }
         if !forwarded.isEmpty && !isReport {
             switch sendForwardingMessage(body, to: jid, forwarded: forwarded, conversationType: conversationType,
@@ -1407,6 +1420,13 @@ extension MessageManager {
             var existingBotStartMessageID: String?
             var existingKeyboardMessageID: String?
             try realm.write {
+                if let admission = botWebAppAdmission {
+                    guard admission.isCurrent(),
+                          realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [conversationJID, owner].prp()) == nil,
+                          BotMiniAppCommandSelection.firstNode(in: BotCatalogStore(owner: owner).snapshot(jid: conversationJID, realm: realm)) == admission.node else {
+                        throw NSError(domain: "MessageManager.BotWebApp", code: 1)
+                    }
+                }
                 if let botStartIsCurrent {
                     guard botStartIsCurrent() else {
                         throw NSError(domain: "MessageManager.BotStart", code: 1)
@@ -1570,6 +1590,13 @@ extension MessageManager {
         guard let selected = Self.botKeyboardText(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
         return sendSimpleMessage(selected.body, to: peer, forwarded: [], conversationType: .regular,
                                  preserveDraft: true, botKeyboardAdmission: admission)
+    }
+
+    func sendBotWebAppCommand(to jid: String, node: String, isCurrent: @escaping () -> Bool) -> String {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return "" }
+        return sendSimpleMessage("/" + node, to: bare, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true,
+                                 botWebAppAdmission: BotWebAppCommandAdmission(node: node, isCurrent: isCurrent))
     }
 
     func sendBotStart(to jid: String, isCurrent: @escaping () -> Bool) -> String {

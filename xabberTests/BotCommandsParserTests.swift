@@ -80,6 +80,32 @@ final class BotCommandsParserTests: XCTestCase {
 final class BotCommandsProjectionTests: XCTestCase {
     private var documents: [DDXMLDocument] = []
 
+    func testComposerMiniAppUsesFirstPublishedWebAppAndRejectsUnavailableCatalogs() throws {
+        let xml = try element("""
+        <commands xmlns='https://xabber.com/protocol/bot-commands'>
+          <command node='help'><name>Help</name></command>
+          <command node='dashboard' kind='webapp'><name>Dashboard</name></command>
+          <command node='other' kind='webapp'><name>Other</name></command>
+        </commands>
+        """)
+        let data = try JSONEncoder().encode(try XCTUnwrap(BotCommandsParser.parse(xml)))
+        let valid = BotCatalogSnapshot(isBot: true, itemID: "published", data: data, accessDenied: false)
+        XCTAssertEqual(BotCommandsProjection.firstWebAppNode(snapshot: valid), "dashboard")
+        XCTAssertNil(BotCommandsProjection.firstWebAppNode(snapshot: nil))
+        XCTAssertNil(BotCommandsProjection.firstWebAppNode(snapshot: BotCatalogSnapshot(isBot: false, itemID: nil, data: data, accessDenied: false)))
+        XCTAssertNil(BotCommandsProjection.firstWebAppNode(snapshot: BotCatalogSnapshot(isBot: true, itemID: nil, data: data, accessDenied: true)))
+        XCTAssertNil(BotCommandsProjection.firstWebAppNode(snapshot: BotCatalogSnapshot(isBot: true, itemID: nil, data: Data("bad".utf8), accessDenied: false)))
+        let helpOnly = try element("<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='help'><name>Help</name></command></commands>")
+        let helpData = try JSONEncoder().encode(try XCTUnwrap(BotCommandsParser.parse(helpOnly)))
+        XCTAssertNil(BotCommandsProjection.firstWebAppNode(snapshot: BotCatalogSnapshot(isBot: true, itemID: nil, data: helpData, accessDenied: false)))
+        for invalid in ["", "/broken", "bad node", "bad\nnode", String(repeating: "x", count: 257)] {
+            let command = BotCommand(node: invalid, kind: "webapp", category: nil,
+                                     names: [.init(languageTag: nil, value: "Bad")], descriptions: [], usages: [], icon: nil)
+            let bad = BotCatalogSnapshot(isBot: true, itemID: nil, data: try JSONEncoder().encode([command]), accessDenied: false)
+            XCTAssertNil(BotCommandsProjection.firstWebAppNode(snapshot: bad), invalid)
+        }
+    }
+
     func testLaunchDetectionUsesCurrentCatalogAndActualOutgoingText() throws {
         let xml = try element("""
         <commands xmlns='https://xabber.com/protocol/bot-commands'>

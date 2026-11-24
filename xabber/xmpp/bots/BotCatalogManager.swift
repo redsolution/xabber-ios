@@ -22,6 +22,21 @@ struct BotCatalogSnapshot {
     let accessDenied: Bool
 }
 
+/// The published order defines the primary mini app, as in the web client.
+enum BotMiniAppCommandSelection {
+    static func firstNode(in snapshot: BotCatalogSnapshot?) -> String? {
+        guard let snapshot, snapshot.isBot, !snapshot.accessDenied,
+              let data = snapshot.data,
+              let commands = try? JSONDecoder().decode([BotCommand].self, from: data),
+              let command = commands.first(where: { $0.kind == "webapp" }),
+              !command.node.isEmpty, command.node.utf8.count <= 256,
+              !command.node.hasPrefix("/"),
+              command.node.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
+        else { return nil }
+        return command.node
+    }
+}
+
 /// Callers supply a Realm from their current thread. Each mutation replaces a
 /// complete snapshot within one transaction.
 struct BotCatalogStore {

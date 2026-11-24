@@ -22,6 +22,31 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testMiniAppComposerAvailabilityFollowsPublishedCatalogAndBlocking() throws {
+        try withBotStartFixture { controller, realm in
+            XCTAssertFalse(controller.xabberInputView.botMiniAppAvailable)
+            let command = BotCommand(node: "dashboard", kind: "webapp", category: nil,
+                                     names: [.init(languageTag: nil, value: "Dashboard")],
+                                     descriptions: [], usages: [], icon: nil)
+            let store = BotCatalogStore(owner: conversation.owner)
+            try store.replace(jid: conversation.jid, itemID: "v1", data: JSONEncoder().encode([command]), realm: realm)
+            pumpBotStartNotifications()
+            XCTAssertTrue(controller.xabberInputView.botMiniAppAvailable)
+            let blocked = BlockStorageItem()
+            blocked.set(jid: conversation.jid, owner: conversation.owner)
+            try realm.write { realm.add(blocked) }
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botMiniAppAvailable)
+            try realm.write { realm.delete(blocked) }
+            pumpBotStartNotifications()
+            XCTAssertTrue(controller.xabberInputView.botMiniAppAvailable)
+            try store.deny(jid: conversation.jid, realm: realm)
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botMiniAppAvailable)
+        }
+    }
+
+    @MainActor
     func testBotStartDisappearsWhenAnyIncomingOrOutgoingHistoryArrives() throws {
         for outgoing in [false, true] {
             try withBotStartFixture { controller, realm in

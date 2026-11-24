@@ -6,6 +6,39 @@ import XMPPFramework
 final class MessageBareJIDSendTests: XCTestCase {
     private var previousRealmConfiguration: Realm.Configuration!
 
+    func testMiniAppCommandPreservesDraftAndRejectsStaleCatalogOrBlockedPeer() throws {
+        let owner = "owner@example.test", peer = "bot@example.test"
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.draftMessage = "Unsent draft"
+        let command = BotCommand(node: "dashboard", kind: "webapp", category: nil,
+                                 names: [.init(languageTag: nil, value: "Dashboard")], descriptions: [], usages: [], icon: nil)
+        try realm.write { realm.add(chat) }
+        try BotCatalogStore(owner: owner).replace(jid: peer, itemID: "v1", data: JSONEncoder().encode([command]), realm: realm)
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+
+        let id = manager.sendBotWebAppCommand(to: peer, node: "dashboard", isCurrent: { true })
+        XCTAssertFalse(id.isEmpty)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND opponent == %@ AND messageId == %@", owner, peer, id).first?.body, "/dashboard")
+        XCTAssertEqual(chat.draftMessage, "Unsent draft")
+        XCTAssertTrue(manager.sendBotWebAppCommand(to: peer, node: "other", isCurrent: { true }).isEmpty)
+        var checks = 0
+        XCTAssertTrue(manager.sendBotWebAppCommand(to: peer, node: "dashboard", isCurrent: { checks += 1; return checks == 1 }).isEmpty)
+        let blocked = BlockStorageItem()
+        blocked.set(jid: peer, owner: owner)
+        try realm.write { realm.add(blocked) }
+        XCTAssertTrue(manager.sendBotWebAppCommand(to: peer, node: "dashboard", isCurrent: { true }).isEmpty)
+        try realm.write { realm.delete(blocked) }
+        try BotCatalogStore(owner: owner).deny(jid: peer, realm: realm)
+        XCTAssertTrue(manager.sendBotWebAppCommand(to: peer, node: "dashboard", isCurrent: { true }).isEmpty)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND opponent == %@ AND outgoing == true", owner, peer).count, 1)
+    }
+
     func testInlineKeyboardSendsSelectedDataWithoutClearingDraftAndRejectsStaleRevision() throws {
         let owner = "owner@example.test"
         let peer = "bot@example.test"
