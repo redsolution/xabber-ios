@@ -191,6 +191,9 @@ enum BotBadgeProjection {
     static func entity(resource: RosterItemEntity?, isBot: Bool,
                        conversationType: ClientSynchronizationManager.ConversationType) -> RosterItemEntity {
         let fallback = resource ?? .contact
+        if conversationType == .group && (fallback == .contact || fallback == .bot) {
+            return .groupchat
+        }
         guard conversationType == .regular, fallback == .contact, isBot else { return fallback }
         return .bot
     }

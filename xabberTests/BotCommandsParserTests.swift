@@ -134,6 +134,37 @@ final class BotCommandsProjectionTests: XCTestCase {
 
 @MainActor
 final class BotBadgeProjectionTests: XCTestCase {
+    func testGroupConversationUsesGroupBadgeWithoutRosterResource() {
+        for resource: RosterItemEntity? in [nil, .contact, .bot] {
+            for isBot in [false, true] {
+                XCTAssertEqual(BotBadgeProjection.entity(resource: resource, isBot: isBot, conversationType: .group), .groupchat)
+            }
+        }
+        for entity: RosterItemEntity in [.groupchat, .privateChat, .incognitoChat, .issue, .server] {
+            XCTAssertEqual(BotBadgeProjection.entity(resource: entity, isBot: false, conversationType: .group), entity)
+        }
+    }
+
+    func testGroupConversationWithoutResourceShowsProminentOfflineGroupIcon() throws {
+        let entity = BotBadgeProjection.entity(resource: nil, isBot: false, conversationType: .group)
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 390, height: 84)
+        cell.configure("group@example.test", owner: "owner@example.test", username: "Group", attributedUsername: nil,
+                       message: "Hello", date: nil, deliveryState: nil, isMute: false, isSynced: true,
+                       isGroupchat: true, status: .offline, entity: entity, conversationType: .group,
+                       unread: 0, unreadString: nil, indicator: .clear, isDraft: false, isAttachment: false,
+                       groupchatNickname: nil, isSystem: false, subRequest: false, avatarUrl: nil,
+                       hasErrorInChat: false, verAction: false)
+        cell.layoutIfNeeded()
+
+        XCTAssertEqual(cell.statusIndicator.frame.size, CGSize(width: 16, height: 16))
+        let icon = try XCTUnwrap(cell.statusIndicator.subviews.compactMap { $0 as? UIImageView }.first)
+        let expectedIcon = try XCTUnwrap(UIImage(named: "badge-circle-big-group-public"))
+        XCTAssertFalse(icon.isHidden)
+        XCTAssertEqual(icon.image?.pngData(), expectedIcon.pngData())
+        XCTAssertNotEqual(cell.statusIndicator.color, .clear)
+    }
+
     func testBotEvidenceOnlyOverridesRegularContact() {
         XCTAssertEqual(BotBadgeProjection.entity(resource: .contact, isBot: true, conversationType: .regular), .bot)
         XCTAssertEqual(BotBadgeProjection.entity(resource: nil, isBot: true, conversationType: .regular), .bot)
