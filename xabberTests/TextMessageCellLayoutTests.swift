@@ -39,16 +39,56 @@ final class TextMessageCellLayoutTests: XCTestCase {
         XCTAssertFalse(cell.labelContainer.frame.intersects(cell.warningLabel.frame))
     }
 
-    func testKeyboardPreviewBeginsAfterMessageContent() {
+    func testKeyboardPreviewIsSeparateFromBubbleAndAlignedToIt() {
         let cell = makeCell()
         let attributes = makeAttributes(textSize: CGSize(width: 210, height: 84))
         attributes.warningInlineViewSize = CGSize(width: 210, height: 34)
         attributes.botKeyboardInlineViewSize = CGSize(width: 240, height: 50)
-        cell.layoutLabelView(with: attributes)
-        cell.layoutWarningLabel(with: attributes)
-        cell.layoutBotKeyboardGrid(with: attributes)
-        XCTAssertEqual(cell.botKeyboardGrid.frame.minY, cell.warningLabel.frame.maxY + 6)
+        attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 194)
+        attributes.messageContainerSize = CGSize(width: 240, height: 140)
+        cell.apply(attributes)
+
+        XCTAssertTrue(cell.botKeyboardGrid.superview === cell.backgroundContentView)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.minX, cell.messageContainerView.frame.minX)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.minY, cell.messageContainerView.frame.maxY + 4)
         XCTAssertEqual(cell.botKeyboardGrid.frame.size, attributes.botKeyboardInlineViewSize)
+        XCTAssertLessThanOrEqual(cell.botKeyboardGrid.frame.maxY, attributes.frame.height)
+    }
+
+    func testKeyboardPreviewFollowsOutgoingBubbleAndResetsWhenAbsent() {
+        let cell = makeCell()
+        let attributes = makeAttributes(textSize: CGSize(width: 180, height: 20))
+        attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 120)
+        attributes.messageContainerSize = CGSize(width: 240, height: 60)
+        attributes.botKeyboardInlineViewSize = CGSize(width: 240, height: 50)
+        attributes.side = .right
+
+        cell.apply(attributes)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.maxX, cell.messageContainerView.frame.maxX)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.minY, cell.messageContainerView.frame.maxY + 4)
+
+        attributes.botKeyboardInlineViewSize = .zero
+        cell.apply(attributes)
+        XCTAssertEqual(cell.botKeyboardGrid.frame, .zero)
+    }
+
+    func testKeyboardButtonRemainsHittableOutsideBubble() throws {
+        let cell = makeCell()
+        let attributes = makeAttributes(textSize: CGSize(width: 180, height: 20))
+        attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 120)
+        attributes.messageContainerSize = CGSize(width: 240, height: 60)
+        attributes.botKeyboardInlineViewSize = CGSize(width: 240, height: 50)
+        var tappedID: String?
+        cell.botKeyboardGrid.configure(rows: [[.init(id: "button", label: "Choose")]]) { tappedID = $0 }
+        cell.apply(attributes)
+        cell.botKeyboardGrid.layoutIfNeeded()
+
+        let button = try XCTUnwrap(cell.botKeyboardGrid.buttons.first)
+        let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: cell.backgroundContentView)
+        let hit = cell.backgroundContentView.hitTest(point, with: nil)
+        XCTAssertTrue(hit === button || hit?.isDescendant(of: button) == true)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(tappedID, "button")
     }
 
     func testRepeatedApplyWithSameAttributesDoesNotMoveFrames() {

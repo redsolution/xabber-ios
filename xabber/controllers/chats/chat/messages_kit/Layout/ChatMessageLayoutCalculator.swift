@@ -87,21 +87,7 @@ enum ChatMessageLayoutCalculator {
                 text: message.messageWarningText,
                 maxWidth: maxWidth
             )
-            let keyboardRows = message.botKeyboardPreviewRows
-            let keyboardSize: CGSize
-            if keyboardRows.isEmpty {
-                keyboardSize = .zero
-            } else {
-                let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(rawValue: context.contentSizeCategory))
-                let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-                let labels = keyboardRows.flatMap { $0 }
-                let keyboardLayout = BotKeyboardGridGeometry.layout(
-                    rowCounts: keyboardRows.map(\.count), width: maxWidth, rightToLeft: false
-                ) { index, width in
-                    BotKeyboardGridGeometry.buttonHeight(label: labels[index], width: width, font: font)
-                }
-                keyboardSize = CGSize(width: maxWidth, height: keyboardLayout.height)
-            }
+            let keyboardRows = message.botKeyboardPreviewRows.filter { !$0.isEmpty }
             let forwards = attachmentLayouts(message.forwards)
             let isImageMessage = message.images.isNotEmpty ||
                 message.videos.isNotEmpty || message.locations.isNotEmpty
@@ -154,9 +140,8 @@ enum ChatMessageLayoutCalculator {
                 }
             }
 
-            if keyboardSize.height > 0 {
-                container.width = max(container.width, keyboardSize.width)
-                container.height += keyboardSize.height + 6 + timeMarkerSize.height
+            if !keyboardRows.isEmpty {
+                container.width = max(container.width, maxWidth)
             }
             container.width += messageContainerPadding.horizontal + CommonMessageSizeCalculator.tailWidth
             container.width = max(
@@ -171,6 +156,20 @@ enum ChatMessageLayoutCalculator {
                     messageContainerPadding.bottom + messageContainerMargin.bottom +
                     (timeMarkerWithBackplate ? 7 : 2)
             )
+            let keyboardSize: CGSize
+            if keyboardRows.isEmpty {
+                keyboardSize = .zero
+            } else {
+                let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(rawValue: context.contentSizeCategory))
+                let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+                let labels = keyboardRows.flatMap { $0 }
+                let keyboardLayout = BotKeyboardGridGeometry.layout(
+                    rowCounts: keyboardRows.map(\.count), width: container.width, rightToLeft: false
+                ) { index, width in
+                    BotKeyboardGridGeometry.buttonHeight(label: labels[index], width: width, font: font)
+                }
+                keyboardSize = CGSize(width: container.width, height: keyboardLayout.height)
+            }
             let forwardsContainer = message.forwards.isEmpty
                 ? .zero
                 : CGSize(
@@ -180,7 +179,8 @@ enum ChatMessageLayoutCalculator {
                     }.reduce(0, +)
                 )
             var layout = ChatMessageLayout.empty(
-                cellSize: CGSize(width: context.normalizedWidth, height: container.height)
+                cellSize: CGSize(width: context.normalizedWidth,
+                                 height: container.height + (keyboardSize.height > 0 ? keyboardSize.height + 4 : 0))
             )
             layout.messagePrimary = message.primary
             layout.messageContainerSize = container

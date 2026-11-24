@@ -485,7 +485,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }()
 
     let warningLabel = MessageContentCell.makeMessageWarningLabel()
-    let botKeyboardGrid = BotKeyboardGridView()
+    let botKeyboardGrid = BotKeyboardGridView(style: .inlineGlass)
 
     var avatarPipeline: ChatAvatarServing = ChatAvatarPipeline.shared
     private(set) var representedAvatarIdentity: TextMessageCellAvatarIdentity?
@@ -539,7 +539,6 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 .init(name: "files", frame: filesView.frame),
                 .init(name: "text", frame: labelContainer.frame),
                 .init(name: "warning", frame: warningLabel.frame),
-                .init(name: "bot keyboard", frame: botKeyboardGrid.frame),
                 .init(name: "time", frame: timeMarker.frame)
             ],
             containerBounds: CGRect(origin: .zero, size: attributes.messageContainerSize)
@@ -865,7 +864,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             return
         }
         botKeyboardGrid.frame = CGRect(
-            origin: CGPoint(x: 0, y: warningLabel.frame.maxY + 6),
+            origin: CGPoint(x: messageContainerView.frame.minX, y: messageContainerView.frame.maxY + 4),
             size: attributes.botKeyboardInlineViewSize
         )
     }
@@ -907,7 +906,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         
         containerView.addSubview(labelContainer)
         containerView.addSubview(warningLabel)
-        containerView.addSubview(botKeyboardGrid)
+        backgroundContentView.addSubview(botKeyboardGrid)
         containerView.addSubview(timeMarker)
         labelContainer.addSubview(messageLabel)
     }
