@@ -1280,13 +1280,15 @@ class ModernXabberInputView: UIView {
 
         override init(frame: CGRect) {
             super.init(frame: frame)
-            backgroundColor = .secondarySystemBackground
-            layer.cornerRadius = 14
-            clipsToBounds = true
+            backgroundColor = .clear
+            let surface = UIVisualEffectView(effect: NativeGlassBarStyle.makeEffect(role: .sheet, interactive: true))
+            NativeGlassBarStyle.applySurface(to: surface, role: .sheet, cornerStyle: .fixed(14), interactive: true)
+            addSubview(surface)
+            surface.fillSuperview()
             table.backgroundColor = .clear
             table.dataSource = self
             table.delegate = self
-            addSubview(table)
+            surface.contentView.addSubview(table)
             table.fillSuperview()
             isHidden = true
         }
@@ -2899,6 +2901,15 @@ class ModernXabberInputView: UIView {
         }
     }
     private let botCommandPanel = BotCommandPanel(frame: .zero)
+    private lazy var botCommandDismissGesture: UITapGestureRecognizer = {
+        let gesture = UITapGestureRecognizer(target: self, action: #selector(dismissBotCommandMenuFromOutside))
+        gesture.name = "chat-bot-commands-dismiss"
+        gesture.cancelsTouchesInView = false
+        gesture.delaysTouchesEnded = false
+        gesture.delegate = self
+        return gesture
+    }()
+    private var dismissedBotCommandQuery: ComposerBotCommandQuery?
     /// Disabled until the owner supplies a verified reply snapshot and router.
     var botReplyPanelEnabled = false { didSet { layoutBotReplyPanel() } }
     private(set) lazy var botReplyPanel: BotReplyKeyboardPanel = {
@@ -2989,6 +3000,7 @@ class ModernXabberInputView: UIView {
     override func didMoveToSuperview() {
         super.didMoveToSuperview()
         guard self.superview != nil else {
+            self.botCommandDismissGesture.view?.removeGestureRecognizer(self.botCommandDismissGesture)
             self.mentionPanel.removeFromSuperview()
             self.botCommandPanel.removeFromSuperview()
             self.botCommandButton.removeFromSuperview()
@@ -3006,6 +3018,7 @@ class ModernXabberInputView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
             botCommandPanel.removeFromSuperview()
             botCommandButton.removeFromSuperview()
             botStartButton.removeFromSuperview()
@@ -3388,11 +3401,15 @@ class ModernXabberInputView: UIView {
         self.recordButton.addTarget(self, action: #selector(self.onRecordButtonTouchUp), for: .touchUpInside)
         self.sendButton.addTarget(self, action: #selector(self.onTextSendButtonTouchUp), for: .touchUpInside)
         self.scheduledMessagesButton.addTarget(self, action: #selector(self.onScheduledMessagesButtonTouchUp), for: .touchUpInside)
+        self.botCommandButton.tintColor = self.attachButton.tintColor
+        ModernXabberInputView.applyDetachedGlassButtonStyle(to: self.botCommandButton)
+        self.botCommandButton.translatesAutoresizingMaskIntoConstraints = true
         self.botCommandButton.setTitle("/", for: .normal)
+        if #available(iOS 26.0, *) {
+            self.botCommandButton.configuration?.title = "/"
+        }
         self.botCommandButton.accessibilityLabel = L10n.text("bot_commands", fallback: "Bot commands")
         self.botCommandButton.accessibilityIdentifier = "chat-bot-commands"
-        self.botCommandButton.backgroundColor = .secondarySystemBackground
-        self.botCommandButton.layer.cornerRadius = 16
         self.botCommandButton.addTarget(self, action: #selector(self.openBotCommandMenu), for: .touchUpInside)
         self.botCommandPanel.onSelect = { [weak self] item in self?.insertBotCommand(item) }
         self.botStartButton.addTarget(self, action: #selector(self.onBotStart), for: .touchUpInside)
@@ -4450,7 +4467,8 @@ class ModernXabberInputView: UIView {
         if botReplyPanel.superview !== host { host.addSubview(botReplyPanel) }
         let composerFrame = convert(bounds, to: host)
         let safe = host.bounds.inset(by: host.safeAreaInsets)
-        let leadingInset: CGFloat = botCommandButton.isHidden ? 8 : 40
+        let leadingInset: CGFloat = botCommandButton.isHidden
+            ? 8 : max(8, botCommandButton.frame.maxX - composerFrame.minX + 8)
         let width = min(max(0, composerFrame.width - leadingInset - 8), safe.width)
         let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
         let height = botReplyPanel.sizeThatFits(CGSize(width: width, height: availableHeight)).height
@@ -4520,10 +4538,13 @@ class ModernXabberInputView: UIView {
             hideBotCommands()
             return
         }
+        if let dismissed = dismissedBotCommandQuery, query != dismissed {
+            dismissedBotCommandQuery = nil
+        }
         if botCommandButton.superview !== host { host.addSubview(botCommandButton) }
         botCommandButton.isHidden = false
         let matches: [ComposerBotCommandSuggestion]
-        if let query {
+        if let query, query != dismissedBotCommandQuery {
             matches = commands.filter { query.prefix.isEmpty || $0.node.range(of: query.prefix, options: [.anchored, .caseInsensitive]) != nil }
         } else if botCommandMenuForced && text.length == 0 {
             matches = commands
@@ -4533,6 +4554,11 @@ class ModernXabberInputView: UIView {
         if !matches.isEmpty, botCommandPanel.superview !== host { host.addSubview(botCommandPanel) }
         presentedBotCommandScope = matches.isEmpty ? nil : scope
         botCommandPanel.update(matches)
+        if matches.isEmpty {
+            botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+        } else if botCommandDismissGesture.view !== host {
+            host.addGestureRecognizer(botCommandDismissGesture)
+        }
         layoutBotCommands()
         updateBotStartControl()
         layoutBotReplyPanel()
@@ -4543,20 +4569,25 @@ class ModernXabberInputView: UIView {
 
     private func layoutBotCommands() {
         guard let host = botOverlayHost, botCommandButton.superview === host else { return }
-        botCommandButton.frame = convert(CGRect(x: 4, y: -38, width: 32, height: 32), to: host)
+        let attachmentFrame = attachButton.convert(attachButton.bounds, to: host)
+        botCommandButton.frame = CGRect(x: attachmentFrame.minX,
+                                        y: attachmentFrame.minY - attachmentFrame.height - 6,
+                                        width: attachmentFrame.width, height: attachmentFrame.height)
         if !botCommandPanel.isHidden {
             let desiredHeight = min(240, CGFloat(botCommandPanel.tableViewRowCount) * 52)
             let composerFrame = convert(bounds, to: host)
             let safe = host.bounds.inset(by: host.safeAreaInsets)
             let height = min(desiredHeight, max(0, composerFrame.minY - safe.minY - 8))
-            let width = min(max(180, bounds.width - 84), safe.width)
-            let x = min(max(safe.minX, composerFrame.minX + 40), safe.maxX - width)
+            let x = min(safe.maxX, max(safe.minX, botCommandButton.frame.maxX + 8))
+            let width = max(0, min(composerFrame.maxX - 8, safe.maxX) - x)
             botCommandPanel.frame = CGRect(x: x, y: composerFrame.minY - height - 8, width: width, height: height)
         }
     }
 
     private func hideBotCommands() {
         botCommandMenuForced = false
+        dismissedBotCommandQuery = nil
+        botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
         presentedBotCommandScope = nil
         botCommandButton.isHidden = true
         botCommandPanel.update([])
@@ -4590,8 +4621,34 @@ class ModernXabberInputView: UIView {
     }
 
     @objc private func openBotCommandMenu() {
+        if !botCommandPanel.isHidden {
+            dismissBotCommandMenu()
+            return
+        }
+        dismissedBotCommandQuery = nil
         botCommandMenuForced = true
         refreshBotCommandSuggestions()
+    }
+
+    @objc private func dismissBotCommandMenuFromOutside() {
+        dismissBotCommandMenu()
+    }
+
+    private func dismissBotCommandMenu() {
+        if let text = textField.attributedText {
+            dismissedBotCommandQuery = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange)
+        } else {
+            dismissedBotCommandQuery = nil
+        }
+        botCommandMenuForced = false
+        presentedBotCommandScope = nil
+        botCommandPanel.update([])
+        botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+        updateBotStartControl()
+        layoutBotReplyPanel()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
     }
 
     private func insertBotCommand(_ command: ComposerBotCommandSuggestion) {
@@ -5645,7 +5702,13 @@ extension ModernXabberInputView: UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return false
+        return gestureRecognizer === botCommandDismissGesture
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === botCommandDismissGesture else { return true }
+        guard let view = touch.view else { return true }
+        return !view.isDescendant(of: botCommandPanel) && !view.isDescendant(of: botCommandButton)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {

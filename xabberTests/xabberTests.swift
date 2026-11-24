@@ -4888,6 +4888,101 @@ final class ComposerBotStartTests: XCTestCase {
 }
 
 final class ComposerBotCommandTests: XCTestCase {
+    func testCommandButtonMatchesAttachmentAndDoesNotOverlapMenu() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        host.view.layoutIfNeeded()
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.refreshBotCommandSuggestions()
+
+        let button = try XCTUnwrap(host.view.subviews.compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "chat-bot-commands" })
+        let attachmentFrame = composer.attachButton.convert(composer.attachButton.bounds, to: host.view)
+        XCTAssertEqual(button.frame.size, attachmentFrame.size)
+        XCTAssertEqual(button.frame.midX, attachmentFrame.midX, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(button.frame.maxY, attachmentFrame.minY)
+        XCTAssertEqual(button.currentTitle, "/")
+        XCTAssertEqual(button.tintColor, composer.attachButton.tintColor)
+        if #available(iOS 26.0, *) {
+            XCTAssertNotNil(button.configuration)
+            XCTAssertEqual(button.configuration?.cornerStyle, composer.attachButton.configuration?.cornerStyle)
+        } else {
+            XCTAssertTrue(button.subviews.contains { ($0 as? UIVisualEffectView)?.effect is UIBlurEffect })
+        }
+
+        button.sendActions(for: .touchUpInside)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertFalse(button.frame.intersects(panel.frame))
+    }
+
+    func testCommandPanelUsesInteractiveGlassWithReadableRows() throws {
+        let panel = ModernXabberInputView.BotCommandPanel(frame: CGRect(x: 0, y: 0, width: 280, height: 104))
+        panel.update([.init(node: "help", title: "Help", detail: "Description")])
+        let surface = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        XCTAssertTrue(surface.isUserInteractionEnabled)
+        if #available(iOS 26.0, *) {
+            XCTAssertTrue(surface.effect is UIGlassEffect)
+        } else {
+            XCTAssertTrue(surface.effect is UIBlurEffect)
+        }
+        let table = try XCTUnwrap(surface.contentView.subviews.compactMap { $0 as? UITableView }.first)
+        let cell = panel.tableView(table, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(cell.textLabel?.text, "/help — Help")
+        XCTAssertEqual(cell.detailTextLabel?.text, "Description")
+        XCTAssertEqual(table.backgroundColor, .clear)
+        XCTAssertEqual(cell.backgroundColor, .clear)
+    }
+
+    func testCommandMenuToggleSuppressesCurrentQueryUntilItChanges() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        host.view.layoutIfNeeded()
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.refreshBotCommandSuggestions()
+        let button = try XCTUnwrap(host.view.subviews.compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "chat-bot-commands" })
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+
+        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertFalse(button.isHidden)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertTrue(panel.isHidden)
+
+        button.sendActions(for: .touchUpInside)
+        XCTAssertFalse(panel.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isHidden)
+        composer.textField.text = "/he"
+        composer.textField.selectedRange = NSRange(location: 3, length: 0)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(panel.isHidden)
+        composer.textField.text = "/h"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(panel.isHidden, "Returning to an earlier query after editing must show suggestions")
+        composer.removeFromSuperview()
+        XCTAssertFalse(host.view.gestureRecognizers?.contains { $0.name == "chat-bot-commands-dismiss" } ?? false)
+    }
+
     func testCommandQueryRequiresInitialTokenAndCaretAtItsEnd() {
         let value = NSAttributedString(string: "/поиск old")
         XCTAssertEqual(ComposerBotCommandEditor.query(in: value, selectedRange: NSRange(location: 6, length: 0))?.prefix, "поиск")
