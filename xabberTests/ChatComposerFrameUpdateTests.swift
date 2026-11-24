@@ -268,6 +268,16 @@ final class ChatComposerFrameUpdateTests: XCTestCase {
         await fulfillment(of: [handoffCompleted], timeout: 3)
         XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom, keyboardBottomInset, accuracy: 1)
         XCTAssertEqual(chat.view.bounds.maxY - chat.xabberInputView.frame.minY, keyboardObstruction, accuracy: 1)
+
+        chat.setInlineStickerPanelVisible(true, animated: false)
+        XCTAssertTrue(reopenedResponder.isFirstResponder)
+
+        chat.scrollViewWillBeginDragging(chat.messagesCollectionView)
+
+        XCTAssertFalse(chat.isInlineStickerPanelVisible)
+        XCTAssertFalse(reopenedResponder.isFirstResponder)
+        XCTAssertFalse(chat.xabberInputView.isHidden)
+        XCTAssertEqual(textField.text, "Draft")
     }
 
     @MainActor
@@ -315,6 +325,36 @@ final class ChatComposerFrameUpdateTests: XCTestCase {
         XCTAssertEqual(input.textField.attributedText, draft)
         XCTAssertEqual(input.textField.selectedRange, selection)
         XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom, originalInset, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testDraggingChatHidesStickerPanelAndPreservesDraft() throws {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        input.textField.text = "Draft"
+        let originalInset = chat.messagesCollectionView.contentInset.bottom
+        chat.stickerPickerButtonTouchUp()
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+
+        chat.scrollViewWillBeginDragging(chat.messagesCollectionView)
+
+        XCTAssertFalse(chat.isInlineStickerPanelVisible)
+        XCTAssertFalse(input.isHidden)
+        XCTAssertEqual(input.textField.text, "Draft")
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom, originalInset, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testDraggingAnotherScrollViewDoesNotHideStickerPanel() {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.stickerPickerButtonTouchUp()
+
+        chat.scrollViewWillBeginDragging(UIScrollView())
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertTrue(chat.xabberInputView.isHidden)
     }
 
     @MainActor

@@ -241,6 +241,9 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         self.retainedMessageAnchor = nil
         self.scrollFramePlanner.invalidateFloatingDate()
+        if scrollView === messagesCollectionView, isInlineStickerPanelVisible {
+            setInlineStickerPanelVisible(false)
+        }
     }
     
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
