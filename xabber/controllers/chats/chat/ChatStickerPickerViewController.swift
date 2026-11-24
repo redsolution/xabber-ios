@@ -65,7 +65,6 @@ final class ChatStickerPickerViewController: UIViewController, UICollectionViewD
     private let panelSurface = UIVisualEffectView()
     private let controlsView = UIView()
     private var controlsConstraints: [NSLayoutConstraint] = []
-    private var keyboardHostBottomInset: CGFloat?
     private let layout = UICollectionViewFlowLayout()
     private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
     private lazy var packStrip = UICollectionView(frame: .zero, collectionViewLayout: makePackStripLayout())
@@ -183,21 +182,8 @@ final class ChatStickerPickerViewController: UIViewController, UICollectionViewD
         updateScrollBottomInsets()
     }
 
-    func setKeyboardHostBottomInset(_ inset: CGFloat?) {
-        guard keyboardHostBottomInset != inset else { return }
-        let hostChanged = (keyboardHostBottomInset == nil) != (inset == nil)
-        keyboardHostBottomInset = inset
-        guard isViewLoaded else { return }
-        if hostChanged {
-            attachControlsView()
-        }
-        updateScrollBottomInsets()
-    }
-
     private func attachControlsView() {
-        let hostedByKeyboard = keyboardHostBottomInset != nil
-        panelSurface.isHidden = hostedByKeyboard
-        let host = hostedByKeyboard ? view! : panelSurface.contentView
+        let host = panelSurface.contentView
         NSLayoutConstraint.deactivate(controlsConstraints)
         controlsView.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(controlsView)
@@ -211,7 +197,7 @@ final class ChatStickerPickerViewController: UIViewController, UICollectionViewD
     }
 
     private func updateScrollBottomInsets() {
-        let bottom = max(view.safeAreaInsets.bottom, keyboardHostBottomInset ?? 0)
+        let bottom = view.safeAreaInsets.bottom
         for scrollView in [collection, starterScroll] {
             scrollView.contentInset.bottom = bottom
             scrollView.verticalScrollIndicatorInsets.bottom = bottom
@@ -231,6 +217,11 @@ final class ChatStickerPickerViewController: UIViewController, UICollectionViewD
             prefersNativeGlass: !reduceTransparency,
             nativeGlassStyle: .regular
         )
+        if #available(iOS 26.0, *), traitCollection.userInterfaceIdiom == .phone, !reduceTransparency {
+            // The panel now lives in the chat view so it can follow the
+            // finger. Approximate the keyboard's system-owned material here.
+            panelSurface.effect = UIBlurEffect(style: .systemMaterial)
+        }
         if reduceTransparency {
             panelSurface.backgroundColor = .secondarySystemBackground
             panelSurface.contentView.backgroundColor = .secondarySystemBackground

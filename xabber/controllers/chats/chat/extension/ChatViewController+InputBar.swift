@@ -21,74 +21,6 @@
 import Foundation
 import UIKit
 
-final class ChatStickerKeyboardInputView: UIInputView {
-    var panelHeight: CGFloat {
-        didSet {
-            guard panelHeight != oldValue else { return }
-            // UIKit can reuse the input view's existing frame when it reattaches the keyboard.
-            frame.size.height = panelHeight
-            invalidateIntrinsicContentSize()
-        }
-    }
-
-    init(width: CGFloat, height: CGFloat) {
-        panelHeight = height
-        super.init(frame: CGRect(x: 0, y: 0, width: width, height: height), inputViewStyle: .keyboard)
-        allowsSelfSizing = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: panelHeight)
-    }
-}
-
-final class ChatStickerKeyboardInputController: UIInputViewController {
-    let keyboard: ChatStickerKeyboardInputView
-
-    init(keyboard: ChatStickerKeyboardInputView) {
-        self.keyboard = keyboard
-        super.init(nibName: nil, bundle: nil)
-        inputView = keyboard
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func embed(_ panel: ChatStickerPickerViewController) {
-        addChild(panel)
-        let panelView = panel.view!
-        panelView.translatesAutoresizingMaskIntoConstraints = false
-        keyboard.addSubview(panelView)
-        NSLayoutConstraint.activate([
-            panelView.leadingAnchor.constraint(equalTo: keyboard.leadingAnchor),
-            panelView.trailingAnchor.constraint(equalTo: keyboard.trailingAnchor),
-            panelView.topAnchor.constraint(equalTo: keyboard.topAnchor),
-            panelView.bottomAnchor.constraint(equalTo: keyboard.bottomAnchor)
-        ])
-        panel.didMove(toParent: self)
-    }
-}
-
-final class ChatStickerKeyboardResponder: UIView, UIKeyInput {
-    let keyboardController: ChatStickerKeyboardInputController
-
-    init(keyboardController: ChatStickerKeyboardInputController) {
-        self.keyboardController = keyboardController
-        super.init(frame: .zero)
-        accessibilityElementsHidden = true
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var canBecomeFirstResponder: Bool { true }
-    override var inputViewController: UIInputViewController? { keyboardController }
-
-    var hasText: Bool { false }
-    func insertText(_ text: String) {}
-    func deleteBackward() {}
-}
-
 struct ChatComposerFirstFocusRecoveryEligibility: Equatable {
     let isComposerFirstResponder: Bool
     let isComposerAttached: Bool
@@ -311,26 +243,11 @@ extension ChatViewController {
 
     func installInlineStickerPanel(_ panel: ChatStickerPickerViewController) {
         inlineStickerPanel = panel
-        if #available(iOS 26.0, *),
-           traitCollection.userInterfaceIdiom == .phone,
-           view.window != nil {
-            let height = inlineStickerPanelContentHeight + view.safeAreaInsets.bottom
-            let keyboard = ChatStickerKeyboardInputView(width: view.bounds.width, height: height)
-            // Keep the picker in the keyboard's controller hierarchy when UIKit moves it to its input window.
-            let keyboardController = ChatStickerKeyboardInputController(keyboard: keyboard)
-            let responder = ChatStickerKeyboardResponder(keyboardController: keyboardController)
-            view.addSubview(responder)
-            stickerKeyboardResponder = responder
-            panel.setKeyboardHostBottomInset(view.safeAreaInsets.bottom)
-            keyboardController.embed(panel)
-        } else {
-            attachStickerPanelToChat(panel)
-        }
+        attachStickerPanelToChat(panel)
     }
 
     private func attachStickerPanelToChat(_ panel: ChatStickerPickerViewController) {
         addChild(panel)
-        panel.setKeyboardHostBottomInset(nil)
         let panelView = panel.view!
         panelView.isHidden = true
         panelView.translatesAutoresizingMaskIntoConstraints = false
@@ -352,17 +269,6 @@ extension ChatViewController {
         }
     }
 
-    func suspendStickerKeyboard() {
-        _ = stickerKeyboardResponder?.resignFirstResponder()
-    }
-
-    func restoreStickerKeyboardIfNeeded() {
-        guard isInlineStickerPanelVisible, stickerKeyboardInputView != nil,
-              viewIfLoaded?.window != nil, presentedViewController == nil,
-              navigationController == nil || navigationController?.topViewController === self else { return }
-        _ = stickerKeyboardResponder?.becomeFirstResponder()
-    }
-
     func setInlineStickerPanelVisible(
         _ visible: Bool,
         focusComposer: Bool = false,
@@ -371,70 +277,51 @@ extension ChatViewController {
         guard let panel = inlineStickerPanel, let panelView = panel.viewIfLoaded,
               let inputView = xabberInputView,
               isInlineStickerPanelVisible != visible else { return }
+        cancelFallbackStickerPanelInteractiveDismissal()
+        if visible {
+            // UIKit can report accessibilityElementsHidden as true while the
+            // composer itself is hidden, so capture its state before hiding.
+            fallbackStickerPanelComposerAccessibilityHidden = inputView.accessibilityElementsHidden
+        }
         let wasNearBottom = isNearBottom()
         let historyAnchor = wasNearBottom ? nil : capturePagingAnchorIfNeeded(direction: .older)
         let height = inlineStickerPanelContentHeight + view.safeAreaInsets.bottom
         let offscreen = CGAffineTransform(translationX: 0, y: height)
         inlineStickerPanelHeightConstraint?.constant = height
-        stickerKeyboardInputView?.panelHeight = height
         isInlineStickerPanelVisible = visible
         minimizedBotApp?.updatePresentationVisibility()
         panelView.isUserInteractionEnabled = visible
         panelView.accessibilityElementsHidden = !visible
         if visible {
-            finishStickerKeyboardHandoff()
             composerFirstFocusRecoveryWorkItem?.cancel()
             composerFirstFocusRecoveryWorkItem = nil
             lastAppliedChatKeyboardLayoutSignature = nil
             currentChatKeyboardVisibleHeight = 0
-            if let responder = stickerKeyboardResponder, !responder.becomeFirstResponder() {
-                panel.willMove(toParent: nil)
-                panelView.removeFromSuperview()
-                panel.removeFromParent()
-                responder.removeFromSuperview()
-                stickerKeyboardResponder = nil
-                attachStickerPanelToChat(panel)
-            }
-            if stickerKeyboardInputView == nil {
-                // Settle the geometry before moving the panel, including after a resize while closed.
-                if panelView.isHidden {
-                    UIView.performWithoutAnimation {
-                        panelView.transform = .identity
-                        view.layoutIfNeeded()
-                        panelView.layoutIfNeeded()
-                        panelView.transform = offscreen
-                        panelView.isHidden = false
-                    }
+            if panelView.isHidden {
+                UIView.performWithoutAnimation {
+                    panelView.transform = .identity
+                    view.layoutIfNeeded()
+                    panelView.layoutIfNeeded()
+                    panelView.transform = offscreen
+                    panelView.isHidden = false
                 }
-                view.endEditing(true)
             }
+            view.endEditing(true)
         }
-        messagesCollectionView.keyboardDismissMode =
-            visible && stickerKeyboardInputView != nil ? .none : .interactive
-        if !visible, focusComposer, stickerKeyboardInputView?.window != nil {
-            // Keep the composer below the outgoing keyboard's top until UIKit lays out the text keyboard.
-            stickerKeyboardHandoffHeight = height
-            updateChatInputKeyboardLayoutMode()
-        }
+        messagesCollectionView.keyboardDismissMode = .interactive
         inputView.isHidden = visible
         if !visible {
-            if focusComposer {
-                let selection = inputView.textField.selectedRange
-                if inputView.textField.becomeFirstResponder() {
-                    inputView.textField.selectedRange = selection
-                } else {
-                    finishStickerKeyboardHandoff()
-                    suspendStickerKeyboard()
-                }
-            } else {
-                suspendStickerKeyboard()
+            inputView.accessibilityElementsHidden = fallbackStickerPanelComposerAccessibilityHidden
+        }
+        if !visible, focusComposer {
+            let selection = inputView.textField.selectedRange
+            if inputView.textField.becomeFirstResponder() {
+                inputView.textField.selectedRange = selection
             }
         }
 
         let updates = {
-            if self.stickerKeyboardInputView == nil {
-                panelView.transform = visible ? .identity : offscreen
-            }
+            panelView.transform = visible ? .identity : offscreen
             self.applyChatComposerFrameUpdate(
                 inputHeight: self.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
                 source: .stickerPanel,
@@ -446,9 +333,7 @@ extension ChatViewController {
         let completion: (Bool) -> Void = { [weak self, weak panelView] _ in
             guard let self, let panelView, self.inlineStickerPanel?.viewIfLoaded === panelView,
                   self.isInlineStickerPanelVisible == visible else { return }
-            if self.stickerKeyboardInputView == nil {
-                panelView.isHidden = !visible
-            }
+            panelView.isHidden = !visible
             if visible, UIAccessibility.isVoiceOverRunning {
                 UIAccessibility.post(notification: .layoutChanged, argument: panelView)
             }
@@ -467,34 +352,15 @@ extension ChatViewController {
         }
     }
 
-    func reconcileStickerKeyboardHandoff() {
-        guard let height = stickerKeyboardHandoffHeight else { return }
-        let guideHeight = view.bounds.maxY - view.keyboardLayoutGuide.layoutFrame.minY
-        let expectedKeyboardHeight = height - chatComposerVisualHeight
-        if stickerKeyboardInputView?.window == nil || abs(guideHeight - expectedKeyboardHeight) < 1 {
-            finishStickerKeyboardHandoff()
-        }
-    }
-
-    func finishStickerKeyboardHandoff() {
-        guard stickerKeyboardHandoffHeight != nil else { return }
-        stickerKeyboardHandoffHeight = nil
-        updateChatInputKeyboardLayoutMode()
-    }
-
     func updateInlineStickerPanelLayout() {
         guard isInlineStickerPanelVisible else { return }
         let bottomInset = view.safeAreaInsets.bottom
-        if stickerKeyboardInputView != nil {
-            inlineStickerPanel?.setKeyboardHostBottomInset(bottomInset)
-        }
         let obstruction = inlineStickerPanelContentHeight + bottomInset
-        let previousHeight = stickerKeyboardInputView?.panelHeight ?? inlineStickerPanelHeightConstraint?.constant
+        let previousHeight = inlineStickerPanelHeightConstraint?.constant
         guard let previousHeight, abs(previousHeight - obstruction) > 0.5 else { return }
         let wasNearBottom = isNearBottom()
         let historyAnchor = wasNearBottom ? nil : capturePagingAnchorIfNeeded(direction: .older)
         inlineStickerPanelHeightConstraint?.constant = obstruction
-        stickerKeyboardInputView?.panelHeight = obstruction
         applyChatComposerFrameUpdate(
             inputHeight: obstruction,
             source: .stickerPanel,
@@ -506,19 +372,19 @@ extension ChatViewController {
     func removeInlineStickerPanel() {
         guard let panel = inlineStickerPanel else { return }
         let wasVisible = isInlineStickerPanelVisible
+        cancelFallbackStickerPanelInteractiveDismissal()
         isInlineStickerPanelVisible = false
-        finishStickerKeyboardHandoff()
-        suspendStickerKeyboard()
         panel.willMove(toParent: nil)
         panel.viewIfLoaded?.removeFromSuperview()
         panel.removeFromParent()
-        stickerKeyboardResponder?.removeFromSuperview()
-        stickerKeyboardResponder = nil
         inlineStickerPanel = nil
         inlineStickerPanelHeightConstraint = nil
         stickerPackSettingsController = nil
         messagesCollectionView.keyboardDismissMode = .interactive
         xabberInputView?.isHidden = false
+        if wasVisible {
+            xabberInputView?.accessibilityElementsHidden = fallbackStickerPanelComposerAccessibilityHidden
+        }
         minimizedBotApp?.updatePresentationVisibility()
         if wasVisible {
             updateChatCollectionInsets()
@@ -543,9 +409,6 @@ extension ChatViewController {
     func keyboardDidShowNotification(_ notification: Notification) {
         self.view.layoutIfNeeded()
         self.xabberInputView?.updateBotOverlayLayout()
-        if self.xabberInputView?.textField.isFirstResponder == true {
-            finishStickerKeyboardHandoff()
-        }
         self.composerFirstFocusRecoveryState.noteKeyboardDidShow(
             isComposerFirstResponder:
                 self.xabberInputView?.textField.isFirstResponder == true
@@ -667,7 +530,6 @@ extension ChatViewController {
             viewBounds: view.bounds, keyboardFrameInView: keyboardFrame
         )
         if !self.isChatSearchInputKeyboardOwned, self.xabberInputView.textField.isFirstResponder,
-           abs(keyboardVisibleHeight - (stickerKeyboardHandoffHeight ?? 0)) > 1,
            let dockedHeight = ChatStickerPanelLayout.dockedKeyboardHeight(
                in: view.bounds, keyboardFrame: keyboardFrame
            ) {

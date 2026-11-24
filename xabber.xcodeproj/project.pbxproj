@@ -369,6 +369,7 @@
 		4EB000072FF900000ABC001 /* ChatSearchLiveQASafetyGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB000032FF900000ABC001 /* ChatSearchLiveQASafetyGate.swift */; };
 		4EB000082FF900000ABC001 /* ChatSearchLiveSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB000042FF900000ABC001 /* ChatSearchLiveSmokeTests.swift */; };
 		4EB600022FFF00000ABC001 /* AvatarPickerScreenUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB600012FFF00000ABC001 /* AvatarPickerScreenUITests.swift */; };
+		F57C71022ABC000000000001 /* ChatStickerInteractiveDismissUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F57C71012ABC000000000001 /* ChatStickerInteractiveDismissUITests.swift */; };
 		4EB100022FFA00000ABC001 /* AccountMissingCredentialPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB100012FFA00000ABC001 /* AccountMissingCredentialPolicyTests.swift */; };
 		4EB200022FFB00000ABC001 /* HostedCredentialIsolationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB200012FFB00000ABC001 /* HostedCredentialIsolationTests.swift */; };
 		4EB300022FFC00000ABC001 /* ChatSearchStressStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EB300012FFC00000ABC001 /* ChatSearchStressStateTests.swift */; };
@@ -1633,6 +1634,7 @@
 		4EB000042FF900000ABC001 /* ChatSearchLiveSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSearchLiveSmokeTests.swift; sourceTree = "<group>"; };
 		4EB000052FF900000ABC001 /* xabberUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = xabberUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		4EB600012FFF00000ABC001 /* AvatarPickerScreenUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarPickerScreenUITests.swift; sourceTree = "<group>"; };
+		F57C71012ABC000000000001 /* ChatStickerInteractiveDismissUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStickerInteractiveDismissUITests.swift; sourceTree = "<group>"; };
 		4EB100012FFA00000ABC001 /* AccountMissingCredentialPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountMissingCredentialPolicyTests.swift; sourceTree = "<group>"; };
 		4EB200012FFB00000ABC001 /* HostedCredentialIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostedCredentialIsolationTests.swift; sourceTree = "<group>"; };
 		4EAE00032FF800000ABC001 /* ChatSearchAdaptiveLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSearchAdaptiveLayout.swift; sourceTree = "<group>"; };
@@ -3104,6 +3106,7 @@
 			children = (
 				E919CCE9AA8F4AABA7B8534F /* ArchiveLoadingLiveDeviceTests.swift */,
 				4EB600012FFF00000ABC001 /* AvatarPickerScreenUITests.swift */,
+				F57C71012ABC000000000001 /* ChatStickerInteractiveDismissUITests.swift */,
 				A32010200000000000000031 /* OMEMOThreeClientLiveUIAuthorization.swift */,
 				A32010200000000000000034 /* OMEMOThreeClientLiveUITests.swift */,
 				4EB000032FF900000ABC001 /* ChatSearchLiveQASafetyGate.swift */,
@@ -7682,6 +7685,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4EB600022FFF00000ABC001 /* AvatarPickerScreenUITests.swift in Sources */,
+				F57C71022ABC000000000001 /* ChatStickerInteractiveDismissUITests.swift in Sources */,
 				A32010200000000000000032 /* OMEMOThreeClientLiveUIAuthorization.swift in Sources */,
 				08C7AA12149646198E8BEEFB /* ArchiveLoadingLiveDeviceTests.swift in Sources */,
 				A32010200000000000000035 /* OMEMOThreeClientLiveUITests.swift in Sources */,

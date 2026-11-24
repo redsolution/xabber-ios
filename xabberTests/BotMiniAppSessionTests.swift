@@ -71,30 +71,6 @@ final class BotMiniAppSessionTests: XCTestCase {
     }
 
     @MainActor
-    func testMinimizedBarIsIncludedInStickerHandoffMetricsOnce() {
-        let chat = ChatViewController()
-        chat.owner = "minimized-owner@example.com"
-        chat.jid = "minimized-bot@example.com"
-        chat.conversationType = .regular
-        chat.ownerSender = Sender(id: chat.owner, displayName: "Owner")
-        chat.opponentSender = Sender(id: chat.jid, displayName: "Bot")
-        chat.showSkeletonObserver.accept(false)
-        chat.loadViewIfNeeded()
-        chat.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        chat.view.layoutIfNeeded()
-        defer { chat.performTerminalChatResourceTeardownForTesting() }
-
-        chat.setMinimizedBotAppReservedHeight(56)
-        chat.stickerKeyboardHandoffHeight = 300
-        chat.updateChatInputKeyboardLayoutMode()
-        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight, 356, accuracy: 0.5)
-        XCTAssertEqual(chat.xabberInputViewBottomConstraint?.constant,
-                       -max(0, 300 - chat.chatComposerVisualHeight) - 56)
-        chat.stickerKeyboardHandoffHeight = nil
-        chat.setMinimizedBotAppReservedHeight(0)
-    }
-
-    @MainActor
     func testMinimizedPanelHidesForStickerAndSearchAndRetainsWebView() async throws {
         let chat = ChatViewController()
         chat.owner = "minimized-owner@example.com"
@@ -131,6 +107,7 @@ final class BotMiniAppSessionTests: XCTestCase {
         let bar = try XCTUnwrap(chat.view.subviews.compactMap { $0 as? BotMiniAppMinimizedBar }.first)
         XCTAssertFalse(bar.isHidden)
         XCTAssertEqual(chat.minimizedBotAppReservedHeight, 56)
+        let initialObstruction = chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight
 
         let picker = ChatStickerPickerViewController(owner: chat.owner, canSchedule: { false },
                                                      onSend: { _ in }, onSchedule: { _ in })
@@ -138,9 +115,13 @@ final class BotMiniAppSessionTests: XCTestCase {
         chat.setInlineStickerPanelVisible(true, animated: false)
         XCTAssertTrue(bar.isHidden)
         XCTAssertEqual(chat.minimizedBotAppReservedHeight, 0)
+        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
+                       chat.inlineStickerPanelContentHeight + chat.view.safeAreaInsets.bottom, accuracy: 0.5)
         chat.setInlineStickerPanelVisible(false, animated: false)
         XCTAssertFalse(bar.isHidden)
         XCTAssertEqual(chat.minimizedBotAppReservedHeight, 56)
+        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
+                       initialObstruction, accuracy: 0.5)
         chat.setInlineStickerPanelVisible(true, animated: false)
         XCTAssertTrue(bar.isHidden)
         chat.removeInlineStickerPanel()

@@ -62,7 +62,6 @@ extension ChatViewController: XabberInputBarDelegate {
 
     func composerTextViewDidEndEditing(_ textView: InputTextView) {
         guard textView === self.xabberInputView?.textField else { return }
-        self.finishStickerKeyboardHandoff()
         self.composerFirstFocusRecoveryState.noteEditingEnded()
         self.composerFirstFocusRecoveryWorkItem?.cancel()
         self.composerFirstFocusRecoveryWorkItem = nil
@@ -1034,8 +1033,6 @@ extension ChatViewController: XabberInputBarDelegate {
                     guard let self, self.canScheduleSticker(in: context) else { return }
                     self.sendScheduledSticker(sticker, deliverAt: date)
                 }
-                self.suspendStickerKeyboard()
-                datePicker.onDismiss = { [weak self] in self?.restoreStickerKeyboardIfNeeded() }
                 self.present(datePicker, animated: true)
             },
             onKeyboard: { [weak self] in
@@ -1050,7 +1047,6 @@ extension ChatViewController: XabberInputBarDelegate {
                       navigation.topViewController === self else { return }
                 let settings = ChatStickerPackSettingsViewController(owner: context.owner)
                 self.stickerPackSettingsController = settings
-                self.suspendStickerKeyboard()
                 navigation.pushViewController(settings, animated: true)
             }
         )

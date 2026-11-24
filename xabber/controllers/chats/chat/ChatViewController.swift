@@ -4681,14 +4681,16 @@ class ChatViewController: MessagesViewController {
     internal var lastAppliedChatKeyboardLayoutSignature: ChatKeyboardLayoutUpdateSignature?
     internal var currentChatKeyboardVisibleHeight: CGFloat = 0
     internal var lastDockedStickerPanelKeyboard: (height: CGFloat, viewSize: CGSize)?
-    internal var stickerKeyboardHandoffHeight: CGFloat?
     internal var inlineStickerPanel: ChatStickerPickerViewController?
     internal var inlineStickerPanelHeightConstraint: NSLayoutConstraint?
-    internal var stickerKeyboardResponder: ChatStickerKeyboardResponder?
-    internal var stickerKeyboardInputView: ChatStickerKeyboardInputView? {
-        stickerKeyboardResponder?.keyboardController.keyboard
-    }
     internal var isInlineStickerPanelVisible = false
+    internal var fallbackStickerPanelDragActive = false
+    internal var fallbackStickerPanelDragSettling = false
+    internal var fallbackStickerPanelDragGeneration: UInt = 0
+    internal var fallbackStickerPanelDragBoundsSize: CGSize = .zero
+    internal var fallbackStickerPanelDragOffset: CGFloat = 0
+    internal var fallbackStickerPanelActivationDistance: CGFloat = 0
+    internal var fallbackStickerPanelComposerAccessibilityHidden = false
     internal weak var stickerPackSettingsController: ChatStickerPackSettingsViewController?
 
     private var isReconcilingFocusedComposerLayout = false
@@ -5619,8 +5621,8 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        reconcileFallbackStickerPanelInteractiveBounds()
         updateInlineStickerPanelLayout()
-        reconcileStickerKeyboardHandoff()
         updateTopPanelNavigationLayout()
         commitPendingWidthTransitionLayoutRemapIfReady()
         recordWidthTransitionLayoutFinalizationObservationIfNeeded()
@@ -5707,6 +5709,9 @@ class ChatViewController: MessagesViewController {
         self.installSearchNavigationButtons()
         
         self.messagesCollectionView.keyboardDismissMode = .interactive
+        self.messagesCollectionView.panGestureRecognizer.addTarget(
+            self, action: #selector(handleStickerPanelChatPan(_:))
+        )
         let initialLayoutMetrics = ChatComposerKeyboardLayoutMetrics.make(
             visualHeight: inputHeight,
             visibleKeyboardHeight: 0,
@@ -7008,15 +7013,9 @@ class ChatViewController: MessagesViewController {
             return
         }
 
-        if let height = stickerKeyboardHandoffHeight {
-            keyboardTopConstraint.isActive = false
-            bottomConstraint.constant = -max(0, height - chatComposerVisualHeight) - minimizedBotAppReservedHeight
-            bottomConstraint.isActive = true
-        } else {
-            bottomConstraint.isActive = false
-            keyboardTopConstraint.constant = -minimizedBotAppReservedHeight
-            keyboardTopConstraint.isActive = true
-        }
+        bottomConstraint.isActive = false
+        keyboardTopConstraint.constant = -minimizedBotAppReservedHeight
+        keyboardTopConstraint.isActive = true
     }
 
     internal var chatComposerVisualHeight: CGFloat {
@@ -7036,12 +7035,6 @@ class ChatViewController: MessagesViewController {
         includesRestingComposerFrame: Bool = false
     ) -> ChatComposerKeyboardLayoutMetrics {
         let visualHeight = explicitVisualHeight ?? chatComposerVisualHeight
-        if let height = stickerKeyboardHandoffHeight {
-            return ChatComposerKeyboardLayoutMetrics(
-                visualHeight: visualHeight,
-                collectionObstructionHeight: height + minimizedBotAppReservedHeight
-            )
-        }
         let baseMetrics = ChatComposerKeyboardLayoutMetrics.make(
             visualHeight: visualHeight,
             visibleKeyboardHeight: self.currentChatKeyboardVisibleHeight,
@@ -7099,7 +7092,7 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func reconcileChatCollectionInsetsWithVisibleComposer() {
-        guard !isInlineStickerPanelVisible, stickerKeyboardHandoffHeight == nil,
+        guard !isInlineStickerPanelVisible,
               !self.isChatSearchInputKeyboardOwned,
               let inputView = self.xabberInputView,
               inputView.superview === self.view,
@@ -9109,7 +9102,6 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        restoreStickerKeyboardIfNeeded()
         ChatComposerFirstFocusDiagnostics.shared.noteChatViewDidAppear()
         if self.isHandlingCancelledInteractiveReappearance {
             self.isHandlingCancelledInteractiveReappearance = false
