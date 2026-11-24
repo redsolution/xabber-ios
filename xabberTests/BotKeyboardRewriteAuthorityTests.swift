@@ -57,6 +57,139 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         return XMPPMessage(from: try XCTUnwrap(document.rootElement()))
     }
 
+    private func startReceipt(owner: String, peer: String, id: String) -> BotStartReceipt {
+        let receipt = BotStartReceipt()
+        receipt.primary = [peer, owner].prp()
+        receipt.owner = owner
+        receipt.jid = peer
+        receipt.messageID = id
+        receipt.subscriptionRequested = true
+        receipt.subscriptionSession = "session"
+        return receipt
+    }
+
+    private func startRow(owner: String, peer: String, id: String,
+                          state: MessageStorageItem.MessageSendingState = .sended) -> MessageStorageItem {
+        let row = MessageStorageItem()
+        row.primary = "start-\(owner)-\(peer)-\(id)"
+        row.owner = owner
+        row.opponent = peer
+        row.messageId = id
+        row.archivedId = "archive-\(id)"
+        row.mamArchiveId = "mam-\(id)"
+        row.outgoing = true
+        row.body = "/start"
+        row.conversationType = .regular
+        row.state = state
+        return row
+    }
+
+    private func retractAll(from: String? = nil, to: String? = nil,
+                            conversation: String = "bot@example.test",
+                            type: String = "regular", version: String = "v2") throws -> XMPPMessage {
+        let document = try DDXMLDocument(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(from ?? owner)' to='\(to ?? owner)'>
+          <retract-all xmlns='https://xabber.com/protocol/rewrite#notify'
+            conversation='\(conversation)' type='\(type)' version='\(version)'/>
+        </message>
+        """, options: 0)
+        documents.append(document)
+        return XMPPMessage(from: try XCTUnwrap(document.rootElement()))
+    }
+
+    func testConfirmedRetractAllReleasesOnlyMatchingDeliveredStartReceipt() throws {
+        let realm = try WRealm.safe()
+        let receipt = startReceipt(owner: owner, peer: peer, id: "start-a")
+        let otherPeer = startReceipt(owner: owner, peer: "other@example.test", id: "start-b")
+        let otherOwner = startReceipt(owner: "other@example.test", peer: peer, id: "start-c")
+        let row = startRow(owner: owner, peer: peer, id: receipt.messageID)
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = row.messageId
+        chat.syncSnapshotLastArchiveId = row.archivedId
+        chat.lastMessage = row
+        try realm.write { realm.add([receipt, otherPeer, otherOwner, row, chat] as [Object]) }
+
+        XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRetractAllNotify(try retractAll()))
+
+        XCTAssertTrue(row.isInvalidated)
+        XCTAssertEqual(receipt.messageID, "")
+        XCTAssertTrue(receipt.subscriptionRequested)
+        XCTAssertEqual(receipt.subscriptionSession, "session")
+        XCTAssertEqual(otherPeer.messageID, "start-b")
+        XCTAssertEqual(otherOwner.messageID, "start-c")
+        XCTAssertEqual(chat.lastMessageId, "")
+        XCTAssertNil(chat.syncSnapshotLastArchiveId)
+        XCTAssertNil(chat.lastMessage)
+    }
+
+    func testRetractAllDoesNotClearUnmatchedSyncIdentity() throws {
+        let realm = try WRealm.safe()
+        let receipt = startReceipt(owner: owner, peer: peer, id: "start-a")
+        let row = startRow(owner: owner, peer: peer, id: receipt.messageID)
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "unknown-newer-message"
+        chat.syncSnapshotLastArchiveId = "unknown-newer-archive"
+        try realm.write { realm.add([receipt, row, chat] as [Object]) }
+
+        XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRetractAllNotify(try retractAll()))
+
+        XCTAssertEqual(receipt.messageID, "")
+        XCTAssertEqual(chat.lastMessageId, "unknown-newer-message")
+        XCTAssertEqual(chat.syncSnapshotLastArchiveId, "unknown-newer-archive")
+    }
+
+    func testUntrustedOrInvalidRetractAllCannotReleaseStartReceipt() throws {
+        for (from, to, version) in [("attacker@example.test", owner, "v2"),
+                                    (owner, "other@example.test", "v2"),
+                                    (owner, owner, "")] {
+            let realm = try WRealm.safe()
+            let receipt = startReceipt(owner: owner, peer: peer, id: "start-a")
+            let row = startRow(owner: owner, peer: peer, id: receipt.messageID)
+            try realm.write { realm.add([receipt, row] as [Object], update: .modified) }
+            let packet = try retractAll(from: from, to: to, version: version)
+            if version.isEmpty { packet.element(forName: "retract-all", xmlns: "https://xabber.com/protocol/rewrite#notify")?.removeAttribute(forName: "version") }
+
+            _ = MessageDeleteManager(withOwner: owner).readRetractAllNotify(packet)
+
+            XCTAssertEqual(receipt.messageID, "start-a", "from=\(from), to=\(to), version=\(version)")
+            try realm.write { realm.delete(realm.objects(BotStartReceipt.self)); realm.delete(realm.objects(MessageStorageItem.self)) }
+        }
+    }
+
+    func testRetractAllKeepsReceiptWhenStartIsStillPendingOrQueued() throws {
+        for pendingQueue in [false, true] {
+            let realm = try WRealm.safe()
+            let receipt = startReceipt(owner: owner, peer: peer, id: "start-a")
+            let row = startRow(owner: owner, peer: peer, id: receipt.messageID,
+                               state: pendingQueue ? .sended : .sending)
+            try realm.write {
+                realm.add([receipt, row] as [Object], update: .modified)
+                if pendingQueue {
+                    let queued = OutgoingMessageQueueItem()
+                    queued.primary = "pending-start"
+                    queued.owner = owner
+                    queued.conversationJid = peer
+                    queued.conversationType = .regular
+                    queued.originId = receipt.messageID
+                    queued.state = .awaitingReceipt
+                    realm.add(queued, update: .modified)
+                }
+            }
+
+            XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRetractAllNotify(try retractAll()))
+            XCTAssertEqual(receipt.messageID, "start-a")
+            try realm.write { realm.delete(realm.objects(BotStartReceipt.self)); realm.delete(realm.objects(OutgoingMessageQueueItem.self)) }
+        }
+    }
+
     func testRewriteAddingKeyboardRequiresSameAuthorityAsExistingKeyboard() throws {
         let row = try message(type: .regular, id: "regular")
         let realm = try WRealm.safe()

@@ -133,6 +133,58 @@ class MessageDeleteManager: AbstractXMPPManager {
                 rawValue: CommonConfigManager.shared.config.locked_conversation_type
             )
     }
+
+    /// Release the START admission only when a trusted full-history retract
+    /// actually removes the acknowledged message to which the receipt refers.
+    /// A missing row or a still-queued send cannot establish that it is safe
+    /// to admit another START.
+    private func reconcileBotStartAfterRetractAll(
+        _ message: XMPPMessage,
+        conversation: String,
+        rawType: String,
+        version: String,
+        messages: Results<MessageStorageItem>,
+        chat: LastChatsStorageItem?,
+        in realm: Realm
+    ) {
+        guard realm.isInWriteTransaction,
+              rawType == "regular" || rawType == ClientSynchronizationManager.ConversationType.regular.rawValue,
+              !version.isEmpty,
+              message.type == "headline",
+              let ownerJID = XMPPJID(string: owner), ownerJID.bare == owner,
+              let from = message.from, let to = message.to,
+              (from.full == ownerJID.bare || from.full == ownerJID.domain),
+              to.bare == ownerJID.bare,
+              XMPPJID(string: conversation)?.bare == conversation,
+              let receipt = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: [conversation, owner].prp()),
+              receipt.owner == owner, receipt.jid == conversation, !receipt.messageID.isEmpty,
+              let start = messages.first(where: {
+                  $0.messageId == receipt.messageID && $0.outgoing && $0.body == BotStartReceipt.commandText &&
+                  $0.references.isEmpty && $0.inlineForwards.isEmpty && $0.displayAs == .text
+              }),
+              !start.archivedId.isEmpty,
+              [.sended, .deliver, .read].contains(start.state),
+              realm.objects(OutgoingMessageQueueItem.self).filter(
+                  "owner == %@ AND conversationJid == %@ AND conversationType_ == %@ AND (originId == %@ OR messagePrimary == %@)",
+                  owner, conversation, ClientSynchronizationManager.ConversationType.regular.rawValue,
+                  receipt.messageID, start.primary
+              ).isEmpty else { return }
+
+        if let chat, !chat.isInvalidated {
+            let lastMessageID = chat.lastMessageId
+            if !lastMessageID.isEmpty && messages.contains(where: {
+                $0.messageId == lastMessageID || $0.archivedId == lastMessageID || $0.mamArchiveId == lastMessageID
+            }) {
+                chat.lastMessageId = ""
+            }
+            if let lastArchiveID = chat.syncSnapshotLastArchiveId, !lastArchiveID.isEmpty,
+               messages.contains(where: { $0.archivedId == lastArchiveID || $0.mamArchiveId == lastArchiveID }) {
+                chat.syncSnapshotLastArchiveId = nil
+            }
+        }
+        // Preserve the durable subscription request and its session.
+        receipt.messageID = ""
+    }
     
     internal func readRetractAllNotify(_ message: XMPPMessage) -> Bool {
         guard let retract = SCEReceivePolicy.children(of: message, named: "retract-all", xmlns: [getPrimaryNamespace(), "notify"].joined(separator: "#")).first,
@@ -175,6 +227,15 @@ class MessageDeleteManager: AbstractXMPPManager {
                 )
             if messages.isEmpty { return false }
             try realm.write {
+                self.reconcileBotStartAfterRetractAll(
+                    message,
+                    conversation: jid,
+                    rawType: conversationTypeRaw,
+                    version: version,
+                    messages: messages,
+                    chat: instance,
+                    in: realm
+                )
                 if !(instance?.isInvalidated ?? true) {
                     if let instance {
                         messages.forEach {
