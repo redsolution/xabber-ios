@@ -58,6 +58,11 @@ enum BotKeyboardGridGeometry {
 /// Presents already validated button labels. The owner resolves the opaque IDs
 /// against the current message revision when a button is activated.
 final class BotKeyboardGridView: UIView {
+    enum Style {
+        case standard
+        case inlineGlass
+    }
+
     struct Item: Equatable {
         let id: String
         let label: String
@@ -69,6 +74,17 @@ final class BotKeyboardGridView: UIView {
     private var action: ((String) -> Void)?
     private(set) var buttons: [UIButton] = []
     private var previousWidth: CGFloat = 0
+    private let style: Style
+
+    init(frame: CGRect = .zero, style: Style = .standard) {
+        self.style = style
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) {
+        style = .standard
+        super.init(coder: coder)
+    }
 
     func configure(rows: [[Item]], onTap: @escaping (String) -> Void) {
         buttons.forEach {
@@ -88,8 +104,20 @@ final class BotKeyboardGridView: UIView {
                 button.titleLabel?.textAlignment = .center
                 let inset = BotKeyboardGridGeometry.contentInset
                 button.contentEdgeInsets = UIEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
-                button.backgroundColor = .secondarySystemBackground
-                button.layer.cornerRadius = 8
+                switch style {
+                case .standard:
+                    button.backgroundColor = .secondarySystemBackground
+                    button.layer.cornerRadius = 8
+                case .inlineGlass:
+                    button.backgroundColor = .clear
+                    button.tintColor = .label
+                    let surface = UIVisualEffectView(frame: button.bounds)
+                    surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                    surface.isUserInteractionEnabled = false
+                    surface.isAccessibilityElement = false
+                    XabberGlassStyle.applySurface(to: surface, cornerStyle: .fixed(12))
+                    button.insertSubview(surface, at: 0)
+                }
                 button.isEnabled = item.enabled && !item.busy
                 button.addTarget(self, action: #selector(buttonTapped(_:)), for: .touchUpInside)
                 if item.busy {

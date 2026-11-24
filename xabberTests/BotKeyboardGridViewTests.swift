@@ -7,6 +7,35 @@ final class BotKeyboardGridViewTests: XCTestCase {
         .init(id: id ?? label, label: label, enabled: enabled, busy: busy)
     }
 
+    func testInlineButtonsUseGlassWithoutBlockingActions() throws {
+        let view = BotKeyboardGridView(style: .inlineGlass)
+        var selected: [String] = []
+        view.configure(rows: [[item("Open", id: "open")]], onTap: { selected.append($0) })
+        view.frame = CGRect(x: 0, y: 0, width: 200, height: 44)
+        view.layoutIfNeeded()
+
+        let button = try XCTUnwrap(view.buttons.first)
+        let surface = try XCTUnwrap(button.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        XCTAssertEqual(button.backgroundColor, .clear)
+        XCTAssertFalse(surface.isUserInteractionEnabled)
+        XCTAssertEqual(surface.frame, button.bounds)
+        if #available(iOS 26.0, *) {
+            XCTAssertTrue(surface.effect is UIGlassEffect)
+        } else {
+            XCTAssertTrue(surface.effect is UIBlurEffect)
+        }
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(selected, ["open"])
+    }
+
+    func testDefaultKeyboardKeepsReplyButtonAppearance() throws {
+        let view = BotKeyboardGridView()
+        view.configure(rows: [[item("Reply")]], onTap: { _ in })
+        let button = try XCTUnwrap(view.buttons.first)
+        XCTAssertEqual(button.backgroundColor, .secondarySystemBackground)
+        XCTAssertFalse(button.subviews.contains { $0 is UIVisualEffectView })
+    }
+
     func testRowsWrapAtNarrowWidthWithoutCombiningExplicitRows() {
         let view = BotKeyboardGridView()
         view.configure(rows: [[item("a"), item("b"), item("c")], [item("d")]], onTap: { _ in })
