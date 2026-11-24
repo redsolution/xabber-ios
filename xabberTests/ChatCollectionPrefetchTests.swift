@@ -200,6 +200,29 @@ final class ChatCollectionPrefetchTests: XCTestCase {
         XCTAssertEqual(request.url, previewURL)
     }
 
+    func testLocalUploadPreviewPrefetchDoesNotAuthenticateTheLocalFileAsCiphertext() throws {
+        let localURL = URL(fileURLWithPath: "/tmp/outgoing-preview.jpg")
+        let descriptor = ChatEncryptedAttachmentDescriptor(
+            metadata: ["encryption-key": "pending"], url: nil,
+            owner: "owner@example.com", referenceIdentity: "image"
+        )
+        let image = ChatCollectionPrefetchImageReference(
+            primary: "image", url: localURL, previewURL: localURL,
+            encryptedAttachment: descriptor
+        )
+        let resources = ChatCollectionPrefetchPlanner.resources(
+            for: item(primary: "message", images: [image]),
+            indexPath: IndexPath(item: 0, section: 0), context: .empty()
+        )
+        let request = try XCTUnwrap(resources.compactMap { resource -> ChatThumbnailRequest? in
+            guard case .image(_, let request) = resource else { return nil }
+            return request
+        }.first)
+
+        XCTAssertEqual(request.url, localURL)
+        XCTAssertNil(request.encryptedAttachment)
+    }
+
     func testContentPrefetcherDoesNotStartDuplicateImageWork() {
         let imageURL = URL(string: "https://cdn.example.com/duplicate.jpg")!
         let pipeline = FakeChatCollectionThumbnailPipeline()
@@ -265,6 +288,18 @@ final class ChatCollectionPrefetchTests: XCTestCase {
 
         XCTAssertEqual(ChatViewController.mapReferenceAttachments([uploading]).images.first?.url, localURL)
         XCTAssertEqual(ChatViewController.mapReferenceAttachments([uploaded]).images.first?.url, remoteURL)
+    }
+
+    func testUploadedImageKeepsLocalPreviewAndRemoteSource() throws {
+        let localURL = URL(fileURLWithPath: "/tmp/outgoing-preview.jpg")
+        let remoteURL = try XCTUnwrap(URL(string: "https://cdn.example.com/uploaded-image.jpg"))
+        let reference = mediaReference(primary: "uploaded", localURL: localURL, remoteURL: remoteURL)
+        reference.metadata?["thumbnail-uri"] = "data:image/jpeg;base64,/9j/2Q=="
+
+        let image = try XCTUnwrap(ChatViewController.mapReferenceAttachments([reference]).images.first)
+
+        XCTAssertEqual(image.previewUrl, localURL)
+        XCTAssertEqual(image.url, remoteURL)
     }
 
     func testVideoReferencesUseDefaultFrameWhenDimensionsAreMissingOrZero() {

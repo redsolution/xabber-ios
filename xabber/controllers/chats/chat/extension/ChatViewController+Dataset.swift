@@ -6565,7 +6565,7 @@ extension ChatViewController {
                 images.append(ImageAttachment(
                     primary: item.primary,
                     url: Self.imageSourceURL(for: item),
-                    previewUrl: item.wireThumbnailUrl,
+                    previewUrl: Self.localImagePreviewURL(for: item) ?? item.wireThumbnailUrl,
                     size: item.sizeInPx ?? CGSize(square: 128),
                     isSensitive: item.isSensitive,
                     isSensitiveRevealed: revealedSensitiveMediaPrimaries.contains(item.primary),
@@ -6604,14 +6604,13 @@ extension ChatViewController {
     }
 
     private static func imageSourceURL(for reference: ChatMessageReferenceSnapshot) -> URL? {
-        if let downloadUrl = reference.downloadUrl {
-            return downloadUrl
-        }
-        if let localFileUrl = reference.localFileUrl,
-           localFileUrl.isFileURL {
-            return localFileUrl
-        }
-        return nil
+        reference.downloadUrl ?? localImagePreviewURL(for: reference)
+    }
+
+    private static func localImagePreviewURL(for reference: ChatMessageReferenceSnapshot) -> URL? {
+        // Only locally prepared attachments carry a file URL in this field.
+        guard let url = reference.localFileUrl, url.isFileURL else { return nil }
+        return url
     }
 
     internal static func stickerAttachment(

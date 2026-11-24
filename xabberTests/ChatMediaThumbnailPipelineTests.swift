@@ -634,6 +634,317 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
         XCTAssertNotNil(grid.views[0].image)
     }
 
+    func testOutgoingImageRetainsLocalThumbnailAfterUploadAndAcrossCellReuse() throws {
+        let localURL = URL(fileURLWithPath: "/tmp/outgoing-preview.jpg")
+        let sourceURL = try XCTUnwrap(URL(string: "https://cdn.example.com/uploaded.jpg"))
+        let reference = MessageReferenceStorageItem()
+        reference.primary = "outgoing-image"
+        reference.kind = .media
+        reference.mimeType = "image"
+        reference.metadata = ["media-type": "image/jpeg", "width": 1_170, "height": 2_532]
+        reference.localFileUrl = localURL
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        grid.configure(ChatViewController.mapReferenceAttachments([reference]).images, representedBy: "message")
+        let localImage = UIImage()
+        serving.complete(at: 0, with: .success(.init(
+            image: localImage, pixelSize: .init(width: 180, height: 220), source: .loader
+        )))
+
+        reference.downloadUrl = sourceURL
+        reference.isUploaded = true
+        reference.metadata?["thumbnail-uri"] = "data:image/png;base64,iVBORw0KGgo="
+        let uploaded = ChatViewController.mapReferenceAttachments([reference]).images
+        grid.updateContent(uploaded, representedBy: "message")
+
+        XCTAssertEqual(serving.requests.map(\.url), [localURL])
+        XCTAssertTrue(grid.views.first?.image === localImage)
+        XCTAssertEqual(grid.views.first?.sourceURL, sourceURL)
+
+        let recreatedGrid = InlineImagesGridView(frame: grid.frame)
+        recreatedGrid.thumbnailPipeline = serving
+        recreatedGrid.configure(uploaded, representedBy: "message")
+        XCTAssertEqual(serving.requests.map(\.url), [localURL, localURL])
+    }
+
+    func testLocalPreviewRemainsVisibleAndTapRequiresExternalConsent() throws {
+        let owner = "owner@example.com"
+        let local = URL(fileURLWithPath: "/tmp/outgoing-preview.jpg")
+        let remote = try XCTUnwrap(URL(string: "https://outside.example.org/uploaded.jpg"))
+        let attachment = ImageAttachment(primary: "image", url: remote, previewUrl: local,
+                                         size: CGSize(width: 1000, height: 1000))
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        grid.configure([attachment], representedBy: "message", owner: owner)
+        let localImage = UIImage()
+        serving.complete(at: 0, with: .success(.init(
+            image: localImage, pixelSize: .init(width: 220, height: 220), source: .loader
+        )))
+        let view = try XCTUnwrap(grid.views.first)
+        XCTAssertTrue(view.image === localImage)
+        XCTAssertEqual(view.thumbnailPresentationState, .ready)
+        XCTAssertNil(view.consentURL)
+        XCTAssertTrue(grid.handleTouch(at: CGPoint(x: 110, y: 110)) { _, _, _, _ in
+            XCTFail("The external original must wait for consent")
+        })
+    }
+
+    func testLocalPreviewClearsOldConsentWhenSourceChanges() throws {
+        let local = URL(fileURLWithPath: "/tmp/outgoing-preview.jpg")
+        let oldSource = try XCTUnwrap(URL(string: "https://outside.example.org/old.jpg"))
+        let newSource = try XCTUnwrap(URL(string: "https://outside.example.org/new.jpg"))
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        func attachment(_ source: URL) -> ImageAttachment {
+            ImageAttachment(primary: "image", url: source, previewUrl: local,
+                            size: CGSize(width: 1000, height: 1000))
+        }
+        grid.configure([attachment(oldSource)], representedBy: "message")
+        let image = UIImage()
+        serving.complete(at: 0, with: .success(.init(
+            image: image, pixelSize: .init(width: 220, height: 220), source: .loader
+        )))
+        let view = try XCTUnwrap(grid.views.first)
+        view.showConsentPlaceholder(for: oldSource)
+        grid.updateContent([attachment(newSource)], representedBy: "message")
+        XCTAssertNil(view.consentURL)
+        XCTAssertEqual(view.thumbnailPresentationState, .ready)
+        XCTAssertTrue(view.image === image)
+        XCTAssertEqual(serving.requests.count, 1)
+    }
+
+    func testRemotePreviewRebindsWhenSourceChanges() throws {
+        let preview = try XCTUnwrap(URL(string: "https://outside.example.org/preview.jpg"))
+        let oldSource = try XCTUnwrap(URL(string: "https://outside.example.org/old.jpg"))
+        let newSource = try XCTUnwrap(URL(string: "https://outside.example.org/new.jpg"))
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        func attachment(_ source: URL) -> ImageAttachment {
+            ImageAttachment(primary: "image", url: source, previewUrl: preview,
+                            size: CGSize(width: 1000, height: 1000))
+        }
+        grid.configure([attachment(oldSource)], representedBy: "message")
+        let view = try XCTUnwrap(grid.views.first)
+        view.showConsentPlaceholder(for: oldSource)
+        grid.updateContent([attachment(newSource)], representedBy: "message")
+        XCTAssertNil(view.consentURL)
+        XCTAssertEqual(serving.requests.count, 2)
+        XCTAssertEqual(serving.subscriptions[0].cancelCount, 1)
+        let stale = UIImage()
+        serving.complete(at: 0, with: .success(.init(
+            image: stale, pixelSize: .init(width: 220, height: 220), source: .loader
+        )))
+        XCTAssertFalse(view.image === stale)
+    }
+
+    func testMissingLocalUploadPreviewLoadsFullRemoteSourceAndIgnoresPriorCellCompletion() throws {
+        let localURL = URL(fileURLWithPath: "/tmp/missing-preview.jpg")
+        let sourceURL = try XCTUnwrap(URL(string: "https://cdn.example.com/uploaded.jpg"))
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        let upload = ImageAttachment(
+            primary: "image", url: sourceURL, previewUrl: localURL, size: CGSize(width: 1_000, height: 1_000)
+        )
+        grid.configure([upload], representedBy: "first-message")
+
+        serving.complete(at: 0, with: .failure(.loadFailed))
+        XCTAssertEqual(serving.requests.map(\.url), [localURL, sourceURL])
+        XCTAssertEqual(grid.views[0].thumbnailPresentationState, .loading)
+
+        let nextImage = imageAttachment(primary: "image", path: "other.jpg", sensitive: false)
+        grid.updateContent([nextImage], representedBy: "other-message")
+        let staleImage = UIImage()
+        serving.complete(at: 1, with: .success(.init(
+            image: staleImage, pixelSize: .init(width: 180, height: 220), source: .loader
+        )))
+
+        XCTAssertEqual(serving.subscriptions[1].cancelCount, 1)
+        XCTAssertEqual(grid.views[0].sourceURL, nextImage.url)
+        XCTAssertFalse(grid.views[0].image === staleImage)
+    }
+
+    func testHistoricalEmbeddedThumbnailStaysVisibleUntilSharperSourceArrives() throws {
+        let attachment = try historicalEmbeddedImage()
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 180))
+        grid.thumbnailPipeline = serving
+
+        grid.configure([attachment], representedBy: "historical-message")
+        let previewRequest = try XCTUnwrap(serving.requests.first)
+        XCTAssertEqual(previewRequest.url, attachment.previewUrl)
+
+        let tinyImage = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 25)).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 12, height: 25))
+        }
+        serving.complete(at: 0, with: .success(.init(
+            image: tinyImage, pixelSize: .init(width: 12, height: 25), source: .processedMemoryCache
+        )))
+
+        XCTAssertEqual(serving.requests.map(\.url), [attachment.previewUrl, attachment.url])
+        XCTAssertTrue(grid.views.first?.image === tinyImage)
+        let sourceRequest = try XCTUnwrap(serving.requests.dropFirst().first)
+        XCTAssertEqual(sourceRequest.pixelSize, previewRequest.pixelSize)
+
+        let sharpImage = UIGraphicsImageRenderer(size: sourceRequest.displaySize.cgSize).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(origin: .zero, size: sourceRequest.displaySize.cgSize))
+        }
+        serving.complete(at: 1, with: .success(.init(
+            image: sharpImage, pixelSize: sourceRequest.pixelSize, source: .loader
+        )))
+        grid.refreshThumbnailBindings()
+
+        XCTAssertTrue(grid.views.first?.image === sharpImage)
+        XCTAssertEqual(serving.requests.count, 2)
+    }
+
+    func testUnavailableHistoricalOriginalLeavesEmbeddedThumbnailVisible() throws {
+        let attachment = try historicalEmbeddedImage()
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+
+        grid.configure([attachment], representedBy: "historical-message")
+        let tinyImage = UIImage()
+        serving.complete(at: 0, with: .success(.init(
+            image: tinyImage, pixelSize: .init(width: 12, height: 25), source: .loader
+        )))
+        XCTAssertEqual(serving.requests.count, 2)
+        guard serving.requests.count == 2 else { return }
+
+        serving.complete(at: 1, with: .failure(.loadFailed))
+        grid.updateContent([attachment], representedBy: "historical-message")
+
+        XCTAssertTrue(grid.views.first?.image === tinyImage)
+        XCTAssertEqual(grid.views.first?.thumbnailPresentationState, .ready)
+        XCTAssertEqual(serving.requests.count, 2)
+    }
+
+    func testUndecodableEmbeddedThumbnailCanStillShowHistoricalOriginal() throws {
+        let attachment = try historicalEmbeddedImage()
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+
+        grid.configure([attachment], representedBy: "historical-message")
+        serving.complete(at: 0, with: .failure(.loadFailed))
+
+        XCTAssertEqual(serving.requests.map(\.url), [attachment.previewUrl, attachment.url])
+        let original = try XCTUnwrap(serving.requests.dropFirst().first)
+        let sharpImage = UIImage()
+        serving.complete(at: 1, with: .success(.init(
+            image: sharpImage, pixelSize: original.pixelSize, source: .loader
+        )))
+        XCTAssertTrue(grid.views.first?.image === sharpImage)
+    }
+
+    func testSufficientlySharpEmbeddedPreviewDoesNotDownloadOriginal() throws {
+        let attachment = try historicalEmbeddedImage()
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 180))
+        grid.thumbnailPipeline = serving
+
+        grid.configure([attachment], representedBy: "historical-message")
+        let preview = try XCTUnwrap(serving.requests.first)
+        let sharpPreview = UIImage()
+        serving.complete(at: 0, with: .success(.init(
+            image: sharpPreview, pixelSize: preview.pixelSize, source: .loader
+        )))
+
+        XCTAssertTrue(grid.views.first?.image === sharpPreview)
+        XCTAssertEqual(serving.requests.map(\.url), [attachment.previewUrl])
+    }
+
+    func testEmbeddedPreviewUpgradePreservesProtectedOriginalTransport() throws {
+        let attachment = try historicalEmbeddedImage()
+        let descriptor = ChatEncryptedAttachmentDescriptor(
+            metadata: ["encryption-key": "malformed"],
+            url: attachment.url,
+            owner: "owner@example.com",
+            referenceIdentity: attachment.primary
+        )
+        let protectedAttachment = ImageAttachment(
+            primary: attachment.primary, url: attachment.url, previewUrl: attachment.previewUrl,
+            size: attachment.size, encryptedAttachment: descriptor
+        )
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 180))
+        grid.thumbnailPipeline = serving
+
+        grid.configure([protectedAttachment], representedBy: "historical-message")
+        serving.complete(at: 0, with: .success(.init(
+            image: UIImage(), pixelSize: .init(width: 12, height: 25), source: .loader
+        )))
+
+        XCTAssertNil(serving.requests.first?.encryptedAttachment)
+        let original = try XCTUnwrap(serving.requests.dropFirst().first)
+        XCTAssertEqual(original.url, attachment.url)
+        XCTAssertEqual(original.encryptedAttachment, descriptor)
+        XCTAssertTrue(original.encryptedAttachment?.requiresAuthentication == true)
+    }
+
+    func testEmbeddedUpgradeIgnoresStaleCompletionAfterReuse() throws {
+        let attachment = try historicalEmbeddedImage()
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        grid.configure([attachment], representedBy: "first")
+        serving.complete(at: 0, with: .success(.init(
+            image: UIImage(), pixelSize: .init(width: 12, height: 25), source: .loader
+        )))
+        XCTAssertEqual(serving.requests.count, 2)
+        guard serving.requests.count == 2 else { return }
+        let next = imageAttachment(primary: attachment.primary, path: "next.jpg", sensitive: false)
+        grid.updateContent([next], representedBy: "second")
+        let stale = UIImage()
+        serving.complete(at: 1, with: .success(.init(
+            image: stale, pixelSize: .init(width: 220, height: 220), source: .loader
+        )))
+        XCTAssertEqual(serving.subscriptions[1].cancelCount, 1)
+        XCTAssertEqual(grid.views.first?.sourceURL, next.url)
+        XCTAssertFalse(grid.views.first?.image === stale)
+    }
+
+    func testEmbeddedUpgradeAuthenticationFailureUsesUnavailableState() throws {
+        let attachment = try historicalEmbeddedImage()
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        grid.configure([attachment], representedBy: "message")
+        serving.complete(at: 0, with: .success(.init(
+            image: UIImage(), pixelSize: .init(width: 12, height: 25), source: .loader
+        )))
+        XCTAssertEqual(serving.requests.count, 2)
+        guard serving.requests.count == 2 else { return }
+        serving.complete(at: 1, with: .failure(.authenticationFailed))
+        XCTAssertEqual(grid.views.first?.thumbnailPresentationState, .unavailable)
+        XCTAssertEqual(grid.views.first?.lastThumbnailError, .authenticationFailed)
+    }
+
+    func testEmbeddedUpgradeKeepsSharperPreviewWhenOriginalIsSmaller() throws {
+        let attachment = try historicalEmbeddedImage()
+        let serving = RecordingChatThumbnailServing()
+        let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
+        grid.thumbnailPipeline = serving
+        grid.configure([attachment], representedBy: "message")
+        let preview = UIImage()
+        serving.complete(at: 0, with: .success(.init(
+            image: preview, pixelSize: .init(width: 40, height: 40), source: .loader
+        )))
+        XCTAssertEqual(serving.requests.count, 2)
+        guard serving.requests.count == 2 else { return }
+        serving.complete(at: 1, with: .success(.init(
+            image: UIImage(), pixelSize: .init(width: 20, height: 20), source: .loader
+        )))
+        XCTAssertTrue(grid.views.first?.image === preview)
+    }
+
     func testMemoryWarningCancelsPrefetchWorkButKeepsVisibleConsumerAlive() {
         let loader = FakeChatThumbnailLoader()
         let cache = FakeChatThumbnailCache()
@@ -650,6 +961,15 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
         prefetch.cancel()
         visible.cancel()
         XCTAssertEqual(loader.tasks.first?.cancelCount, 1)
+    }
+
+    private func historicalEmbeddedImage() throws -> ImageAttachment {
+        let preview = try XCTUnwrap(URL(string: "data:image/png;base64,iVBORw0KGgo="))
+        let source = try XCTUnwrap(URL(string: "https://cdn.example.com/archived-original.jpg"))
+        return ImageAttachment(
+            primary: "archived-image", url: source, previewUrl: preview,
+            size: CGSize(width: 1_170, height: 2_532)
+        )
     }
 
     private func item(imageURL: URL) -> ChatCollectionPrefetchItem {

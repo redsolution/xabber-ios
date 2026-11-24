@@ -386,7 +386,8 @@ enum ChatCollectionPrefetchPlanner {
                     url: url,
                     displaySize: displaySize(at: index, in: imageFrames, fallback: context.mediaContainerSize),
                     context: context,
-                    encryptedAttachment: url == image.url ? image.encryptedAttachment : nil,
+                    encryptedAttachment: url == image.url && image.previewURL?.isFileURL != true
+                        ? image.encryptedAttachment : nil,
                     owner: item.owner
                 )
             ))
