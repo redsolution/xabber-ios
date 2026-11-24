@@ -150,4 +150,55 @@ final class BotBadgeProjectionTests: XCTestCase {
         view.setStatus(status: .offline, entity: .contact)
         XCTAssertEqual(view.color, .clear)
     }
+
+    func testBotStatusUsesWebGlyphAndGroupStatusColors() throws {
+        let view = RoundedStatusView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
+        for status: ResourceStatus in [.online, .offline, .away] {
+            view.setStatus(status: status, entity: .groupchat)
+            let groupColor = view.color
+
+            view.setStatus(status: status, entity: .bot)
+            let icon = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+            let expected = try XCTUnwrap(UIImage(named: "bot.status.badge"))
+            XCTAssertFalse(icon.isHidden)
+            XCTAssertEqual(icon.image?.renderingMode, .alwaysTemplate)
+            XCTAssertEqual(icon.image?.pngData(), expected.pngData())
+            XCTAssertTrue(icon.tintColor.isEqual(UIColor.white))
+            for style: UIUserInterfaceStyle in [.light, .dark] {
+                let traits = UITraitCollection(userInterfaceStyle: style)
+                let expectedColor = groupColor.resolvedColor(with: traits)
+                XCTAssertEqual(icon.backgroundColor?.resolvedColor(with: traits), expectedColor)
+                XCTAssertEqual(view.color.resolvedColor(with: traits), expectedColor)
+            }
+        }
+
+        view.setStatus(status: .offline, entity: .contact)
+        let icon = try XCTUnwrap(view.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertTrue(icon.isHidden)
+        XCTAssertNil(icon.image)
+        XCTAssertEqual(view.color, .clear)
+    }
+
+    func testChatListBotBadgeMatchesGroupSizeAndResetsOnReuse() {
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 390, height: 84)
+        func configure(_ entity: RosterItemEntity) {
+            cell.configure("peer@example.test", owner: "owner@example.test", username: "Peer", attributedUsername: nil,
+                           message: "Hello", date: nil, deliveryState: nil, isMute: false, isSynced: true,
+                           isGroupchat: entity == .groupchat, status: .online, entity: entity,
+                           conversationType: entity == .groupchat ? .group : .regular,
+                           unread: 0, unreadString: nil, indicator: .clear, isDraft: false, isAttachment: false,
+                           groupchatNickname: nil, isSystem: false, subRequest: false, avatarUrl: nil,
+                           hasErrorInChat: false, verAction: false)
+            cell.layoutIfNeeded()
+        }
+        configure(.groupchat)
+        let groupFrame = cell.statusIndicator.frame
+        XCTAssertEqual(groupFrame.size, CGSize(width: 16, height: 16))
+        configure(.bot)
+        XCTAssertEqual(cell.statusIndicator.frame, groupFrame)
+        cell.prepareForReuse()
+        configure(.contact)
+        XCTAssertEqual(cell.statusIndicator.frame.size, CGSize(width: 12, height: 12))
+    }
 }

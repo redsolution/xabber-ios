@@ -511,7 +511,7 @@ class ChatListTableViewCell: UITableViewCell {
         accountIndicator.backgroundColor = color
 
         updateStatusIndicatorLayout(
-            isProminent: [.incognitoChat, .groupchat, .server, .privateChat, .issue].contains(entity)
+            isProminent: [.incognitoChat, .groupchat, .server, .privateChat, .issue, .bot].contains(entity)
         )
         
         statusIndicator.setStatus(status: status, entity: entity)

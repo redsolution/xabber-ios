@@ -129,9 +129,9 @@ class RoundedStatusView: UIView {
                 self.backgroundColor = .systemBackground
                 bringSubviewToFront(iconImageView)
             case .bot:
-                iconImageView.image = imageLiteral("badge-circle-big-bot-variant")
-                iconImageView.tintColor = self.color
-                iconImageView.backgroundColor = .clear
+                iconImageView.image = UIImage(imageLiteralResourceName: "bot.status.badge").withRenderingMode(.alwaysTemplate)
+                iconImageView.tintColor = .white
+                iconImageView.backgroundColor = self.color
                 iconImageView.isHidden = false
                 self.backgroundColor = .systemBackground
                 bringSubviewToFront(iconImageView)
