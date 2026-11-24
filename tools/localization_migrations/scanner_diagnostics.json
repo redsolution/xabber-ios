@@ -28,7 +28,7 @@
     {
       "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
       "sink": "text",
-      "value": "inline=%@ reply=%@ receipt=%@",
+      "value": "inline=%@ second=%@ reply=%@ receipt=%@",
       "reason": "Debug-only UI test fixture state."
     },
     {
