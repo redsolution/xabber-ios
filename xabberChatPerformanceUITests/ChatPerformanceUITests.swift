@@ -129,12 +129,24 @@ final class ChatPerformanceUITests: XCTestCase {
 
         let inline = app.buttons["Fixture inline button"]
         XCTAssertTrue(inline.waitForExistence(timeout: 10))
+        let secondInline = app.buttons["Fixture second inline button"]
+        XCTAssertTrue(secondInline.waitForExistence(timeout: 5))
+        XCTAssertEqual(inline.frame.minY, secondInline.frame.minY, accuracy: 1)
+        XCTAssertFalse(inline.frame.intersects(secondInline.frame))
         XCTAssertTrue(inline.isHittable)
         inline.tap()
 
         let state = app.staticTexts["chat.bot.fixture.persistence"]
         XCTAssertTrue(state.waitForExistence(timeout: 5))
         XCTAssertTrue(waitForLabel(state, containing: "inline=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+
+        if !secondInline.isHittable {
+            app.collectionViews["chat.performance.timeline"].swipeDown()
+        }
+        XCTAssertTrue(secondInline.isHittable)
+        secondInline.tap()
+        XCTAssertTrue(waitForLabel(state, containing: "second=1"), state.label)
         XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
 
         let reply = app.buttons["Fixture one-time reply"]

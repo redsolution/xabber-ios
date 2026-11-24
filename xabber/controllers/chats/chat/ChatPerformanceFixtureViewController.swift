@@ -3755,9 +3755,14 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             item.legacyBody = label
             item.botKeyboardRevision = 1
             let button = BotKeyboard.Button(id: nil, label: label, action: .send(data), documentIndex: 0)
+            var buttons = [button]
+            if kind == .inline {
+                buttons.append(BotKeyboard.Button(id: nil, label: "Fixture second inline button",
+                                                  action: .send("fixture second inline payload"), documentIndex: 1))
+            }
             let keyboard = BotKeyboard(kind: kind, begin: 0, end: label.unicodeScalars.count,
                                        language: nil, oneTime: kind == .reply, placeholder: nil,
-                                       rows: [[button]], hasRejectedButtons: false)
+                                       rows: [buttons], hasRejectedButtons: false)
             let reference = MessageReferenceStorageItem()
             reference.owner = owner
             reference.jid = jid
@@ -3788,11 +3793,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let outgoing = realm.objects(MessageStorageItem.self)
             .filter("owner == %@ AND opponent == %@ AND outgoing == true", owner, jid)
         let inline = outgoing.filter("body == %@", "fixture inline payload").count
+        let second = outgoing.filter("body == %@", "fixture second inline payload").count
         let reply = outgoing.filter("body == %@", "fixture reply payload").count
         let receipts = realm.objects(BotKeyboardReplyReceipt.self)
             .filter("owner == %@ AND jid == %@", owner, jid).count
         stateLabel.accessibilityIdentifier = "chat.bot.fixture.persistence"
-        stateLabel.text = "inline=\(inline) reply=\(reply) receipt=\(receipts)"
+        stateLabel.text = "inline=\(inline) second=\(second) reply=\(reply) receipt=\(receipts)"
     }
 
     private func makeMessage(ordinal: Int) -> MessageStorageItem {
