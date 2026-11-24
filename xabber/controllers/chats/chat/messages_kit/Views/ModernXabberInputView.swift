@@ -2939,8 +2939,10 @@ class ModernXabberInputView: UIView {
         let button = UIButton(type: .system)
         button.setTitle(L10n.text("bot_start", fallback: "Start"), for: .normal)
         button.accessibilityIdentifier = "chat-bot-start"
-        button.backgroundColor = .secondarySystemBackground
-        button.layer.cornerRadius = 16
+        button.backgroundColor = .clear
+        button.tintColor = .label
+        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.isHidden = true
         return button
     }()
@@ -3004,7 +3006,6 @@ class ModernXabberInputView: UIView {
             self.mentionPanel.removeFromSuperview()
             self.botCommandPanel.removeFromSuperview()
             self.botCommandButton.removeFromSuperview()
-            self.botStartButton.removeFromSuperview()
             self.botReplyPanel.removeFromSuperview()
             #if DEBUG
             self.botReplyPreviewPanel.removeFromSuperview()
@@ -3021,7 +3022,6 @@ class ModernXabberInputView: UIView {
             botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
             botCommandPanel.removeFromSuperview()
             botCommandButton.removeFromSuperview()
-            botStartButton.removeFromSuperview()
             botReplyPanel.removeFromSuperview()
             setBotReplyPresentation(visible: false, obstruction: 0)
             #if DEBUG
@@ -3356,6 +3356,8 @@ class ModernXabberInputView: UIView {
         self.scheduledMessagesButton.setContentCompressionResistancePriority(.required, for: .vertical)
         self.mainInputGlassView.contentView.addSubview(self.contextPreviewPanel)
         self.mainInputGlassView.contentView.addSubview(self.contentView)
+        self.botStartButton.translatesAutoresizingMaskIntoConstraints = false
+        self.mainInputGlassView.contentView.addSubview(self.botStartButton)
         self.contentView.addSubview(self.textField)
         self.contentView.addSubview(self.stickerButton)
         self.contentView.addSubview(self.scheduledMessagesButton)
@@ -3938,6 +3940,11 @@ class ModernXabberInputView: UIView {
             self.mainInputGlassView.topAnchor.constraint(equalTo: self.mainInputShadowView.topAnchor),
             self.mainInputGlassView.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
 
+            self.botStartButton.leadingAnchor.constraint(equalTo: self.mainInputGlassView.contentView.leadingAnchor),
+            self.botStartButton.trailingAnchor.constraint(equalTo: self.mainInputGlassView.contentView.trailingAnchor),
+            self.botStartButton.topAnchor.constraint(equalTo: self.mainInputGlassView.contentView.topAnchor),
+            self.botStartButton.bottomAnchor.constraint(equalTo: self.mainInputGlassView.contentView.bottomAnchor),
+
             self.attachButton.leadingAnchor.constraint(equalTo: self.leadingAnchor),
             self.attachButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
             self.attachButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
@@ -4014,7 +4021,6 @@ class ModernXabberInputView: UIView {
         self.layoutLiquidGlassAppearance()
         self.layoutStickerSuggestions()
         self.layoutBotCommands()
-        self.layoutBotStart()
         self.layoutBotReplyPanel()
         #if DEBUG
         self.layoutBotReplyPreview()
@@ -4442,7 +4448,6 @@ class ModernXabberInputView: UIView {
 
     func updateBotOverlayLayout() {
         layoutBotCommands()
-        layoutBotStart()
         layoutBotReplyPanel()
         #if DEBUG
         layoutBotReplyPreview()
@@ -4599,20 +4604,27 @@ class ModernXabberInputView: UIView {
     }
 
     private func updateBotStartControl() {
-        let visible = botStartVisible && botStartAction != nil && state == .normal && botCommandPanel.isHidden
+        let visible = botStartVisible && botStartAction != nil && state == .normal
         botStartButton.isHidden = !visible
         botStartButton.isEnabled = visible && botStartEnabled
-        if visible, let host = botOverlayHost, botStartButton.superview !== host {
-            host.addSubview(botStartButton)
+        contentView.isHidden = visible
+        if visible {
+            // The start action replaces the editor; dismiss any transient UI
+            // anchored to an editor that is no longer visible.
+            botCommandMenuForced = false
+            dismissedBotCommandQuery = nil
+            presentedBotCommandScope = nil
+            botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+            botCommandButton.isHidden = true
+            botCommandPanel.update([])
+            hideMentionSuggestions()
+            hideStickerSuggestions()
+            if textField.isFirstResponder { textField.resignFirstResponder() }
         }
-        layoutBotStart()
         layoutBotReplyPanel()
-    }
-
-    private func layoutBotStart() {
-        guard let host = botOverlayHost, botStartButton.superview === host else { return }
-        let width = max(72, botStartButton.intrinsicContentSize.width + 24)
-        botStartButton.frame = convert(CGRect(x: bounds.width - width - 4, y: -38, width: width, height: 32), to: host)
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
     }
 
     @objc private func onBotStart() {

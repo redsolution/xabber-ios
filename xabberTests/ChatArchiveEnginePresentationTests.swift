@@ -10,6 +10,95 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     )
 
     @MainActor
+    func testBotStartWaitsForAuthoritativeEmptyArchiveAndTracksState() throws {
+        try withBotStartFixture { controller, _ in
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "An archive that has not loaded is not known to be empty")
+            controller.archiveWindowState = .authoritativeEmpty(target: .latest,
+                freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "empty-bot"))
+            XCTAssertTrue(controller.xabberInputView.botStartVisible)
+            controller.archiveWindowState = .skeleton(reason: .offline, target: .latest)
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "A stale empty result must not survive loss of archive authority")
+        }
+    }
+
+    @MainActor
+    func testBotStartDisappearsWhenAnyIncomingOrOutgoingHistoryArrives() throws {
+        for outgoing in [false, true] {
+            try withBotStartFixture { controller, realm in
+                controller.archiveWindowState = .authoritativeEmpty(target: .latest,
+                    freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "empty-bot"))
+                XCTAssertTrue(controller.xabberInputView.botStartVisible)
+                let item = message(primary: "bot-history-\(outgoing)", archiveID: "5")
+                item.body = outgoing ? "Hi" : "Welcome"
+                item.outgoing = outgoing
+                try realm.write { realm.add(item) }
+                pumpBotStartNotifications()
+                XCTAssertFalse(controller.xabberInputView.botStartVisible, "Any real history must remove Start")
+            }
+        }
+    }
+
+    @MainActor
+    func testBotStartDoesNotHideDraftOrKnownRemoteHistory() throws {
+        try withBotStartFixture { controller, realm in
+            let chat = LastChatsStorageItem()
+            chat.jid = conversation.jid
+            chat.conversationType = .regular
+            chat.setPrimary(withOwner: conversation.owner)
+            chat.draftMessage = "unsent draft"
+            try realm.write { realm.add(chat) }
+            controller.archiveWindowState = .authoritativeEmpty(target: .latest,
+                freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "empty-bot"))
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "Existing drafts must remain editable")
+
+            try realm.write {
+                chat.draftMessage = nil
+                chat.lastMessageId = "server-has-history"
+            }
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "A sync preview is evidence of existing history")
+        }
+    }
+
+    @MainActor
+    private func withBotStartFixture(_ body: (ChatViewController, Realm) throws -> Void) throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "bot-start-history-\(UUID().uuidString)")
+        let previousAccounts = AccountManager.shared.users
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "bot-start-history-account"))
+        AccountManager.shared.users = previousAccounts.filter { $0.jid != conversation.owner } + [account]
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = .regular
+        controller.archiveWindowIntent = ArchiveWindowIntent(conversation: conversation,
+            locator: .latest, contextBefore: 20, contextAfter: 0, priority: .target)
+        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        controller.xabberInputView = ModernXabberInputView(frame: CGRect(x: 0, y: 800, width: 390, height: 44))
+        defer {
+            controller.setBotCommandObservationForTests(active: false)
+            account.queue.sync {}
+            AccountManager.shared.users = previousAccounts
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let realm = try WRealm.safe()
+        try BotCatalogStore(owner: conversation.owner).confirmBot(jid: conversation.jid, realm: realm)
+        controller.setBotCommandObservationForTests(active: true)
+        pumpBotStartNotifications()
+        XCTAssertTrue(controller.xabberInputView.botCommandsAllowed, "Fixture must confirm the bot before checking Start")
+        try body(controller, realm)
+    }
+
+    @MainActor
+    private func pumpBotStartNotifications() {
+        let end = Date().addingTimeInterval(0.3)
+        while Date() < end {
+            _ = RunLoop.current.run(mode: .default, before: min(end, Date().addingTimeInterval(0.01)))
+        }
+    }
+
+    @MainActor
     func testCachedMessagesStayVisibleWithTerminalRecoveryAndWithoutOfflineBanner() throws {
         for state: ArchiveWindowState in [
             .skeleton(reason: .offline, target: .latest),

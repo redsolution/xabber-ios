@@ -851,6 +851,7 @@ extension ChatViewController: XabberInputBarDelegate {
     
     func onTextDidChange(to text: String?) {
         self.draftMessageText.accept(text)
+        self.refreshBotStartVisibility()
     }
 
     func sendButtonLongPressMenuRequested(sourceView: UIView, payload _: ComposerMessagePayload) {

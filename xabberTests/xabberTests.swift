@@ -4838,6 +4838,55 @@ final class CreateNewEntityBotTests: XCTestCase {
 
 @MainActor
 final class ComposerBotStartTests: XCTestCase {
+    func testStartReplacesInputInsideItsExistingGlassSurface() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 700, width: 390, height: 64))
+        host.view.addSubview(input)
+        input.textField.text = "draft"
+        input.botStartAction = {}
+        input.botStartVisible = true
+        input.botStartEnabled = true
+        input.layoutIfNeeded()
+
+        let inputSurface = try XCTUnwrap(input.contentView.superview)
+        XCTAssertTrue(input.botStartButton.superview === inputSurface)
+        XCTAssertTrue(input.contentView.isHidden, "The editor is replaced, not covered by a separate overlay")
+        XCTAssertFalse(input.botStartButton.isHidden)
+        XCTAssertEqual(input.botStartButton.frame, inputSurface.bounds)
+        XCTAssertGreaterThan(input.botStartButton.bounds.width, 150)
+        XCTAssertEqual(input.botStartButton.backgroundColor, .clear)
+        let center = input.botStartButton.convert(
+            CGPoint(x: input.botStartButton.bounds.midX, y: input.botStartButton.bounds.midY), to: input
+        )
+        XCTAssertTrue(input.hitTest(center, with: nil) === input.botStartButton)
+        XCTAssertEqual(input.textField.text, "draft")
+
+        input.botStartVisible = false
+        XCTAssertTrue(input.botStartButton.isHidden)
+        XCTAssertFalse(input.contentView.isHidden)
+        XCTAssertEqual(input.textField.text, "draft")
+    }
+
+    func testStartReplacementYieldsToNonComposerStatesAndReturns() {
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 0, width: 390, height: 64))
+        input.botStartAction = {}
+        input.botStartVisible = true
+        input.botStartEnabled = true
+        XCTAssertTrue(input.contentView.isHidden)
+
+        input.state = .search
+        XCTAssertTrue(input.botStartButton.isHidden)
+        XCTAssertFalse(input.contentView.isHidden)
+        input.state = .normal
+        XCTAssertFalse(input.botStartButton.isHidden)
+        XCTAssertTrue(input.contentView.isHidden)
+    }
+
     func testDelayedStartRejectsReplacedStreamAndReconnectedGeneration() {
         XCTAssertTrue(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 1, sameStream: true, authenticated: true))
         XCTAssertFalse(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 2, sameStream: true, authenticated: true))

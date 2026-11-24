@@ -2697,9 +2697,13 @@ class ChatViewController: MessagesViewController {
     var archiveEnginePresentationDemandEngine: AccountArchiveEngine?
     var archivePreparedOpenIntent: ArchiveWindowIntent?
     var archivePreparedOpenRequest: ChatOpenMessageRequest?
-    var archiveWindowState: ArchiveWindowState?
+    var archiveWindowState: ArchiveWindowState? {
+        didSet { refreshBotStartVisibility() }
+    }
     var archiveWindowActivity: ArchiveWindowActivity = .idle
-    var archiveWindowIntent: ArchiveWindowIntent?
+    var archiveWindowIntent: ArchiveWindowIntent? {
+        didSet { refreshBotStartVisibility() }
+    }
     var archiveWindowApplyGeneration: UInt64 = 0
     var archiveWindowAuthoritativeEmptyApplyGeneration: UInt64?
     var archiveWindowAuthoritativeEmptyMappingGeneration: Int?
@@ -2898,6 +2902,9 @@ class ChatViewController: MessagesViewController {
     private var botStartReceiptToken: NotificationToken?
     private var botStartRosterToken: NotificationToken?
     private var botStartBlockToken: NotificationToken?
+    private var botStartHistoryToken: NotificationToken?
+    private var botStartChatToken: NotificationToken?
+    private var botStartVisibilityRefresh: (() -> Void)?
     private var botStartRetryConfirmed = false
     private var botReplyMessageToken: NotificationToken?
     private var botReplyReceiptToken: NotificationToken?
@@ -10012,8 +10019,29 @@ enum BotStartExecution {
 }
 
 extension ChatViewController {
+    /// Refresh when the archive state or composer text changes without a Realm write.
+    internal func refreshBotStartVisibility() {
+        botStartVisibilityRefresh?()
+    }
+
+    private static func botStartHasKnownHistory(in realm: Realm, owner: String, jid: String) -> Bool {
+        let chat = realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular))
+        if chat?.lastMessage != nil || chat?.lastMessageId.isEmpty == false ||
+            chat?.syncSnapshotLastArchiveId?.isEmpty == false { return true }
+        return !realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND isDeleted == false",
+            owner, jid, ClientSynchronizationManager.ConversationType.regular.rawValue
+        ).isEmpty
+    }
+
     private func stopObservingBotCommandCatalog() {
         botCommandObservationGeneration &+= 1
+        botStartVisibilityRefresh = nil
+        botStartHistoryToken?.invalidate()
+        botStartHistoryToken = nil
+        botStartChatToken?.invalidate()
+        botStartChatToken = nil
         botReplyMessageToken?.invalidate()
         botReplyMessageToken = nil
         botReplyReceiptToken?.invalidate()
@@ -10149,18 +10177,31 @@ extension ChatViewController {
                   let realm = try? WRealm.safe() else { return }
             let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
             let receipt = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey)
-            let historicalStart = realm.objects(MessageStorageItem.self)
-                .filter("owner == %@ AND opponent == %@ AND body == %@ AND outgoing == true AND isDeleted == false AND conversationType_ == %@",
-                        owner, bare, "/start", ClientSynchronizationManager.ConversationType.regular.rawValue)
-                .contains { $0.references.isEmpty && $0.inlineForwards.isEmpty && $0.displayAs == .text }
+            let chat = realm.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: bare, owner: owner, conversationType: .regular))
+            let isAuthoritativeEmpty: Bool
+            if case .authoritativeEmpty(target: .latest, freshnessToken: _) = self.archiveWindowState,
+               self.archiveWindowIntent?.conversation == self.archiveEngineConversationKey,
+               self.archiveWindowIntent?.locator == .latest {
+                isAuthoritativeEmpty = true
+            } else {
+                isAuthoritativeEmpty = false
+            }
+            let hasDraft = chat?.draftMessage?.isEmpty == false ||
+                self.xabberInputView?.textField.text?.isEmpty == false
             self.xabberInputView?.botStartVisible = self.botCommandSnapshot?.isBot == true
-                && !blocked && !historicalStart && (receipt?.messageID.isEmpty ?? true)
+                && !blocked && isAuthoritativeEmpty && !hasDraft
+                && !Self.botStartHasKnownHistory(in: realm, owner: owner, jid: bare)
+                && (receipt?.messageID.isEmpty ?? true)
             self.xabberInputView?.botStartEnabled = !blocked && account.xmppStream.isAuthenticated
         }
+        botStartVisibilityRefresh = refreshStart
         xabberInputView?.botStartAction = { [weak self, weak account] in
             guard let self, let account, self.botCommandObservationGeneration == generation,
                   self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
                   self.conversationType == .regular,
+                  self.xabberInputView?.botStartVisible == true,
+                  self.xabberInputView?.textField.text?.isEmpty != false,
                   AccountManager.shared.find(for: owner) === account,
                   BotStartFlights.begin(receiptKey) else { return }
             self.xabberInputView?.botStartEnabled = false
@@ -10189,7 +10230,12 @@ extension ChatViewController {
                               sameStream: stream === user.xmppStream,
                               authenticated: stream.isAuthenticated),
                           let realm = try? WRealm.safe() else { return false }
-                    return realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+                    let chat = realm.object(ofType: LastChatsStorageItem.self,
+                        forPrimaryKey: LastChatsStorageItem.genPrimary(jid: bare, owner: owner, conversationType: .regular))
+                    return realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil &&
+                        BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true &&
+                        chat?.draftMessage?.isEmpty != false &&
+                        !Self.botStartHasKnownHistory(in: realm, owner: owner, jid: bare)
                 }
                 guard current(), let realm = try? WRealm.safe() else { finish(false, false); return }
                 guard user.roster.isInitialRosterAuthoritative else {
@@ -10233,6 +10279,13 @@ extension ChatViewController {
         }
         botStartReceiptToken = realm.objects(BotStartReceipt.self).filter("primary == %@", receiptKey).observe { _ in refreshStart() }
         botStartRosterToken = realm.objects(RosterStorageItem.self).filter("primary == %@", RosterStorageItem.genPrimary(jid: bare, owner: owner)).observe { _ in refreshStart() }
+        botStartHistoryToken = realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@",
+            owner, bare, ClientSynchronizationManager.ConversationType.regular.rawValue
+        ).observe { _ in refreshStart() }
+        botStartChatToken = realm.objects(LastChatsStorageItem.self).filter("primary == %@",
+            LastChatsStorageItem.genPrimary(jid: bare, owner: owner, conversationType: .regular)
+        ).observe { _ in refreshStart() }
         botStartBlockToken = realm.objects(BlockStorageItem.self).filter("primary == %@", receiptKey).observe { [weak self, weak account] _ in
             guard let self, let account,
                   self.botCommandObservationGeneration == generation,
