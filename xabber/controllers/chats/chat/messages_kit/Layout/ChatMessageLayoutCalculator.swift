@@ -10,6 +10,18 @@
 import Foundation
 import UIKit
 
+/// The bubble body excludes the space reserved for its tail, even for the
+/// no-tail style. Incoming bubbles mirror this space to the leading edge.
+enum ChatMessageBubbleGeometry {
+    static let tailPadding: CGFloat = 8
+
+    static func bodyFrame(in frame: CGRect, side: MessageSide) -> CGRect {
+        let inset = min(tailPadding, max(0, frame.width))
+        return CGRect(x: frame.minX + (side == .left ? inset : 0), y: frame.minY,
+                      width: max(0, frame.width - inset), height: frame.height)
+    }
+}
+
 enum ChatMessageLayoutCalculator {
     static func measure(
         _ message: ChatViewController.Datasource,
@@ -140,10 +152,20 @@ enum ChatMessageLayoutCalculator {
                 }
             }
 
-            if !keyboardRows.isEmpty {
-                container.width = max(container.width, maxWidth)
-            }
             container.width += messageContainerPadding.horizontal + CommonMessageSizeCalculator.tailWidth
+            let keyboardFont: UIFont?
+            if keyboardRows.isEmpty {
+                keyboardFont = nil
+            } else {
+                let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(rawValue: context.contentSizeCategory))
+                let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+                keyboardFont = font
+                let maximumBodyWidth = max(1, maxWidth + messageContainerPadding.horizontal +
+                                           CommonMessageSizeCalculator.tailWidth - ChatMessageBubbleGeometry.tailPadding)
+                let keyboardWidth = inlineKeyboardPreferredWidth(rows: keyboardRows, font: font,
+                                                                 maximumWidth: maximumBodyWidth)
+                container.width = max(container.width, keyboardWidth + ChatMessageBubbleGeometry.tailPadding)
+            }
             container.width = max(
                 container.width,
                 timeMarkerSize.width + CommonMessageSizeCalculator.tailWidth +
@@ -157,18 +179,17 @@ enum ChatMessageLayoutCalculator {
                     (timeMarkerWithBackplate ? 7 : 2)
             )
             let keyboardSize: CGSize
-            if keyboardRows.isEmpty {
-                keyboardSize = .zero
-            } else {
-                let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(rawValue: context.contentSizeCategory))
-                let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+            if let font = keyboardFont {
+                let keyboardWidth = max(0, container.width - ChatMessageBubbleGeometry.tailPadding)
                 let labels = keyboardRows.flatMap { $0 }
                 let keyboardLayout = BotKeyboardGridGeometry.layout(
-                    rowCounts: keyboardRows.map(\.count), width: container.width, rightToLeft: false
+                    rowCounts: keyboardRows.map(\.count), width: keyboardWidth, rightToLeft: false
                 ) { index, width in
                     BotKeyboardGridGeometry.buttonHeight(label: labels[index], width: width, font: font)
                 }
-                keyboardSize = CGSize(width: container.width, height: keyboardLayout.height)
+                keyboardSize = CGSize(width: keyboardWidth, height: keyboardLayout.height)
+            } else {
+                keyboardSize = .zero
             }
             let forwardsContainer = message.forwards.isEmpty
                 ? .zero
@@ -507,6 +528,26 @@ enum ChatMessageLayoutCalculator {
                 width -= CGFloat(8 * inlineLevel)
             }
             return max(1, width)
+        }
+
+        /// Rows use equal-width columns; make the bubble wide enough for the
+        /// widest label in each row where the available space permits it.
+        private func inlineKeyboardPreferredWidth(rows: [[String]], font: UIFont, maximumWidth: CGFloat) -> CGFloat {
+            let availableWidth = max(1, maximumWidth)
+            return rows.reduce(CGFloat.zero) { result, row in
+                guard !row.isEmpty else { return result }
+                let widestLabel = row.map { label in
+                    (label as NSString).boundingRect(
+                        with: CGSize(width: availableWidth, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        attributes: [.font: font], context: nil
+                    ).width
+                }.max() ?? 0
+                let buttonWidth = max(BotKeyboardGridGeometry.minimumWidth,
+                                      ceil(widestLabel) + BotKeyboardGridGeometry.contentInset * 2)
+                let rowWidth = buttonWidth * CGFloat(row.count) + BotKeyboardGridGeometry.spacing * CGFloat(row.count - 1)
+                return max(result, min(availableWidth, rowWidth))
+            }
         }
 
         private func labelSize(for text: NSAttributedString?, maxWidth: CGFloat) -> CGSize {

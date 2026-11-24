@@ -43,13 +43,15 @@ final class TextMessageCellLayoutTests: XCTestCase {
         let cell = makeCell()
         let attributes = makeAttributes(textSize: CGSize(width: 210, height: 84))
         attributes.warningInlineViewSize = CGSize(width: 210, height: 34)
-        attributes.botKeyboardInlineViewSize = CGSize(width: 240, height: 50)
+        attributes.botKeyboardInlineViewSize = CGSize(width: 232, height: 50)
         attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 194)
         attributes.messageContainerSize = CGSize(width: 240, height: 140)
+        attributes.side = .left
         cell.apply(attributes)
 
         XCTAssertTrue(cell.botKeyboardGrid.superview === cell.backgroundContentView)
-        XCTAssertEqual(cell.botKeyboardGrid.frame.minX, cell.messageContainerView.frame.minX)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.minX, cell.messageContainerView.frame.minX + 8)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.maxX, cell.messageContainerView.frame.maxX)
         XCTAssertEqual(cell.botKeyboardGrid.frame.minY, cell.messageContainerView.frame.maxY + 4)
         XCTAssertEqual(cell.botKeyboardGrid.frame.size, attributes.botKeyboardInlineViewSize)
         XCTAssertLessThanOrEqual(cell.botKeyboardGrid.frame.maxY, attributes.frame.height)
@@ -60,16 +62,61 @@ final class TextMessageCellLayoutTests: XCTestCase {
         let attributes = makeAttributes(textSize: CGSize(width: 180, height: 20))
         attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 120)
         attributes.messageContainerSize = CGSize(width: 240, height: 60)
-        attributes.botKeyboardInlineViewSize = CGSize(width: 240, height: 50)
+        attributes.botKeyboardInlineViewSize = CGSize(width: 232, height: 50)
         attributes.side = .right
 
         cell.apply(attributes)
-        XCTAssertEqual(cell.botKeyboardGrid.frame.maxX, cell.messageContainerView.frame.maxX)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.minX, cell.messageContainerView.frame.minX)
+        XCTAssertEqual(cell.botKeyboardGrid.frame.maxX, cell.messageContainerView.frame.maxX - 8)
         XCTAssertEqual(cell.botKeyboardGrid.frame.minY, cell.messageContainerView.frame.maxY + 4)
 
         attributes.botKeyboardInlineViewSize = .zero
         cell.apply(attributes)
         XCTAssertEqual(cell.botKeyboardGrid.frame, .zero)
+    }
+
+    func testInlineKeyboardMatchesVisibleBubbleBodyForBothSides() throws {
+        for side: MessageSide in [.left, .right] {
+            let cell = makeCell()
+            let attributes = makeAttributes(textSize: CGSize(width: 180, height: 20))
+            attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 120)
+            attributes.messageContainerSize = CGSize(width: 240, height: 60)
+            attributes.botKeyboardInlineViewSize = CGSize(width: 232, height: 50)
+            attributes.side = side
+            cell.apply(attributes)
+            cell.messageContainerView.setNeedsLayout()
+            cell.messageContainerView.layoutIfNeeded()
+
+            let bubble = cell.messageContainerView.bubble
+            let mask = try XCTUnwrap(bubble.layer.mask as? CAShapeLayer)
+            let body = bubble.convert(try XCTUnwrap(mask.path).boundingBoxOfPath, to: cell.backgroundContentView)
+            XCTAssertEqual(cell.botKeyboardGrid.frame.minX, body.minX, accuracy: 0.01)
+            XCTAssertEqual(cell.botKeyboardGrid.frame.maxX, body.maxX, accuracy: 0.01)
+        }
+    }
+
+    func testInlineKeyboardUsesVisibleBubbleCornerRadiiAfterMirroring() {
+        let cell = makeCell()
+        let attributes = makeAttributes(textSize: CGSize(width: 180, height: 20))
+        attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 120)
+        attributes.messageContainerSize = CGSize(width: 240, height: 60)
+        attributes.botKeyboardInlineViewSize = CGSize(width: 232, height: 50)
+        cell.apply(attributes)
+
+        for side: MessageSide in [.left, .right] {
+            for topCorner in [false, true] {
+                cell.messageContainerView.configure(tail: "no_tail", side: side, radiusLU: 3,
+                                                    radiusRU: 5, radiusRB: 7, radiusLB: 9,
+                                                    padding: 8, topCorner: topCorner)
+                attributes.side = side
+                cell.layoutBotKeyboardGrid(with: attributes)
+                let radii = cell.botKeyboardGrid.inlineCornerRadii
+                var expected: [CGFloat] = [3, 5, 7, 9] // TL, TR, BR, BL
+                if side == .left { expected = [expected[1], expected[0], expected[3], expected[2]] }
+                if topCorner { expected = [expected[3], expected[2], expected[1], expected[0]] }
+                XCTAssertEqual([radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft], expected)
+            }
+        }
     }
 
     func testKeyboardButtonRemainsHittableOutsideBubble() throws {
