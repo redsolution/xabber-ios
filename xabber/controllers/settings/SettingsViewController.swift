@@ -886,15 +886,26 @@ class SettingsViewController: BaseViewController {
     }
 
     @objc private func cloudStorageGalleryDidChange(_ notification: Notification) {
-        guard notification.userInfo?["jid"] as? String == self.jid else { return }
+        guard let changedJid = notification.userInfo?["jid"] as? String else { return }
+        if Thread.isMainThread {
+            applyCloudStorageGalleryChange(for: changedJid)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.applyCloudStorageGalleryChange(for: changedJid)
+            }
+        }
+    }
+
+    private func applyCloudStorageGalleryChange(for changedJid: String) {
+        guard changedJid == jid else { return }
         do {
             let realm = try WRealm.safe()
             updateCloudStorageQuota(
                 from: realm.object(ofType: AccountQuotaStorageItem.self, forPrimaryKey: self.jid),
-                reloadRow: true
+                reloadRow: isViewLoaded
             )
         } catch {
-            updateCloudStorageQuota(from: nil, reloadRow: true)
+            updateCloudStorageQuota(from: nil, reloadRow: isViewLoaded)
         }
     }
 
