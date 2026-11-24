@@ -4,6 +4,28 @@ import XCTest
 
 @MainActor
 final class BotReplyPreviewTests: XCTestCase {
+    func testReplyKeyboardToggleUsesComposerGlassWhenCollapsedAndExpanded() throws {
+        let panel = BotReplyKeyboardPanel()
+        panel.frame = CGRect(x: 0, y: 0, width: 280, height: 180)
+        panel.layoutIfNeeded()
+        let surface = try XCTUnwrap(panel.toggleButton.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        XCTAssertEqual(panel.backgroundColor, .clear)
+        XCTAssertEqual(surface.layer.cornerRadius, XabberGlassStyle.cornerRadius)
+        XCTAssertFalse(surface.isUserInteractionEnabled)
+        if #available(iOS 26.0, *) {
+            let effect = try XCTUnwrap(surface.effect as? UIGlassEffect)
+            XCTAssertTrue(effect.isInteractive)
+        } else {
+            XCTAssertTrue(surface.effect is UIBlurEffect)
+        }
+        panel.toggleButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(panel.isExpanded)
+        XCTAssertFalse(panel.toggleButton.isHidden)
+        XCTAssertEqual(surface.layer.cornerRadius, XabberGlassStyle.cornerRadius)
+        panel.toggleButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isExpanded)
+    }
+
     func testReplyPanelScrollsCollapsesAndUsesStableButtonID() {
         let panel = BotReplyKeyboardPanel()
         var selected: [String] = []

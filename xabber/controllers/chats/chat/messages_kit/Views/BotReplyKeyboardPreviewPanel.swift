@@ -24,8 +24,16 @@ final class BotReplyKeyboardPanel: UIView {
         addSubview(toggleButton)
         addSubview(scrollView)
         scrollView.addSubview(grid)
-        backgroundColor = .secondarySystemBackground
-        layer.cornerRadius = 8
+        backgroundColor = .clear
+        scrollView.backgroundColor = .secondarySystemBackground
+        scrollView.layer.cornerRadius = 8
+        let toggleSurface = UIVisualEffectView(frame: toggleButton.bounds)
+        toggleSurface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        XabberGlassStyle.applySurface(to: toggleSurface, role: .clearInputSurface,
+                                      cornerStyle: .fixed(XabberGlassStyle.cornerRadius), interactive: true)
+        toggleSurface.isUserInteractionEnabled = false
+        toggleSurface.isAccessibilityElement = false
+        toggleButton.insertSubview(toggleSurface, at: 0)
         toggleButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
         toggleButton.titleLabel?.adjustsFontForContentSizeCategory = true
         toggleButton.titleLabel?.numberOfLines = 0
