@@ -10358,6 +10358,360 @@ final class PresenceManagerRealmWriteTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCanonicalGroupPresenceStoresFullResourceAndMarksUnavailableOffline() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-presence-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "Group")
+        let first = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Stage</name></info></group><show>chat</show><status>discussion</status><priority>3</priority></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(first))
+        XCTAssertTrue(waitUntil { realm.refresh(); return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary)?.status == .chat })
+        let resource = try XCTUnwrap(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(resource.statusExt, ResourceStorageItem.pendingGroupStatusExt)
+        XCTAssertEqual(resource.statusMessage, "discussion")
+        XCTAssertEqual(resource.priority, 3)
+        XCTAssertTrue(realm.objects(GroupSelfMembershipStorageItem.self).isEmpty)
+        XCTAssertNil(realm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: group, owner: owner)))
+
+        let confirmedChat = LastChatsStorageItem()
+        confirmedChat.jid = "Stage@EXAMPLE.COM"
+        confirmedChat.conversationType = .group
+        confirmedChat.setPrimary(withOwner: owner)
+        try realm.write { realm.add(confirmedChat) }
+
+        let update = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'/><show>away</show><status>Changed</status></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(update))
+        XCTAssertTrue(waitUntil { realm.refresh(); return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary)?.status == .away })
+        XCTAssertEqual(resource.statusMessage, "Changed")
+        XCTAssertEqual(resource.statusExt, RosterItemEntity.groupchat.rawValue, "Mixed-case sync JID confirms the same group")
+        XCTAssertEqual(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND jid == %@", owner, group).count, 1)
+
+        let unavailable = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group' type='unavailable'><group xmlns='https://xabber.com/protocol/groups'/></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(unavailable))
+        XCTAssertTrue(waitUntil { realm.refresh(); return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary)?.status == .offline })
+    }
+
+    func testRejectedOrTombstonedGroupPresenceCannotCreateResource() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-presence-rejected-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).recordDeletion(owner: owner, groupJID: group)
+        let tombstoned = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Old</name></info></group></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(tombstoned))
+        let malformed = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='other@example.com/Group'><group xmlns='https://xabber.com/protocol/groups'/><group xmlns='https://xabber.com/protocol/groups'/></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(malformed))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        realm.refresh()
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@", owner).isEmpty)
+        XCTAssertTrue(realm.objects(GroupSnapshotStorageItem.self).isEmpty)
+    }
+
+    func testGroupSubscriptionPresenceDoesNotPretendResourceIsOnline() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-subscription-presence-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let subscribed = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence type='subscribed' from='stage@example.com/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Stage</name></info></group></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(subscribed))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        realm.refresh()
+        XCTAssertEqual(realm.objects(GroupSnapshotStorageItem.self).first?.name, "Stage")
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@", owner).isEmpty)
+    }
+
+    func testInactiveGroupPresenceCannotRecreateOnlineResource() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-inactive-presence-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(
+            GroupSnapshot(jid: group, settings: GroupSettings(state: .inactive)), owner: owner, groupJID: group)
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'/><show>chat</show></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        realm.refresh()
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@", owner).isEmpty)
+    }
+
+    func testNewSessionRemovesStaleGroupResources() throws {
+        let owner = "owner@example.com"
+        let manager = PresenceManager(withOwner: owner, withoutSubscribtion: true)
+        let realm = try WRealm.safe()
+        let resource = ResourceStorageItem()
+        resource.owner = owner
+        resource.jid = "stage@example.com"
+        resource.resource = "Group"
+        resource.primary = ResourceStorageItem.genPrimary(jid: resource.jid, owner: owner, resource: resource.resource)
+        resource.entity = .groupchat
+        resource.status = .online
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = "other@example.com"
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: pending.jid, owner: owner, resource: pending.resource)
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        pending.status = .online
+        let legacy = [RosterItemEntity.privateChat, .incognitoChat].enumerated().map { index, entity in
+            let row = ResourceStorageItem()
+            row.owner = owner
+            row.jid = "legacy-\(index)@example.com"
+            row.resource = "Group"
+            row.primary = ResourceStorageItem.genPrimary(jid: row.jid, owner: owner, resource: row.resource)
+            row.entity = entity
+            row.status = .online
+            return row
+        }
+        let server = ResourceStorageItem()
+        server.owner = owner
+        server.jid = "example.com"
+        server.resource = "server"
+        server.primary = ResourceStorageItem.genPrimary(jid: server.jid, owner: owner, resource: server.resource)
+        server.entity = .server
+        let serverPrimary = server.primary
+        try realm.write { realm.add([resource, pending] + legacy + [server]) }
+
+        manager.resetResourcesForNewSession(keepingCurrentResource: "phone")
+
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt == %@", owner, RosterItemEntity.groupchat.rawValue).isEmpty)
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt == %@", owner, ResourceStorageItem.pendingGroupStatusExt).isEmpty)
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt IN %@", owner, [RosterItemEntity.privateChat.rawValue, RosterItemEntity.incognitoChat.rawValue]).isEmpty)
+        XCTAssertNotNil(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: serverPrimary))
+    }
+
+    func testPendingGroupPresenceNeverReplacesOrSuppliesRosterContactResource() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let jid = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "pending-group-roster-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let roster = RosterStorageItem()
+        roster.owner = owner
+        roster.jid = jid
+        roster.primary = RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        try realm.write { realm.add(roster) }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(jid)/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Stage</name></info></group><show>chat</show></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+        XCTAssertTrue(waitUntil {
+            realm.refresh()
+            return realm.object(ofType: ResourceStorageItem.self,
+                forPrimaryKey: ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "Group"))?.statusExt == ResourceStorageItem.pendingGroupStatusExt
+        })
+        XCTAssertNil(roster.getPrimaryResource(), "Provisional group presence is not a contact resource")
+
+        let contact = ResourceStorageItem()
+        contact.owner = owner
+        contact.jid = jid
+        contact.resource = "phone"
+        contact.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "phone")
+        contact.status = .away
+        try realm.write { realm.add(contact) }
+        XCTAssertEqual(roster.getPrimaryResource()?.resource, "phone")
+        XCTAssertEqual(roster.getPrimaryResource()?.status, .away)
+        XCTAssertTrue(realm.objects(GroupSelfMembershipStorageItem.self).isEmpty)
+    }
+
+    func testPendingGroupPresenceCannotOverwriteAContactWithTheSameFullJID() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let jid = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "pending-group-collision-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let roster = RosterStorageItem()
+        roster.owner = owner
+        roster.jid = jid
+        roster.primary = RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        let contact = ResourceStorageItem()
+        contact.owner = owner
+        contact.jid = jid
+        contact.resource = "Group"
+        contact.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "Group")
+        contact.status = .away
+        try realm.write {
+            realm.add(roster)
+            realm.add(contact)
+        }
+        let attempted = expectation(description: "group persistence attempted")
+        account.presences.presencePersistenceAttemptObserver = { attempted.fulfill() }
+        defer { account.presences.presencePersistenceAttemptObserver = nil }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(jid)/Group'><group xmlns='https://xabber.com/protocol/groups'/><show>chat</show></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+        wait(for: [attempted], timeout: 2)
+        XCTAssertTrue(waitUntil { account.isActionQueueQuiescentForTests })
+        realm.refresh()
+        XCTAssertEqual(roster.getPrimaryResource()?.statusExt, RosterItemEntity.contact.rawValue)
+        XCTAssertEqual(roster.getPrimaryResource()?.status, .away)
+    }
+
+    func testRealContactPresenceReplacesPendingMarkerWithSameFullJID() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let jid = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "pending-to-contact-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(GroupSnapshot(jid: jid), owner: owner, groupJID: jid)
+        let roster = RosterStorageItem()
+        roster.owner = owner
+        roster.jid = jid
+        roster.primary = RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        let chat = LastChatsStorageItem()
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = jid
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "Group")
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        try realm.write {
+            realm.add(roster)
+            realm.add(chat)
+            realm.add(pending)
+        }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='\(jid)/Group'><show>chat</show></presence>"))
+        XCTAssertFalse(account.routeCanonicalGroupPresence(presence), "Unconfirmed group metadata cannot divert regular-chat status")
+        XCTAssertTrue(account.presences.read(withPresence: presence))
+        XCTAssertTrue(waitUntil {
+            realm.refresh()
+            return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: pending.primary)?.statusExt == RosterItemEntity.contact.rawValue
+        })
+        XCTAssertEqual(roster.getPrimaryResource()?.status, .chat)
+    }
+
+    func testBareUnavailableMarksGroupResourcesOfflineWithoutLeaving() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-unavailable-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let repository = GroupRepository(realm: realm)
+        try repository.setSelfMembership(.both, memberID: "self", owner: owner, groupJID: group)
+        try repository.applySnapshot(GroupSnapshot(jid: group, info: GroupInfo(name: "Stage")), owner: owner, groupJID: group)
+        try realm.write {
+            for name in ["Group", "other"] {
+                let row = ResourceStorageItem()
+                row.owner = owner
+                row.jid = group
+                row.resource = name
+                row.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: name)
+                row.entity = .groupchat
+                row.status = .online
+                realm.add(row)
+            }
+        }
+
+        let unavailable = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='\(group)' type='unavailable'/>"))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(unavailable))
+        XCTAssertTrue(waitUntil {
+            realm.refresh()
+            let rows = realm.objects(ResourceStorageItem.self).filter("owner == %@ AND jid == %@", owner, group)
+            return rows.count == 2 && rows.allSatisfy { $0.status == .offline }
+        })
+        XCTAssertEqual(realm.objects(GroupSelfMembershipStorageItem.self).first?.stateRaw, GroupSelfMembershipState.both.rawValue)
+        XCTAssertEqual(realm.objects(GroupSnapshotStorageItem.self).first?.name, "Stage")
+    }
+
+    func testBareUnsubscribeForUnconfirmedGroupDoesNotDeleteProvisionalState() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-unconfirmed-unsubscribe-test"))
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(GroupSnapshot(jid: group), owner: owner, groupJID: group)
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = group
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "Group")
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        try realm.write { realm.add(pending) }
+
+        for type in ["unsubscribe", "unsubscribed"] {
+            let presence = try XCTUnwrap(XMPPPresence(xmlString: "<presence type='\(type)' from='\(group)/Group'/>"))
+            XCTAssertFalse(account.routeCanonicalGroupPresence(presence))
+            XCTAssertNotNil(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: pending.primary))
+            XCTAssertEqual(realm.objects(GroupSnapshotStorageItem.self).count, 1)
+            XCTAssertTrue(realm.objects(GroupSelfMembershipStorageItem.self).isEmpty)
+        }
+    }
+
+    func testBareUnsubscribedDeletesConfirmedGroupWithoutSelfMember() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-confirmed-unsubscribe-test"))
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(GroupSnapshot(jid: group), owner: owner, groupJID: group)
+        let chat = LastChatsStorageItem()
+        chat.jid = "Stage@EXAMPLE.COM"
+        chat.conversationType = .group
+        chat.setPrimary(withOwner: owner)
+        let chatPrimary = chat.primary
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = group
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "Group")
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        let contact = ResourceStorageItem()
+        contact.owner = owner
+        contact.jid = group
+        contact.resource = "phone"
+        contact.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "phone")
+        let contactPrimary = contact.primary
+        let message = MessageStorageItem()
+        message.primary = "mixed-case-group-message"
+        message.owner = owner
+        message.opponent = "Stage@EXAMPLE.COM"
+        message.conversationType = .group
+        try realm.write {
+            realm.add(chat)
+            realm.add(pending)
+            realm.add(contact)
+            realm.add(message)
+        }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: "<presence type='unsubscribed' from='\(group)/Group'/>"))
+
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+
+        realm.refresh()
+        XCTAssertNil(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: chatPrimary))
+        XCTAssertTrue(realm.objects(GroupSnapshotStorageItem.self).isEmpty)
+        XCTAssertEqual(realm.objects(GroupSelfMembershipStorageItem.self).first?.stateRaw, GroupSelfMembershipState.none.rawValue)
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt == %@", owner, ResourceStorageItem.pendingGroupStatusExt).isEmpty)
+        XCTAssertNotNil(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: contactPrimary))
+        XCTAssertNil(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: "mixed-case-group-message"))
+    }
+
     func testContactPresenceParseCreatesResourceOutsideWriteTransaction() throws {
         let owner = "owner@example.com"
         let contact = "contact@example.com"

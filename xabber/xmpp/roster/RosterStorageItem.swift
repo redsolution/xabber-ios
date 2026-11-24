@@ -130,7 +130,8 @@ class RosterStorageItem: Object {
             let realm = try WRealm.safe()
             if let resource = realm
                 .objects(ResourceStorageItem.self)
-                .filter("owner == %@ AND jid == %@", self.owner, self.jid)
+                .filter("owner == %@ AND jid == %@ AND statusExt != %@", self.owner, self.jid,
+                        ResourceStorageItem.pendingGroupStatusExt)
                 .sorted(by: [
                     SortDescriptor(keyPath: "timestamp", ascending: false),
                     SortDescriptor(keyPath: "priority", ascending: false)

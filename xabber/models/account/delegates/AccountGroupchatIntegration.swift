@@ -777,6 +777,22 @@ enum CanonicalGroupRegularShadowPolicy {
 }
 
 enum GroupConversationProjectionStore {
+    /// Synchronization can preserve the server's JID casing, while the group
+    /// repository uses a normalized bare JID for identity.
+    static func conversations(
+        owner: String,
+        groupJID: String,
+        conversationType: ClientSynchronizationManager.ConversationType,
+        in realm: Realm
+    ) -> Results<LastChatsStorageItem> {
+        let bareOwner = GroupStorageKey.bareJID(owner)
+        let bareGroup = GroupStorageKey.bareJID(groupJID)
+        return realm.objects(LastChatsStorageItem.self).filter(
+            "owner ==[c] %@ AND conversationType_ == %@ AND (jid ==[c] %@ OR jid BEGINSWITH[c] %@)",
+            bareOwner, conversationType.rawValue, bareGroup, bareGroup + "/"
+        )
+    }
+
     static func deactivationTargets(
         owner: String,
         groupJID: String,
@@ -812,10 +828,7 @@ enum GroupConversationProjectionStore {
             conversationType: .group
         )
         let mutation = {
-            guard realm.object(
-                ofType: LastChatsStorageItem.self,
-                forPrimaryKey: primary
-            ) == nil else {
+            guard conversations(owner: owner, groupJID: groupJID, conversationType: .group, in: realm).isEmpty else {
                 return
             }
             let item = LastChatsStorageItem()
@@ -839,16 +852,18 @@ enum GroupConversationProjectionStore {
         let type = ClientSynchronizationManager.ConversationType.group.rawValue
         try realm.write {
             realm.delete(
-                realm.objects(LastChatsStorageItem.self).filter(
-                    "owner == %@ AND jid == %@ AND conversationType_ == %@",
-                    owner,
-                    groupJID,
-                    type
+                realm.objects(ResourceStorageItem.self).filter(
+                    "owner ==[c] %@ AND jid ==[c] %@ AND statusExt IN %@",
+                    owner, groupJID, [RosterItemEntity.groupchat.rawValue, RosterItemEntity.privateChat.rawValue,
+                                      RosterItemEntity.incognitoChat.rawValue, ResourceStorageItem.pendingGroupStatusExt]
                 )
             )
             realm.delete(
+                conversations(owner: owner, groupJID: groupJID, conversationType: .group, in: realm)
+            )
+            realm.delete(
                 realm.objects(MessageMediaAttachmentStorageItem.self).filter(
-                    "owner == %@ AND jid == %@ AND conversationType_ == %@",
+                    "owner ==[c] %@ AND jid ==[c] %@ AND conversationType_ == %@",
                     owner,
                     groupJID,
                     type
@@ -856,7 +871,7 @@ enum GroupConversationProjectionStore {
             )
             realm.delete(
                 realm.objects(MessageReferenceStorageItem.self).filter(
-                    "owner == %@ AND jid == %@ AND conversationType_ == %@",
+                    "owner ==[c] %@ AND jid ==[c] %@ AND conversationType_ == %@",
                     owner,
                     groupJID,
                     type
@@ -864,7 +879,7 @@ enum GroupConversationProjectionStore {
             )
             realm.delete(
                 realm.objects(XMPPMessageScheduleStorageItem.self).filter(
-                    "owner == %@ AND conversation == %@ AND conversationType_ == %@",
+                    "owner ==[c] %@ AND conversation ==[c] %@ AND conversationType_ == %@",
                     owner,
                     groupJID,
                     type
@@ -872,7 +887,7 @@ enum GroupConversationProjectionStore {
             )
             realm.delete(
                 realm.objects(RegularChatArchiveSyncStateStorageItem.self).filter(
-                    "owner == %@ AND jid == %@ AND conversationType_ == %@",
+                    "owner ==[c] %@ AND jid ==[c] %@ AND conversationType_ == %@",
                     owner,
                     groupJID,
                     type
@@ -880,7 +895,7 @@ enum GroupConversationProjectionStore {
             )
             realm.delete(
                 realm.objects(ChatLocalHistoryIndexStorageItem.self).filter(
-                    "owner == %@ AND jid == %@ AND conversationType_ == %@",
+                    "owner ==[c] %@ AND jid ==[c] %@ AND conversationType_ == %@",
                     owner,
                     groupJID,
                     type
@@ -888,7 +903,7 @@ enum GroupConversationProjectionStore {
             )
             realm.delete(
                 realm.objects(MessageStorageItem.self).filter(
-                    "owner == %@ AND opponent == %@ AND conversationType_ == %@",
+                    "owner ==[c] %@ AND opponent ==[c] %@ AND conversationType_ == %@",
                     owner,
                     groupJID,
                     type
@@ -909,22 +924,51 @@ extension Account {
     func routeCanonicalGroupPresence(_ presence: XMPPPresence) -> Bool {
         do {
             var knownGroupJIDs = Set<String>()
-            let isBareTerminalPresence = presence.element(
+            let isPresenceWithoutGroupPayload = presence.element(
                 forName: "group",
                 xmlns: GroupProtocolNamespace.groups
-            ) == nil && ["unsubscribe", "unsubscribed", "unavailable"].contains(
-                presence.attributeStringValue(forName: "type") ?? ""
-            )
-            if isBareTerminalPresence,
+            ) == nil
+            if isPresenceWithoutGroupPayload,
                let fromJID = presence.from,
                fromJID.user != nil,
                let realm = try? WRealm.safe() {
                 let from = fromJID.bare
                 let groupJID = GroupStorageKey.bareJID(from)
-                if let _ = try? GroupRepository(realm: realm).activeGroup(
-                    owner: jid,
-                    groupJID: groupJID
-                ) {
+                let primary = GroupStorageKey.groupPrimary(owner: jid, groupJID: groupJID)
+                let membership = realm.object(ofType: GroupSelfMembershipStorageItem.self, forPrimaryKey: primary)
+                let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: primary)
+                let hasChat = !GroupConversationProjectionStore.conversations(
+                    owner: jid, groupJID: groupJID, conversationType: .group, in: realm
+                ).isEmpty
+                let hasRegularChat = !GroupConversationProjectionStore.conversations(
+                    owner: jid, groupJID: groupJID, conversationType: .regular, in: realm
+                ).isEmpty
+                let hasResource: Bool
+                if let resource = fromJID.resource, !resource.isEmpty {
+                    let resourcePrimary = ResourceStorageItem.genPrimary(jid: groupJID, owner: jid, resource: resource)
+                    let status = (realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: resourcePrimary) ??
+                        realm.objects(ResourceStorageItem.self).filter(
+                            "owner ==[c] %@ AND jid ==[c] %@ AND resource == %@", jid, groupJID, resource
+                        ).first)?.statusExt
+                    hasResource = [RosterItemEntity.groupchat.rawValue, RosterItemEntity.privateChat.rawValue,
+                                   RosterItemEntity.incognitoChat.rawValue, ResourceStorageItem.pendingGroupStatusExt].contains(status ?? "")
+                } else {
+                    hasResource = !realm.objects(ResourceStorageItem.self).filter(
+                        "owner ==[c] %@ AND jid ==[c] %@ AND statusExt IN %@", jid, groupJID,
+                        [RosterItemEntity.groupchat.rawValue, RosterItemEntity.privateChat.rawValue,
+                         RosterItemEntity.incognitoChat.rawValue, ResourceStorageItem.pendingGroupStatusExt]
+                    ).isEmpty
+                }
+                let presenceType = presence.attributeStringValue(forName: "type")
+                let isTerminalSubscription = presenceType == "unsubscribe" || presenceType == "unsubscribed"
+                let isActiveGroup = (isTerminalSubscription || (hasRegularChat && !hasChat)) &&
+                    (try? GroupRepository(realm: realm).activeGroup(owner: jid, groupJID: groupJID)) != nil
+                if isTerminalSubscription && (isActiveGroup || hasChat) {
+                    knownGroupJIDs.insert(groupJID)
+                } else if !isTerminalSubscription,
+                   membership?.stateRaw != GroupSelfMembershipState.none.rawValue,
+                   snapshot?.lifecycleStateRaw != GroupLifecycleState.inactive.rawValue,
+                   hasChat || isActiveGroup || (!hasRegularChat && (snapshot != nil || hasResource)) {
                     knownGroupJIDs.insert(groupJID)
                 }
             }
@@ -935,6 +979,9 @@ extension Account {
                 return false
             }
             _ = try groupEventProcessor.process(event)
+            if case .reducer = event {
+                presences.enqueueCanonicalGroupPresence(presence)
+            }
             return true
         } catch {
             DDLogError("Group presence rejected: \(error)")

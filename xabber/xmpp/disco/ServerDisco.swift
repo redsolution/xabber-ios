@@ -1363,7 +1363,9 @@ class ServerDiscoManager: AbstractXMPPManager {
     func requestIdentityForAllResources(_ xmppStream: XMPPStream, for jid: String) {
         do {
             let realm = try WRealm.safe()
-            realm.objects(ResourceStorageItem.self).filter("owner == %@ AND jid == %@", self.owner, jid).forEach {
+            realm.objects(ResourceStorageItem.self).filter(
+                "owner == %@ AND jid == %@ AND statusExt != %@", self.owner, jid, ResourceStorageItem.pendingGroupStatusExt
+            ).forEach {
                 if let jid = XMPPJID(string: jid, resource: $0.resource) {
                     requestIdentity(xmppStream, for: jid) // fail when resources not found
                 }
