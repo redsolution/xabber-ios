@@ -38,6 +38,12 @@ enum AppLoggingPolicy {
     ) -> Bool {
         developerSettingEnabled
     }
+
+    /// Explicit, per-launch debugging opt-in. Release builds always retain the
+    /// mini-app privacy formatter, regardless of the launch environment.
+    static func shouldRedactMiniAppWireLogs(isDebugBuild: Bool, environment: [String: String]) -> Bool {
+        !isDebugBuild || environment["XABBER_UNREDACTED_LOGS"] != "1"
+    }
 }
 
 /// The framework owns wire logging. Remove complete mini-app records at each
@@ -190,7 +196,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let isReleaseBuild = false
         #endif
 
-        DDOSLogger.sharedInstance.logFormatter = MiniAppWireLogFormatter(previous: DDOSLogger.sharedInstance.logFormatter)
+        #if DEBUG
+        let isDebugBuild = true
+        #else
+        let isDebugBuild = false
+        #endif
+        let redactMiniAppWireLogs = AppLoggingPolicy.shouldRedactMiniAppWireLogs(
+            isDebugBuild: isDebugBuild, environment: ProcessInfo.processInfo.environment
+        )
+        if redactMiniAppWireLogs {
+            DDOSLogger.sharedInstance.logFormatter = MiniAppWireLogFormatter(previous: DDOSLogger.sharedInstance.logFormatter)
+        }
         DDLog.add(
             DDOSLogger.sharedInstance,
             with: AppLoggingPolicy.osLogLevel(isRelease: isReleaseBuild)
@@ -202,7 +218,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
         if shouldEnableFileLogging {
             let fileLogger = DDFileLogger()
-            fileLogger.logFormatter = MiniAppWireLogFormatter(previous: fileLogger.logFormatter)
+            if redactMiniAppWireLogs {
+                fileLogger.logFormatter = MiniAppWireLogFormatter(previous: fileLogger.logFormatter)
+            }
             fileLogger.doNotReuseLogFiles = true
             fileLogger.rollingFrequency = 60 * 60 * 24
             fileLogger.logFileManager.maximumNumberOfLogFiles = 12

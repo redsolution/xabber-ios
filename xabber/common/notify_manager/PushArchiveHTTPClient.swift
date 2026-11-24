@@ -353,12 +353,13 @@ final class PushArchiveHTTPClient: NSObject, URLSessionDataDelegate {
 
     static func diagnosticBody(_ data: Data) -> String {
         if let text = String(data: data, encoding: .utf8) {
-            return "encoding=utf8 bytes=\(data.count)\n\(PushExtensionDiagnostics.redactBotControl(text))"
+            return "encoding=utf8 bytes=\(data.count)\n\(PushExtensionDiagnostics.prepareBotControlForLogging(text))"
         }
         let candidates = [String(decoding: data, as: UTF8.self),
                           String(data: data, encoding: .utf16LittleEndian),
                           String(data: data, encoding: .utf16BigEndian)]
-        if candidates.compactMap({ $0 }).contains(where: { PushExtensionDiagnostics.redactBotControl($0) != $0 }) {
+        if !PushExtensionDiagnostics.unredactedLoggingEnabled(),
+           candidates.compactMap({ $0 }).contains(where: { PushExtensionDiagnostics.redactBotControl($0) != $0 }) {
             return "encoding=binary bytes=\(data.count) bot_payload_redacted"
         }
         return "encoding=base64 bytes=\(data.count)\n\(data.base64EncodedString())"

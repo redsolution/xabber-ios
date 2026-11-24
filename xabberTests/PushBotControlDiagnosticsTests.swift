@@ -3,6 +3,17 @@ import XCTest
 @testable import xabber
 
 final class PushBotControlDiagnosticsTests: XCTestCase {
+    func testUnredactedLoggingOptInDoesNotChangeBotPayloadDetector() {
+        let xml = "<message><webapp-data xmlns='https://xabber.com/protocol/webapp#data'>fixture-secret</webapp-data></message>"
+        XCTAssertFalse(PushExtensionDiagnostics.prepareBotControlForLogging(xml, environment: [:]).contains("fixture-secret"))
+        #if DEBUG
+        XCTAssertEqual(PushExtensionDiagnostics.prepareBotControlForLogging(xml, environment: ["XABBER_UNREDACTED_LOGS": "1"]), xml)
+        #else
+        XCTAssertFalse(PushExtensionDiagnostics.prepareBotControlForLogging(xml, environment: ["XABBER_UNREDACTED_LOGS": "1"]).contains("fixture-secret"))
+        #endif
+        XCTAssertNotEqual(PushExtensionDiagnostics.redactBotControl(xml), xml)
+    }
+
     func testRedactsMiniAppDataAndPrivateStorage() {
         for xml in [
             "<message><webapp-data xmlns='https://xabber.com/protocol/webapp#data'>payload-secret</webapp-data></message>",

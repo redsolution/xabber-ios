@@ -57,8 +57,23 @@ final class PushExtensionDiagnostics {
         return "event=bot_payload_redacted"
     }
 
+    /// Keep payload detection independent from the explicit, per-process
+    /// diagnostic opt-in. A notification extension does not inherit the host's
+    /// launch environment and therefore keeps its normal filtering.
+    static func unredactedLoggingEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        #if DEBUG
+        return environment["XABBER_UNREDACTED_LOGS"] == "1"
+        #else
+        return false
+        #endif
+    }
+
+    static func prepareBotControlForLogging(_ value: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        unredactedLoggingEnabled(environment: environment) ? value : redactBotControl(value)
+    }
+
     func record(_ rawMessage: String) {
-        let message = Self.redactBotControl(rawMessage)
+        let message = Self.prepareBotControlForLogging(rawMessage)
         lock.lock()
         let timestamp = formatter.string(from: Date())
         let prefix = "PUSH_EXTENSION \(timestamp) pid=\(ProcessInfo.processInfo.processIdentifier)"

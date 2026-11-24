@@ -3,6 +3,13 @@ import CocoaLumberjack
 @testable import xabber
 
 final class XMPPWireLoggingOwnershipTests: XCTestCase {
+    func testUnredactedWireLoggingRequiresExplicitDebugOptIn() {
+        XCTAssertTrue(AppLoggingPolicy.shouldRedactMiniAppWireLogs(isDebugBuild: true, environment: [:]))
+        XCTAssertTrue(AppLoggingPolicy.shouldRedactMiniAppWireLogs(isDebugBuild: true, environment: ["XABBER_UNREDACTED_LOGS": "0"]))
+        XCTAssertFalse(AppLoggingPolicy.shouldRedactMiniAppWireLogs(isDebugBuild: true, environment: ["XABBER_UNREDACTED_LOGS": "1"]))
+        XCTAssertTrue(AppLoggingPolicy.shouldRedactMiniAppWireLogs(isDebugBuild: false, environment: ["XABBER_UNREDACTED_LOGS": "1"]))
+    }
+
     func testDebugSinkAdmitsTheNativeFrameworkSendAndReceiveFlags() {
         let level = AppLoggingPolicy.osLogLevel(isRelease: false).rawValue
         // XMPPLogging.h uses its own SEND/RECV_POST bits, above DDLogFlag.debug.

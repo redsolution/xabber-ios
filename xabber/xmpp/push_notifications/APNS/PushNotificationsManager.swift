@@ -674,7 +674,7 @@ class PushNotificationsManager: AbstractXMPPManager {
             ? PushHTTPIQ.endpointsRequest(id: id)
             : PushHTTPIQ.tokenRequest(id: id)
         NSLog("HTTP_IQ_ARCHIVE event=request_queued operation=\(request.endpoint == nil ? "endpoints" : "token") namespace=\(PushHTTPIQ.namespace)")
-        NSLog("HTTP_IQ_ARCHIVE request XML:\n%@", PushExtensionDiagnostics.redactBotControl(iq.prettyXMLString ?? iq.xmlString))
+        NSLog("HTTP_IQ_ARCHIVE request XML:\n%@", PushExtensionDiagnostics.prepareBotControlForLogging(iq.prettyXMLString ?? iq.xmlString))
         stream.send(iq)
     }
 
@@ -703,7 +703,7 @@ class PushNotificationsManager: AbstractXMPPManager {
         guard iq.elementID == request.id, queryIds.contains(request.id),
               iq.iqType == .result || iq.iqType == .error,
               iq.to == nil || iq.to?.full == request.streamJID || iq.to?.full == request.owner else { return false }
-        NSLog("HTTP_IQ_ARCHIVE response XML:\n%@", PushExtensionDiagnostics.redactBotControl(iq.prettyXMLString ?? iq.xmlString))
+        NSLog("HTTP_IQ_ARCHIVE response XML:\n%@", PushExtensionDiagnostics.prepareBotControlForLogging(iq.prettyXMLString ?? iq.xmlString))
         guard iq.iqType == .result else {
             NSLog("HTTP_IQ_ARCHIVE event=rejected condition=\(PushRegistrationErrorCondition.classify(iq).rawValue)")
             cancelHTTPArchiveRequestLocked()
