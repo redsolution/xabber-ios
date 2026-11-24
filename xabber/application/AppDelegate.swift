@@ -73,6 +73,21 @@ final class MiniAppWireLogFormatter: NSObject, DDLogFormatter {
     }
 }
 
+#if DEBUG
+/// An explicitly enabled diagnostic sink that bypasses OSLog's level filtering.
+/// DDAbstractLogger provides its own serial queue; the message is written in full.
+final class UnredactedDiagnosticStdoutLogger: DDAbstractLogger {
+    static func record(message: String, context: Int) -> Data {
+        Data(("[DD context=\(context)] " + message + "\n").utf8)
+    }
+
+    override func log(message logMessage: DDLogMessage) {
+        let data = Self.record(message: logMessage.message, context: logMessage.context)
+        try? FileHandle.standardOutput.write(contentsOf: data)
+    }
+}
+#endif
+
 func getAppVersion() -> String {
     let dictionary = Bundle.main.infoDictionary!
     let version = dictionary["CFBundleShortVersionString"] as? String ?? "0"
@@ -211,6 +226,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             DDOSLogger.sharedInstance,
             with: AppLoggingPolicy.osLogLevel(isRelease: isReleaseBuild)
         )
+        #if DEBUG
+        if !redactMiniAppWireLogs {
+            DDLog.add(UnredactedDiagnosticStdoutLogger(), with: .all)
+        }
+        #endif
         let shouldEnableFileLogging =
             AppLoggingPolicy.shouldEnablePersistentLogging(
                 developerSettingEnabled: SettingManager.logEnabled

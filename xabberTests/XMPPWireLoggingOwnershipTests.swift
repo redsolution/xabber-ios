@@ -3,6 +3,16 @@ import CocoaLumberjack
 @testable import xabber
 
 final class XMPPWireLoggingOwnershipTests: XCTestCase {
+    #if DEBUG
+    func testUnredactedStdoutRecordPreservesWholeMessageForEveryContext() {
+        let message = "RECV: <message>Привет\n<value>fixture</value></message>"
+        for context in [5222, 0, 42] {
+            let expected = "[DD context=\(context)] " + message + "\n"
+            XCTAssertEqual(UnredactedDiagnosticStdoutLogger.record(message: message, context: context), Data(expected.utf8))
+        }
+    }
+    #endif
+
     func testUnredactedWireLoggingRequiresExplicitDebugOptIn() {
         XCTAssertTrue(AppLoggingPolicy.shouldRedactMiniAppWireLogs(isDebugBuild: true, environment: [:]))
         XCTAssertTrue(AppLoggingPolicy.shouldRedactMiniAppWireLogs(isDebugBuild: true, environment: ["XABBER_UNREDACTED_LOGS": "0"]))
