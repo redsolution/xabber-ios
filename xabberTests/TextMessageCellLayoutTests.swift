@@ -91,6 +91,30 @@ final class TextMessageCellLayoutTests: XCTestCase {
         XCTAssertEqual(tappedID, "button")
     }
 
+    func testCollectionRoutesInlineKeyboardTouchesToControls() throws {
+        let collection = MessagesCollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 120),
+                                                collectionViewLayout: MessagesCollectionViewFlowLayout())
+        let cell = TextMessageCell(frame: collection.bounds)
+        collection.addSubview(cell)
+        let attributes = makeAttributes(textSize: CGSize(width: 180, height: 20))
+        attributes.frame = collection.bounds
+        attributes.messageContainerSize = CGSize(width: 240, height: 60)
+        attributes.botKeyboardInlineViewSize = CGSize(width: 240, height: 50)
+        cell.botKeyboardGrid.configure(rows: [[.init(id: "button", label: "Choose")]]) { _ in }
+        cell.apply(attributes)
+        cell.botKeyboardGrid.layoutIfNeeded()
+
+        let button = try XCTUnwrap(cell.botKeyboardGrid.buttons.first)
+        let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: collection)
+        let hit = collection.hitTest(point, with: nil)
+        XCTAssertTrue(hit === button || hit?.isDescendant(of: button) == true)
+        XCTAssertFalse(collection.shouldReceiveMessageGestureTouch(from: hit))
+        XCTAssertTrue(collection.shouldReceiveMessageGestureTouch(from: cell.messageLabel))
+        let ownedGestures = (collection.gestureRecognizers ?? []).filter { $0.delegate === collection }
+        XCTAssertTrue(ownedGestures.contains { $0 is UITapGestureRecognizer })
+        XCTAssertTrue(ownedGestures.contains { $0 is UILongPressGestureRecognizer })
+    }
+
     func testRepeatedApplyWithSameAttributesDoesNotMoveFrames() {
         let cell = makeCell()
         let attributes = makeAttributes(textSize: CGSize(width: 180, height: 42))

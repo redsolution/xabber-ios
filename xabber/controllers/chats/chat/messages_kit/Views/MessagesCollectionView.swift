@@ -79,12 +79,28 @@ class MessagesCollectionView: UICollectionView {
     private func setupGestureRecognizers() {
         let tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTapGesture(_:)))
         tapGesture.delaysTouchesBegan = true
+        tapGesture.delegate = self
         addGestureRecognizer(tapGesture)
         
         let longPressGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPressGesture(_:)))
         tapGesture.require(toFail: longPressGesture)
         longPressGesture.delaysTouchesBegan = true
+        longPressGesture.delegate = self
         addGestureRecognizer(longPressGesture)
+    }
+
+    /// Let inline keyboard controls receive their own touches without the
+    /// message-wide recognizers cancelling them or invoking message actions.
+    func shouldReceiveMessageGestureTouch(from view: UIView?) -> Bool {
+        var current = view
+        var insideKeyboard = false
+        while let candidate = current {
+            if candidate is BotKeyboardGridView { insideKeyboard = true }
+            if candidate is TextMessageCell { return !insideKeyboard }
+            if candidate === self { break }
+            current = candidate.superview
+        }
+        return true
     }
     
     @objc
@@ -151,4 +167,10 @@ class MessagesCollectionView: UICollectionView {
     
     
 
+}
+
+extension MessagesCollectionView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        shouldReceiveMessageGestureTouch(from: touch.view)
+    }
 }
