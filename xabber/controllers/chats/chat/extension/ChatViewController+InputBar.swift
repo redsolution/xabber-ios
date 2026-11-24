@@ -378,6 +378,7 @@ extension ChatViewController {
         inlineStickerPanelHeightConstraint?.constant = height
         stickerKeyboardInputView?.panelHeight = height
         isInlineStickerPanelVisible = visible
+        minimizedBotApp?.updatePresentationVisibility()
         panelView.isUserInteractionEnabled = visible
         panelView.accessibilityElementsHidden = !visible
         if visible {
@@ -518,6 +519,7 @@ extension ChatViewController {
         stickerPackSettingsController = nil
         messagesCollectionView.keyboardDismissMode = .interactive
         xabberInputView?.isHidden = false
+        minimizedBotApp?.updatePresentationVisibility()
         if wasVisible {
             updateChatCollectionInsets()
         }

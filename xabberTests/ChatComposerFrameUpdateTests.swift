@@ -3,6 +3,53 @@ import XCTest
 @testable import xabber
 
 final class ChatComposerFrameUpdateTests: XCTestCase {
+    @MainActor
+    func testReplyPanelObstructsTimelineDuringComposerAndKeyboardReconciliation() {
+        let chat = makeStickerChat()
+        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = chat
+        window.makeKeyAndVisible()
+        chat.view.layoutIfNeeded()
+        defer {
+            chat.performTerminalChatResourceTeardownForTesting()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        let composer = chat.xabberInputView!
+        composer.configureBotReplyPanel(rows: [[.init(id: "choice", label: "Choice")]], placeholder: nil, onSelect: { _ in })
+        composer.botReplyPanelEnabled = true
+        composer.updateBotOverlayLayout()
+        chat.view.layoutIfNeeded()
+        let expanded = composer.botReplyObstruction
+        XCTAssertGreaterThan(expanded, 0)
+        let composerObstruction = chat.view.bounds.maxY - composer.frame.minY
+        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics(includesRestingComposerFrame: true).collectionObstructionHeight,
+                       composerObstruction + expanded, accuracy: 1)
+        chat.reconcileChatCollectionInsetsWithVisibleComposer()
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,
+                       composerObstruction + expanded + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing, accuracy: 1)
+        XCTAssertEqual(chat.currentChatKeyboardVisibleHeight, 0, accuracy: 1)
+        chat.currentChatKeyboardVisibleHeight = 250
+        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
+                       chat.chatComposerVisualHeight + 250 + expanded, accuracy: 1)
+        chat.currentChatKeyboardVisibleHeight = 0
+
+        composer.botReplyPanel.toggleButton.sendActions(for: .touchUpInside)
+        let collapsed = composer.botReplyObstruction
+        XCTAssertGreaterThan(collapsed, 0)
+        XCTAssertLessThan(collapsed, expanded)
+        chat.reconcileChatCollectionInsetsWithVisibleComposer()
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,
+                       composerObstruction + collapsed + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing, accuracy: 1)
+
+        composer.botReplyPanelEnabled = false
+        chat.reconcileChatCollectionInsetsWithVisibleComposer()
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,
+                       composerObstruction + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing, accuracy: 1)
+    }
+
     func testStickerPanelReplacesComposerAndKeyboardObstruction() {
         let metrics = ChatComposerKeyboardLayoutMetrics.make(
             visualHeight: 64,

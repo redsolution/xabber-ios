@@ -2918,7 +2918,7 @@ class ModernXabberInputView: UIView {
         panel.onSizeChange = { [weak self] in self?.layoutBotReplyPanel() }
         return panel
     }()
-    private var botReplyObstruction: CGFloat = 0
+    private(set) var botReplyObstruction: CGFloat = 0
     private var botReplySavedPlaceholder: String?
     private var botReplyAppliedPlaceholder: String?
     #if DEBUG
@@ -3706,7 +3706,7 @@ class ModernXabberInputView: UIView {
             keyboardHeight: self.keyboardHeight
         )
 
-        self.delegate?.onHeightChanged(to: inputHeight + botReplyObstruction, bar: 0)
+        self.delegate?.onHeightChanged(to: inputHeight, bar: 0)
     }
     
     public final func updateBottomPanels(withOffset offset: CGFloat) {
@@ -4998,7 +4998,7 @@ class ModernXabberInputView: UIView {
         
         //UIView.animate(withDuration: 0.16, delay: 0.0, options: [.curveEaseIn]) {
         UIView.performWithoutAnimation {
-            self.delegate?.onHeightChanged(to: inputHeight + self.botReplyObstruction, bar: 0)
+            self.delegate?.onHeightChanged(to: inputHeight, bar: 0)
             self.update(screenHeight: self.screenHeight, keyboardHeight: self.keyboardHeight)
         }
         self.setNeedsLayout()

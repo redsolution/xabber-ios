@@ -164,6 +164,69 @@ enum BotMiniAppPresenter {
     }
 }
 
+/// A compact, scene-local affordance with independent restore and close targets.
+final class BotMiniAppMinimizedBar: UIView {
+    let resumeButton = UIButton(type: .system)
+    let closeButton = UIButton(type: .system)
+    var onResume: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    init(title: String) {
+        super.init(frame: .zero)
+        backgroundColor = .secondarySystemBackground
+        layer.cornerRadius = 16
+        layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        resumeButton.setTitle(title, for: .normal)
+        resumeButton.setTitleColor(.label, for: .normal)
+        resumeButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        resumeButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        resumeButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        resumeButton.accessibilityIdentifier = "bot-mini-app-continue"
+        resumeButton.accessibilityHint = L10n.text("mini_app_continue", fallback: "Continue app")
+        resumeButton.addTarget(self, action: #selector(resumeTapped), for: .touchUpInside)
+        closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
+        closeButton.tintColor = .secondaryLabel
+        closeButton.accessibilityLabel = L10n.text("common__action__close", fallback: "Close")
+        closeButton.accessibilityIdentifier = "bot-mini-app-minimized-close"
+        closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+        [resumeButton, closeButton].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            closeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+            resumeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 56),
+            resumeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -56),
+            resumeButton.topAnchor.constraint(equalTo: topAnchor),
+            resumeButton.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { return nil }
+    @objc private func resumeTapped() { onResume?() }
+    @objc private func closeTapped() { onClose?() }
+
+    static func installBottomFill(in view: UIView) -> UIView {
+        let fill = UIView()
+        fill.translatesAutoresizingMaskIntoConstraints = false
+        fill.backgroundColor = .secondarySystemBackground
+        fill.isUserInteractionEnabled = false
+        view.addSubview(fill)
+        NSLayoutConstraint.activate([
+            fill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            fill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            fill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            fill.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        return fill
+    }
+}
+
 /// Retained only by the originating chat; no process-wide session registry.
 final class BotMiniAppMinimizedHandle: NSObject {
     private weak var chat: ChatViewController?
@@ -172,41 +235,65 @@ final class BotMiniAppMinimizedHandle: NSObject {
     private var navigation: UINavigationController?
     private var controller: BotMiniAppViewController?
     private let isCurrent: () -> Bool
-    private let button = UIButton(type: .system)
+    private let bar: BotMiniAppMinimizedBar
+    private let bottomFill: UIView
     private var observers: [NSObjectProtocol] = []
     private var validationTimer: Timer?
 
-    init(chat: ChatViewController, navigation: UINavigationController, controller: BotMiniAppViewController,
-         account: Account, scene: UIWindowScene, isCurrent: @escaping () -> Bool) {
+    convenience init(chat: ChatViewController, navigation: UINavigationController, controller: BotMiniAppViewController,
+                     account: Account, scene: UIWindowScene, isCurrent: @escaping () -> Bool) {
+        self.init(chat: chat, navigation: navigation, controller: controller,
+                  optionalAccount: account, optionalScene: scene, isCurrent: isCurrent)
+    }
+
+    #if DEBUG
+    static func makeForTesting(chat: ChatViewController, navigation: UINavigationController,
+                               controller: BotMiniAppViewController, isCurrent: @escaping () -> Bool) -> BotMiniAppMinimizedHandle {
+        BotMiniAppMinimizedHandle(chat: chat, navigation: navigation, controller: controller,
+                                  optionalAccount: nil, optionalScene: nil, isCurrent: isCurrent)
+    }
+    #endif
+
+    private init(chat: ChatViewController, navigation: UINavigationController, controller: BotMiniAppViewController,
+                 optionalAccount account: Account?, optionalScene scene: UIWindowScene?, isCurrent: @escaping () -> Bool) {
         self.chat = chat
         self.navigation = navigation
         self.controller = controller
         self.account = account
         self.scene = scene
         self.isCurrent = isCurrent
+        let name = chat.titleLabel.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.bar = BotMiniAppMinimizedBar(title: name.flatMap { $0.isEmpty ? nil : $0 } ?? controller.session.identity.bot)
+        self.bottomFill = BotMiniAppMinimizedBar.installBottomFill(in: chat.view)
         super.init()
-        button.setTitle(L10n.text("mini_app_continue", fallback: "Continue app"), for: .normal)
-        button.accessibilityIdentifier = "bot-mini-app-continue"
-        button.backgroundColor = .secondarySystemBackground
-        button.layer.cornerRadius = 12
-        button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        button.addTarget(self, action: #selector(resume), for: .touchUpInside)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        chat.view.addSubview(button)
+        bar.onResume = { [weak self] in self?.resume() }
+        bar.onClose = { [weak self] in self?.finish() }
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        chat.view.addSubview(bar)
         NSLayoutConstraint.activate([
-            button.topAnchor.constraint(equalTo: chat.view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            button.trailingAnchor.constraint(equalTo: chat.view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            bar.topAnchor.constraint(equalTo: chat.xabberInputView.bottomAnchor),
+            bar.leadingAnchor.constraint(equalTo: chat.view.safeAreaLayoutGuide.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: chat.view.safeAreaLayoutGuide.trailingAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 56)
         ])
+        updatePresentationVisibility()
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: UIScene.willDeactivateNotification, object: scene, queue: .main) { [weak self] _ in self?.finish() })
+        if let scene {
+            observers.append(center.addObserver(forName: UIScene.willDeactivateNotification, object: scene, queue: .main) { [weak self] _ in self?.finish() })
+        }
         observers.append(center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in self?.finish() })
         validationTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             if !self.isCurrent() { self.finish() }
         }
+    }
+
+    func updatePresentationVisibility() {
+        guard let chat else { return }
+        let visible = !chat.isInlineStickerPanelVisible && !chat.inSearchMode.value
+        bar.isHidden = !visible
+        bottomFill.isHidden = !visible
+        chat.setMinimizedBotAppReservedHeight(visible ? 56 : 0)
     }
 
     @objc private func resume() {
@@ -231,7 +318,9 @@ final class BotMiniAppMinimizedHandle: NSObject {
         validationTimer = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
-        button.removeFromSuperview()
+        bar.removeFromSuperview()
+        bottomFill.removeFromSuperview()
+        chat?.setMinimizedBotAppReservedHeight(0)
         navigation = nil
         controller = nil
         if chat?.minimizedBotApp === self { chat?.minimizedBotApp = nil }
@@ -246,8 +335,23 @@ final class BotMiniAppMinimizedHandle: NSObject {
     deinit {
         validationTimer?.invalidate()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
-        button.removeFromSuperview()
+        bar.removeFromSuperview()
+        bottomFill.removeFromSuperview()
         controller?.close()
+    }
+}
+
+extension ChatViewController {
+    func setMinimizedBotAppReservedHeight(_ height: CGFloat) {
+        let height = max(0, height)
+        guard minimizedBotAppReservedHeight != height else { return }
+        let wasNearBottom = isNearBottom()
+        minimizedBotAppReservedHeight = height
+        updateChatInputKeyboardLayoutMode()
+        view.layoutIfNeeded()
+        let obstruction = currentChatComposerKeyboardLayoutMetrics(includesRestingComposerFrame: true).collectionObstructionHeight
+        applyChatComposerFrameUpdate(inputHeight: obstruction, source: .keyboardFrame,
+                                     wasNearBottom: wasNearBottom, visibleAnchor: nil)
     }
 }
 
