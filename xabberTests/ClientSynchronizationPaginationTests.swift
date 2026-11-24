@@ -1169,7 +1169,6 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             "<time xmlns='urn:foreign:delivery' stamp='2026-03-24T12:34:56Z'/>",
             "<time xmlns='https://xabber.com/protocol/delivery' stamp='invalid'/>",
             "<delay xmlns='urn:xmpp:delay' stamp='2026-02-30T12:34:56Z'/>",
-            "<time xmlns='https://xabber.com/protocol/delivery' stamp='2026-03-24T12:34:56Z'/><time xmlns='https://xabber.com/protocol/delivery' stamp='2026-03-24T12:34:56Z'/>",
         ]
         var conversations = metadata.enumerated().map { index, timeXML in
             conversationXML(
@@ -1290,7 +1289,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
     }
 
-    func testSyncMessageDateUsesQualifiedTagsAndActualOwnerForFederatedTime() throws {
+    func testSyncMessageDateUsesFirstQualifiedTimeRegardlessOfBy() throws {
         prepareManagedAccount()
         prepareCompletedSyncBaseline()
         let manager = makeManager()
@@ -1298,19 +1297,21 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         let ownTime = "<time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='2026-03-24T12:34:56.123456Z'/>"
         let peerTime = "<time xmlns='https://xabber.com/protocol/delivery' by='peer@example.com' stamp='2026-03-24T12:34:55Z'/>"
         let queueDelay = "<delay xmlns='urn:xmpp:delay' stamp='2026-03-24T13:34:56Z'/>"
-        let metadata = [
-            "<delay xmlns='urn:xmpp:delay' stamp='2026-03-24T12:34:56.123456Z'/>",
-            ownTime + peerTime,
-            peerTime + ownTime,
-            ownTime + queueDelay,
+        let metadata: [(String, TimeInterval)] = [
+            ("<delay xmlns='urn:xmpp:delay' stamp='2026-03-24T12:34:56.123456Z'/>", 1_774_355_696.123456),
+            (ownTime + peerTime, 1_774_355_696.123456),
+            (peerTime + ownTime, 1_774_355_695),
+            (ownTime + queueDelay, 1_774_355_696.123456),
+            (peerTime, 1_774_355_695),
+            (peerTime + peerTime, 1_774_355_695),
         ]
-        let conversations = metadata.enumerated().map { index, timeXML in
+        let conversations = metadata.enumerated().map { index, item in
             conversationXML(
                 jid: "qualified-message-time-\(index)@example.com",
                 messageId: "qualified-message-\(index)",
                 archiveId: "1774355696000000",
                 stamp: stamp,
-                messageTimeXML: timeXML
+                messageTimeXML: item.0
             )
         }
         let push = try makeIQ("""
@@ -1325,12 +1326,63 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
 
         let chats = try WRealm.safe().objects(LastChatsStorageItem.self).filter("owner == %@", owner)
         XCTAssertEqual(chats.count, metadata.count)
-        for chat in chats {
-            XCTAssertEqual(chat.messageDate.timeIntervalSince1970, 1_774_355_696.123456, accuracy: 0.000001, chat.jid)
+        for (index, item) in metadata.enumerated() {
+            let jid = "qualified-message-time-\(index)@example.com"
+            let chat = try XCTUnwrap(chats.first(where: { $0.jid == jid }))
+            XCTAssertEqual(chat.messageDate.timeIntervalSince1970, item.1, accuracy: 0.000001, chat.jid)
             XCTAssertEqual(chat.updateTS, 1_792_405_968_614_223, accuracy: 1, chat.jid)
         }
         XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), stamp)
         XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
+    }
+
+    func testRepeatedGroupSyncRepairsEpochDateForSameLastMessage() throws {
+        prepareManagedAccount()
+        prepareCompletedSyncBaseline()
+        let groupJID = "group-date@example.com"
+        let messageID = "existing-group-message"
+        let realm = try WRealm.safe()
+        try realm.write {
+            let chat = LastChatsStorageItem()
+            chat.jid = groupJID
+            chat.conversationType = .group
+            chat.setPrimary(withOwner: owner)
+            chat.lastMessageId = messageID
+            chat.messageDate = Date(timeIntervalSince1970: 0)
+            chat.updateTS = 1_700_000_000_000_000
+            realm.add(chat)
+        }
+        let manager = makeManager()
+        let stamp = "1795495693976165"
+        let push = try makeIQ("""
+        <iq type='set' id='group-time-repair'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='\(stamp)'>
+            <conversation jid='\(groupJID)' type='https://xabber.com/protocol/groups' stamp='\(stamp)' status='active'>
+              <metadata node='https://xabber.com/protocol/synchronization'>
+                <unread count='2'/>
+                <last-message>
+                  <message xmlns='jabber:client' from='\(groupJID)' to='\(owner)' type='chat' id='\(messageID)'>
+                    <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupJID)' id='1795495693913218'/>
+                    <time xmlns='https://xabber.com/protocol/delivery' by='\(groupJID)' stamp='2026-11-24T04:48:13.913218Z'/>
+                    <body>Group message</body>
+                  </message>
+                </last-message>
+              </metadata>
+            </conversation>
+          </synchronization>
+        </iq>
+        """)
+
+        XCTAssertTrue(manager.read(withIQ: push))
+
+        let chat = try XCTUnwrap(realm.object(
+            ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: groupJID, owner: owner, conversationType: .group)
+        ))
+        XCTAssertEqual(chat.lastMessageId, messageID)
+        XCTAssertEqual(chat.messageDate.timeIntervalSince1970, 1_795_495_693.913218, accuracy: 0.000001)
+        XCTAssertEqual(chat.updateTS, 1_795_495_693_976_165, accuracy: 1)
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), stamp)
     }
 
     func testInitialSnapshotProjectsEveryTimelineConversationTypeAsListOnly() throws {

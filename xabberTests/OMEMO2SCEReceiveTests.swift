@@ -463,7 +463,7 @@ final class OMEMO2SCEReceiveTests: XCTestCase {
         }
     }
 
-    func testMalformedAndDuplicateOriginalTimeMetadataFailBeforeRatchetCommit() throws {
+    func testMalformedOriginalTimeAndDuplicateDelayFailBeforeRatchetCommit() throws {
         for source in ["delivery", "delay"] {
             for stamp in ["not-a-date", "2020-01-02T03:04:05", "2020-02-30T03:04:05Z"] {
                 let f = try fixture()
@@ -476,15 +476,44 @@ final class OMEMO2SCEReceiveTests: XCTestCase {
                 guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Expected malformed \(source): \(stamp)") }
                 XCTAssertEqual(f.memory.records[f.bob.owner], before)
             }
+        }
+        let f = try fixture()
+        let message = try timedPacket(f, encryptedAt: historicalSendingTime)
+        for _ in 0..<2 {
+            message.addChild(try DDXMLElement(xmlString: "<delay xmlns='urn:xmpp:delay' stamp='\(historicalSendingTime.XMPPFormattedDate)'/>"))
+        }
+        let before = f.memory.records[f.bob.owner]
+        guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Duplicate original delay is ambiguous") }
+        XCTAssertEqual(f.memory.records[f.bob.owner], before)
+    }
+
+    func testMalformedSecondDeliveryTimeFailsBeforeRatchetCommit() throws {
+        let f = try fixture()
+        let message = try timedPacket(f, encryptedAt: historicalSendingTime)
+        message.addChild(try deliveryTime(historicalSendingTime))
+        message.addChild(try DDXMLElement(xmlString: "<time xmlns='https://xabber.com/protocol/delivery' by='' stamp='not-a-date'/>"))
+        let before = f.memory.records[f.bob.owner]
+
+        guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Expected invalid second delivery time to fail") }
+        XCTAssertEqual(f.memory.records[f.bob.owner], before)
+    }
+
+    func testMultipleDeliveryTimesUseArchiveDelayBeforeSCEValidation() throws {
+        for matchingFirst in [true, false] {
             let f = try fixture()
             let message = try timedPacket(f, encryptedAt: historicalSendingTime)
-            for _ in 0..<2 {
-                message.addChild(source == "delivery" ? try deliveryTime(historicalSendingTime) :
-                    try DDXMLElement(xmlString: "<delay xmlns='urn:xmpp:delay' stamp='\(historicalSendingTime.XMPPFormattedDate)'/>"))
+            let matching = try deliveryTime(historicalSendingTime)
+            matching.addAttribute(withName: "by", stringValue: "group@example.test")
+            let other = try deliveryTime(historicalSendingTime.addingTimeInterval(3_600))
+            other.addAttribute(withName: "by", stringValue: f.bob.owner)
+            for element in matchingFirst ? [matching, other] : [other, matching] { message.addChild(element) }
+            let wire = try timedTransport(f, kind: "mam", message: message, forwardedAt: historicalSendingTime)
+
+            guard case let .verified(clean, proof, _) = f.bob.prepareIncoming(wire, context: .archive) else {
+                return XCTFail("Expected verified SCE message for either delivery time order")
             }
-            let before = f.memory.records[f.bob.owner]
-            guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Duplicate original \(source) is ambiguous") }
-            XCTAssertEqual(f.memory.records[f.bob.owner], before)
+            XCTAssertTrue(proof.isAuthenticated)
+            XCTAssertEqual(getArchivedMessageContainer(clean)?.body, "historical authenticated content")
         }
     }
 

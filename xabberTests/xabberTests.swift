@@ -13549,29 +13549,30 @@ final class NotificationsFeatureTests: XCTestCase {
         """)
     }
 
-    func testGroupchatEchoSelectsGroupTimeAfterForeignClockAndDatesMediaTogether() throws {
-        let stored = try insertOutgoingGroupchatMessage(messageId: "group-clock-echo")
-        let headline = try makeGroupchatMediaEcho(
-            messageId: stored.messageId,
-            dateMetadata: """
-            <time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>
-            <time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/>
-            """
-        )
+    func testGroupchatEchoUsesFirstClockRegardlessOfByAndDatesMediaTogether() throws {
+        let metadata = [
+            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/>"
+        ]
+        let expectedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-04-07T11:29:00Z"))
+        for (index, value) in metadata.enumerated() {
+            let stored = try insertOutgoingGroupchatMessage(primary: "group-clock-echo-\(index)", messageId: "group-clock-echo-\(index)")
+            let headline = try makeGroupchatMediaEcho(messageId: stored.messageId, dateMetadata: value)
 
-        ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
+            ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
 
-        let expectedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-04-07T11:29:00Z"))
-        let realm = try WRealm.safe()
-        realm.refresh()
-        XCTAssertEqual(stored.state, .deliver)
-        XCTAssertEqual(stored.date, expectedDate)
-        XCTAssertEqual(stored.sentDate, expectedDate)
-        XCTAssertEqual(stored.references.first(where: { $0.kind == .media })?.sentDate, expectedDate)
-        let media = realm.object(ofType: MessageMediaAttachmentStorageItem.self,
-            forPrimaryKey: MessageMediaAttachmentStorageItem.genPrimary(jid: groupchatJid, owner: owner,
-                url: "https://files.example.com/echo-photo.jpg", messagePrimary: stored.primary))
-        XCTAssertEqual(media?.date, expectedDate)
+            let realm = try WRealm.safe()
+            realm.refresh()
+            XCTAssertEqual(stored.state, .deliver, "date profile \(index)")
+            XCTAssertEqual(stored.date, expectedDate, "date profile \(index)")
+            XCTAssertEqual(stored.sentDate, expectedDate, "date profile \(index)")
+            XCTAssertEqual(stored.references.first(where: { $0.kind == .media })?.sentDate, expectedDate, "date profile \(index)")
+            let media = realm.object(ofType: MessageMediaAttachmentStorageItem.self,
+                forPrimaryKey: MessageMediaAttachmentStorageItem.genPrimary(jid: groupchatJid, owner: owner,
+                    url: "https://files.example.com/echo-photo.jpg", messagePrimary: stored.primary))
+            XCTAssertEqual(media?.date, expectedDate, "date profile \(index)")
+        }
     }
 
     func testGroupchatEchoAdmitsDelayOnlyDateAndMediaTogether() throws {
@@ -13592,12 +13593,12 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(media?.date, expectedDate)
     }
 
-    func testGroupchatEchoInvalidOrForeignDatePreservesOutgoingRowWithoutMedia() throws {
+    func testGroupchatEchoMissingOrInvalidDatePreservesOutgoingRowWithoutMedia() throws {
         let dateMetadata = [
             "",
-            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>",
             "<time xmlns='urn:foreign:clock' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/>",
-            "<time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/>"
+            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='invalid'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='invalid'/>"
         ]
         for (index, metadata) in dateMetadata.enumerated() {
             let stored = try insertOutgoingGroupchatMessage(primary: "invalid-echo-\(index)", messageId: "invalid-date-\(index)")

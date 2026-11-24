@@ -1282,39 +1282,25 @@ extension OmemoManager {
             if !fallbackOnly || times.isEmpty { times.append(time) }
         }
 
-        // Each federated account archive adds its own reception time. Bind SCE
-        // to this account's marker rather than comparing different servers' clocks.
-        let delivery = try SCEReceivePolicy.children(of: original, named: "time", xmlns: "https://xabber.com/protocol/delivery").map { metadata in
-            let attributes = metadata.attributes?.filter { $0.localName == "by" } ?? []
-            guard attributes.count <= 1 else { throw OmemoManagerError.invalidDecryptedPayload }
-            var authority: String?
-            if let attribute = attributes.first {
-                guard attribute.name == "by", (attribute.uri ?? "").isEmpty,
-                      let value = attribute.stringValue, !value.isEmpty,
-                      let jid = XMPPJID(string: value), jid.bare == value else {
-                    throw OmemoManagerError.invalidDecryptedPayload
-                }
-                authority = value
-            }
-            return (authority: authority, time: try readTime(metadata, source: .xabberDelivery))
-        }
-        if delivery.count > 1 {
-            let authorities = delivery.compactMap { $0.authority }
-            guard authorities.count == delivery.count, Set(authorities).count == authorities.count,
-                  let owner, let selected = delivery.first(where: { $0.authority == owner }) else {
-                throw OmemoManagerError.invalidDecryptedPayload
-            }
-            times.append(selected.time)
-        } else if let selected = delivery.first,
-                  selected.authority == nil || selected.authority == owner {
-            // Keep the unqualified legacy singleton. An explicit foreign
-            // account marker is validated above, but cannot select our clock.
-            times.append(selected.time)
+        // A stanza can carry delivery timestamps from several servers. The
+        // archive's forwarded delay identifies the matching one when present;
+        // without it, keep the first marker in stanza order. `by` does not
+        // affect parsing or the selected timestamp.
+        let delivery = try SCEReceivePolicy.children(of: original, named: "time", xmlns: "https://xabber.com/protocol/delivery").map {
+            try readTime($0, source: .xabberDelivery)
         }
         if let forwarded = path.dropLast().last(where: {
             SCEReceivePolicy.matches($0, name: "forwarded", namespace: "urn:xmpp:forward:0")
         }) {
             try appendTime(from: forwarded, name: "delay", namespace: "urn:xmpp:delay", source: .forwardedDelay)
+        }
+        if let archiveTime = times.first, !delivery.isEmpty {
+            guard let matching = delivery.first(where: { $0.date == archiveTime.date }) else {
+                throw OmemoManagerError.invalidDecryptedPayload
+            }
+            times.insert(matching, at: 0)
+        } else if let first = delivery.first {
+            times.insert(first, at: 0)
         }
         // A direct delay may be a resend/offline queue timestamp, rather than
         // this account archive's timestamp. Validate it even when not selected.

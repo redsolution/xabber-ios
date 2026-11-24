@@ -43,9 +43,9 @@ final class ReceivedMessageDateAdmissionTests: XCTestCase {
         XCTAssertTrue(receiver.performMessageQueueSync { receiver.queuedMessages.isEmpty })
     }
 
-    func testWrongOwnerTimeWithoutDelayCannotBecomeLocalMessageClock() throws {
+    func testPeerTimeWithoutDelayBecomesMessageClock() throws {
         receiver.receiveRuntime(try message(extra: time(by: peer)))
-        XCTAssertTrue(receiver.performMessageQueueSync { receiver.queuedMessages.isEmpty })
+        XCTAssertEqual(try queued().date, expectedDate)
     }
 
     func testForeignNamespaceTimeDoesNotAdmitWallClockDatedUserRow() throws {
@@ -53,9 +53,9 @@ final class ReceivedMessageDateAdmissionTests: XCTestCase {
         XCTAssertTrue(receiver.performMessageQueueSync { receiver.queuedMessages.isEmpty })
     }
 
-    func testFederatedTimeSelectsTheCurrentOwnerDate() throws {
+    func testFederatedTimeSelectsFirstClockRegardlessOfOwner() throws {
         receiver.receiveRuntime(try message(extra: time(by: peer, stamp: "2026-10-20T07:59:59Z") + time(by: owner)))
-        XCTAssertEqual(try queued().date, expectedDate)
+        XCTAssertEqual(try queued().date, try Omemo2PayloadCodec.timestamp("2026-10-20T07:59:59Z"))
     }
 
     func testOwnerTimeWinsOverLaterOfflineQueueDelay() throws {
@@ -66,6 +66,61 @@ final class ReceivedMessageDateAdmissionTests: XCTestCase {
     func testCarbonForwardedDelayCanDateTheOriginalMessage() throws {
         receiver.receiveCarbonForwarded(try carbon(sent: false, inner: message(), forwarded: delay()))
         XCTAssertEqual(try queued().date, expectedDate)
+    }
+
+    func testForwardedDelaySelectsMatchingDeliveryTimeRegardlessOfBy() throws {
+        let earlier = time(by: owner, stamp: "2026-10-20T07:59:59Z")
+        let matching = time(by: peer)
+        let wire = try carbon(sent: false, inner: message(extra: earlier + matching), forwarded: delay())
+        XCTAssertEqual(getReceivedMessageDate(wire, owner: owner), expectedDate)
+    }
+
+    func testForwardedDelayWithoutMatchingDeliveryTimeIsRejected() throws {
+        let wire = try carbon(sent: false,
+                              inner: message(extra: time(by: peer, stamp: "2026-10-20T07:59:59Z")),
+                              forwarded: delay())
+        XCTAssertNil(getReceivedMessageDate(wire, owner: owner))
+    }
+
+    func testDeliveryTimeIgnoresByAndParsesFractionalSeconds() throws {
+        for by in [peer, "not a jid", ""] {
+            let node = try message(extra: time(by: by))
+            XCTAssertEqual(getDeliveryTime(node, owner: owner), expectedDate)
+        }
+        for attributes in ["", "xmlns:x='urn:test' x:by='arbitrary'"] {
+            let node = try message(extra: "<time xmlns='https://xabber.com/protocol/delivery' \(attributes) stamp='\(stamp)'/>")
+            XCTAssertEqual(getDeliveryTime(node, owner: owner), expectedDate)
+        }
+    }
+
+    func testDeliveryTimeDoesNotIgnoreMalformedStampOnLaterClock() throws {
+        let node = try message(extra: time(by: peer) + time(by: owner, stamp: "invalid"))
+        XCTAssertNil(getDeliveryTime(node, owner: owner))
+    }
+
+    func testNotificationDateIgnoresByAndRetainsStampValidation() throws {
+        for attribute in ["by='\(peer)'", "by='not a jid'", ""] {
+            let wire = try XMPPMessage(xmlString: """
+            <message xmlns='jabber:client' type='chat' from='notifications.example.test' to='\(owner)' id='notif-1'>
+              <notification xmlns='urn:xabber:xen:0' type='alert' category='security'>
+                <forwarded xmlns='urn:xmpp:forward:0'>
+                  <message xmlns='jabber:client' type='chat' from='security@example.test' to='\(owner)'>
+                    <body>Login</body><device id='device-1'/>
+                  </message>
+                </forwarded>
+              </notification>
+              <addresses xmlns='http://jabber.org/protocol/address'>
+                <address type='ofrom' jid='security@example.test'/>
+              </addresses>
+              <time xmlns='https://xabber.com/protocol/delivery' \(attribute) stamp='\(stamp)'/>
+            </message>
+            """)
+            XCTAssertEqual(XMPPNotificationsManager.parsePayload(from: wire, owner: owner)?.date, expectedDate)
+            let time = try XCTUnwrap(wire.element(forName: "time", xmlns: "https://xabber.com/protocol/delivery"))
+            time.removeAttribute(forName: "stamp")
+            time.addAttribute(withName: "stamp", stringValue: "invalid")
+            XCTAssertNil(XMPPNotificationsManager.parsePayload(from: wire, owner: owner))
+        }
     }
 
     func testSentCarbonDelayCanDateTheOriginalMessage() throws {
@@ -79,11 +134,12 @@ final class ReceivedMessageDateAdmissionTests: XCTestCase {
         XCTAssertTrue(receiver.performMessageQueueSync { receiver.queuedMessages.isEmpty })
     }
 
-    func testReferencesAndGalleryUseTheSameOwnerTimeAsTheirParent() throws {
+    func testReferencesAndGalleryUseTheSameFirstTimeAsTheirParent() throws {
         let node = try mediaMessage(extra: time(by: peer, stamp: "2026-10-20T07:59:59Z") + time(by: owner))
         let reference = try XCTUnwrap(parseReferences(node, primary: "media", jid: peer, owner: owner).first)
-        XCTAssertEqual(reference.sentDate, expectedDate)
-        XCTAssertEqual(reference.pendingMediaAttachment?.date, expectedDate)
+        let firstDate = try Omemo2PayloadCodec.timestamp("2026-10-20T07:59:59Z")
+        XCTAssertEqual(reference.sentDate, firstDate)
+        XCTAssertEqual(reference.pendingMediaAttachment?.date, firstDate)
     }
 
     func testAcceptedArchiveParentDateReachesMediaWhenTheLeafHasNoClock() throws {
@@ -128,22 +184,23 @@ final class ReceivedMessageDateAdmissionTests: XCTestCase {
         }
     }
 
-    func testForeignSingletonTimeCannotOverrideAValidDelayBeforeDecryption() throws {
+    func testForeignSingletonTimeCanSupplyDateBeforeDecryption() throws {
         let f = try encryptedFixture(content: true)
-        f.message.addChild(try DDXMLElement(xmlString: time(by: peer, stamp: "2030-01-01T00:00:00Z")))
+        f.message.addChild(try DDXMLElement(xmlString: time(by: peer)))
         f.message.addChild(try DDXMLElement(xmlString: delay()))
         XCTAssertEqual(getReceivedMessageDate(f.message, owner: owner), expectedDate)
         XCTAssertEqual(try OmemoManager.originalSendingTime(for: f.message, owner: owner)?.date, expectedDate)
         guard case let .verified(clean, _, _) = f.manager.prepareIncoming(f.message) else {
-            return XCTFail("A foreign account's timestamp must not replace the valid owned delay or reject valid ciphertext")
+            return XCTFail("A valid timestamp must be usable regardless of the by attribute")
         }
         XCTAssertEqual(clean.body, "private dated content")
     }
 
-    func testForeignSingletonWithoutDelayIsNotAnOriginalSendingClock() throws {
+    func testForeignSingletonWithoutDelayIsAnOriginalSendingClock() throws {
         let node = try message(extra: time(by: peer, stamp: "2030-01-01T00:00:00Z"))
-        XCTAssertNil(try OmemoManager.originalSendingTime(for: node, owner: owner))
-        XCTAssertNil(getReceivedMessageDate(node, owner: owner))
+        let parsed = try Omemo2PayloadCodec.timestamp("2030-01-01T00:00:00Z")
+        XCTAssertEqual(try OmemoManager.originalSendingTime(for: node, owner: owner)?.date, parsed)
+        XCTAssertEqual(getReceivedMessageDate(node, owner: owner), parsed)
     }
 
     func testDatelessAuthenticatedTrustSharingPayloadRemainsAvailableToItsControlConsumer() throws {
@@ -198,21 +255,22 @@ final class ReceivedMessageDateAdmissionTests: XCTestCase {
         }
     }
 
-    func testActualReceiptXMLDispatchUsesOnlyQualifiedOwnerClockAndPreservesAuthoredDateOtherwise() throws {
+    func testActualReceiptXMLDispatchUsesFirstQualifiedClockRegardlessOfBy() throws {
         let delivery = "https://xabber.com/protocol/delivery"
         let original = Date(timeIntervalSince1970: 1_700_000_000.123)
         let own = "<time by='\(owner)' stamp='\(stamp)'/>"
         let foreign = "<time xmlns='urn:foreign' stamp='2099-01-01T00:00:00Z'/>"
         let other = "<time by='\(peer)' stamp='2026-10-20T07:59:57Z'/>"
+        let otherDate = try Omemo2PayloadCodec.timestamp("2026-10-20T07:59:57Z")
         let cases: [(String, Date)] = [
             (own, expectedDate),
             (foreign + own, expectedDate),
-            (other + own, expectedDate),
+            (other + own, otherDate),
             (own + other, expectedDate),
             ("", original),
             (foreign, original),
-            (other, original),
-            (own + own, original),
+            (other, otherDate),
+            (own + own, expectedDate),
             ("<time stamp='2026-02-30T08:00:00Z'/>", original),
             ("<time stamp='1700000000000'/>", original),
             ("<time stamp='\(stamp)'><extra/></time>", original),

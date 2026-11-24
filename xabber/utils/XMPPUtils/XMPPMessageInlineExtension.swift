@@ -282,26 +282,16 @@ private func qualifiedMessageTagDate(_ element: DDXMLElement) throws -> Date {
 }
 
 /// Direct qualified delivery clocks, for original stanzas and their actual receipt container.
-func qualifiedDeliveryMessageDate(_ container: DDXMLElement, owner: String) throws -> Date? {
-    let delivery = try SCEReceivePolicy.children(of: container, named: "time", xmlns: "https://xabber.com/protocol/delivery").map { element -> (by: String?, date: Date) in
-        let attributes = (element.attributes ?? []).filter { $0.localName == "by" }
-        guard attributes.count <= 1 else { throw QualifiedMessageDateError.invalid }
-        let authority = attributes.first?.stringValue
-        if let attribute = attributes.first {
-            guard attribute.name == "by", (attribute.uri ?? "").isEmpty,
-                  let authority, let jid = XMPPJID(string: authority), jid.bare == authority else {
-                throw QualifiedMessageDateError.invalid
-            }
-        }
-        return (authority, try qualifiedMessageTagDate(element))
+/// `by` identifies the annotator and does not determine whether a timestamp can be read.
+func qualifiedDeliveryMessageDate(_ container: DDXMLElement, owner _: String, matching: Date? = nil) throws -> Date? {
+    let dates = try SCEReceivePolicy.children(of: container, named: "time", xmlns: "https://xabber.com/protocol/delivery")
+        .map(qualifiedMessageTagDate)
+    guard !dates.isEmpty else { return nil }
+    if let matching {
+        guard dates.contains(matching) else { throw QualifiedMessageDateError.invalid }
+        return matching
     }
-    if delivery.count > 1 {
-        let authorities = delivery.compactMap(\.by)
-        guard authorities.count == delivery.count, Set(authorities).count == authorities.count else { return nil }
-        return delivery.first(where: { $0.by == owner })?.date
-    }
-    guard let value = delivery.first, value.by == nil || value.by == owner else { return nil }
-    return value.date
+    return dates.first
 }
 
 func getReceivedMessageDate(_ message: XMPPMessage, owner: String) -> Date? {
@@ -313,15 +303,17 @@ func getReceivedMessageDate(_ message: XMPPMessage, owner: String) -> Date? {
             guard nodes.count <= 1 else { throw QualifiedMessageDateError.invalid }
             return try nodes.first.map(qualifiedMessageTagDate)
         }
-        var selected = try qualifiedDeliveryMessageDate(leaf, owner: owner)
+        let forwardedDate: Date?
         if let forwarded = path.dropLast().last(where: {
             SCEReceivePolicy.matches($0, name: "forwarded", namespace: "urn:xmpp:forward:0")
-        }), let archived = try singularDate(forwarded, name: "delay", xmlns: "urn:xmpp:delay") {
-            if let selected, selected != archived { return nil }
-            selected = archived
+        }) {
+            forwardedDate = try singularDate(forwarded, name: "delay", xmlns: "urn:xmpp:delay")
+        } else {
+            forwardedDate = nil
         }
+        let selected = try qualifiedDeliveryMessageDate(leaf, owner: owner, matching: forwardedDate) ?? forwardedDate
         // Direct delays can describe a later offline delivery. Validate them,
-        // while keeping the stronger account/archive time when it exists.
+        // while keeping the delivery/archive time when it exists.
         let directDelay = try singularDate(leaf, name: "delay", xmlns: "urn:xmpp:delay")
         return selected ?? directDelay
     } catch {
@@ -330,24 +322,7 @@ func getReceivedMessageDate(_ message: XMPPMessage, owner: String) -> Date? {
 }
 
 func getDeliveryTime(_ message: XMPPMessage, owner: String) -> Date? {
-    guard let dateString = message
-        .elements(forName: "time")
-        .first(where: { $0.xmlns() == "https://xabber.com/protocol/delivery"
-            && $0.attributeStringValue(forName: "by", withDefaultValue: "none") == owner})?
-        .attributeStringValue(forName: "stamp", withDefaultValue: "0")
-        else {
-            return nil
-    }
-    var date: Date? = nil
-    let dateFormatter = DateFormatter()
-    dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
-    date = dateFormatter.date(from: dateString)
-    if date == nil {
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
-        date = dateFormatter.date(from: dateString)
-    }
-    return date
+    try? qualifiedDeliveryMessageDate(message, owner: owner)
 }
 
 func getDelayedDate(_ message: XMPPMessage) -> Date? {
