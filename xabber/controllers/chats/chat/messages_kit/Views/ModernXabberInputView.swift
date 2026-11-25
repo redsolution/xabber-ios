@@ -2299,6 +2299,8 @@ class ModernXabberInputView: UIView {
     private var timerTrailingToBotMiniAppConstraint: NSLayoutConstraint?
     private var contentViewTopToGlassConstraint: NSLayoutConstraint?
     private var contentViewTopToContextPreviewConstraint: NSLayoutConstraint?
+    private var textFieldLeadingToContentConstraint: NSLayoutConstraint?
+    private var textFieldLeadingToBotCommandConstraint: NSLayoutConstraint?
     private var textFieldTrailingToContentConstraint: NSLayoutConstraint?
     private var textFieldTrailingToScheduledButtonConstraint: NSLayoutConstraint?
     private var textFieldTrailingToSendButtonConstraint: NSLayoutConstraint?
@@ -2934,7 +2936,11 @@ class ModernXabberInputView: UIView {
     }()
     private var botReplyPreviewRows: [[String]] = []
     #endif
-    private let botCommandButton = UIButton(type: .system)
+    private let botCommandButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.isHidden = true
+        return button
+    }()
     private var botCommandMenuForced = false
     private var presentedBotCommandScope: ComposerBotCommandScope?
     var botMiniAppAction: (() -> Void)? { didSet { updateBotMiniAppAvailability() } }
@@ -3024,7 +3030,6 @@ class ModernXabberInputView: UIView {
             self.botCommandDismissGesture.view?.removeGestureRecognizer(self.botCommandDismissGesture)
             self.mentionPanel.removeFromSuperview()
             self.botCommandPanel.removeFromSuperview()
-            self.botCommandButton.removeFromSuperview()
             self.botReplyPanel.removeFromSuperview()
             #if DEBUG
             self.botReplyPreviewPanel.removeFromSuperview()
@@ -3040,7 +3045,6 @@ class ModernXabberInputView: UIView {
         if window == nil {
             botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
             botCommandPanel.removeFromSuperview()
-            botCommandButton.removeFromSuperview()
             botReplyPanel.removeFromSuperview()
             setBotReplyPresentation(visible: false, obstruction: 0)
             #if DEBUG
@@ -3407,6 +3411,7 @@ class ModernXabberInputView: UIView {
         self.botStartButton.translatesAutoresizingMaskIntoConstraints = false
         self.mainInputGlassView.contentView.addSubview(self.botStartButton)
         self.contentView.addSubview(self.textField)
+        self.contentView.addSubview(self.botCommandButton)
         self.contentView.addSubview(self.stickerButton)
         self.contentView.addSubview(self.scheduledMessagesButton)
         self.contentView.addSubview(self.sendButton)
@@ -3455,7 +3460,7 @@ class ModernXabberInputView: UIView {
         self.scheduledMessagesButton.addTarget(self, action: #selector(self.onScheduledMessagesButtonTouchUp), for: .touchUpInside)
         self.botCommandButton.tintColor = self.attachButton.tintColor
         ModernXabberInputView.applyDetachedGlassButtonStyle(to: self.botCommandButton)
-        self.botCommandButton.translatesAutoresizingMaskIntoConstraints = true
+        self.botCommandButton.translatesAutoresizingMaskIntoConstraints = false
         self.botCommandButton.setTitle("/", for: .normal)
         if #available(iOS 26.0, *) {
             self.botCommandButton.configuration?.title = "/"
@@ -3969,6 +3974,11 @@ class ModernXabberInputView: UIView {
             equalTo: self.contextPreviewPanel.bottomAnchor,
             constant: LiquidGlassMetrics.contextPreviewComposerGap
         )
+        let textFieldLeadingToContent = self.textField.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor)
+        let textFieldLeadingToBotCommand = self.textField.leadingAnchor.constraint(
+            equalTo: self.botCommandButton.trailingAnchor,
+            constant: LiquidGlassMetrics.buttonSpacing
+        )
         let textFieldTrailingToContent = self.textField.trailingAnchor.constraint(equalTo: self.contentView.trailingAnchor)
         let textFieldTrailingToScheduledButton = self.textField.trailingAnchor.constraint(
             equalTo: self.scheduledMessagesButton.leadingAnchor,
@@ -3994,6 +4004,8 @@ class ModernXabberInputView: UIView {
         self.timerTrailingToBotMiniAppConstraint = timerTrailingToBotMiniApp
         self.contentViewTopToGlassConstraint = contentTopToGlass
         self.contentViewTopToContextPreviewConstraint = contentTopToContextPreview
+        self.textFieldLeadingToContentConstraint = textFieldLeadingToContent
+        self.textFieldLeadingToBotCommandConstraint = textFieldLeadingToBotCommand
         self.textFieldTrailingToContentConstraint = textFieldTrailingToContent
         self.textFieldTrailingToScheduledButtonConstraint = textFieldTrailingToScheduledButton
         self.textFieldTrailingToSendButtonConstraint = textFieldTrailingToSendButton
@@ -4004,6 +4016,7 @@ class ModernXabberInputView: UIView {
         botMiniAppTrailingToRecord.isActive = false
         timerTrailingToBotMiniApp.isActive = false
         contentTopToContextPreview.isActive = false
+        textFieldLeadingToBotCommand.isActive = false
         textFieldTrailingToScheduledButton.isActive = false
         textFieldTrailingToSendButton.isActive = false
 
@@ -4067,10 +4080,15 @@ class ModernXabberInputView: UIView {
             contentTopToGlass,
             self.contentView.bottomAnchor.constraint(equalTo: self.mainInputGlassView.contentView.bottomAnchor),
 
-            self.textField.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor),
+            textFieldLeadingToContent,
             textFieldTrailingToContent,
             self.textField.topAnchor.constraint(equalTo: self.contentView.topAnchor, constant: LiquidGlassMetrics.textVerticalInset),
             self.textField.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor, constant: -LiquidGlassMetrics.textVerticalInset),
+
+            self.botCommandButton.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor),
+            self.botCommandButton.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor),
+            self.botCommandButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+            self.botCommandButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
 
             self.stickerButton.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor),
             self.stickerButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.scheduledMessagesButtonWidth),
@@ -4554,8 +4572,9 @@ class ModernXabberInputView: UIView {
         if botReplyPanel.superview !== host { host.addSubview(botReplyPanel) }
         let composerFrame = convert(bounds, to: host)
         let safe = host.bounds.inset(by: host.safeAreaInsets)
-        let leadingInset: CGFloat = botCommandButton.isHidden
-            ? 8 : max(8, botCommandButton.frame.maxX - composerFrame.minX + 8)
+        // The command button is inside the composer, so it does not occupy
+        // any of the overlay area above the input.
+        let leadingInset: CGFloat = 8
         let width = min(max(0, composerFrame.width - leadingInset - 8), safe.width)
         let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
         let height = botReplyPanel.sizeThatFits(CGSize(width: width, height: availableHeight)).height
@@ -4628,8 +4647,7 @@ class ModernXabberInputView: UIView {
         if let dismissed = dismissedBotCommandQuery, query != dismissed {
             dismissedBotCommandQuery = nil
         }
-        if botCommandButton.superview !== host { host.addSubview(botCommandButton) }
-        botCommandButton.isHidden = false
+        setBotCommandButtonVisible(true)
         let matches: [ComposerBotCommandSuggestion]
         if let query, query != dismissedBotCommandQuery {
             matches = commands.filter { query.prefix.isEmpty || $0.node.range(of: query.prefix, options: [.anchored, .caseInsensitive]) != nil }
@@ -4655,19 +4673,37 @@ class ModernXabberInputView: UIView {
     }
 
     private func layoutBotCommands() {
-        guard let host = botOverlayHost, botCommandButton.superview === host else { return }
-        let attachmentFrame = attachButton.convert(attachButton.bounds, to: host)
-        botCommandButton.frame = CGRect(x: attachmentFrame.minX,
-                                        y: attachmentFrame.minY - attachmentFrame.height - 6,
-                                        width: attachmentFrame.width, height: attachmentFrame.height)
+        guard let host = botOverlayHost, botCommandButton.superview != nil else { return }
         if !botCommandPanel.isHidden {
             let desiredHeight = min(240, CGFloat(botCommandPanel.tableViewRowCount) * 52)
             let composerFrame = convert(bounds, to: host)
             let safe = host.bounds.inset(by: host.safeAreaInsets)
             let height = min(desiredHeight, max(0, composerFrame.minY - safe.minY - 8))
-            let x = min(safe.maxX, max(safe.minX, botCommandButton.frame.maxX + 8))
+            let buttonFrame = botCommandButton.convert(botCommandButton.bounds, to: host)
+            let x = min(safe.maxX, max(safe.minX, buttonFrame.maxX + 8))
             let width = max(0, min(composerFrame.maxX - 8, safe.maxX) - x)
             botCommandPanel.frame = CGRect(x: x, y: composerFrame.minY - height - 8, width: width, height: height)
+        }
+    }
+
+    private func setBotCommandButtonVisible(_ visible: Bool) {
+        let changed = botCommandButton.isHidden == visible
+        let previousHeight = changed ? requiredInputTextViewHeight : 0
+        botCommandButton.isHidden = !visible
+        if visible {
+            setConstraint(textFieldLeadingToContentConstraint, active: false)
+            setConstraint(textFieldLeadingToBotCommandConstraint, active: true)
+        } else {
+            setConstraint(textFieldLeadingToBotCommandConstraint, active: false)
+            setConstraint(textFieldLeadingToContentConstraint, active: true)
+        }
+        guard changed else { return }
+        // Width affects text wrapping, so measure the new layout before
+        // recalculating the composer's intrinsic height.
+        setNeedsLayout()
+        layoutIfNeeded()
+        if abs(requiredInputTextViewHeight - previousHeight) > 0.5 {
+            invalidateIntrinsicContentSize()
         }
     }
 
@@ -4676,7 +4712,7 @@ class ModernXabberInputView: UIView {
         dismissedBotCommandQuery = nil
         botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
         presentedBotCommandScope = nil
-        botCommandButton.isHidden = true
+        setBotCommandButtonVisible(false)
         botCommandPanel.update([])
         updateBotStartControl()
         layoutBotReplyPanel()
@@ -4697,7 +4733,7 @@ class ModernXabberInputView: UIView {
             dismissedBotCommandQuery = nil
             presentedBotCommandScope = nil
             botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
-            botCommandButton.isHidden = true
+            setBotCommandButtonVisible(false)
             botCommandPanel.update([])
             hideMentionSuggestions()
             hideStickerSuggestions()

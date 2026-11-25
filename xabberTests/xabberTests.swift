@@ -4937,13 +4937,23 @@ final class ComposerBotStartTests: XCTestCase {
 }
 
 final class ComposerBotCommandTests: XCTestCase {
-    func testCommandButtonMatchesAttachmentAndDoesNotOverlapMenu() throws {
+    private final class Touch: UITouch {
+        let target: UIView
+        init(target: UIView) {
+            self.target = target
+            super.init()
+        }
+        override var view: UIView? { target }
+    }
+
+    func testCommandButtonIsInsideComposerAndDoesNotOverlapTextOrMenu() throws {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()
         let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
         host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
         host.view.layoutIfNeeded()
         composer.botCommandsAllowed = true
         composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
@@ -4951,12 +4961,18 @@ final class ComposerBotCommandTests: XCTestCase {
         XCTAssertTrue(composer.textField.becomeFirstResponder())
         composer.refreshBotCommandSuggestions()
 
-        let button = try XCTUnwrap(host.view.subviews.compactMap { $0 as? UIButton }
+        composer.layoutIfNeeded()
+        let button = try XCTUnwrap(composer.contentView.subviews.compactMap { $0 as? UIButton }
             .first { $0.accessibilityIdentifier == "chat-bot-commands" })
-        let attachmentFrame = composer.attachButton.convert(composer.attachButton.bounds, to: host.view)
-        XCTAssertEqual(button.frame.size, attachmentFrame.size)
-        XCTAssertEqual(button.frame.midX, attachmentFrame.midX, accuracy: 0.5)
-        XCTAssertLessThanOrEqual(button.frame.maxY, attachmentFrame.minY)
+        let buttonFrame = button.convert(button.bounds, to: composer.contentView)
+        let textFrame = composer.textField.convert(composer.textField.bounds, to: composer.contentView)
+        XCTAssertGreaterThan(buttonFrame.width, 0)
+        XCTAssertEqual(buttonFrame.minX, composer.contentView.bounds.minX, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(buttonFrame.maxX, textFrame.minX)
+        let touchPoint = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: host.view)
+        let hit = host.view.hitTest(touchPoint, with: nil)
+        XCTAssertTrue(hit === button || hit?.isDescendant(of: button) == true,
+                      "hit=\(String(describing: hit)), point=\(touchPoint), composer=\(composer.frame), button=\(button.convert(button.bounds, to: host.view))")
         XCTAssertEqual(button.currentTitle, "/")
         XCTAssertEqual(button.tintColor, composer.attachButton.tintColor)
         if #available(iOS 26.0, *) {
@@ -4969,7 +4985,18 @@ final class ComposerBotCommandTests: XCTestCase {
         button.sendActions(for: .touchUpInside)
         let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
         XCTAssertFalse(panel.isHidden)
-        XCTAssertFalse(button.frame.intersects(panel.frame))
+        XCTAssertFalse(button.convert(button.bounds, to: host.view).intersects(panel.frame))
+        let dismiss = try XCTUnwrap(host.view.gestureRecognizers?.first { $0.name == "chat-bot-commands-dismiss" })
+        XCTAssertFalse(dismiss.cancelsTouchesInView)
+        XCTAssertFalse(composer.gestureRecognizer(dismiss, shouldReceive: Touch(target: button)))
+        XCTAssertFalse(composer.gestureRecognizer(dismiss, shouldReceive: Touch(target: panel)))
+        XCTAssertTrue(composer.gestureRecognizer(dismiss, shouldReceive: Touch(target: host.view)))
+        _ = composer.perform(NSSelectorFromString("dismissBotCommandMenuFromOutside"))
+        XCTAssertTrue(panel.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertFalse(panel.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isHidden)
     }
 
     func testCommandPanelUsesInteractiveGlassWithReadableRows() throws {
@@ -4997,6 +5024,7 @@ final class ComposerBotCommandTests: XCTestCase {
         window.makeKeyAndVisible()
         let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
         host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
         host.view.layoutIfNeeded()
         composer.botCommandsAllowed = true
         composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
@@ -5005,7 +5033,7 @@ final class ComposerBotCommandTests: XCTestCase {
         composer.textField.text = "/h"
         composer.textField.selectedRange = NSRange(location: 2, length: 0)
         composer.refreshBotCommandSuggestions()
-        let button = try XCTUnwrap(host.view.subviews.compactMap { $0 as? UIButton }
+        let button = try XCTUnwrap(composer.contentView.subviews.compactMap { $0 as? UIButton }
             .first { $0.accessibilityIdentifier == "chat-bot-commands" })
         let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
         XCTAssertFalse(panel.isHidden)
@@ -5030,6 +5058,135 @@ final class ComposerBotCommandTests: XCTestCase {
         XCTAssertFalse(panel.isHidden, "Returning to an earlier query after editing must show suggestions")
         composer.removeFromSuperview()
         XCTAssertFalse(host.view.gestureRecognizers?.contains { $0.name == "chat-bot-commands-dismiss" } ?? false)
+    }
+
+    func testCommandButtonRestoresTextSpaceAndSurvivesReattachment() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        host.view.layoutIfNeeded()
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        let button = try XCTUnwrap(composer.contentView.subviews.compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "chat-bot-commands" })
+        XCTAssertFalse(button.isHidden)
+
+        composer.textField.text = "draft"
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        XCTAssertTrue(button.isHidden)
+        XCTAssertEqual(composer.textField.frame.minX, composer.contentView.bounds.minX, accuracy: 0.5)
+        XCTAssertEqual(composer.textField.text, "draft")
+
+        composer.removeFromSuperview()
+        host.view.addSubview(composer)
+        composer.textField.text = ""
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        XCTAssertTrue(button.isDescendant(of: composer.contentView))
+        XCTAssertFalse(button.isHidden)
+        XCTAssertLessThanOrEqual(button.frame.maxX, composer.textField.frame.minX)
+
+        composer.botStartAction = {}
+        composer.botStartVisible = true
+        composer.layoutIfNeeded()
+        XCTAssertFalse(composer.botStartButton.isHidden)
+        XCTAssertTrue(button.isHidden)
+    }
+
+    func testCommandButtonResizesMultilineEditorBesideMiniAppAndSend() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 320, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h first line of text\nsecond line of text\nthird line of text"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.textViewDidChange(force: true)
+        composer.layoutIfNeeded()
+
+        let button = try XCTUnwrap(composer.contentView.subviews.compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "chat-bot-commands" })
+        let field = composer.textField.convert(composer.textField.bounds, to: composer)
+        let command = button.convert(button.bounds, to: composer)
+        let send = composer.sendButton.convert(composer.sendButton.bounds, to: composer)
+        let miniApp = composer.botMiniAppButton.convert(composer.botMiniAppButton.bounds, to: composer)
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(composer.sendButton.isHidden)
+        XCTAssertFalse(composer.botMiniAppButton.isHidden)
+        XCTAssertGreaterThan(field.width, 40)
+        XCTAssertLessThanOrEqual(command.maxX, field.minX)
+        XCTAssertLessThanOrEqual(field.maxX, send.minX)
+        XCTAssertLessThanOrEqual(send.maxX, miniApp.minX)
+        XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
+
+        composer.textField.text = "first line of text\nsecond line of text\nthird line of text"
+        composer.textField.selectedRange = NSRange(location: (composer.textField.text as NSString).length, length: 0)
+        composer.textViewDidChange(force: true)
+        composer.layoutIfNeeded()
+        XCTAssertTrue(button.isHidden)
+        XCTAssertEqual(composer.textField.frame.minX, composer.contentView.bounds.minX, accuracy: 0.5)
+        XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
+    }
+
+    func testCommandButtonUpdatesScrollingWhenTextWidthCrossesHeightLimit() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 320, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h " + String(repeating: "words ", count: 30)
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.textViewDidChange(force: true)
+        composer.layoutIfNeeded()
+
+        func fittingHeight() -> CGFloat {
+            composer.textField.sizeThatFits(CGSize(width: composer.textField.bounds.width, height: .greatestFiniteMagnitude)).height.rounded(.down)
+        }
+        let wideHeight = fittingHeight()
+        composer.botCommandsAllowed = true
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        let narrowHeight = fittingHeight()
+        XCTAssertGreaterThan(narrowHeight, wideHeight)
+
+        // Place the limit between the two real fitted heights, then verify both transitions.
+        composer.maxTextViewHeight = narrowHeight
+        composer.invalidateIntrinsicContentSize()
+        XCTAssertTrue(composer.textField.isScrollEnabled)
+        composer.botCommandsAllowed = false
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        XCTAssertFalse(composer.textField.isScrollEnabled)
+        composer.botCommandsAllowed = true
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        XCTAssertTrue(composer.textField.isScrollEnabled)
     }
 
     func testCommandQueryRequiresInitialTokenAndCaretAtItsEnd() {
