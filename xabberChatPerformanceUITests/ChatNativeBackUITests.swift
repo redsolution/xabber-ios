@@ -48,6 +48,64 @@ final class ChatNativeBackUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    func testMinimizedMiniAppSurvivesBackAndNotificationsWithKeyboard() throws {
+        let health = expectation(description: "HTTPS mini app fixture")
+        var fixtureAvailable = false
+        URLSession.shared.dataTask(with: URL(string: "https://127.0.0.1:18443/health")!) { _, response, _ in
+            fixtureAvailable = (response as? HTTPURLResponse)?.statusCode == 200
+            health.fulfill()
+        }.resume()
+        wait(for: [health], timeout: 5)
+        guard fixtureAvailable else {
+            throw XCTSkip("Trusted HTTPS mini app fixture is unavailable")
+        }
+
+        app.terminate()
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_FIXTURE_URL": "https://127.0.0.1:18443/app"
+        ]
+        app.launch()
+
+        let row = element(identifier: Accessibility.row)
+        XCTAssertTrue(waitUntilHittable(row, timeout: 10))
+        row.tap()
+        let open = app.buttons["chat.bot.fixture.open-mini-app"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 15))
+        let value = app.webViews.textFields["Fixture value"]
+        XCTAssertTrue(value.waitForExistence(timeout: 5))
+        value.tap()
+        value.typeText("saved value\n")
+        app.buttons["bot-mini-app-menu"].tap()
+        app.buttons["Minimize"].tap()
+
+        let panel = app.buttons["bot-mini-app-continue"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(panel.frame.maxY, keyboard.frame.minY + 2)
+        XCTAssertLessThanOrEqual(composer.frame.maxY, panel.frame.minY + 2)
+
+        tapNativeBack(in: app.navigationBars.firstMatch)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(panel.isHittable)
+        let notifications = app.tabBars.buttons.element(boundBy: 2)
+        XCTAssertTrue(notifications.waitForExistence(timeout: 5))
+        notifications.tap()
+        XCTAssertTrue(panel.isHittable)
+        panel.tap()
+        XCTAssertTrue(value.waitForExistence(timeout: 10))
+        XCTAssertEqual(value.value as? String, "saved value")
+        app.buttons["bot-mini-app-close"].tap()
+    }
+
     func testChevronOnlyBackMeetsHitTargetAndSupportsTapAndSuccessfulEdgeSwipe() {
         let tabShell = element(identifier: Accessibility.tabShell)
         let navigationShell = element(identifier: Accessibility.navigationShell)

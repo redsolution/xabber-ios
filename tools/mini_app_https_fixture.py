@@ -46,9 +46,13 @@ def main():
             elif path == "/sdk":
                 self.reply(200, sdk, "text/javascript")
             elif path == "/app":
-                self.reply(200, b'<html><body>Loading<script src="/sdk"></script>'
+                self.reply(200, b'<html><body><div id="status">Loading</div>'
+                           b'<label for="fixture-input">Fixture value</label>'
+                           b'<input id="fixture-input" aria-label="Fixture value" '
+                           b'onkeydown="if(event.key===\'Enter\')this.blur()">'
+                           b'<script src="/sdk"></script>'
                            b'<script>window.XabberApp.ready().then(function(){'
-                           b'document.body.innerText="SDK ready"})</script></body></html>',
+                           b'document.getElementById("status").innerText="SDK ready"})</script></body></html>',
                            "text/html; charset=utf-8")
             elif path == "/result":
                 self.reply(200, f"{counts['start']},{counts['leak']}".encode())
