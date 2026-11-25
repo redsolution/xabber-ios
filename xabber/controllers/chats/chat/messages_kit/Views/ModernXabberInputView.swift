@@ -2957,8 +2957,8 @@ class ModernXabberInputView: UIView {
         ModernXabberInputView.applyDetachedGlassButtonStyle(to: button)
         return button
     }()
-    var botStartAction: (() -> Void)? { didSet { updateBotStartControl() } }
-    var botStartVisible = false { didSet { updateBotStartControl() } }
+    var botStartAction: (() -> Void)? { didSet { updateBotStartControl(); refreshBotCommandSuggestions() } }
+    var botStartVisible = false { didSet { updateBotStartControl(); refreshBotCommandSuggestions() } }
     var botStartEnabled = false { didSet { updateBotStartControl() } }
     let botStartButton: UIButton = {
         let button = UIButton(type: .system)
@@ -3459,12 +3459,9 @@ class ModernXabberInputView: UIView {
         self.sendButton.addTarget(self, action: #selector(self.onTextSendButtonTouchUp), for: .touchUpInside)
         self.scheduledMessagesButton.addTarget(self, action: #selector(self.onScheduledMessagesButtonTouchUp), for: .touchUpInside)
         self.botCommandButton.tintColor = self.attachButton.tintColor
-        ModernXabberInputView.applyDetachedGlassButtonStyle(to: self.botCommandButton)
+        ModernXabberInputView.removeChrome(from: self.botCommandButton)
         self.botCommandButton.translatesAutoresizingMaskIntoConstraints = false
         self.botCommandButton.setTitle("/", for: .normal)
-        if #available(iOS 26.0, *) {
-            self.botCommandButton.configuration?.title = "/"
-        }
         self.botCommandButton.accessibilityLabel = L10n.text("bot_commands", fallback: "Bot commands")
         self.botCommandButton.accessibilityIdentifier = "chat-bot-commands"
         self.botCommandButton.addTarget(self, action: #selector(self.openBotCommandMenu), for: .touchUpInside)
@@ -3537,6 +3534,7 @@ class ModernXabberInputView: UIView {
                 onComposerStateChange?(state)
             }
             updateBotStartControl()
+            refreshBotCommandSuggestions()
             updateBotMiniAppAvailability()
             layoutBotReplyPanel()
             #if DEBUG
@@ -3723,7 +3721,10 @@ class ModernXabberInputView: UIView {
     }
     
     var isSelectionPanelShowed: Bool = false {
-        didSet { updateBotMiniAppAvailability() }
+        didSet {
+            updateBotMiniAppAvailability()
+            refreshBotCommandSuggestions()
+        }
     }
     
     public func showSelectionPanel() {
@@ -4612,7 +4613,7 @@ class ModernXabberInputView: UIView {
 
     private func layoutBotReplyPreview() {
         guard !botReplyPreviewRows.isEmpty, state == .normal,
-              botCommandPanel.isHidden, botCommandButton.isHidden,
+              botCommandPanel.isHidden,
               botStartButton.isHidden, let host = botOverlayHost else {
             botReplyPreviewPanel.isHidden = true
             return
@@ -4632,26 +4633,27 @@ class ModernXabberInputView: UIView {
     #endif
 
     func refreshBotCommandSuggestions() {
-        guard botCommandsAllowed, let scope = botCommandScope, state == .normal, textField.isFirstResponder,
-              textField.isEditable, textField.markedTextRange == nil,
-              let text = textField.attributedText, let host = botOverlayHost,
-              let commands = botCommandSuggestionsProvider?(), !commands.isEmpty else {
+        guard botCommandsAllowed, let scope = botCommandScope, state == .normal, !isSelectionPanelShowed,
+              textField.isEditable, !(botStartVisible && botStartAction != nil) else {
             hideBotCommands()
             return
         }
-        let query = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange)
-        guard query != nil || text.length == 0 else {
-            hideBotCommands()
+        setBotCommandButtonVisible(true)
+        guard textField.markedTextRange == nil, let text = textField.attributedText,
+              let host = botOverlayHost else {
+            dismissBotCommandMenu()
             return
         }
+        let query = textField.isFirstResponder
+            ? ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange) : nil
         if let dismissed = dismissedBotCommandQuery, query != dismissed {
             dismissedBotCommandQuery = nil
         }
-        setBotCommandButtonVisible(true)
         let matches: [ComposerBotCommandSuggestion]
+        let commands = botCommandSuggestionsProvider?() ?? []
         if let query, query != dismissedBotCommandQuery {
             matches = commands.filter { query.prefix.isEmpty || $0.node.range(of: query.prefix, options: [.anchored, .caseInsensitive]) != nil }
-        } else if botCommandMenuForced && text.length == 0 {
+        } else if botCommandMenuForced {
             matches = commands
         } else {
             matches = []
@@ -4786,10 +4788,17 @@ class ModernXabberInputView: UIView {
               state == .normal, textField.markedTextRange == nil,
               botCommandSuggestionsProvider?().contains(command) == true,
               let text = textField.attributedText else { return }
-        let query = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange)
-            ?? (botCommandMenuForced && text.length == 0 ? ComposerBotCommandQuery(prefix: "", replacementRange: NSRange(location: 0, length: 0)) : nil)
-        guard let query else { return }
-        let result = ComposerBotCommandEditor.insert(node: command.node, in: text, query: query, attributes: baseComposerAttributes())
+        let result: ComposerTextMutation
+        if let query = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange) {
+            result = ComposerBotCommandEditor.insert(node: command.node, in: text, query: query, attributes: baseComposerAttributes())
+        } else if botCommandMenuForced {
+            let prefix = "/" + command.node + " "
+            let updated = NSMutableAttributedString(string: prefix, attributes: baseComposerAttributes())
+            updated.append(text)
+            result = ComposerTextMutation(attributedText: updated, selectedRange: NSRange(location: (prefix as NSString).length, length: 0))
+        } else {
+            return
+        }
         applyComposerAttributedText(result.attributedText, selectedRange: result.selectedRange)
         hideBotCommands()
         textViewDidChange()
@@ -5762,7 +5771,8 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
     func textViewDidEndEditing(_ textView: UITextView) {
         self.hideMentionSuggestions()
         self.hideStickerSuggestions()
-        self.hideBotCommands()
+        self.dismissBotCommandMenu()
+        self.refreshBotCommandSuggestions()
         if let textView = textView as? InputTextView {
             self.delegate?.composerTextViewDidEndEditing(textView)
         }

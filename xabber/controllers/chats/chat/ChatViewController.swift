@@ -10370,7 +10370,6 @@ extension ChatViewController {
                   let currentRealm = try? WRealm.safe() else { return }
             let blocked = currentRealm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
             self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
-                && self.botCommandSnapshot?.accessDenied == false
             self.xabberInputView?.refreshBotCommandSuggestions()
             refreshMiniApp()
             refreshStart()
@@ -10429,7 +10428,6 @@ extension ChatViewController {
             )
             let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
             self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
-                && self.botCommandSnapshot?.accessDenied == false
             self.xabberInputView?.refreshBotCommandSuggestions()
             refreshMiniApp()
             refreshStart()

@@ -84,7 +84,8 @@ final class BotReplyPreviewTests: XCTestCase {
         _ = composer.textField.becomeFirstResponder()
         composer.refreshBotCommandSuggestions()
         XCTAssertFalse(composer.botReplyPanel.isHidden)
-        XCTAssertGreaterThanOrEqual(composer.botReplyPanel.frame.minX, composer.frame.minX + 36)
+        XCTAssertGreaterThanOrEqual(composer.botReplyPanel.frame.minX, composer.frame.minX)
+        XCTAssertLessThanOrEqual(composer.botReplyPanel.frame.maxY, composer.frame.minY)
     }
 
     func testReplyPanelHidesDuringEditAndForwardWithoutLosingDraft() {
