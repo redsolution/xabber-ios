@@ -537,6 +537,7 @@ extension Account: XMPPStreamDelegate {
         )
         self.cancelDelayedConnectTimer()
         self.notifications.invalidateNotificationSyncSession()
+        self.botWebAppSendPermits.clear()
         self.botCallbackSendPermits.clear()
         self.botCallbackAnswers.clear()
         self.botWebAppLaunches.clear(owner: jid)
@@ -1117,7 +1118,11 @@ extension Account: XMPPStreamDelegate {
     func xmppStream(_ sender: XMPPStream, willSend message: XMPPMessage) -> XMPPMessage? {
         let isBotCallback = !SCEReceivePolicy.children(of: message, named: "callback",
                                                         xmlns: BotCallbackProtocol.namespace).isEmpty
-        guard sender === self.xmppStream else { return isBotCallback ? nil : message }
+        let isTransientWebApp = BotWebAppTransientCommand.isReserved(message)
+        guard sender === self.xmppStream else {
+            if isTransientWebApp { botWebAppSendPermits.finish(message.elementID, sent: false) }
+            return isBotCallback || isTransientWebApp ? nil : message
+        }
         let stanzaID = message.elementID ?? ""
         let isNormalDisplayed = stanzaID.hasPrefix("ChatMarkers: ") &&
             message.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0") != nil
@@ -1126,6 +1131,14 @@ extension Account: XMPPStreamDelegate {
             guard AccountManager.shared.find(for: jid) === self,
                   botCallbackSendPermits.authorize(message, generation: archiveEngineConnectionGeneration(for: sender)) else {
                 cancelBotCallbackAnswer(message)
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+        }
+        if isTransientWebApp {
+            guard AccountManager.shared.find(for: jid) === self,
+                  botWebAppSendPermits.authorize(message, generation: archiveEngineConnectionGeneration(for: sender)) else {
+                botWebAppSendPermits.finish(message.elementID, sent: false)
                 _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
                 return nil
             }
@@ -1146,8 +1159,9 @@ extension Account: XMPPStreamDelegate {
             }
         }
         guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true,
-            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed || isBotCallback)) else {
+            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed || isBotCallback || isTransientWebApp)) else {
             if isBotCallback { cancelBotCallbackAnswer(message) }
+            if isTransientWebApp { botWebAppSendPermits.finish(message.elementID, sent: false) }
             return nil
         }
         self.omemo.queuePreparedOMEMO2Transport(message, finalDelegate: true)
@@ -1156,6 +1170,9 @@ extension Account: XMPPStreamDelegate {
     
     func xmppStream(_ sender: XMPPStream, didSend message: XMPPMessage) {
         self.notePrimaryStreamStanzaDidSend(message, fromPrimaryStream: sender === self.xmppStream)
+        if sender === self.xmppStream, BotWebAppTransientCommand.isReserved(message) {
+            botWebAppSendPermits.finish(message.elementID, sent: true)
+        }
         self.logConnectionDiagnostics(
             event: "stanza_send_message",
             details: [
@@ -1181,6 +1198,10 @@ extension Account: XMPPStreamDelegate {
             error: error
         )
 //        self.messages.changeMessageState(message, to: .error)
+        if BotWebAppTransientCommand.isReserved(message) {
+            botWebAppSendPermits.finish(message.elementID, sent: false)
+            return
+        }
         if !SCEReceivePolicy.children(of: message, named: "callback", xmlns: BotCallbackProtocol.namespace).isEmpty {
             self.botCallbackSendPermits.cancel(message.elementID)
             self.cancelBotCallbackAnswer(message)

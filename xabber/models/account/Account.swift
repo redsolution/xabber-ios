@@ -3554,6 +3554,7 @@ final class Account: NSObject {
         self.disco.requestBotIdentity(stream, jid: peer)
     })
     let botCallbackSendPermits = BotCallbackSendPermits()
+    let botWebAppSendPermits = BotWebAppSendPermits()
     let botCallbackAnswers = BotCallbackAnswerCoordinator()
     let botWebAppLaunches = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>()
     var messages: MessageManager
@@ -4216,6 +4217,45 @@ final class Account: NSObject {
         return .sent(stanzaId: stanzaID)
     }
 
+    /// Send a launcher tap without creating a message or startup-queue row.
+    /// The stream delegate consumes a one-use permit immediately before send.
+    @discardableResult
+    func sendBotWebAppWithoutQueue(peer: String, node: String, isCurrent: @escaping () -> Bool,
+                                   onFailure: @escaping (Bool) -> Void) -> PrimaryStreamSendResult? {
+        let stream = xmppStream
+        guard AccountManager.shared.find(for: jid) === self,
+              stream.isAuthenticated, sendReadiness.snapshot.canFlushApplicationStanzas,
+              !isStartupBackgroundTrafficBlocked,
+              let generation = archiveEngineConnectionGeneration(for: stream), isCurrent(),
+              let message = BotWebAppTransientCommand.make(peer: peer, node: node, id: stream.generateUUID),
+              let destination = message.to?.bare, destination != jid,
+              OMEMO2OptOutPolicy.allowsOutgoing(message, owner: jid, storage: omemo.omemo2Storage),
+              omemo.allowsPreparedOMEMO2Transport(message) else { return nil }
+        let stillCurrent: () -> Bool = { [weak self, weak stream] in
+            guard let self, let stream, AccountManager.shared.find(for: self.jid) === self,
+                  stream === self.xmppStream, stream.isAuthenticated,
+                  self.archiveEngineConnectionGeneration(for: stream) == generation,
+                  self.sendReadiness.snapshot.canFlushApplicationStanzas,
+                  !self.isStartupBackgroundTrafficBlocked else { return false }
+            return isCurrent()
+        }
+        guard botWebAppSendPermits.reserve(message, generation: generation,
+                                           isCurrent: stillCurrent, onFailure: onFailure) else { return nil }
+        let id = message.elementID ?? ""
+        let result = primaryStreamStanzaTracker.track(stanzaId: id, kind: .message, replayPolicy: .notReplayable)
+        if case .rejected = result {
+            botWebAppSendPermits.finish(id, sent: true)
+            return nil
+        }
+        guard stillCurrent() else {
+            botWebAppSendPermits.finish(id, sent: true)
+            _ = primaryStreamStanzaTracker.noteSendFiltered(id: id)
+            return nil
+        }
+        stream.send(message)
+        return .sent(stanzaId: id)
+    }
+
     /// A transient callback is never admitted to startup or durable queues.
     /// isCurrent must check the source revision and the initiating scene.
     @discardableResult
@@ -4619,6 +4659,7 @@ final class Account: NSObject {
     }
     
     func resetStream() {
+        self.botWebAppSendPermits.clear()
         self.botCallbackSendPermits.clear()
         self.botCallbackAnswers.clear()
         self.botWebAppLaunches.clear(owner: jid)

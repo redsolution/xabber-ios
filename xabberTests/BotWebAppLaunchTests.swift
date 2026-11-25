@@ -28,6 +28,42 @@ final class BotWebAppLaunchTests: XCTestCase {
         XCTAssertEqual(launch.fallback, "Open app")
     }
 
+    func testLaunchDisplayNameUsesOnlyBoundedDirectWebAppText() throws {
+        func displayName(_ metadata: String) throws -> String? {
+            let message = try stanza(payload("<url href='https://example.test'/>" + metadata))
+            guard case let .launch(descriptor) = BotWebAppLaunch.parse(message) else {
+                XCTFail("Optional metadata must not prevent launch")
+                return nil
+            }
+            return descriptor.displayName
+        }
+
+        XCTAssertEqual(try displayName("<name>  Кабинет  </name>"), "Кабинет")
+        XCTAssertEqual(try displayName("<w:name xmlns:w='https://xabber.com/protocol/webapp'>App</w:name>"), "App")
+        for invalid in ["", "<name>   </name>", "<name xmlns='urn:other'>Other</name>",
+                        "<extra><name>Nested</name></extra>", "<name><b>Nested</b></name>",
+                        "<name>First</name><name>Second</name>", "<name>one&#10;two</name>",
+                        "<name>" + String(repeating: "x", count: 513) + "</name>"] {
+            XCTAssertNil(try displayName(invalid), invalid)
+        }
+    }
+
+    func testCorrelatedLaunchPreservesDisplayName() throws {
+        let coordinator = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>(
+            clock: { 1 }, schedule: { $0() }, scheduleTimeout: { _, _ in })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        var delivered: BotWebAppLaunch.Descriptor?
+        XCTAssertNotNil(coordinator.begin(scope: scope, stream: 4, scene: "scene", appID: "app",
+            isCurrent: { true }, deliver: { value, _ in delivered = value }))
+        let message = try stanza(payload("<url href='https://example.test'/><name>My App</name>"))
+        message.addAttribute(withName: "from", stringValue: "bot@example.test/device")
+        message.addAttribute(withName: "to", stringValue: "alice@example.test/ios")
+        XCTAssertTrue(BotWebAppLaunch.receiveLive(message, coordinator: coordinator,
+            owner: "alice@example.test", localJID: "alice@example.test/ios", stream: 4))
+        XCTAssertEqual(delivered?.trustedAppID, "app")
+        XCTAssertEqual(delivered?.displayName, "My App")
+    }
+
     func testPostPreservesOrderedDuplicateFieldsAndUtf8() throws {
         let url = "<url href='https://example.test' method='post'><field name='x'> a+b&amp;</field><field name='x'>☃</field><field name='empty'></field></url>"
         guard case let .launch(launch) = BotWebAppLaunch.parse(try stanza(payload(url))) else {

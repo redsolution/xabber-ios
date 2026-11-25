@@ -10158,19 +10158,32 @@ extension ChatViewController {
                     guard let account, let stream, user === account,
                           lease.isCurrent(leaseToken),
                           AccountManager.shared.find(for: owner) === account,
-                          user.presences.canPersistBotCatalog else { return false }
+                          user.presences.canPersistBotCatalog,
+                          let realm = try? WRealm.safe() else { return false }
+                    realm.refresh()
+                    guard realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,
+                          BotCommandsProjection.firstWebAppNode(
+                            snapshot: BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)) == node else { return false }
                     return BotStartConnectionPolicy.isCurrent(expected: attempt.stream,
                         actual: user.archiveEngineConnectionGeneration(for: stream),
                         sameStream: stream === user.xmppStream,
                         authenticated: stream.isAuthenticated) &&
                         user.sendReadiness.snapshot.canFlushApplicationStanzas
                 }
-                let id = user.messages.sendBotWebAppCommand(to: bare, node: node, isCurrent: senderIsCurrent)
-                guard id.isEmpty else { return }
-                account.botWebAppLaunches.cancelUnsent(attempt)
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, uiIsCurrent() else { return }
-                    self.showBotWebAppFailure()
+                let failed: (Bool) -> Void = { [weak self, weak account] uncertain in
+                    guard let account else { return }
+                    let canceled = uncertain ? account.botWebAppLaunches.cancelUncertain(attempt)
+                                             : account.botWebAppLaunches.cancelUnsent(attempt)
+                    guard canceled else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, uiIsCurrent() else { return }
+                        self.showBotWebAppFailure()
+                    }
+                }
+                guard user.sendBotWebAppWithoutQueue(peer: bare, node: node,
+                                                     isCurrent: senderIsCurrent, onFailure: failed) != nil else {
+                    failed(false)
+                    return
                 }
             }
         }

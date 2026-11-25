@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import SafariServices
 import XMPPFramework
 
 enum BotMiniAppPresentationPolicy {
@@ -110,8 +111,13 @@ enum BotMiniAppPresenter {
                 botBlocked: realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bot, owner].prp()) != nil,
                 botEligible: BotCatalogStore(owner: owner).snapshot(jid: bot, realm: realm)?.isBot == true)
         }
+        let contactName = chat.titleLabel.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appName = descriptor.displayName ?? BotMiniAppCommandSelection.localizedName(
+            in: BotCatalogStore(owner: owner).snapshot(jid: bot, realm: realm),
+            appID: identity.appID, languageTag: LocalizationRuntime.shared.context.locale.identifier)
+            ?? contactName.flatMap { $0.isEmpty ? nil : $0 } ?? bot
         guard let controller = BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
-                                                        request: descriptor.request, title: bot,
+                                                        request: descriptor.request, title: appName,
                                                         closeTitle: L10n.text("common__action__close", fallback: "Close"),
                                                         fallback: descriptor.fallback) else {
             completion(.unsupportedMethod)
@@ -125,12 +131,15 @@ enum BotMiniAppPresenter {
         controller.onMinimize = { [weak chat, weak navigation, weak controller, weak scene, weak account] in
             guard let chat, let navigation, let controller, let scene, let account,
                   sessionIsCurrent(), controller.session.state == .displayed,
-                  scene.activationState == .foregroundActive else { return }
+                  scene.activationState == .foregroundActive else { return false }
             chat.minimizedBotApp?.finish()
             controller.suspendForMinimize()
             chat.minimizedBotApp = BotMiniAppMinimizedHandle(chat: chat, navigation: navigation,
                 controller: controller, account: account, scene: scene, isCurrent: sessionIsCurrent)
-            navigation.dismiss(animated: true)
+            if navigation.presentingViewController != nil {
+                navigation.dismiss(animated: true)
+            }
+            return true
         }
         controller.onNavigate = { [weak controller, weak navigation, weak scene, weak account] jid, isGroup in
             guard let controller, let navigation, let scene, let account, sessionIsCurrent(),
@@ -262,7 +271,7 @@ final class BotMiniAppMinimizedHandle: NSObject {
         self.account = account
         self.scene = scene
         self.isCurrent = isCurrent
-        let name = chat.titleLabel.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = controller.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.bar = BotMiniAppMinimizedBar(title: name.flatMap { $0.isEmpty ? nil : $0 } ?? controller.session.identity.bot)
         self.bottomFill = BotMiniAppMinimizedBar.installBottomFill(in: chat.view)
         super.init()
@@ -406,7 +415,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     var onExternalLink: ((URL) -> Void)?
     var onFailure: ((Failure) -> Void)?
     var onClose: (() -> Void)?
-    var onMinimize: (() -> Void)?
+    var onMinimize: (() -> Bool)?
     var onNavigate: ((String, Bool) -> Void)?
     var onWebViewCreated: ((WKWebView) -> Void)?
     var onDocumentInvalidated: (() -> Void)?
@@ -430,12 +439,12 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     private var sceneObserver: NSObjectProtocol?
     private var bridgeTransport: MiniAppBridgeTransport?
     private var bridgeRouter: MiniAppBridgeRouter?
-    private var minimizeButton: UIBarButtonItem?
     private var accountBinding: MiniAppAccountBinding?
     private weak var bindingAccount: Account?
     private var bindingStorageAllowed = false
     private var bindingIsCurrent: (() -> Bool)?
     private var closed = false
+    private var showRestoreAccessNotice = false
 
     init?(session: BotMiniAppSession, request: URLRequest, title: String, closeTitle: String, fallback: String = "") {
         let method = (request.httpMethod ?? "GET").uppercased()
@@ -471,6 +480,12 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if showRestoreAccessNotice {
+            showRestoreAccessNotice = false
+            let message = L10n.text("mini_app_reload_after_minimize", fallback: "Reload the page from the menu to restore mini app access.")
+            view.makeToast(message)
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
         guard sceneObserver == nil, let scene = view.window?.windowScene else { return }
         sceneObserver = NotificationCenter.default.addObserver(forName: UIScene.willDeactivateNotification,
                                                                 object: scene, queue: .main) { [weak self] _ in
@@ -482,8 +497,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         guard !closed else { return }
         invalidateBridge()
         session.suspend()
-        minimizeButton?.isEnabled = false
-        navigationItem.rightBarButtonItem = nil
+        updateMenu()
         failureView?.text = L10n.text("mini_app_reconnect_post_message",
             fallback: "Close this page and open the app again from the bot.")
         failureView?.isHidden = false
@@ -492,15 +506,11 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        navigationItem.prompt = session.identity.origin.host
-        let close = UIBarButtonItem(title: closeTitle, style: .plain, target: self, action: #selector(BotMiniAppViewController.close))
+        let close = UIBarButtonItem(image: UIImage(systemName: "xmark"), style: .plain, target: self, action: #selector(BotMiniAppViewController.close))
+        close.accessibilityLabel = closeTitle
         close.accessibilityIdentifier = "bot-mini-app-close"
-        let minimize = UIBarButtonItem(title: L10n.text("mini_app_minimize", fallback: "Minimize"),
-                                       style: .plain, target: self, action: #selector(BotMiniAppViewController.minimize))
-        minimize.accessibilityIdentifier = "bot-mini-app-minimize"
-        minimize.isEnabled = false
-        minimizeButton = minimize
-        navigationItem.leftBarButtonItems = [close, minimize]
+        navigationItem.leftBarButtonItems = [close]
+        updateMenu()
 
         let failureView = UITextView()
         failureView.isEditable = false
@@ -600,21 +610,72 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         callback?()
     }
 
-    @objc private func minimize() {
-        onMinimize?()
+    private func minimize() -> Bool {
+        guard !closed, session.state == .displayed else { return false }
+        return onMinimize?() == true
+    }
+
+    private func updateMenu() {
+        let minimize = UIAction(title: L10n.text("mini_app_minimize", fallback: "Minimize"),
+                                image: UIImage(systemName: "arrow.down.right.and.arrow.up.left"),
+                                identifier: UIAction.Identifier("bot-mini-app-minimize"),
+                                attributes: session.state == .displayed && !closed ? [] : [.disabled]) { [weak self] _ in
+            _ = self?.minimize()
+        }
+        let reload = UIAction(title: L10n.text("mini_app_reload", fallback: "Reload page"),
+                              image: UIImage(systemName: "arrow.clockwise"),
+                              identifier: UIAction.Identifier("bot-mini-app-reload")) { [weak self] _ in
+            self?.reloadPage()
+        }
+        let terms = UIAction(title: L10n.text("mini_app_terms", fallback: "Terms of use"),
+                             image: UIImage(systemName: "doc.text"),
+                             identifier: UIAction.Identifier("bot-mini-app-terms")) { [weak self] _ in
+            self?.openPlatformDocument("https://www.xabber.com/terms/")
+        }
+        let privacy = UIAction(title: L10n.text("mini_app_privacy", fallback: "Privacy policy"),
+                               image: UIImage(systemName: "hand.raised"),
+                               identifier: UIAction.Identifier("bot-mini-app-privacy")) { [weak self] _ in
+            self?.openPlatformDocument("https://www.xabber.com/policy/")
+        }
+        let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [minimize, reload, terms, privacy]))
+        item.accessibilityIdentifier = "bot-mini-app-menu"
+        item.accessibilityLabel = L10n.text("mini_app_menu", fallback: "More options")
+        navigationItem.rightBarButtonItem = item
+    }
+
+    func openPlatformDocument(_ address: String) {
+        guard !closed, let url = URL(string: address) else { return }
+        present(SFSafariViewController(url: url), animated: true)
+    }
+
+    func reloadPage() {
+        guard !closed, let webView else { return }
+        guard session.state != .suspended else {
+            showReopenRequiredAlert()
+            return
+        }
+        let url = webView.url ?? expectedURL
+        guard BotMiniAppReconnectPolicy.canReopen(url: url, method: currentMethod,
+                                                 origin: session.identity.origin) else {
+            requestReconnect()
+            return
+        }
+        reopenCurrentPage(url)
     }
 
     func suspendForMinimize() {
         invalidateBridge()
         onDocumentInvalidated?()
-        let reconnect = UIBarButtonItem(title: L10n.text("mini_app_reconnect", fallback: "Reopen app"),
-                                        style: .plain, target: self, action: #selector(requestReconnect))
-        reconnect.accessibilityIdentifier = "bot-mini-app-reconnect"
-        navigationItem.rightBarButtonItem = reconnect
+        showRestoreAccessNotice = true
+        updateMenu()
+    }
+
+    func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {
+        !closed && session.state == .displayed && onMinimize != nil
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        close()
+        if !minimize() { close() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -644,8 +705,8 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
                     onDocumentInvalidated?()
                 }
                 currentMethod = (action.request.httpMethod ?? "GET").uppercased()
-                minimizeButton?.isEnabled = false
                 document = session.beginDocument()
+                updateMenu()
             }
             decisionHandler(.allow)
         case .confirmExternal:
@@ -662,29 +723,17 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         guard navigation === currentNavigation, let document = document,
               session.didFinishDocument(document) else { return }
         postInFlight = false
-        minimizeButton?.isEnabled = true
         bridgeTransport?.activate()
-        if bridgeTransport == nil {
-            let reconnect = UIBarButtonItem(title: L10n.text("mini_app_reconnect", fallback: "Reopen app"),
-                                            style: .plain, target: self, action: #selector(requestReconnect))
-            reconnect.accessibilityIdentifier = "bot-mini-app-reconnect"
-            navigationItem.rightBarButtonItem = reconnect
-        } else {
-            navigationItem.rightBarButtonItem = nil
-        }
+        updateMenu()
         onDocumentCommitted?(webView, document)
     }
 
     @objc private func requestReconnect() {
-        guard !closed, let url = webView?.url else { return }
+        guard !closed, webView != nil else { return }
+        let url = webView?.url ?? expectedURL
         guard BotMiniAppReconnectPolicy.canReopen(url: url, method: currentMethod,
                                                  origin: session.identity.origin) else {
-            let alert = UIAlertController(
-                title: L10n.text("mini_app_reconnect_title", fallback: "Restore mini-app access"),
-                message: L10n.text("mini_app_reconnect_post_message", fallback: "Close this page and open the app again from the bot."),
-                preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: L10n.text("common__action__close", fallback: "Close"), style: .cancel))
-            present(alert, animated: true)
+            showReopenRequiredAlert()
             return
         }
         let alert = UIAlertController(
@@ -698,8 +747,17 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         present(alert, animated: true)
     }
 
+    private func showReopenRequiredAlert() {
+        let alert = UIAlertController(
+            title: L10n.text("mini_app_reconnect_title", fallback: "Restore mini-app access"),
+            message: L10n.text("mini_app_reconnect_post_message", fallback: "Close this page and open the app again from the bot."),
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: L10n.text("common__action__close", fallback: "Close"), style: .cancel))
+        present(alert, animated: true)
+    }
+
     func reopenCurrentPage(_ url: URL) {
-        guard !closed, session.state == .displayed, webView?.url == url,
+        guard !closed, session.state != .suspended, (webView?.url ?? expectedURL) == url,
               BotMiniAppReconnectPolicy.canReopen(url: url, method: currentMethod,
                                                  origin: session.identity.origin) else { return }
         invalidateBridge()
@@ -714,8 +772,8 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         expectedURL = url
         expectedMethod = "GET"
         currentMethod = "GET"
-        minimizeButton?.isEnabled = false
-        navigationItem.rightBarButtonItem = nil
+        failureView?.isHidden = true
+        updateMenu()
         installWebView(for: URLRequest(url: url))
     }
 
@@ -747,9 +805,9 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     func showFailure(_ failure: Failure) {
         guard !closed else { return }
-        minimizeButton?.isEnabled = false
         postInFlight = false
         invalidateBridge()
+        updateMenu()
         let message = L10n.text("mini_app_open_failed", fallback: "Unable to open this page")
         failureView?.text = [message, fallback].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         failureView?.isHidden = false

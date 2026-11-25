@@ -80,6 +80,44 @@ final class BotCommandsParserTests: XCTestCase {
 final class BotCommandsProjectionTests: XCTestCase {
     private var documents: [DDXMLDocument] = []
 
+    func testMiniAppTitleUsesTrustedMatchingWebAppAndLocale() throws {
+        let xml = try element("""
+        <commands xmlns='https://xabber.com/protocol/bot-commands'>
+          <command node='dashboard' kind='webapp'><name>Dashboard</name><name xml:lang='ru'>Кабинет</name></command>
+          <command node='game' kind='webapp'><name>Game</name></command>
+          <command node='help'><name>Help</name></command>
+        </commands>
+        """)
+        let data = try JSONEncoder().encode(try XCTUnwrap(BotCommandsParser.parse(xml)))
+        let snapshot = BotCatalogSnapshot(isBot: true, itemID: "current", data: data, accessDenied: false)
+
+        XCTAssertEqual(BotMiniAppCommandSelection.localizedName(in: snapshot, appID: "dashboard", languageTag: "ru_RU"), "Кабинет")
+        XCTAssertEqual(BotMiniAppCommandSelection.localizedName(in: snapshot, appID: "game", languageTag: "en"), "Game")
+        XCTAssertNil(BotMiniAppCommandSelection.localizedName(in: snapshot, appID: "help", languageTag: "en"))
+        XCTAssertNil(BotMiniAppCommandSelection.localizedName(in: snapshot, appID: "unknown", languageTag: "en"))
+        XCTAssertNil(BotMiniAppCommandSelection.localizedName(in: snapshot, appID: nil, languageTag: "en"))
+    }
+
+    func testMiniAppTitleRejectsUnavailableOrUntrustedCatalogs() throws {
+        let xml = try element("<commands xmlns='https://xabber.com/protocol/bot-commands'><command node='app' kind='webapp'><name>App</name></command></commands>")
+        let data = try JSONEncoder().encode(try XCTUnwrap(BotCommandsParser.parse(xml)))
+        let denied = BotCatalogSnapshot(isBot: true, itemID: "current", data: data, accessDenied: true)
+        let nonBot = BotCatalogSnapshot(isBot: false, itemID: "current", data: data, accessDenied: false)
+        let malformed = BotCatalogSnapshot(isBot: true, itemID: "current", data: Data("broken".utf8), accessDenied: false)
+        let available = BotCatalogSnapshot(isBot: true, itemID: "current", data: data, accessDenied: false)
+
+        for snapshot in [nil, denied, nonBot, malformed] {
+            XCTAssertNil(BotMiniAppCommandSelection.localizedName(in: snapshot, appID: "app", languageTag: "en"))
+        }
+        for invalid in ["", "/app", "bad node", "bad\nnode", String(repeating: "x", count: 257)] {
+            XCTAssertNil(BotMiniAppCommandSelection.localizedName(in: available, appID: invalid, languageTag: "en"))
+        }
+        let commands = try XCTUnwrap(BotCommandsParser.parse(xml))
+        let duplicate = BotCatalogSnapshot(isBot: true, itemID: "current",
+                                           data: try JSONEncoder().encode(commands + commands), accessDenied: false)
+        XCTAssertNil(BotMiniAppCommandSelection.localizedName(in: duplicate, appID: "app", languageTag: "en"))
+    }
+
     func testComposerMiniAppUsesFirstPublishedWebAppAndRejectsUnavailableCatalogs() throws {
         let xml = try element("""
         <commands xmlns='https://xabber.com/protocol/bot-commands'>

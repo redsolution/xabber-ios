@@ -1,9 +1,186 @@
 import XCTest
 import UIKit
 import WebKit
+import SafariServices
 @testable import xabber
 
 final class BotMiniAppWebViewTests: XCTestCase {
+    // These overloads keep the regression executable both before and after
+    // the minimize callback begins reporting whether it retained the session.
+    private func minimizeCallback(_ body: @escaping () -> Void, accepted: Bool) -> () -> Void {
+        body
+    }
+
+    private func minimizeCallback(_ body: @escaping () -> Void, accepted: Bool) -> () -> Bool {
+        { body(); return accepted }
+    }
+
+    private func menuAction(_ identifier: String, in controller: BotMiniAppViewController) throws -> UIAction {
+        let menu = try XCTUnwrap(controller.navigationItem.rightBarButtonItem?.menu)
+        return try XCTUnwrap(menu.children.compactMap { $0 as? UIAction }.first {
+            $0.identifier.rawValue == identifier
+        })
+    }
+
+    func testReloadDoesNotResubmitOriginalPost() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data("single-use-token=secret".utf8)
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: request, title: "Bot", closeTitle: "Close"))
+        var webViews = 0
+        controller.onWebViewCreated = { _ in webViews += 1 }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { controller.close(); window.isHidden = true; window.rootViewController = nil }
+        controller.loadViewIfNeeded()
+
+        controller.reloadPage()
+
+        XCTAssertEqual(webViews, 1, "Reload must never create a second POST navigation")
+        XCTAssertNotNil(controller.presentedViewController as? UIAlertController)
+    }
+
+    func testReloadAfterBackgroundExplainsThatTheAppMustBeReopened() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { controller.close(); window.isHidden = true; window.rootViewController = nil }
+        controller.loadViewIfNeeded()
+        controller.suspendForBackground()
+
+        controller.reloadPage()
+
+        XCTAssertNotNil(controller.presentedViewController as? UIAlertController)
+    }
+
+    func testReloadClearsFailureViewWhileStartingSafeGet() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        var webViews = 0
+        controller.onWebViewCreated = { _ in webViews += 1 }
+        controller.loadViewIfNeeded()
+        defer { controller.close() }
+        controller.showFailure(.navigation)
+        let failure = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITextView }.first)
+        XCTAssertFalse(failure.isHidden)
+
+        controller.reloadPage()
+
+        XCTAssertTrue(failure.isHidden)
+        XCTAssertEqual(webViews, 2)
+    }
+
+    func testPlatformDocumentsOpenInAppWithoutClosingMiniApp() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let session = BotMiniAppSession(identity: identity)
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { controller.dismiss(animated: false); controller.close(); window.isHidden = true; window.rootViewController = nil }
+        controller.loadViewIfNeeded()
+
+        controller.openPlatformDocument("https://www.xabber.com/terms/")
+
+        XCTAssertTrue(controller.presentedViewController is SFSafariViewController)
+        XCTAssertNotEqual(session.state, .closed)
+    }
+
+    func testNavigationBarHasCloseTitleAndFourActionMenu() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: URLRequest(url: url), title: "My mini app", closeTitle: "Close"))
+        controller.loadViewIfNeeded()
+        XCTAssertEqual(controller.title, "My mini app")
+        XCTAssertNil(controller.navigationItem.prompt)
+        let left = try XCTUnwrap(controller.navigationItem.leftBarButtonItems)
+        XCTAssertEqual(left.count, 1)
+        XCTAssertEqual(left.first?.accessibilityIdentifier, "bot-mini-app-close")
+        XCTAssertNotNil(left.first?.image)
+        let right = try XCTUnwrap(controller.navigationItem.rightBarButtonItem)
+        XCTAssertEqual(right.accessibilityIdentifier, "bot-mini-app-menu")
+        let menu = try XCTUnwrap(right.menu)
+        XCTAssertEqual(menu.children.count, 4)
+        for identifier in ["bot-mini-app-minimize", "bot-mini-app-reload", "bot-mini-app-terms", "bot-mini-app-privacy"] {
+            _ = try menuAction(identifier, in: controller)
+        }
+        XCTAssertTrue(try menuAction("bot-mini-app-minimize", in: controller).attributes.contains(.disabled))
+        var closed = 0
+        controller.onClose = { closed += 1 }
+        let close = try XCTUnwrap(left.first)
+        XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(close.action), to: close.target, from: close, for: nil))
+        XCTAssertEqual(closed, 1)
+        XCTAssertEqual(controller.session.state, .closed)
+    }
+
+    func testSwipeDismissMinimizesWithoutClosingSession() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let session = BotMiniAppSession(identity: identity)
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        controller.loadViewIfNeeded()
+        let document = try XCTUnwrap(session.beginDocument())
+        XCTAssertTrue(session.didFinishDocument(document))
+        var minimized = 0
+        controller.onMinimize = minimizeCallback({ minimized += 1 }, accepted: true)
+        let presentation = UIPresentationController(presentedViewController: controller, presenting: UIViewController())
+        controller.presentationControllerDidDismiss(presentation)
+        XCTAssertEqual(minimized, 1)
+        XCTAssertNotEqual(session.state, .closed)
+        controller.close()
+    }
+
+    func testSwipeDismissClosesWhenMinimizationIsUnavailable() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let session = BotMiniAppSession(identity: identity)
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        controller.loadViewIfNeeded()
+        let presentation = UIPresentationController(presentedViewController: controller, presenting: UIViewController())
+        controller.presentationControllerDidDismiss(presentation)
+        XCTAssertEqual(session.state, .closed)
+    }
+
+    func testSwipeDismissClosesWhenMinimizationIsRejected() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let session = BotMiniAppSession(identity: identity)
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        controller.loadViewIfNeeded()
+        let document = try XCTUnwrap(session.beginDocument())
+        XCTAssertTrue(session.didFinishDocument(document))
+        var called = 0
+        controller.onMinimize = minimizeCallback({ called += 1 }, accepted: false)
+        let presentation = UIPresentationController(presentedViewController: controller, presenting: UIViewController())
+        controller.presentationControllerDidDismiss(presentation)
+        XCTAssertEqual(called, 1)
+        XCTAssertEqual(session.state, .closed)
+    }
+
     func testDisabledAccountCannotKeepMinimizedSession() {
         XCTAssertFalse(BotMiniAppPresentationPolicy.canKeepSession(
             accountEnabled: false, botBlocked: false, botEligible: true))
@@ -20,15 +197,13 @@ final class BotMiniAppWebViewTests: XCTestCase {
         let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
             request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
         controller.loadViewIfNeeded()
-        let minimize = try XCTUnwrap(controller.navigationItem.leftBarButtonItems?.first {
-            $0.accessibilityIdentifier == "bot-mini-app-minimize"
-        })
-        XCTAssertFalse(minimize.isEnabled)
+        XCTAssertTrue(try menuAction("bot-mini-app-minimize", in: controller).attributes.contains(.disabled))
         let page = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? WKWebView }.first)
         controller.suspendForMinimize()
         XCTAssertTrue(controller.view.subviews.contains { $0 === page })
         XCTAssertNotEqual(session.state, .closed)
-        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "bot-mini-app-reconnect")
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "bot-mini-app-menu")
+        _ = try menuAction("bot-mini-app-reload", in: controller)
         controller.close()
         XCTAssertEqual(session.state, .closed)
     }
@@ -212,7 +387,7 @@ final class BotMiniAppPostRedirectProbeTests: XCTestCase {
         let original = try XCTUnwrap(webViews.first)
         original.evaluateJavaScript("window.location.href='/app'") { _, _ in }
         wait(for: [second], timeout: 15)
-        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "bot-mini-app-reconnect")
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "bot-mini-app-menu")
         let next = try XCTUnwrap(original.url)
         controller.reopenCurrentPage(next)
         wait(for: [third], timeout: 15)

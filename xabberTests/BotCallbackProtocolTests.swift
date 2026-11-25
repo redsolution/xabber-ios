@@ -2,6 +2,213 @@ import XCTest
 import XMPPFramework
 @testable import xabber
 
+final class BotWebAppTransientCommandTests: XCTestCase {
+    private final class Memory: OMEMO2StatePersistence {
+        private var records: [String: Data] = [:]
+        func load(owner: String) throws -> Data? { records[owner] }
+        func save(_ data: Data, owner: String) throws { records[owner] = data }
+        func remove(owner: String) throws { records.removeValue(forKey: owner) }
+    }
+
+    private final class Wire: XMPPStream {
+        override var isAuthenticated: Bool { true }
+        override var isConnected: Bool { true }
+        private(set) var submitted: [XMPPMessage] = []
+        override func send(_ element: DDXMLElement) {
+            if let message = element as? XMPPMessage { submitted.append(message) }
+        }
+    }
+
+    private func readyAccount() throws -> (Account, Wire) {
+        let owner = "transient-launch-\(UUID().uuidString.lowercased())@example.test"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "transient-launch-wire"))
+        let wire = Wire()
+        wire.myJID = XMPPJID(string: owner + "/test")
+        account.xmppStream = wire
+        account.omemo.omemo2Storage = try XabberOMEMO2Storage(owner: owner, persistence: Memory())
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        account.noteAuthenticatedArchiveIngressStream(wire)
+        AccountManager.shared.users.append(account)
+        return (account, wire)
+    }
+
+    func testReadyLauncherReachesWillSendWithoutCreatingLocalMessage() throws {
+        let (account, wire) = try readyAccount()
+        defer {
+            account.botWebAppSendPermits.clear()
+            AccountManager.shared.users.removeAll { $0 === account }
+        }
+        let realm = try WRealm.safe()
+        let before = realm.objects(MessageStorageItem.self).filter("owner == %@", account.jid).count
+        let result = account.sendBotWebAppWithoutQueue(peer: "bot@example.test", node: "console",
+                                                       isCurrent: { true }, onFailure: { _ in XCTFail("unexpected failure") })
+        guard case let .sent(stanzaID)? = result else { return XCTFail("Expected accepted send") }
+        XCTAssertEqual(wire.submitted.count, 1)
+        let message = try XCTUnwrap(wire.submitted.first)
+        XCTAssertEqual(message.elementID, stanzaID)
+        XCTAssertNotNil(account.xmppStream(wire, willSend: message))
+        XCTAssertEqual(message.element(forName: "body")?.stringValue, "/console")
+        XCTAssertEqual(SCEReceivePolicy.children(of: message, named: "no-store", xmlns: "urn:xmpp:hints").count, 1)
+        XCTAssertEqual(SCEReceivePolicy.children(of: message, named: "private", xmlns: "urn:xmpp:carbons:2").count, 1)
+        XCTAssertEqual(account.snapshotTrackedPrimaryStanzas().first { $0.stanzaId == stanzaID }?.replayPolicy, .notReplayable)
+        XCTAssertEqual(account.startupQueuedStanzaCountForTests, 0)
+        realm.refresh()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", account.jid).count, before)
+        account.botWebAppSendPermits.finish(stanzaID, sent: true)
+    }
+
+    func testRevocationBetweenAdmissionAndWillSendDropsLauncher() throws {
+        let (account, wire) = try readyAccount()
+        defer {
+            account.botWebAppSendPermits.clear()
+            AccountManager.shared.users.removeAll { $0 === account }
+        }
+        var current = true
+        var failures: [Bool] = []
+        let result = account.sendBotWebAppWithoutQueue(peer: "bot@example.test", node: "console",
+                                                       isCurrent: { current }, onFailure: { failures.append($0) })
+        XCTAssertNotNil(result)
+        let message = try XCTUnwrap(wire.submitted.first)
+        current = false
+        XCTAssertNil(account.xmppStream(wire, willSend: message))
+        XCTAssertEqual(failures, [false])
+        XCTAssertEqual(account.startupQueuedStanzaCountForTests, 0)
+        let realm = try WRealm.safe()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", account.jid).count, 0)
+    }
+
+    func testLauncherUsesPrivateNonArchivedOrdinaryCommand() throws {
+        let message = try XCTUnwrap(BotWebAppTransientCommand.make(peer: "bot@example.test/device", node: "console", id: "1"))
+        XCTAssertEqual(message.to?.full, "bot@example.test")
+        XCTAssertEqual(message.type, "chat")
+        XCTAssertEqual(message.element(forName: "body")?.stringValue, "/console")
+        XCTAssertTrue(BotWebAppTransientCommand.isReserved(message))
+        XCTAssertEqual(SCEReceivePolicy.children(of: message, named: "private", xmlns: "urn:xmpp:carbons:2").count, 1)
+        XCTAssertEqual(SCEReceivePolicy.children(of: message, named: "no-store", xmlns: "urn:xmpp:hints").count, 1)
+        XCTAssertEqual(SCEReceivePolicy.children(of: message, named: "no-permanent-store", xmlns: "urn:xmpp:hints").count, 1)
+        XCTAssertEqual(PrimaryStreamStanzaTrackingPolicy.replayPolicy(for: message, requestedPolicy: .notReplayable), .notReplayable)
+        let manual = XMPPMessage(messageType: .chat, to: XMPPJID(string: "bot@example.test"), elementID: "manual", child: nil)
+        manual.addBody("/console")
+        XCTAssertFalse(BotWebAppTransientCommand.isReserved(manual))
+    }
+
+    func testLauncherRejectsInvalidNodes() {
+        for node in ["", "/console", "hello world", String(repeating: "x", count: 257)] {
+            XCTAssertNil(BotWebAppTransientCommand.make(peer: "bot@example.test", node: node, id: "1"))
+        }
+        XCTAssertNil(BotWebAppTransientCommand.make(peer: "not a jid", node: "console", id: "1"))
+        XCTAssertNil(BotWebAppTransientCommand.make(peer: "bot@example.test", node: "console", id: ""))
+    }
+
+    func testUnreadyLauncherDoesNotCreateAnOutboxMessageOrPermit() throws {
+        let owner = "transient-launch-\(UUID().uuidString)@example.test"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "transient-launch-unready"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let before = realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count
+        XCTAssertNil(account.sendBotWebAppWithoutQueue(peer: "bot@example.test", node: "console", isCurrent: { true }, onFailure: { _ in }))
+        XCTAssertEqual(account.startupQueuedStanzaCountForTests, 0)
+        realm.refresh()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count, before)
+        let unsolicited = try XCTUnwrap(BotWebAppTransientCommand.make(peer: "bot@example.test", node: "console", id: "unsolicited"))
+        XCTAssertNil(account.xmppStream(account.xmppStream, willSend: unsolicited))
+        XCTAssertEqual(account.startupQueuedStanzaCountForTests, 0)
+    }
+
+    func testPermitBindsPayloadGenerationAndCurrentSourceAndCannotReplay() throws {
+        let message = try XCTUnwrap(BotWebAppTransientCommand.make(peer: "bot@example.test", node: "console", id: "1"))
+        let permits = BotWebAppSendPermits()
+        var current = true
+        var failures = 0
+        XCTAssertTrue(permits.reserve(message, generation: 7, isCurrent: { current }, onFailure: { _ in failures += 1 }))
+        XCTAssertFalse(permits.authorize(message, generation: 8))
+        XCTAssertEqual(failures, 1)
+        XCTAssertTrue(permits.reserve(message, generation: 7, isCurrent: { current }, onFailure: { _ in failures += 1 }))
+        current = false
+        XCTAssertFalse(permits.authorize(message, generation: 7))
+        XCTAssertEqual(failures, 2)
+        current = true
+        XCTAssertTrue(permits.reserve(message, generation: 7, isCurrent: { current }, onFailure: { _ in failures += 1 }))
+        XCTAssertTrue(permits.authorize(message, generation: 7))
+        XCTAssertFalse(permits.authorize(message, generation: 7), "Only one stream send is authorized")
+        permits.finish(message.elementID, sent: true)
+        XCTAssertEqual(failures, 2)
+    }
+
+    func testPermitRejectsModifiedDestinationBodyOrHintsAndFailureIsReported() throws {
+        let original = try XCTUnwrap(BotWebAppTransientCommand.make(peer: "bot@example.test", node: "console", id: "1"))
+        for changed in [
+            try XCTUnwrap(BotWebAppTransientCommand.make(peer: "other@example.test", node: "console", id: "1")),
+            try XCTUnwrap(BotWebAppTransientCommand.make(peer: "bot@example.test", node: "other", id: "1")),
+            try XCTUnwrap(BotWebAppTransientCommand.make(peer: "bot@example.test", node: "console", id: "1"))
+        ] {
+            if changed.to?.bare == "bot@example.test", changed.element(forName: "body")?.stringValue == "/console" {
+                changed.element(forName: "no-store", xmlns: "urn:xmpp:hints")?.detach()
+            }
+            let permits = BotWebAppSendPermits()
+            var failures = 0
+            XCTAssertTrue(permits.reserve(original, generation: 7, isCurrent: { true }, onFailure: { _ in failures += 1 }))
+            XCTAssertFalse(permits.authorize(changed, generation: 7))
+            XCTAssertEqual(failures, 1)
+        }
+    }
+
+    func testSendFailureAndDisconnectReleasePermitExactlyOnce() throws {
+        let message = try XCTUnwrap(BotWebAppTransientCommand.make(peer: "bot@example.test", node: "console", id: "1"))
+        let permits = BotWebAppSendPermits()
+        var failures = 0
+        var uncertain: [Bool] = []
+        XCTAssertTrue(permits.reserve(message, generation: 7, isCurrent: { true }, onFailure: { uncertain.append($0); failures += 1 }))
+        XCTAssertTrue(permits.authorize(message, generation: 7))
+        permits.finish(message.elementID, sent: false)
+        permits.finish(message.elementID, sent: false)
+        XCTAssertEqual(failures, 1)
+        XCTAssertTrue(permits.reserve(message, generation: 7, isCurrent: { true }, onFailure: { uncertain.append($0); failures += 1 }))
+        permits.clear()
+        XCTAssertEqual(failures, 2)
+        XCTAssertEqual(uncertain, [true, false])
+        XCTAssertFalse(permits.authorize(message, generation: 7))
+    }
+
+    func testOldSendFailureDoesNotCancelNewLaunchAttempt() throws {
+        let coordinator = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>(
+            clock: { 1 }, schedule: { $0() }, scheduleTimeout: { _, _ in })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        let old = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "scene",
+            isCurrent: { true }, deliver: { _, _ in }))
+        XCTAssertTrue(coordinator.cancelUnsent(old))
+        let current = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "scene",
+            isCurrent: { true }, deliver: { _, _ in }))
+        XCTAssertFalse(coordinator.cancelUnsent(old))
+        XCTAssertTrue(coordinator.hasPending(scope: scope))
+        XCTAssertTrue(coordinator.cancelUnsent(current))
+        XCTAssertFalse(coordinator.hasPending(scope: scope))
+    }
+
+    func testAuthorizedFailureMakesLaterResponseRequireReview() throws {
+        let coordinator = BotWebAppLaunchCoordinator<String>(
+            clock: { 1 }, schedule: { $0() }, scheduleTimeout: { _, _ in })
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        let old = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "scene",
+            isCurrent: { true }, deliver: { _, _ in }))
+        let permits = BotWebAppSendPermits()
+        let message = try XCTUnwrap(BotWebAppTransientCommand.make(peer: scope.bot, node: "console", id: "old"))
+        XCTAssertTrue(permits.reserve(message, generation: 1, isCurrent: { true }, onFailure: { unknown in
+            if unknown { _ = coordinator.cancelUncertain(old) } else { _ = coordinator.cancelUnsent(old) }
+        }))
+        XCTAssertTrue(permits.authorize(message, generation: 1))
+        permits.clear()
+        var review = false
+        let next = try XCTUnwrap(coordinator.begin(scope: scope, stream: 1, scene: "scene",
+            isCurrent: { true }, deliver: { _, requiresReview in review = requiresReview }))
+        XCTAssertTrue(next.isAmbiguous)
+        XCTAssertTrue(coordinator.receive(scope: scope, stream: 1, value: "late response"))
+        XCTAssertTrue(review, "A late response cannot auto-open with the next attempt's grants")
+    }
+}
+
 final class BotCallbackProtocolTests: XCTestCase {
     private var documents: [DDXMLDocument] = []
 

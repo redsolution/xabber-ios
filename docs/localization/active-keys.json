@@ -824,7 +824,7 @@
           "argumentCount": 0,
           "fallback": "Server not found",
           "formatSignature": [],
-          "line": 5087,
+          "line": 5128,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -838,7 +838,7 @@
           "argumentCount": 0,
           "fallback": "Server not found",
           "formatSignature": [],
-          "line": 565,
+          "line": 566,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -924,7 +924,7 @@
           "argumentCount": 0,
           "fallback": "Reconnecting",
           "formatSignature": [],
-          "line": 5124,
+          "line": 5165,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5280,7 +5280,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5086,
+          "line": 5127,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5294,7 +5294,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5139,
+          "line": 5180,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5308,7 +5308,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5795,
+          "line": 5836,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5322,7 +5322,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 6219,
+          "line": 6260,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5364,7 +5364,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 562,
+          "line": 563,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -13019,7 +13019,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10293,
+          "line": 10306,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31183,7 +31183,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 73,
+          "line": 74,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -31197,7 +31197,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 156,
+          "line": 165,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -31211,7 +31211,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 694,
+          "line": 743,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -31849,7 +31849,7 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 115,
+          "line": 121,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -31863,7 +31863,7 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 191,
+          "line": 200,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -31877,13 +31877,13 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 686,
+          "line": 755,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "webView",
+          "symbol": "showReopenRequiredAlert",
           "typeSafety": "typed"
         },
         {
@@ -33091,7 +33091,7 @@
           "argumentCount": 0,
           "fallback": "Open",
           "formatSignature": [],
-          "line": 72,
+          "line": 73,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -33105,7 +33105,7 @@
           "argumentCount": 0,
           "fallback": "Open",
           "formatSignature": [],
-          "line": 155,
+          "line": 164,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -33965,7 +33965,7 @@
               "width": null
             }
           ],
-          "line": 1359,
+          "line": 1380,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -34009,7 +34009,7 @@
           "argumentCount": 0,
           "fallback": "SM session not found",
           "formatSignature": [],
-          "line": 1355,
+          "line": 1376,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -47970,7 +47970,7 @@
           "argumentCount": 0,
           "fallback": "Error during password or resource update",
           "formatSignature": [],
-          "line": 5968,
+          "line": 6009,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -60750,7 +60750,7 @@
           "argumentCount": 0,
           "fallback": "Allow",
           "formatSignature": [],
-          "line": 97,
+          "line": 98,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -60786,7 +60786,7 @@
           "argumentCount": 0,
           "fallback": "Open without access",
           "formatSignature": [],
-          "line": 96,
+          "line": 97,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -60837,7 +60837,7 @@
               "width": null
             }
           ],
-          "line": 83,
+          "line": 84,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -60888,7 +60888,7 @@
           "argumentCount": 0,
           "fallback": "Mini app access",
           "formatSignature": [],
-          "line": 86,
+          "line": 87,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -60924,7 +60924,7 @@
           "argumentCount": 0,
           "fallback": "Continue app",
           "formatSignature": [],
-          "line": 187,
+          "line": 196,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -60958,15 +60958,51 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Minimize",
+          "fallback": "More options",
           "formatSignature": [],
-          "line": 498,
+          "line": 642,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "viewDidLoad",
+          "symbol": "updateMenu",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "More options"
+      },
+      "fallbacks": [
+        "More options"
+      ],
+      "formatSignature": [],
+      "key": "mini_app_menu",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Minimize",
+          "formatSignature": [],
+          "line": 619,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "updateMenu",
           "typeSafety": "typed"
         }
       ],
@@ -61032,7 +61068,7 @@
           "argumentCount": 0,
           "fallback": "Unable to open this page",
           "formatSignature": [],
-          "line": 753,
+          "line": 811,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61066,37 +61102,45 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Reopen app",
+          "fallback": "Privacy policy",
           "formatSignature": [],
-          "line": 610,
+          "line": 635,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "suspendForMinimize",
+          "symbol": "updateMenu",
           "typeSafety": "typed"
-        },
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Privacy policy"
+      },
+      "fallbacks": [
+        "Privacy policy"
+      ],
+      "formatSignature": [],
+      "key": "mini_app_privacy",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
         {
           "api": "text",
           "argumentCount": 0,
           "fallback": "Reopen app",
           "formatSignature": [],
-          "line": 668,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "webView",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Reopen app",
-          "formatSignature": [],
-          "line": 695,
+          "line": 744,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61132,7 +61176,7 @@
           "argumentCount": 0,
           "fallback": "Reopen this page to restore mini-app access?",
           "formatSignature": [],
-          "line": 692,
+          "line": 741,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61168,7 +61212,7 @@
           "argumentCount": 0,
           "fallback": "Close this page and open the app again from the bot.",
           "formatSignature": [],
-          "line": 487,
+          "line": 501,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61182,13 +61226,13 @@
           "argumentCount": 0,
           "fallback": "Close this page and open the app again from the bot.",
           "formatSignature": [],
-          "line": 684,
+          "line": 753,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "webView",
+          "symbol": "showReopenRequiredAlert",
           "typeSafety": "typed"
         }
       ],
@@ -61218,7 +61262,7 @@
           "argumentCount": 0,
           "fallback": "Restore mini-app access",
           "formatSignature": [],
-          "line": 683,
+          "line": 740,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -61232,13 +61276,13 @@
           "argumentCount": 0,
           "fallback": "Restore mini-app access",
           "formatSignature": [],
-          "line": 691,
+          "line": 752,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "webView",
+          "symbol": "showReopenRequiredAlert",
           "typeSafety": "typed"
         }
       ],
@@ -61251,6 +61295,114 @@
       ],
       "formatSignature": [],
       "key": "mini_app_reconnect_title",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Reload page",
+          "formatSignature": [],
+          "line": 625,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "updateMenu",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Reload page"
+      },
+      "fallbacks": [
+        "Reload page"
+      ],
+      "formatSignature": [],
+      "key": "mini_app_reload",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Reload the page from the menu to restore mini app access.",
+          "formatSignature": [],
+          "line": 485,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "viewDidAppear",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Reload the page from the menu to restore mini app access."
+      },
+      "fallbacks": [
+        "Reload the page from the menu to restore mini app access."
+      ],
+      "formatSignature": [],
+      "key": "mini_app_reload_after_minimize",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Terms of use",
+          "formatSignature": [],
+          "line": 630,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "updateMenu",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Terms of use"
+      },
+      "fallbacks": [
+        "Terms of use"
+      ],
+      "formatSignature": [],
+      "key": "mini_app_terms",
       "origins": [
         "sourceLiteral"
       ],
@@ -65627,7 +65779,7 @@
           "argumentCount": 0,
           "fallback": "Open this link?",
           "formatSignature": [],
-          "line": 70,
+          "line": 71,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -65641,7 +65793,7 @@
           "argumentCount": 0,
           "fallback": "Open this link?",
           "formatSignature": [],
-          "line": 153,
+          "line": 162,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
           "surfaces": [
@@ -85514,7 +85666,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10240,
+          "line": 10253,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85528,7 +85680,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10295,
+          "line": 10308,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -99291,9 +99443,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1925,
+    "activeKeys": 1930,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3462,
+    "catalogKeys": 3467,
     "catalogOnlyKeys": 1537,
     "computedFallbacks": 12,
     "directLookups": 0,

@@ -24,6 +24,19 @@ struct BotCatalogSnapshot {
 
 /// The published order defines the primary mini app, as in the web client.
 enum BotMiniAppCommandSelection {
+    static func localizedName(in snapshot: BotCatalogSnapshot?, appID: String?, languageTag: String) -> String? {
+        guard let snapshot, snapshot.isBot, !snapshot.accessDenied,
+              let appID, !appID.isEmpty, appID.utf8.count <= 256,
+              !appID.hasPrefix("/"),
+              appID.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              let data = snapshot.data,
+              let commands = try? JSONDecoder().decode([BotCommand].self, from: data) else { return nil }
+        let matches = commands.filter { $0.node == appID && $0.kind == "webapp" }
+        guard matches.count == 1, let command = matches.first else { return nil }
+        let name = command.localizedName(languageTag: languageTag)
+        return name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : name
+    }
+
     static func firstNode(in snapshot: BotCatalogSnapshot?) -> String? {
         guard let snapshot, snapshot.isBot, !snapshot.accessDenied,
               let data = snapshot.data,

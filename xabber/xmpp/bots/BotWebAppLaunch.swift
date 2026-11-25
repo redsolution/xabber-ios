@@ -10,18 +10,22 @@ enum BotWebAppLaunch {
     private static let maximumURLBytes = 8192
     private static let maximumBodyBytes = 65536
     private static let maximumFields = 128
+    private static let maximumDisplayNameBytes = 512
 
     struct Descriptor: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
         let fallback: String
         let request: URLRequest
         let node: String?
         let trustedAppID: String?
+        let displayName: String?
 
-        init(fallback: String, request: URLRequest, node: String? = nil, trustedAppID: String? = nil) {
+        init(fallback: String, request: URLRequest, node: String? = nil, trustedAppID: String? = nil,
+             displayName: String? = nil) {
             self.fallback = fallback
             self.request = request
             self.node = node
             self.trustedAppID = trustedAppID
+            self.displayName = displayName
         }
 
         var description: String { "BotWebAppLaunch.Descriptor(redacted)" }
@@ -67,7 +71,8 @@ enum BotWebAppLaunch {
             return coordinator.receive(scope: scope, stream: stream, value: descriptor) { token, value in
                 if let expected = token.appID, let received = value.node, expected != received { return nil }
                 return Descriptor(fallback: value.fallback, request: value.request,
-                                  node: value.node, trustedAppID: token.isAmbiguous ? nil : token.appID)
+                                  node: value.node, trustedAppID: token.isAmbiguous ? nil : token.appID,
+                                  displayName: value.displayName)
             }
         }
     }
@@ -120,7 +125,20 @@ enum BotWebAppLaunch {
         default:
             return .invalid
         }
-        return .launch(Descriptor(fallback: fallback, request: request, node: node))
+        return .launch(Descriptor(fallback: fallback, request: request, node: node,
+                                  displayName: displayName(launch)))
+    }
+
+    /// Optional display metadata never changes whether the launch is valid.
+    private static func displayName(_ launch: DDXMLElement) -> String? {
+        let names = SCEReceivePolicy.children(of: launch, named: "name", xmlns: namespace)
+        guard names.count == 1, let element = names.first,
+              (element.children ?? []).allSatisfy({ !($0 is DDXMLElement) }),
+              let raw = element.stringValue, raw.utf8.count <= maximumDisplayNameBytes else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty,
+              value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return value
     }
 
     private static func fallbackText(_ message: DDXMLElement, preferredLanguages: [String]) -> String? {
