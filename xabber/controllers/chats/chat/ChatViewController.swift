@@ -2332,7 +2332,6 @@ struct ChatTimelineStoreSnapshotApplyCoordinator {
 }
 
 class ChatViewController: MessagesViewController {
-    var minimizedBotApp: BotMiniAppMinimizedHandle?
     static let staleDatasourceFallbackPrimary = "stale-datasource-fallback"
 
     #if DEBUG || CHAT_PERFORMANCE_LAB
@@ -2598,7 +2597,6 @@ class ChatViewController: MessagesViewController {
     override var owner: String {
         didSet {
             guard owner != oldValue else { return }
-            minimizedBotApp?.finish()
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
@@ -2610,7 +2608,6 @@ class ChatViewController: MessagesViewController {
     override var jid: String {
         didSet {
             guard jid != oldValue else { return }
-            minimizedBotApp?.finish()
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
@@ -2621,7 +2618,6 @@ class ChatViewController: MessagesViewController {
     var conversationType: ClientSynchronizationManager.ConversationType = ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular {
         didSet {
             guard conversationType != oldValue else { return }
-            minimizedBotApp?.finish()
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
@@ -4685,7 +4681,6 @@ class ChatViewController: MessagesViewController {
     internal var xabberInputView: ModernXabberInputView!
     internal var xabberInputViewBottomConstraint: NSLayoutConstraint?
     internal var xabberInputViewKeyboardTopConstraint: NSLayoutConstraint?
-    internal var minimizedBotAppReservedHeight: CGFloat = 0
     internal var lastAppliedChatKeyboardLayoutSignature: ChatKeyboardLayoutUpdateSignature?
     internal var currentChatKeyboardVisibleHeight: CGFloat = 0
     internal var lastDockedStickerPanelKeyboard: (height: CGFloat, viewSize: CGSize)?
@@ -7022,8 +7017,16 @@ class ChatViewController: MessagesViewController {
         }
 
         bottomConstraint.isActive = false
-        keyboardTopConstraint.constant = -minimizedBotAppReservedHeight
+        keyboardTopConstraint.constant = -minimizedAppKeyboardInset
         keyboardTopConstraint.isActive = true
+    }
+
+    private var minimizedAppKeyboardInset: CGFloat {
+        guard currentChatKeyboardVisibleHeight > 0,
+              let scene = viewIfLoaded?.window?.windowScene,
+              let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator,
+              coordinator.minimizedBotAppAffects(view) else { return 0 }
+        return 56
     }
 
     internal var chatComposerVisualHeight: CGFloat {
@@ -7054,7 +7057,7 @@ class ChatViewController: MessagesViewController {
             ? 0 : (xabberInputView?.botReplyObstruction ?? 0)
         let metrics = ChatComposerKeyboardLayoutMetrics(
             visualHeight: baseMetrics.visualHeight,
-            collectionObstructionHeight: baseMetrics.collectionObstructionHeight + minimizedBotAppReservedHeight + replyObstruction
+            collectionObstructionHeight: baseMetrics.collectionObstructionHeight + minimizedAppKeyboardInset + replyObstruction
         )
         guard !isInlineStickerPanelVisible, !self.isChatSearchInputKeyboardOwned,
               let inputView = self.xabberInputView,
@@ -7108,7 +7111,7 @@ class ChatViewController: MessagesViewController {
             return
         }
         let actualObstruction = max(0, self.view.bounds.maxY - inputView.frame.minY) + inputView.botReplyObstruction
-        let lowerObstruction = max(0, self.view.bounds.maxY - inputView.frame.maxY - minimizedBotAppReservedHeight)
+        let lowerObstruction = max(0, self.view.bounds.maxY - inputView.frame.maxY - minimizedAppKeyboardInset)
         self.currentChatKeyboardVisibleHeight = lowerObstruction > self.view.safeAreaInsets.bottom + 0.5
             ? lowerObstruction : 0
         let expectedBottomInset = actualObstruction + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing
@@ -9274,7 +9277,6 @@ class ChatViewController: MessagesViewController {
     /// work. Cancelled navigation transitions must never enter this boundary.
     internal func performTerminalChatResourceTeardown() {
         if !isShowingStickerPackSettings {
-            minimizedBotApp?.finish()
             removeInlineStickerPanel()
         }
         self.stopArchiveEnginePresentationSubscription()
@@ -10129,7 +10131,9 @@ extension ChatViewController {
                   realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,
                   let node = BotCommandsProjection.firstWebAppNode(
                     snapshot: BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)) else { return }
-            if self.minimizedBotApp?.resumeForComposer(appID: node) == true { return }
+            if let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator,
+               coordinator.minimizedBotApp?.resumeForComposer(appID: node, owner: owner, bot: bare,
+                   sceneID: scene.session.persistentIdentifier) == true { return }
 
             let lease = self.botInlineScopeLease
             let leaseToken = lease.watch(scene)

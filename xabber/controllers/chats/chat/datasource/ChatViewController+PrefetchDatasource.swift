@@ -287,7 +287,7 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
             input.isHidden = offset == 0
             input.accessibilityElementsHidden = offset > 0 ? true : fallbackStickerPanelComposerAccessibilityHidden
             let restingHeight = chatComposerVisualHeight + view.safeAreaInsets.bottom +
-                minimizedBotAppReservedHeight + input.botReplyObstruction
+                input.botReplyObstruction
             let panelObstruction = currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight
             applyChatComposerFrameUpdate(
                 inputHeight: max(restingHeight, panelObstruction - offset),

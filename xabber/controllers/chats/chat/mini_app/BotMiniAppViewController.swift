@@ -128,16 +128,21 @@ enum BotMiniAppPresenter {
         }
         let navigation = UINavigationController(rootViewController: controller)
         controller.onClose = { [weak navigation] in navigation?.dismiss(animated: true) }
-        controller.onMinimize = { [weak chat, weak navigation, weak controller, weak scene, weak account] in
-            guard let chat, let navigation, let controller, let scene, let account,
+        controller.onMinimize = { [weak navigation, weak controller, weak scene, weak account] in
+            guard let navigation, let controller, let scene, let account,
+                  let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator,
                   sessionIsCurrent(), controller.session.state == .displayed,
                   scene.activationState == .foregroundActive else { return false }
-            chat.minimizedBotApp?.finish()
+            coordinator.minimizedBotApp?.finish()
             controller.suspendForMinimize()
-            chat.minimizedBotApp = BotMiniAppMinimizedHandle(chat: chat, navigation: navigation,
+            coordinator.minimizedBotApp = BotMiniAppMinimizedHandle(coordinator: coordinator, navigation: navigation,
                 controller: controller, account: account, scene: scene, isCurrent: sessionIsCurrent)
             if navigation.presentingViewController != nil {
-                navigation.dismiss(animated: true)
+                navigation.dismiss(animated: true) { [weak coordinator] in
+                    coordinator?.refreshMinimizedBotAppBar()
+                }
+            } else {
+                coordinator.refreshMinimizedBotAppBar()
             }
             return true
         }
@@ -236,36 +241,45 @@ final class BotMiniAppMinimizedBar: UIView {
     }
 }
 
-/// Retained only by the originating chat; no process-wide session registry.
+/// Owns a minimized page for the lifetime of its scene, independently of a chat.
 final class BotMiniAppMinimizedHandle: NSObject {
-    private weak var chat: ChatViewController?
+    private weak var coordinator: AppRootCoordinator?
     private weak var account: Account?
     private weak var scene: UIWindowScene?
     private var navigation: UINavigationController?
     private var controller: BotMiniAppViewController?
     private let isCurrent: () -> Bool
     private let bar: BotMiniAppMinimizedBar
-    private let bottomFill: UIView
     private var observers: [NSObjectProtocol] = []
     private var validationTimer: Timer?
+    private var isResuming = false
 
-    convenience init(chat: ChatViewController, navigation: UINavigationController, controller: BotMiniAppViewController,
-                     account: Account, scene: UIWindowScene, isCurrent: @escaping () -> Bool) {
-        self.init(chat: chat, navigation: navigation, controller: controller,
+    convenience init(coordinator: AppRootCoordinator, navigation: UINavigationController,
+                     controller: BotMiniAppViewController, account: Account, scene: UIWindowScene,
+                     isCurrent: @escaping () -> Bool) {
+        self.init(coordinator: coordinator, navigation: navigation, controller: controller,
                   optionalAccount: account, optionalScene: scene, isCurrent: isCurrent)
     }
 
     #if DEBUG
-    static func makeForTesting(chat: ChatViewController, navigation: UINavigationController,
-                               controller: BotMiniAppViewController, isCurrent: @escaping () -> Bool) -> BotMiniAppMinimizedHandle {
-        BotMiniAppMinimizedHandle(chat: chat, navigation: navigation, controller: controller,
+    static func makeForTesting(coordinator: AppRootCoordinator, navigation: UINavigationController,
+                               controller: BotMiniAppViewController,
+                               isCurrent: @escaping () -> Bool) -> BotMiniAppMinimizedHandle {
+        BotMiniAppMinimizedHandle(coordinator: coordinator, navigation: navigation, controller: controller,
                                   optionalAccount: nil, optionalScene: nil, isCurrent: isCurrent)
     }
+
+    var sessionControllerForTesting: BotMiniAppViewController? { controller }
     #endif
 
-    private init(chat: ChatViewController, navigation: UINavigationController, controller: BotMiniAppViewController,
-                 optionalAccount account: Account?, optionalScene scene: UIWindowScene?, isCurrent: @escaping () -> Bool) {
-        self.chat = chat
+    func owns(_ candidate: BotMiniAppViewController) -> Bool {
+        controller === candidate
+    }
+
+    private init(coordinator: AppRootCoordinator, navigation: UINavigationController,
+                 controller: BotMiniAppViewController, optionalAccount account: Account?,
+                 optionalScene scene: UIWindowScene?, isCurrent: @escaping () -> Bool) {
+        self.coordinator = coordinator
         self.navigation = navigation
         self.controller = controller
         self.account = account
@@ -273,19 +287,11 @@ final class BotMiniAppMinimizedHandle: NSObject {
         self.isCurrent = isCurrent
         let name = controller.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.bar = BotMiniAppMinimizedBar(title: name.flatMap { $0.isEmpty ? nil : $0 } ?? controller.session.identity.bot)
-        self.bottomFill = BotMiniAppMinimizedBar.installBottomFill(in: chat.view)
         super.init()
+        controller.minimizedCoordinator = coordinator
         bar.onResume = { [weak self] in self?.resume() }
         bar.onClose = { [weak self] in self?.finish() }
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        chat.view.addSubview(bar)
-        NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: chat.xabberInputView.bottomAnchor),
-            bar.leadingAnchor.constraint(equalTo: chat.view.safeAreaLayoutGuide.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: chat.view.safeAreaLayoutGuide.trailingAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 56)
-        ])
-        updatePresentationVisibility()
+        coordinator.installMinimizedBotAppBar(bar)
         let center = NotificationCenter.default
         if let scene {
             observers.append(center.addObserver(forName: UIScene.willDeactivateNotification, object: scene, queue: .main) { [weak self] _ in self?.finish() })
@@ -297,50 +303,53 @@ final class BotMiniAppMinimizedHandle: NSObject {
         }
     }
 
-    func updatePresentationVisibility() {
-        guard let chat else { return }
-        let visible = !chat.isInlineStickerPanelVisible && !chat.inSearchMode.value
-        bar.isHidden = !visible
-        bottomFill.isHidden = !visible
-        chat.setMinimizedBotAppReservedHeight(visible ? 56 : 0)
-    }
-
-    /// Restore only the session represented by the currently published command.
-    /// A matching but temporarily covered chat consumes the tap without
-    /// starting another session. A matching invalid session is closed; a
-    /// different application's minimized session is left untouched.
+    /// A different chat or app ID must leave the existing session untouched.
     @discardableResult
-    func resumeForComposer(appID: String) -> Bool {
-        guard let controller, controller.session.identity.appID == appID, !appID.isEmpty else { return false }
-        guard let chat, let account, let scene,
-              controller.session.state != .closed,
+    func resumeForComposer(appID: String, owner: String, bot: String, sceneID: String) -> Bool {
+        guard let controller, let scene,
               BotMiniAppMinimizePolicy.canResumeComposer(identity: controller.session.identity,
-                appID: appID, owner: chat.owner, bot: XMPPJID(string: chat.jid)?.bare ?? "",
-                scene: scene.session.persistentIdentifier, foreground: scene.activationState == .foregroundActive,
-                accountCurrent: AccountManager.shared.find(for: chat.owner) === account && isCurrent()),
-              chat.viewIfLoaded?.window?.windowScene === scene else {
+                  appID: appID, owner: owner, bot: bot, scene: sceneID,
+                  foreground: scene.activationState == .foregroundActive, accountCurrent: true) else {
+            return false
+        }
+        guard isCurrent() else {
             finish()
             return false
         }
-        guard chat.presentedViewController == nil else { return true }
         resume()
         return true
     }
 
-    @objc private func resume() {
-        guard let chat, let account, let scene, let navigation, let controller,
-              BotMiniAppMinimizePolicy.canResume(identity: controller.session.identity,
-                owner: chat.owner, bot: XMPPJID(string: chat.jid)?.bare ?? "", scene: scene.session.persistentIdentifier,
-                foreground: scene.activationState == .foregroundActive,
-                accountCurrent: AccountManager.shared.find(for: chat.owner) === account && isCurrent()),
-              chat.viewIfLoaded?.window?.windowScene === scene else {
+    private func resume() {
+        guard !isResuming, let coordinator, let scene, let account, let navigation, let controller else { return }
+        let identity = controller.session.identity
+        guard controller.session.state != .closed, isCurrent(),
+              BotMiniAppMinimizePolicy.canResume(identity: identity, owner: identity.owner, bot: identity.bot,
+                  scene: scene.session.persistentIdentifier, foreground: scene.activationState == .foregroundActive,
+                  accountCurrent: AccountManager.shared.find(for: identity.owner) === account) else {
             finish()
             return
         }
-        guard chat.presentedViewController == nil else { return }
-        detach()
-        chat.present(navigation, animated: true) {
+        guard let presenter = coordinator.minimizedBotAppPresenter(),
+              presenter.viewIfLoaded?.window?.windowScene === scene,
+              presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
+        isResuming = true
+        bar.isUserInteractionEnabled = false
+        presenter.present(navigation, animated: true) { [weak self, weak navigation, weak controller] in
+            guard let navigation, let controller else { return }
+            guard let self,
+                  self.navigation === navigation, self.controller === controller,
+                  navigation.presentingViewController != nil else {
+                self?.isResuming = false
+                self?.bar.isUserInteractionEnabled = true
+                if controller.session.state == .closed, navigation.presentingViewController != nil {
+                    navigation.dismiss(animated: true)
+                }
+                return
+            }
             navigation.presentationController?.delegate = controller
+            self.detach()
         }
     }
 
@@ -349,40 +358,36 @@ final class BotMiniAppMinimizedHandle: NSObject {
         validationTimer = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
-        bar.removeFromSuperview()
-        bottomFill.removeFromSuperview()
-        chat?.setMinimizedBotAppReservedHeight(0)
+        coordinator?.removeMinimizedBotAppBar(bar)
+        controller?.minimizedCoordinator = nil
         navigation = nil
         controller = nil
-        if chat?.minimizedBotApp === self { chat?.minimizedBotApp = nil }
+        if coordinator?.minimizedBotApp === self { coordinator?.minimizedBotApp = nil }
+        isResuming = false
     }
 
     func finish() {
         let controller = self.controller
+        let presentedNavigation = isResuming ? navigation : nil
         detach()
+        // The page is already dismissed. Avoid dismissing a newly presented screen.
+        controller?.onClose = nil
         controller?.close()
+        if presentedNavigation?.presentingViewController != nil {
+            presentedNavigation?.dismiss(animated: true)
+        }
+    }
+
+    func finishIfInvalid() {
+        if !isCurrent() { finish() }
     }
 
     deinit {
         validationTimer?.invalidate()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         bar.removeFromSuperview()
-        bottomFill.removeFromSuperview()
+        controller?.onClose = nil
         controller?.close()
-    }
-}
-
-extension ChatViewController {
-    func setMinimizedBotAppReservedHeight(_ height: CGFloat) {
-        let height = max(0, height)
-        guard minimizedBotAppReservedHeight != height else { return }
-        let wasNearBottom = isNearBottom()
-        minimizedBotAppReservedHeight = height
-        updateChatInputKeyboardLayoutMode()
-        view.layoutIfNeeded()
-        let obstruction = currentChatComposerKeyboardLayoutMetrics(includesRestingComposerFrame: true).collectionObstructionHeight
-        applyChatComposerFrameUpdate(inputHeight: obstruction, source: .keyboardFrame,
-                                     wasNearBottom: wasNearBottom, visibleAnchor: nil)
     }
 }
 
@@ -412,6 +417,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     }
 
     let session: BotMiniAppSession
+    weak var minimizedCoordinator: AppRootCoordinator?
     var onExternalLink: ((URL) -> Void)?
     var onFailure: ((Failure) -> Void)?
     var onClose: (() -> Void)?
@@ -795,6 +801,11 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
         onDocumentInvalidated?()
         invalidateBridge()
         session.suspend()
+        if let coordinator = minimizedCoordinator,
+           coordinator.minimizedBotApp?.owns(self) == true {
+            coordinator.minimizedBotApp?.finish()
+            return
+        }
         showFailure(.webProcessTerminated)
     }
 

@@ -37,144 +37,418 @@ final class BotMiniAppSessionTests: XCTestCase {
     }
 
     @MainActor
-    func testMinimizedBarReservesAndReleasesSpaceInComposerAndHistory() {
-        let chat = ChatViewController()
-        chat.owner = "minimized-owner@example.com"
-        chat.jid = "minimized-bot@example.com"
-        chat.conversationType = .regular
-        chat.ownerSender = Sender(id: chat.owner, displayName: "Owner")
-        chat.opponentSender = Sender(id: chat.jid, displayName: "Bot")
-        chat.showSkeletonObserver.accept(false)
-        chat.loadViewIfNeeded()
+    func testMinimizedSessionSurvivesChatScopeChangeAndTerminalTeardown() throws {
         let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let list = UIViewController()
+        let rootNavigation = UINavigationController(rootViewController: list)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = chat
+        window.rootViewController = rootNavigation
         window.makeKeyAndVisible()
-        chat.view.layoutIfNeeded()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
         defer {
-            chat.performTerminalChatResourceTeardownForTesting()
+            coordinator.minimizedBotApp?.finish()
             window.isHidden = true
             window.rootViewController = nil
             previousKeyWindow?.makeKey()
-        }
-        let initial = chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight
-
-        chat.setMinimizedBotAppReservedHeight(56)
-        XCTAssertEqual(chat.xabberInputViewKeyboardTopConstraint?.constant, -56)
-        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight, initial + 56, accuracy: 0.5)
-        chat.reconcileChatCollectionInsetsWithVisibleComposer()
-        XCTAssertEqual(chat.currentChatKeyboardVisibleHeight, 0, accuracy: 0.5)
-
-        chat.setMinimizedBotAppReservedHeight(0)
-        XCTAssertEqual(chat.xabberInputViewKeyboardTopConstraint?.constant, 0)
-        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight, initial, accuracy: 0.5)
-    }
-
-    @MainActor
-    func testMinimizedPanelHidesForStickerAndSearchAndRetainsWebView() async throws {
-        let chat = ChatViewController()
-        chat.owner = "minimized-owner@example.com"
-        chat.jid = "minimized-bot@example.com"
-        chat.conversationType = .regular
-        chat.ownerSender = Sender(id: chat.owner, displayName: "Owner")
-        chat.opponentSender = Sender(id: chat.jid, displayName: "Bot")
-        chat.showSkeletonObserver.accept(false)
-        chat.loadViewIfNeeded()
-        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = chat
-        window.makeKeyAndVisible()
-        defer {
-            chat.minimizedBotApp?.finish()
-            chat.performTerminalChatResourceTeardownForTesting()
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKeyWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
         }
 
-        let app = try identity(owner: chat.owner, bot: chat.jid)
-        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: app),
-            request: URLRequest(url: XCTUnwrap(URL(string: "https://example.org"))), title: "Bot",
-            closeTitle: "Close"))
-        var webView: WKWebView?
-        controller.onWebViewCreated = { webView = $0 }
+        let app = try identity()
+        let session = BotMiniAppSession(identity: app)
+        let controller = try XCTUnwrap(BotMiniAppViewController(
+            session: session,
+            request: URLRequest(url: XCTUnwrap(URL(string: "https://example.org"))),
+            title: "Bot", closeTitle: "Close"))
+        var originalWebView: WKWebView?
+        controller.onWebViewCreated = { originalWebView = $0 }
         controller.loadViewIfNeeded()
-        let originalWebView = try XCTUnwrap(webView)
-        let navigation = UINavigationController(rootViewController: controller)
-        let handle = BotMiniAppMinimizedHandle.makeForTesting(chat: chat, navigation: navigation,
-                                                              controller: controller, isCurrent: { true })
-        chat.minimizedBotApp = handle
-        let bar = try XCTUnwrap(chat.view.subviews.compactMap { $0 as? BotMiniAppMinimizedBar }.first)
-        XCTAssertFalse(bar.isHidden)
-        XCTAssertEqual(chat.minimizedBotAppReservedHeight, 56)
-        let initialObstruction = chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight
+        let webView = try XCTUnwrap(originalWebView)
+        let appNavigation = UINavigationController(rootViewController: controller)
+        let handle = BotMiniAppMinimizedHandle.makeForTesting(
+            coordinator: coordinator, navigation: appNavigation, controller: controller,
+            isCurrent: { true })
+        coordinator.minimizedBotApp = handle
 
-        let picker = ChatStickerPickerViewController(owner: chat.owner, canSchedule: { false },
-                                                     onSend: { _ in }, onSchedule: { _ in })
-        chat.installInlineStickerPanel(picker)
-        chat.setInlineStickerPanelVisible(true, animated: false)
-        XCTAssertTrue(bar.isHidden)
-        XCTAssertEqual(chat.minimizedBotAppReservedHeight, 0)
-        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
-                       chat.inlineStickerPanelContentHeight + chat.view.safeAreaInsets.bottom, accuracy: 0.5)
-        chat.setInlineStickerPanelVisible(false, animated: false)
-        XCTAssertFalse(bar.isHidden)
-        XCTAssertEqual(chat.minimizedBotAppReservedHeight, 56)
-        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
-                       initialObstruction, accuracy: 0.5)
-        chat.setInlineStickerPanelVisible(true, animated: false)
-        XCTAssertTrue(bar.isHidden)
-        chat.removeInlineStickerPanel()
-        XCTAssertFalse(bar.isHidden)
-        XCTAssertEqual(chat.minimizedBotAppReservedHeight, 56)
+        weak var releasedChat: ChatViewController?
+        autoreleasepool {
+            let chat = ChatViewController()
+            releasedChat = chat
+            chat.owner = app.owner
+            chat.jid = app.bot
+            chat.ownerSender = Sender(id: app.owner, displayName: "Owner")
+            chat.opponentSender = Sender(id: app.bot, displayName: "Bot")
+            chat.showSkeletonObserver.accept(false)
+            rootNavigation.pushViewController(chat, animated: false)
+            chat.owner = "another-owner@example.org"
+            chat.jid = "another-bot@example.org"
+            chat.conversationType = .omemo
+            chat.performTerminalChatResourceTeardownForTesting()
+            rootNavigation.popViewController(animated: false)
+        }
 
-        chat.inSearchMode.accept(true)
-        handle.updatePresentationVisibility()
-        XCTAssertTrue(bar.isHidden)
-        XCTAssertEqual(chat.minimizedBotAppReservedHeight, 0)
-        chat.inSearchMode.accept(false)
-        handle.updatePresentationVisibility()
-        XCTAssertFalse(bar.isHidden)
-        XCTAssertEqual(chat.minimizedBotAppReservedHeight, 56)
-        XCTAssertTrue(controller.view.subviews.contains { $0 === originalWebView })
+        XCTAssertNil(releasedChat)
+        XCTAssertTrue(coordinator.minimizedBotApp === handle)
+        XCTAssertTrue(handle.sessionControllerForTesting === controller)
+        XCTAssertTrue(controller.view.subviews.contains { $0 === webView })
+        XCTAssertNotEqual(session.state, .closed)
+
+        let notifications = UIViewController()
+        rootNavigation.pushViewController(notifications, animated: false)
+        XCTAssertTrue(rootNavigation.topViewController === notifications)
+        XCTAssertTrue(handle.sessionControllerForTesting === controller)
+        XCTAssertTrue(controller.view.subviews.contains { $0 === webView })
+
+        handle.finish()
+        XCTAssertNil(coordinator.minimizedBotApp)
+        XCTAssertEqual(session.state, .closed)
     }
 
     @MainActor
-    func testChangingChatScopeOrTerminalTeardownClosesMinimizedSession() throws {
-        for change in 0..<4 {
-            let chat = ChatViewController()
-            chat.owner = "minimized-owner@example.com"
-            chat.jid = "minimized-bot@example.com"
-            chat.conversationType = .regular
-            chat.ownerSender = Sender(id: chat.owner, displayName: "Owner")
-            chat.opponentSender = Sender(id: chat.jid, displayName: "Bot")
-            chat.showSkeletonObserver.accept(false)
-            chat.loadViewIfNeeded()
-            chat.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-            chat.view.layoutIfNeeded()
-            let identity = try identity(owner: chat.owner, bot: chat.jid)
-            let session = BotMiniAppSession(identity: identity)
-            let controller = try XCTUnwrap(BotMiniAppViewController(session: session,
-                request: URLRequest(url: XCTUnwrap(URL(string: "https://example.org"))), title: "Bot", closeTitle: "Close"))
-            let navigation = UINavigationController(rootViewController: controller)
-            chat.minimizedBotApp = BotMiniAppMinimizedHandle.makeForTesting(
-                chat: chat, navigation: navigation, controller: controller, isCurrent: { true })
-            let unchangedOwner = chat.owner
-            chat.owner = unchangedOwner
-            XCTAssertNotNil(chat.minimizedBotApp)
-            XCTAssertEqual(chat.minimizedBotAppReservedHeight, 56)
-            switch change {
-            case 0: chat.owner = "another-owner@example.com"
-            case 1: chat.jid = "another-bot@example.com"
-            case 2: chat.conversationType = .omemo
-            default: chat.performTerminalChatResourceTeardownForTesting()
-            }
-            XCTAssertNil(chat.minimizedBotApp)
-            XCTAssertEqual(session.state, .closed)
-            XCTAssertEqual(chat.minimizedBotAppReservedHeight, 0)
-            XCTAssertFalse(chat.view.subviews.contains { $0 is BotMiniAppMinimizedBar })
-            chat.performTerminalChatResourceTeardownForTesting()
+    func testFinishingSceneHandleTwiceIsSafe() throws {
+        let previousCoordinator = AppRootCoordinator.active
+        defer { AppRootCoordinator.active = previousCoordinator }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIViewController()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let session = BotMiniAppSession(identity: try identity())
+        let controller = try XCTUnwrap(BotMiniAppViewController(
+            session: session,
+            request: URLRequest(url: XCTUnwrap(URL(string: "https://example.org"))),
+            title: "Bot", closeTitle: "Close"))
+        let navigation = UINavigationController(rootViewController: controller)
+        let handle = BotMiniAppMinimizedHandle.makeForTesting(
+            coordinator: coordinator, navigation: navigation, controller: controller,
+            isCurrent: { true })
+        coordinator.minimizedBotApp = handle
+
+        handle.finish()
+        handle.finish()
+
+        XCTAssertNil(coordinator.minimizedBotApp)
+        XCTAssertNil(handle.sessionControllerForTesting)
+        XCTAssertEqual(session.state, .closed)
+    }
+
+    @MainActor
+    func testWebProcessTerminationClosesMinimizedSession() throws {
+        let previousCoordinator = AppRootCoordinator.active
+        defer { AppRootCoordinator.active = previousCoordinator }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIViewController()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let session = BotMiniAppSession(identity: try identity())
+        let controller = try XCTUnwrap(BotMiniAppViewController(
+            session: session,
+            request: URLRequest(url: XCTUnwrap(URL(string: "https://example.org"))),
+            title: "Bot", closeTitle: "Close"))
+        var createdWebView: WKWebView?
+        controller.onWebViewCreated = { createdWebView = $0 }
+        controller.loadViewIfNeeded()
+        let webView = try XCTUnwrap(createdWebView)
+        let navigation = UINavigationController(rootViewController: controller)
+        let handle = BotMiniAppMinimizedHandle.makeForTesting(
+            coordinator: coordinator, navigation: navigation, controller: controller,
+            isCurrent: { true })
+        coordinator.minimizedBotApp = handle
+
+        controller.webViewWebContentProcessDidTerminate(webView)
+
+        XCTAssertNil(coordinator.minimizedBotApp)
+        XCTAssertEqual(session.state, .closed)
+        XCTAssertNil(handle.sessionControllerForTesting)
+    }
+
+    @MainActor
+    func testSceneDisconnectClosesMinimizedSession() throws {
+        let previousCoordinator = AppRootCoordinator.active
+        defer { AppRootCoordinator.active = previousCoordinator }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIViewController()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let session = BotMiniAppSession(identity: try identity())
+        let controller = try XCTUnwrap(BotMiniAppViewController(
+            session: session,
+            request: URLRequest(url: XCTUnwrap(URL(string: "https://example.org"))),
+            title: "Bot", closeTitle: "Close"))
+        let navigation = UINavigationController(rootViewController: controller)
+        let handle = BotMiniAppMinimizedHandle.makeForTesting(
+            coordinator: coordinator, navigation: navigation, controller: controller,
+            isCurrent: { true })
+        coordinator.minimizedBotApp = handle
+
+        coordinator.sceneDidDisconnect()
+
+        XCTAssertNil(coordinator.minimizedBotApp)
+        XCTAssertEqual(session.state, .closed)
+    }
+
+    @MainActor
+    func testSceneBarSurvivesNavigationAndRestoresRootInsetOnClose() throws {
+        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let list = UIViewController()
+        let navigation = UINavigationController(rootViewController: list)
+        navigation.additionalSafeAreaInsets.bottom = 7
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let bar = BotMiniAppMinimizedBar(title: "Example")
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
         }
+
+        coordinator.installMinimizedBotAppBar(bar)
+        window.layoutIfNeeded()
+        XCTAssertTrue(bar.window === window)
+        XCTAssertEqual(navigation.additionalSafeAreaInsets.bottom, 63, accuracy: 0.5)
+        XCTAssertEqual(bar.bounds.height, 56, accuracy: 0.5)
+
+        let notifications = UIViewController()
+        navigation.pushViewController(notifications, animated: false)
+        coordinator.refreshMinimizedBotAppBar()
+        window.layoutIfNeeded()
+        XCTAssertTrue(navigation.topViewController === notifications)
+        XCTAssertTrue(bar.window === window)
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(navigation.additionalSafeAreaInsets.bottom, 63, accuracy: 0.5)
+
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
+        window.layoutIfNeeded()
+        XCTAssertEqual(bar.bounds.width, window.bounds.width, accuracy: 0.5)
+        XCTAssertEqual(bar.bounds.height, 56, accuracy: 0.5)
+
+        coordinator.removeMinimizedBotAppBar(bar)
+        XCTAssertNil(bar.window)
+        XCTAssertEqual(navigation.additionalSafeAreaInsets.bottom, 7, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testDockedKeyboardMovesPanelAboveKeyboardAndKeepsComposerAbovePanel() throws {
+        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let sceneDelegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let previousSceneCoordinator = sceneDelegate.rootCoordinator
+        let chat = ChatViewController()
+        chat.owner = "minimized-owner@example.com"
+        chat.jid = "minimized-bot@example.com"
+        chat.ownerSender = Sender(id: chat.owner, displayName: "Owner")
+        chat.opponentSender = Sender(id: chat.jid, displayName: "Bot")
+        chat.showSkeletonObserver.accept(false)
+        let navigation = UINavigationController(rootViewController: chat)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        chat.loadViewIfNeeded()
+        window.layoutIfNeeded()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        sceneDelegate.rootCoordinator = coordinator
+        let bar = BotMiniAppMinimizedBar(title: "Example")
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            chat.performTerminalChatResourceTeardownForTesting()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
+            sceneDelegate.rootCoordinator = previousSceneCoordinator
+        }
+        coordinator.installMinimizedBotAppBar(bar)
+        window.layoutIfNeeded()
+
+        let keyboardInWindow = CGRect(x: 0, y: 544, width: 390, height: 300)
+        let keyboardOnScreen = window.convert(keyboardInWindow, to: nil)
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: keyboardOnScreen)]
+        )
+        chat.currentChatKeyboardVisibleHeight = 300
+        chat.updateChatInputKeyboardLayoutMode()
+        window.layoutIfNeeded()
+
+        let panelFrame = bar.convert(bar.bounds, to: window)
+        XCTAssertEqual(panelFrame.maxY, keyboardInWindow.minY, accuracy: 1)
+        XCTAssertEqual(chat.xabberInputViewKeyboardTopConstraint?.constant ?? 0, -56, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testSceneBarStaysVisibleAfterTabSwitch() {
+        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let recent = UINavigationController(rootViewController: UIViewController())
+        let notifications = UINavigationController(rootViewController: UIViewController())
+        recent.tabBarItem = UITabBarItem(title: "Recent", image: nil, tag: 0)
+        notifications.tabBarItem = UITabBarItem(title: "Notifications", image: nil, tag: 1)
+        let tabs = XabberTabBarViewController()
+        tabs.viewControllers = [recent, notifications, UIViewController(), UIViewController(), UIViewController()]
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = MinimizedBotAppRootContainer(content: tabs)
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let bar = BotMiniAppMinimizedBar(title: "Example")
+        let originalTabBarTransform = tabs.tabBar.transform
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
+        }
+
+        coordinator.installMinimizedBotAppBar(bar)
+        tabs.selectedIndex = 1
+        coordinator.refreshMinimizedBotAppBar()
+        window.layoutIfNeeded()
+
+        XCTAssertTrue(tabs.selectedViewController === notifications)
+        XCTAssertTrue(bar.window === window)
+        XCTAssertFalse(bar.isHidden)
+        let panelFrame = bar.convert(bar.bounds, to: window)
+        let tabFrame = tabs.tabBar.convert(tabs.tabBar.bounds, to: window)
+        XCTAssertLessThanOrEqual(tabFrame.maxY, panelFrame.minY + 1,
+                                 "tab transform \(tabs.tabBar.transform), tab frame \(tabs.tabBar.frame), panel \(panelFrame), bar parent \(String(describing: bar.superview)), tab parent \(String(describing: tabs.tabBar.superview))")
+        let point = tabs.tabBar.convert(
+            CGPoint(x: tabs.tabBar.bounds.width / 4, y: tabs.tabBar.bounds.midY), to: window)
+        let hit = window.hitTest(point, with: nil)
+        XCTAssertTrue(hit === tabs.tabBar || hit?.isDescendant(of: tabs.tabBar) == true)
+        coordinator.removeMinimizedBotAppBar(bar)
+        XCTAssertEqual(tabs.tabBar.transform, originalTabBarTransform)
+    }
+
+    @MainActor
+    func testContainedModalKeepsBarDuringDismissalAndReturnsItToRoot() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Requires iPhone") }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let sceneDelegate = try XCTUnwrap(scene.delegate as? SceneDelegate)
+        let previousCoordinator = sceneDelegate.rootCoordinator
+        let previousActive = AppRootCoordinator.active
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let root = UIViewController()
+        let container = MinimizedBotAppRootContainer(content: root)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        sceneDelegate.rootCoordinator = coordinator
+        let bar = BotMiniAppMinimizedBar(title: "Example")
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            window.isHidden = true
+            window.rootViewController = nil
+            sceneDelegate.rootCoordinator = previousCoordinator
+            AppRootCoordinator.active = previousActive
+            previousKeyWindow?.makeKey()
+        }
+        window.layoutIfNeeded()
+        coordinator.installMinimizedBotAppBar(bar)
+        let modalContent = UIViewController()
+        let modal = UINavigationController(rootViewController: modalContent)
+        let presented = expectation(description: "modal presented")
+        XCTAssertTrue(presentContainedNavigationModal(
+            modal, rootViewController: modalContent, presentedContentViewController: modalContent,
+            from: root, replaceCurrentPresented: false, completion: { presented.fulfill() }
+        ))
+        wait(for: [presented], timeout: 10)
+        window.layoutIfNeeded()
+        XCTAssertTrue(bar.superview === modal.view)
+        let presentation = try XCTUnwrap(modal.presentationController)
+        presentation.delegate?.presentationControllerWillDismiss?(presentation)
+        XCTAssertTrue(bar.superview === modal.view)
+        let dismissed = expectation(description: "bar returned")
+        modal.dismiss(animated: false) {
+            presentation.delegate?.presentationControllerDidDismiss?(presentation)
+            DispatchQueue.main.async { dismissed.fulfill() }
+        }
+        wait(for: [dismissed], timeout: 10)
+        XCTAssertTrue(bar.superview === container.view)
+    }
+
+    @MainActor
+    func testMinimizedBarTracksIPadDetailReplacement() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires iPad") }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let primary = UIViewController()
+        let list = UINavigationController(rootViewController: UIViewController())
+        let detail = UINavigationController(rootViewController: UIViewController())
+        let split = UISplitViewController(style: .tripleColumn)
+        split.preferredSplitBehavior = .tile
+        split.preferredDisplayMode = .twoBesideSecondary
+        split.setViewController(primary, for: .primary)
+        split.setViewController(list, for: .supplementary)
+        split.setViewController(detail, for: .secondary)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = split
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let bar = BotMiniAppMinimizedBar(title: "Example")
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
+        }
+        XCTAssertFalse(split.isCollapsed)
+        let listInset = list.additionalSafeAreaInsets.bottom
+        coordinator.installMinimizedBotAppBar(bar)
+        window.layoutIfNeeded()
+        XCTAssertTrue(bar.superview === detail.view)
+        XCTAssertEqual(list.additionalSafeAreaInsets.bottom, listInset, accuracy: 0.5)
+        let detailFrame = detail.view.convert(detail.view.bounds, to: window)
+        let barFrame = bar.convert(bar.bounds, to: window)
+        XCTAssertEqual(barFrame.minX, detailFrame.minX, accuracy: 1)
+        XCTAssertEqual(barFrame.maxX, detailFrame.maxX, accuracy: 1)
+
+        let replacement = UINavigationController(rootViewController: UIViewController())
+        split.setViewController(replacement, for: .secondary)
+        window.layoutIfNeeded()
+        coordinator.refreshMinimizedBotAppBar()
+        window.layoutIfNeeded()
+        XCTAssertTrue(bar.superview === replacement.view)
+        XCTAssertEqual(detail.additionalSafeAreaInsets.bottom, 0, accuracy: 0.5)
+        XCTAssertEqual(list.additionalSafeAreaInsets.bottom, listInset, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testKeyboardFrameConvertsFromScreenIntoOffsetWindow() throws {
+        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let root = UIViewController()
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 50, y: 100, width: 390, height: 700)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        window.layoutIfNeeded()
+        let keyboardInWindow = CGRect(x: 0, y: 400, width: 390, height: 300)
+        let keyboardOnScreen = window.convert(keyboardInWindow, to: window.screen.coordinateSpace)
+
+        let actual = MinimizedBotAppBarHost.keyboardFrame(keyboardOnScreen, in: root.view)
+        let expected = root.view.convert(keyboardInWindow, from: window)
+
+        XCTAssertEqual(actual.minX, expected.minX, accuracy: 0.5)
+        XCTAssertEqual(actual.minY, expected.minY, accuracy: 0.5)
+        XCTAssertEqual(actual.width, expected.width, accuracy: 0.5)
+        XCTAssertEqual(actual.height, expected.height, accuracy: 0.5)
     }
 
     @MainActor
@@ -222,6 +496,10 @@ final class BotMiniAppSessionTests: XCTestCase {
             owner: ambiguous.owner, bot: ambiguous.bot, scene: ambiguous.sceneID, foreground: true, accountCurrent: true))
         XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
             owner: "other", bot: app.bot, scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
+            owner: app.owner, bot: "another-bot@example.org", scene: app.sceneID, foreground: true, accountCurrent: true))
+        XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
+            owner: app.owner, bot: app.bot, scene: app.sceneID, foreground: true, accountCurrent: false))
         XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",
             owner: app.owner, bot: app.bot, scene: "other", foreground: true, accountCurrent: true))
         XCTAssertFalse(BotMiniAppMinimizePolicy.canResumeComposer(identity: app, appID: "dashboard",

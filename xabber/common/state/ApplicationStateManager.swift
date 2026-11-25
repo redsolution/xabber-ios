@@ -344,6 +344,13 @@ final class PasscodeLockCoordinator {
         }
         guard neutralRootViewController == nil else { return false }
 
+        let coordinator = (window.windowScene?.delegate as? SceneDelegate)?.rootCoordinator
+        if let coordinator, coordinator.window === window {
+            coordinator.minimizedBotApp?.finish()
+        } else if let coordinator = AppRootCoordinator.active, coordinator.window === window {
+            coordinator.minimizedBotApp?.finish()
+        }
+
         let neutralRoot = UIViewController()
         neutralRoot.view.backgroundColor = .systemBackground
         neutralRoot.view.isOpaque = true

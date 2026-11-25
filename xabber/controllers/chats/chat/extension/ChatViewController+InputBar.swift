@@ -289,7 +289,6 @@ extension ChatViewController {
         let offscreen = CGAffineTransform(translationX: 0, y: height)
         inlineStickerPanelHeightConstraint?.constant = height
         isInlineStickerPanelVisible = visible
-        minimizedBotApp?.updatePresentationVisibility()
         panelView.isUserInteractionEnabled = visible
         panelView.accessibilityElementsHidden = !visible
         if visible {
@@ -385,7 +384,6 @@ extension ChatViewController {
         if wasVisible {
             xabberInputView?.accessibilityElementsHidden = fallbackStickerPanelComposerAccessibilityHidden
         }
-        minimizedBotApp?.updatePresentationVisibility()
         if wasVisible {
             updateChatCollectionInsets()
         }

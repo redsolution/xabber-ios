@@ -607,6 +607,43 @@ final class AppRootCoordinator: NSObject {
 
     private(set) var splitController: UISplitViewController?
     private(set) var tabController: UITabBarController?
+    var minimizedBotApp: BotMiniAppMinimizedHandle?
+    private var minimizedBotAppBarHost: MinimizedBotAppBarHost?
+
+    func installMinimizedBotAppBar(_ bar: UIView) {
+        if minimizedBotAppBarHost == nil {
+            minimizedBotAppBarHost = MinimizedBotAppBarHost(coordinator: self)
+        }
+        minimizedBotAppBarHost?.install(bar)
+    }
+
+    func removeMinimizedBotAppBar(_ bar: UIView) {
+        minimizedBotAppBarHost?.remove(bar)
+    }
+
+    func refreshMinimizedBotAppBar() {
+        minimizedBotAppBarHost?.refresh()
+    }
+
+    func refreshMinimizedBotAppBarAfterNavigation() {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshMinimizedBotAppBar()
+        }
+    }
+
+    func minimizedBotAppAffects(_ view: UIView) -> Bool {
+        minimizedBotAppBarHost?.affects(view) == true
+    }
+
+    func minimizedBotAppPresenter() -> UIViewController? {
+        guard !PasscodeLockCoordinator.shared.isProtected,
+              let root = presentationRootViewController,
+              root.viewIfLoaded?.window === window else { return nil }
+        let presenter = MinimizedBotAppBarHost.visibleController(from: root)
+        guard !(presenter is UIAlertController), !(presenter is UIImagePickerController),
+              !(presenter.navigationController is UIImagePickerController) else { return nil }
+        return presenter
+    }
     var currentPresentedVc: UIViewController? {
         didSet {
             appDelegate?.currentPresentedVc = currentPresentedVc
@@ -775,7 +812,7 @@ final class AppRootCoordinator: NSObject {
             window.rootViewController = makeSplitRoot(userInfo: userInfo)
 
         case .tabs:
-            window.rootViewController = makeTabRoot()
+            window.rootViewController = MinimizedBotAppRootContainer(content: makeTabRoot())
         }
 
         applyCompatibilityReferences()
@@ -783,6 +820,7 @@ final class AppRootCoordinator: NSObject {
             LocalizationRuntime.shared.context,
             to: window
         )
+        refreshMinimizedBotAppBar()
         retryPendingMessageNotificationChatRouteIfPossible()
         retryPendingNotificationRequestListIfPossible()
     }
@@ -807,6 +845,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func rebuildRootAfterAccountRemoval() {
+        minimizedBotApp?.finishIfInvalid()
         pendingRoute = nil
         pendingSceneNotificationRequest = nil
         pendingNotificationRequestList = nil
@@ -855,6 +894,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func discardProtectedContentForWipe() {
+        minimizedBotApp?.finish()
         splitController = nil
         tabController = nil
         currentPresentedVc = nil
@@ -963,6 +1003,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func sceneDidDisconnect() {
+        minimizedBotApp?.finish()
         ApplicationStateManager.shared.sceneDidDisconnect(mainWindow: window)
         blurEffectView?.removeFromSuperview()
         blurEffectView = nil
@@ -1374,7 +1415,7 @@ final class AppRootCoordinator: NSObject {
                 destination: destination
             )
         let root = makeTabRoot(chatsViewController: host)
-        window.rootViewController = root
+        window.rootViewController = MinimizedBotAppRootContainer(content: root)
         root.view.accessibilityIdentifier =
             ChatPerformanceManualNativeBackAccessibility.tabShell
         if let navigationController = root.viewControllers?.first
@@ -1460,7 +1501,7 @@ final class AppRootCoordinator: NSObject {
             chatsViewController: host,
             notificationsViewController: notificationsHost
         )
-        window.rootViewController = root
+        window.rootViewController = MinimizedBotAppRootContainer(content: root)
         if let notificationsHost {
             host.attachP13SourceHost(notificationsHost)
             notificationsHost.bind(
@@ -1629,6 +1670,264 @@ final class AppRootCoordinator: NSObject {
         appDelegate?.splitController = splitController
         appDelegate?.tabController = tabController
         appDelegate?.currentPresentedVc = currentPresentedVc
+    }
+}
+
+/// Holds the minimized bar in the current scene without owning the mini app.
+final class MinimizedBotAppRootContainer: UIViewController {
+    let content: UIViewController
+    private var contentBottom: NSLayoutConstraint?
+
+    init(content: UIViewController) {
+        self.content = content
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override var childForStatusBarStyle: UIViewController? { content }
+    override var childForStatusBarHidden: UIViewController? { content }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { content }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { content.supportedInterfaceOrientations }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(content)
+        content.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(content.view)
+        let bottom = content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        contentBottom = bottom
+        NSLayoutConstraint.activate([
+            content.view.topAnchor.constraint(equalTo: view.topAnchor),
+            content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottom
+        ])
+        content.didMove(toParent: self)
+    }
+
+    func reserveBottom(_ height: CGFloat) {
+        loadViewIfNeeded()
+        contentBottom?.constant = -max(0, height)
+    }
+}
+
+private final class MinimizedBotAppLayoutObserver: UIView {
+    var onGeometryChange: (() -> Void)?
+    private var previousFrame: CGRect = .null
+    private var previousSafeArea: UIEdgeInsets = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let frame = superview?.convert(superview?.bounds ?? .zero, to: window) ?? .null
+        let safeArea = superview?.safeAreaInsets ?? .zero
+        guard frame != previousFrame || safeArea != previousSafeArea else { return }
+        previousFrame = frame
+        previousSafeArea = safeArea
+        onGeometryChange?()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+}
+
+final class MinimizedBotAppBarHost {
+    private weak var coordinator: AppRootCoordinator?
+    private weak var container: UIViewController?
+    private var bar: UIView?
+    private let fill = UIView()
+    private let layoutObserver = MinimizedBotAppLayoutObserver()
+    private var constraints: [NSLayoutConstraint] = []
+    private var layoutObserverConstraints: [NSLayoutConstraint] = []
+    private var keyboardObserver: NSObjectProtocol?
+    private var keyboardFrame: CGRect = .null
+    private var appliedInset: CGFloat = 0
+    private var lastBottom: CGFloat?
+    private var isRefreshing = false
+
+    init(coordinator: AppRootCoordinator) {
+        self.coordinator = coordinator
+        fill.backgroundColor = .secondarySystemBackground
+        fill.isUserInteractionEnabled = false
+        layoutObserver.isUserInteractionEnabled = false
+        layoutObserver.onGeometryChange = { [weak self] in self?.refresh() }
+        keyboardObserver = NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let self else { return }
+            self.keyboardFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .null
+            self.refresh()
+            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
+            let curve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 0
+            let options = UIView.AnimationOptions(rawValue: curve << 16).union([.beginFromCurrentState, .allowUserInteraction])
+            UIView.animate(withDuration: duration, delay: 0, options: options) { [weak self] in
+                self?.container?.view.layoutIfNeeded()
+            }
+        }
+    }
+
+    deinit {
+        if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
+        detach()
+    }
+
+    func install(_ bar: UIView) {
+        if self.bar !== bar {
+            detach()
+            self.bar = bar
+        }
+        refresh()
+    }
+
+    func remove(_ bar: UIView) {
+        guard self.bar === bar else { return }
+        detach()
+        self.bar = nil
+        updateVisibleChat()
+    }
+
+    func affects(_ view: UIView) -> Bool {
+        guard let bar, let hostView = container?.viewIfLoaded,
+              !(container is MinimizedBotAppRootContainer),
+              bar.superview === hostView, !bar.isHidden,
+              view.window != nil, view.window === hostView.window,
+              view === hostView || view.isDescendant(of: hostView),
+              !keyboardFrame.isNull else { return false }
+        let keyboard = Self.keyboardFrame(keyboardFrame, in: hostView).intersection(hostView.bounds)
+        guard !keyboard.isNull, keyboard.width >= hostView.bounds.width - 1,
+              keyboard.maxY >= hostView.bounds.maxY - 1 else { return false }
+        let barFrame = hostView.convert(hostView.bounds, to: view.window)
+        let viewFrame = view.convert(view.bounds, to: view.window)
+        return barFrame.maxX > viewFrame.minX && viewFrame.maxX > barFrame.minX
+    }
+
+    static func keyboardFrame(_ frame: CGRect, in view: UIView) -> CGRect {
+        guard !frame.isNull, let window = view.window else { return .null }
+        let frameInWindow = window.convert(frame, from: window.screen.coordinateSpace)
+        return view.convert(frameInWindow, from: window)
+    }
+
+    private func updateVisibleChat() {
+        guard let root = coordinator?.presentationRootViewController,
+              let chat = Self.visibleController(from: root) as? ChatViewController else { return }
+        chat.updateChatInputKeyboardLayoutMode()
+    }
+
+    static func visibleController(from controller: UIViewController) -> UIViewController {
+        if let presented = controller.presentedViewController, !presented.isBeingDismissed {
+            return visibleController(from: presented)
+        }
+        if let navigation = controller as? UINavigationController, let visible = navigation.visibleViewController {
+            return visibleController(from: visible)
+        }
+        if let tab = controller as? UITabBarController, let selected = tab.selectedViewController {
+            return visibleController(from: selected)
+        }
+        if let container = controller as? MinimizedBotAppRootContainer {
+            return visibleController(from: container.content)
+        }
+        if let split = controller as? UISplitViewController {
+            let columns: [UISplitViewController.Column] = split.isCollapsed
+                ? [.compact, .supplementary, .secondary] : [.secondary, .supplementary, .primary]
+            if let visible = columns.compactMap({ split.viewController(for: $0) })
+                .first(where: { $0.viewIfLoaded?.window != nil }) {
+                return visibleController(from: visible)
+            }
+        }
+        return controller
+    }
+
+    func refresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        guard let coordinator, let bar, let root = coordinator.presentationRootViewController,
+              root.viewIfLoaded?.window === coordinator.window else { return }
+        var target: UIViewController = (root.parent as? MinimizedBotAppRootContainer) ?? root
+        if UIDevice.current.userInterfaceIdiom == .pad,
+           let split = coordinator.splitController ?? (root as? UISplitViewController), !split.isCollapsed {
+            let columns: [UISplitViewController.Column] = [.primary, .supplementary, .secondary]
+            let candidates = columns.compactMap { split.viewController(for: $0) }
+                .filter { $0.viewIfLoaded?.window === coordinator.window && !$0.view.isHidden && $0.view.bounds.width > 0 }
+            target = candidates.max {
+                $0.view.convert($0.view.bounds, to: coordinator.window).maxX <
+                    $1.view.convert($1.view.bounds, to: coordinator.window).maxX
+            } ?? root
+        }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let visible = Self.visibleController(from: root)
+            if let navigation = visible.navigationController,
+               navigation.presentingViewController != nil,
+               !(navigation.viewControllers.first is BotMiniAppViewController),
+               navigation.viewIfLoaded?.window === coordinator.window {
+                target = navigation
+            }
+        }
+        if container !== target {
+            detach()
+            container = target
+            appliedInset = target is MinimizedBotAppRootContainer ? 0 : 56
+            target.additionalSafeAreaInsets.bottom += appliedInset
+            target.view.addSubview(layoutObserver)
+            layoutObserver.translatesAutoresizingMaskIntoConstraints = false
+            layoutObserverConstraints = [
+                layoutObserver.leadingAnchor.constraint(equalTo: target.view.leadingAnchor),
+                layoutObserver.trailingAnchor.constraint(equalTo: target.view.trailingAnchor),
+                layoutObserver.topAnchor.constraint(equalTo: target.view.topAnchor),
+                layoutObserver.bottomAnchor.constraint(equalTo: target.view.bottomAnchor)
+            ]
+            NSLayoutConstraint.activate(layoutObserverConstraints)
+            target.view.addSubview(fill)
+            target.view.addSubview(bar)
+            fill.translatesAutoresizingMaskIntoConstraints = false
+            bar.translatesAutoresizingMaskIntoConstraints = false
+        }
+        target.view.bringSubviewToFront(fill)
+        target.view.bringSubviewToFront(bar)
+        let view = target.view!
+        let safeBottom = max(0, view.safeAreaInsets.bottom - appliedInset)
+        let overlap = Self.keyboardFrame(keyboardFrame, in: view).intersection(view.bounds)
+        let dockedKeyboard = !overlap.isNull && overlap.width >= view.bounds.width - 1 && overlap.maxY >= view.bounds.maxY - 1
+        let bottom = dockedKeyboard ? overlap.height : safeBottom
+        (target as? MinimizedBotAppRootContainer)?.reserveBottom(56 + bottom)
+        fill.isHidden = dockedKeyboard
+        guard lastBottom != bottom || constraints.isEmpty else {
+            updateVisibleChat()
+            return
+        }
+        NSLayoutConstraint.deactivate(constraints)
+        lastBottom = bottom
+        constraints = [
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -bottom),
+            bar.heightAnchor.constraint(equalToConstant: 56),
+            fill.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            fill.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            fill.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            fill.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(constraints)
+        updateVisibleChat()
+    }
+
+    private func detach() {
+        NSLayoutConstraint.deactivate(constraints)
+        constraints.removeAll()
+        NSLayoutConstraint.deactivate(layoutObserverConstraints)
+        layoutObserverConstraints.removeAll()
+        lastBottom = nil
+        bar?.removeFromSuperview()
+        fill.removeFromSuperview()
+        layoutObserver.removeFromSuperview()
+        (container as? MinimizedBotAppRootContainer)?.reserveBottom(0)
+        if let container, appliedInset != 0 {
+            container.additionalSafeAreaInsets.bottom -= appliedInset
+        }
+        appliedInset = 0
+        container = nil
     }
 }
 

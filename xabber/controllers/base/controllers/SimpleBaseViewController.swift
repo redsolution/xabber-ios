@@ -95,6 +95,7 @@ class SimpleBaseViewController: BaseViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        (view.window?.windowScene?.delegate as? SceneDelegate)?.rootCoordinator?.refreshMinimizedBotAppBar()
     }
     
     override func viewWillDisappear(_ animated: Bool) {

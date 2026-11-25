@@ -249,7 +249,6 @@ extension ChatViewController {
                 }) {
                     return
                 }
-                self.minimizedBotApp?.updatePresentationVisibility()
                 if value {
                     self.configureSearchModeForCurrentActivation(
                         defaultActivateKeyboard: !self.isNavigationTransitionActive,
