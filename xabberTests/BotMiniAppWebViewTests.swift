@@ -131,6 +131,67 @@ final class BotMiniAppWebViewTests: XCTestCase {
         XCTAssertEqual(controller.session.state, .closed)
     }
 
+    func testMiniAppSheetUsesInteractiveNavigationBarPresentation() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        let navigation = UINavigationController(rootViewController: controller)
+
+        controller.configureSheetPresentation(navigation)
+
+        XCTAssertEqual(navigation.modalPresentationStyle, .custom)
+        XCTAssertNotNil(navigation.transitioningDelegate)
+        XCTAssertTrue(navigation.view.gestureRecognizers?.contains {
+            $0 is UIPanGestureRecognizer
+        } == true)
+        XCTAssertFalse(controller.hasInteractiveDismissal)
+        XCTAssertNotEqual(controller.session.state, .closed)
+    }
+
+    func testPageSwipeCanMinimizeOnlyAtTopOfWebContent() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        let navigation = UINavigationController(rootViewController: controller)
+        var createdWebView: WKWebView?
+        controller.onWebViewCreated = { createdWebView = $0 }
+        controller.configureSheetPresentation(navigation)
+        navigation.view.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        navigation.view.layoutIfNeeded()
+        let webView = try XCTUnwrap(createdWebView)
+        let point = controller.view.convert(CGPoint(x: 40, y: 40), from: webView)
+        webView.scrollView.contentSize = CGSize(width: 390, height: 2000)
+        webView.scrollView.contentOffset = CGPoint(x: 0, y: -webView.scrollView.adjustedContentInset.top)
+        XCTAssertTrue(controller.canMinimizeFromPage(at: point))
+
+        webView.scrollView.contentOffset.y += 100
+        XCTAssertFalse(controller.canMinimizeFromPage(at: point))
+        XCTAssertFalse(controller.canMinimizeFromPage(at: CGPoint(x: -10, y: -10)))
+        controller.close()
+    }
+
+    func testCustomSheetDismissalDoesNotRepeatMinimize() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/app"))
+        let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",
+            bot: "bot@example.org", appID: nil, url: url, sceneID: "scene"))
+        let controller = try XCTUnwrap(BotMiniAppViewController(session: BotMiniAppSession(identity: identity),
+            request: URLRequest(url: url), title: "Bot", closeTitle: "Close"))
+        let navigation = UINavigationController(rootViewController: controller)
+        controller.configureSheetPresentation(navigation)
+        var minimizeCount = 0
+        controller.onMinimize = minimizeCallback({ minimizeCount += 1 }, accepted: true)
+        let presentation = UIPresentationController(presentedViewController: navigation, presenting: UIViewController())
+
+        controller.presentationControllerDidDismiss(presentation)
+
+        XCTAssertEqual(minimizeCount, 0)
+        XCTAssertNotEqual(controller.session.state, .closed)
+    }
+
     func testSwipeDismissMinimizesWithoutClosingSession() throws {
         let url = try XCTUnwrap(URL(string: "https://example.org/app"))
         let identity = try XCTUnwrap(BotMiniAppSession.Identity(owner: "alice@example.org",

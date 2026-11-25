@@ -127,6 +127,7 @@ enum BotMiniAppPresenter {
             controller.configureAccount(account, storageAllowed: storageAllowed, isCurrent: sessionIsCurrent)
         }
         let navigation = UINavigationController(rootViewController: controller)
+        controller.configureSheetPresentation(navigation)
         controller.onClose = { [weak navigation] in navigation?.dismiss(animated: true) }
         controller.onMinimize = { [weak navigation, weak controller, weak scene, weak account] in
             guard let navigation, let controller, let scene, let account,
@@ -137,7 +138,7 @@ enum BotMiniAppPresenter {
             controller.suspendForMinimize()
             coordinator.minimizedBotApp = BotMiniAppMinimizedHandle(coordinator: coordinator, navigation: navigation,
                 controller: controller, account: account, scene: scene, isCurrent: sessionIsCurrent)
-            if navigation.presentingViewController != nil {
+            if navigation.presentingViewController != nil && !controller.hasInteractiveDismissal {
                 navigation.dismiss(animated: true) { [weak coordinator] in
                     coordinator?.refreshMinimizedBotAppBar()
                 }
@@ -180,6 +181,9 @@ enum BotMiniAppPresenter {
 
 /// A compact, scene-local affordance with independent restore and close targets.
 final class BotMiniAppMinimizedBar: UIView {
+    static let height: CGFloat = 44
+    static let contentSpacing: CGFloat = 4
+
     let resumeButton = UIButton(type: .system)
     let closeButton = UIButton(type: .system)
     var onResume: (() -> Void)?
@@ -188,7 +192,7 @@ final class BotMiniAppMinimizedBar: UIView {
     init(title: String) {
         super.init(frame: .zero)
         backgroundColor = .secondarySystemBackground
-        layer.cornerRadius = 16
+        layer.cornerRadius = 30
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         layer.cornerCurve = .continuous
         clipsToBounds = true
@@ -201,7 +205,7 @@ final class BotMiniAppMinimizedBar: UIView {
         resumeButton.accessibilityHint = L10n.text("mini_app_continue", fallback: "Continue app")
         resumeButton.addTarget(self, action: #selector(resumeTapped), for: .touchUpInside)
         closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
-        closeButton.tintColor = .secondaryLabel
+        closeButton.tintColor = .label
         closeButton.accessibilityLabel = L10n.text("common__action__close", fallback: "Close")
         closeButton.accessibilityIdentifier = "bot-mini-app-minimized-close"
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
@@ -336,6 +340,7 @@ final class BotMiniAppMinimizedHandle: NSObject {
               !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
         isResuming = true
         bar.isUserInteractionEnabled = false
+        controller.restoreFromMinimizedBar = true
         presenter.present(navigation, animated: true) { [weak self, weak navigation, weak controller] in
             guard let navigation, let controller else { return }
             guard let self,
@@ -409,6 +414,195 @@ enum BotMiniAppReconnectPolicy {
     }
 }
 
+/// Presents the same navigation controller when a minimized page is resumed.
+/// The web view never leaves that controller during a transition.
+private final class BotMiniAppSheetTransition: NSObject, UIViewControllerTransitioningDelegate, UIGestureRecognizerDelegate {
+    private weak var controller: BotMiniAppViewController?
+    private var interaction: UIPercentDrivenInteractiveTransition?
+    private var panGesture: UIPanGestureRecognizer?
+    private weak var gestureContainer: UIView?
+    private var gestureDistance: CGFloat = 1
+    var isInteractive: Bool { interaction != nil }
+
+    init(controller: BotMiniAppViewController) {
+        self.controller = controller
+    }
+
+    func installGesture(on navigation: UINavigationController) {
+        let gesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        gesture.delegate = self
+        gesture.cancelsTouchesInView = false
+        navigation.view.addGestureRecognizer(gesture)
+        panGesture = gesture
+    }
+
+    func coordinateScrollGesture(_ scrollView: UIScrollView) {
+        guard let panGesture else { return }
+        scrollView.panGestureRecognizer.require(toFail: panGesture)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              let controller, controller.session.state == .displayed,
+              let navigation = controller.navigationController,
+              navigation.presentedViewController == nil else { return false }
+        let velocity = pan.velocity(in: navigation.view)
+        guard velocity.y > 0 && velocity.y > abs(velocity.x) else { return false }
+        if navigation.navigationBar.bounds.contains(pan.location(in: navigation.navigationBar)) {
+            return true
+        }
+        return controller.canMinimizeFromPage(at: pan.location(in: controller.view))
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let controller, let navigation = controller.navigationController,
+              let container = gestureContainer ?? navigation.view.superview else { return }
+        if gesture.state == .began {
+            gestureContainer = container
+            gestureDistance = max(1, container.bounds.height - navigation.view.frame.minY - BotMiniAppMinimizedBar.height)
+        }
+        let progress = min(1, max(0, gesture.translation(in: container).y / gestureDistance))
+        switch gesture.state {
+        case .began:
+            let driver = UIPercentDrivenInteractiveTransition()
+            interaction = driver
+            navigation.dismiss(animated: true)
+        case .changed:
+            interaction?.update(progress)
+        case .ended:
+            let shouldFinish = progress > 0.25 ||
+                (progress > 0.1 && gesture.velocity(in: container).y > 700)
+            if shouldFinish && controller.minimizeAfterInteractiveSwipe() {
+                controller.interactiveMinimizeAccepted = true
+                interaction?.finish()
+            } else {
+                interaction?.cancel()
+            }
+            gestureContainer = nil
+        case .cancelled, .failed:
+            interaction?.cancel()
+            gestureContainer = nil
+        default:
+            break
+        }
+    }
+
+    func animationController(forPresented presented: UIViewController, presenting: UIViewController,
+                             source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        let fromBar = controller?.restoreFromMinimizedBar == true
+        controller?.restoreFromMinimizedBar = false
+        return BotMiniAppSheetAnimator(presenting: true, fromBar: fromBar)
+    }
+
+    func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        BotMiniAppSheetAnimator(presenting: false, fromBar: controller?.isMinimizing == true || isInteractive) { [weak self] in
+            self?.interaction = nil
+        }
+    }
+
+    func interactionControllerForDismissal(using animator: UIViewControllerAnimatedTransitioning)
+        -> UIViewControllerInteractiveTransitioning? {
+        interaction
+    }
+
+    func presentationController(forPresented presented: UIViewController, presenting: UIViewController?,
+                                source: UIViewController) -> UIPresentationController? {
+        BotMiniAppSheetPresentationController(presentedViewController: presented, presenting: presenting)
+    }
+}
+
+private final class BotMiniAppSheetPresentationController: UIPresentationController {
+    private let dimmingView = UIView()
+
+    override var frameOfPresentedViewInContainerView: CGRect {
+        guard let container = containerView else { return .zero }
+        let bounds = container.bounds
+        let safeTop = container.window?.safeAreaInsets.top ?? container.safeAreaInsets.top
+        let top = max(safeTop + 12, 24)
+        let width = min(bounds.width, 600)
+        return CGRect(x: bounds.midX - width / 2, y: top, width: width, height: bounds.height - top)
+    }
+
+    override func presentationTransitionWillBegin() {
+        guard let container = containerView else { return }
+        dimmingView.frame = container.bounds
+        dimmingView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dimmingView.backgroundColor = UIColor.black.withAlphaComponent(0.25)
+        dimmingView.alpha = 0
+        container.addSubview(dimmingView)
+        presentedViewController.transitionCoordinator?.animate(alongsideTransition: { _ in
+            self.dimmingView.alpha = 1
+        }, completion: { context in
+            if context.isCancelled { self.dimmingView.removeFromSuperview() }
+        })
+    }
+
+    override func dismissalTransitionWillBegin() {
+        presentedViewController.transitionCoordinator?.animate(alongsideTransition: { _ in
+            self.dimmingView.alpha = 0
+        }, completion: { context in
+            if context.isCancelled {
+                self.dimmingView.alpha = 1
+            } else {
+                self.dimmingView.removeFromSuperview()
+            }
+        })
+    }
+
+    override func containerViewWillLayoutSubviews() {
+        super.containerViewWillLayoutSubviews()
+        guard presentedViewController.transitionCoordinator == nil else { return }
+        presentedView?.frame = frameOfPresentedViewInContainerView
+    }
+}
+
+private final class BotMiniAppSheetAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    private let presenting: Bool
+    private let fromBar: Bool
+    private let onCompletion: (() -> Void)?
+
+    init(presenting: Bool, fromBar: Bool, onCompletion: (() -> Void)? = nil) {
+        self.presenting = presenting
+        self.fromBar = fromBar
+        self.onCompletion = onCompletion
+    }
+
+    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
+        UIAccessibility.isReduceMotionEnabled ? 0.15 : 0.35
+    }
+
+    func animateTransition(using context: UIViewControllerContextTransitioning) {
+        let key: UITransitionContextViewKey = presenting ? .to : .from
+        let controllerKey: UITransitionContextViewControllerKey = presenting ? .to : .from
+        guard let view = context.view(forKey: key),
+              let controller = context.viewController(forKey: controllerKey) else {
+            context.completeTransition(false)
+            onCompletion?()
+            return
+        }
+        let container = context.containerView
+        let frame = presenting ? context.finalFrame(for: controller) : view.frame
+        let barHeight = BotMiniAppMinimizedBar.height + (container.window?.safeAreaInsets.bottom ?? container.safeAreaInsets.bottom)
+        let lowerY = fromBar ? container.bounds.maxY - barHeight : container.bounds.maxY
+        let lowered = frame.offsetBy(dx: 0, dy: max(0, lowerY - frame.minY))
+        view.layer.cornerRadius = 32
+        view.layer.cornerCurve = .continuous
+        view.clipsToBounds = true
+        if presenting {
+            view.frame = lowered
+            container.addSubview(view)
+        }
+        UIView.animate(withDuration: transitionDuration(using: context), delay: 0,
+                       options: [.curveEaseInOut, .beginFromCurrentState]) {
+            view.frame = self.presenting ? frame : lowered
+        } completion: { _ in
+            if context.transitionWasCancelled { view.frame = frame }
+            context.completeTransition(!context.transitionWasCancelled)
+            self.onCompletion?()
+        }
+    }
+}
+
 /// A scene-owned web surface with one controlled initial navigation.
 final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UIAdaptivePresentationControllerDelegate {
     enum Failure {
@@ -417,6 +611,12 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     }
 
     let session: BotMiniAppSession
+    private lazy var sheetTransition = BotMiniAppSheetTransition(controller: self)
+    var restoreFromMinimizedBar = false
+    var hasInteractiveDismissal: Bool { sheetTransition.isInteractive }
+    fileprivate var interactiveMinimizeAccepted = false
+    fileprivate private(set) var isMinimizing = false
+    private var usesCustomSheetPresentation = false
     weak var minimizedCoordinator: AppRootCoordinator?
     var onExternalLink: ((URL) -> Void)?
     var onFailure: ((Failure) -> Void)?
@@ -473,6 +673,20 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     required init?(coder: NSCoder) { return nil }
 
+    func configureSheetPresentation(_ navigation: UINavigationController) {
+        usesCustomSheetPresentation = true
+        navigation.modalPresentationStyle = .custom
+        navigation.transitioningDelegate = sheetTransition
+        sheetTransition.installGesture(on: navigation)
+        if let webView { sheetTransition.coordinateScrollGesture(webView.scrollView) }
+    }
+
+    func canMinimizeFromPage(at point: CGPoint) -> Bool {
+        guard let webView, webView.bounds.contains(view.convert(point, to: webView)) else { return false }
+        let scrollView = webView.scrollView
+        return scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 1
+    }
+
     func configureAccount(_ account: Account, storageAllowed: Bool, isCurrent: @escaping () -> Bool) {
         guard !isViewLoaded else { return }
         bindingAccount = account
@@ -486,6 +700,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        interactiveMinimizeAccepted = false
         if showRestoreAccessNotice {
             showRestoreAccessNotice = false
             let message = L10n.text("mini_app_reload_after_minimize", fallback: "Reload the page from the menu to restore mini app access.")
@@ -552,6 +767,7 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
         self.webView = webView
+        sheetTransition.coordinateScrollGesture(webView.scrollView)
         if let account = bindingAccount {
             accountBinding = MiniAppAccountBinding(account: account, session: session, storageAllowed: bindingStorageAllowed) { [weak self] in
                 guard let self, self.session.state == .displayed, self.bindingIsCurrent?() == true,
@@ -618,7 +834,13 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
 
     private func minimize() -> Bool {
         guard !closed, session.state == .displayed else { return false }
+        isMinimizing = true
+        defer { isMinimizing = false }
         return onMinimize?() == true
+    }
+
+    fileprivate func minimizeAfterInteractiveSwipe() -> Bool {
+        minimize()
     }
 
     private func updateMenu() {
@@ -681,6 +903,10 @@ final class BotMiniAppViewController: UIViewController, WKNavigationDelegate, UI
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if usesCustomSheetPresentation || interactiveMinimizeAccepted {
+            interactiveMinimizeAccepted = false
+            return
+        }
         if !minimize() { close() }
     }
 

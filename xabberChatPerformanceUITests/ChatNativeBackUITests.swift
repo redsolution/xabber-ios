@@ -80,10 +80,28 @@ final class ChatNativeBackUITests: XCTestCase {
         XCTAssertTrue(value.waitForExistence(timeout: 5))
         value.tap()
         value.typeText("saved value\n")
-        app.buttons["bot-mini-app-menu"].tap()
-        app.buttons["Minimize"].tap()
-
         let panel = app.buttons["bot-mini-app-continue"]
+        let close = app.buttons["bot-mini-app-close"]
+        let menu = app.buttons["bot-mini-app-menu"]
+
+        func dragMiniAppHeader(down distance: CGFloat) {
+            XCTAssertTrue(waitUntilHittable(close, timeout: 5))
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            let origin = CGPoint(x: (close.frame.maxX + menu.frame.minX) / 2,
+                                 y: close.frame.midY)
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: origin.x - app.frame.minX, dy: origin.y - app.frame.minY))
+            let end = start.withOffset(CGVector(dx: 0, dy: distance))
+            start.press(forDuration: 0.1, thenDragTo: end,
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+
+        dragMiniAppHeader(down: 30)
+        XCTAssertTrue(waitUntilHittable(close, timeout: 5))
+        XCTAssertFalse(panel.exists)
+        XCTAssertEqual(value.value as? String, "saved value")
+
+        dragMiniAppHeader(down: app.frame.height * 0.55)
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
         let composer = app.textViews["chat.composer.text_field"]
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
@@ -103,7 +121,16 @@ final class ChatNativeBackUITests: XCTestCase {
         panel.tap()
         XCTAssertTrue(value.waitForExistence(timeout: 10))
         XCTAssertEqual(value.value as? String, "saved value")
-        app.buttons["bot-mini-app-close"].tap()
+        let page = app.webViews.firstMatch
+        let pageStart = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        let pageEnd = pageStart.withOffset(CGVector(dx: 0, dy: app.frame.height * 0.55))
+        pageStart.press(forDuration: 0.1, thenDragTo: pageEnd,
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
+        panel.tap()
+        XCTAssertTrue(value.waitForExistence(timeout: 10))
+        XCTAssertEqual(value.value as? String, "saved value")
+        close.tap()
     }
 
     func testChevronOnlyBackMeetsHitTargetAndSupportsTapAndSuccessfulEdgeSwipe() {

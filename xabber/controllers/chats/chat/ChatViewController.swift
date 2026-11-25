@@ -7026,7 +7026,7 @@ class ChatViewController: MessagesViewController {
               let scene = viewIfLoaded?.window?.windowScene,
               let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator,
               coordinator.minimizedBotAppAffects(view) else { return 0 }
-        return 56
+        return BotMiniAppMinimizedBar.height + BotMiniAppMinimizedBar.contentSpacing
     }
 
     internal var chatComposerVisualHeight: CGFloat {

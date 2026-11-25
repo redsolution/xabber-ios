@@ -4,6 +4,54 @@ import XCTest
 @testable import xabber
 
 final class BotMiniAppSessionTests: XCTestCase {
+    @MainActor
+    func testMinimizedPanelRoundsContentAndRestoresOriginalAppearance() {
+        let content = UIViewController()
+        content.loadViewIfNeeded()
+        content.view.layer.cornerRadius = 7
+        content.view.layer.maskedCorners = [.layerMinXMinYCorner]
+        content.view.layer.masksToBounds = false
+        let container = MinimizedBotAppRootContainer(content: content)
+        container.loadViewIfNeeded()
+
+        container.reserveBottom(90)
+        XCTAssertEqual(content.view.layer.cornerRadius, 30)
+        XCTAssertEqual(content.view.layer.maskedCorners, [.layerMinXMaxYCorner, .layerMaxXMaxYCorner])
+        XCTAssertTrue(content.view.layer.masksToBounds)
+
+        container.reserveBottom(0)
+        XCTAssertEqual(content.view.layer.cornerRadius, 7)
+        XCTAssertEqual(content.view.layer.maskedCorners, [.layerMinXMinYCorner])
+        XCTAssertFalse(content.view.layer.masksToBounds)
+    }
+
+    @MainActor
+    func testMinimizedPanelSeparatesRoundedContentWithGap() {
+        let content = UIViewController()
+        let container = MinimizedBotAppRootContainer(content: content)
+        let previousWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let bar = BotMiniAppMinimizedBar(title: "Bot")
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
+        }
+        coordinator.installMinimizedBotAppBar(bar)
+        window.layoutIfNeeded()
+
+        let panelTop = bar.convert(bar.bounds, to: window).minY
+        let contentBottom = content.view.convert(content.view.bounds, to: window).maxY
+        XCTAssertEqual(panelTop - contentBottom, 4, accuracy: 0.5)
+        XCTAssertEqual(container.view.backgroundColor, .black)
+    }
+
     func testMinimizedBarShowsNameAndDispatchesSeparateActions() {
         let bar = BotMiniAppMinimizedBar(title: "Helpful Bot")
         var resumeCount = 0
@@ -25,12 +73,13 @@ final class BotMiniAppSessionTests: XCTestCase {
     func testMinimizedBarKeepsCloseTargetAndTitleSeparateAtPhoneAndTabletWidths() {
         for width: CGFloat in [320, 768] {
             let bar = BotMiniAppMinimizedBar(title: String(repeating: "Long bot name ", count: 10))
-            bar.frame = CGRect(x: 0, y: 0, width: width, height: 56)
+            bar.frame = CGRect(x: 0, y: 0, width: width, height: 44)
             bar.setNeedsLayout()
             bar.layoutIfNeeded()
 
             XCTAssertGreaterThanOrEqual(bar.closeButton.frame.width, 44)
             XCTAssertGreaterThanOrEqual(bar.closeButton.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(bar.resumeButton.frame.height, 44)
             XCTAssertFalse(bar.closeButton.frame.intersects(bar.resumeButton.frame))
             XCTAssertEqual(bar.resumeButton.frame.midX, bar.bounds.midX, accuracy: 0.5)
         }
@@ -207,8 +256,8 @@ final class BotMiniAppSessionTests: XCTestCase {
         coordinator.installMinimizedBotAppBar(bar)
         window.layoutIfNeeded()
         XCTAssertTrue(bar.window === window)
-        XCTAssertEqual(navigation.additionalSafeAreaInsets.bottom, 63, accuracy: 0.5)
-        XCTAssertEqual(bar.bounds.height, 56, accuracy: 0.5)
+        XCTAssertEqual(navigation.additionalSafeAreaInsets.bottom, 55, accuracy: 0.5)
+        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
 
         let notifications = UIViewController()
         navigation.pushViewController(notifications, animated: false)
@@ -217,12 +266,12 @@ final class BotMiniAppSessionTests: XCTestCase {
         XCTAssertTrue(navigation.topViewController === notifications)
         XCTAssertTrue(bar.window === window)
         XCTAssertFalse(bar.isHidden)
-        XCTAssertEqual(navigation.additionalSafeAreaInsets.bottom, 63, accuracy: 0.5)
+        XCTAssertEqual(navigation.additionalSafeAreaInsets.bottom, 55, accuracy: 0.5)
 
         window.frame = CGRect(x: 0, y: 0, width: 320, height: 700)
         window.layoutIfNeeded()
         XCTAssertEqual(bar.bounds.width, window.bounds.width, accuracy: 0.5)
-        XCTAssertEqual(bar.bounds.height, 56, accuracy: 0.5)
+        XCTAssertEqual(bar.bounds.height, 44, accuracy: 0.5)
 
         coordinator.removeMinimizedBotAppBar(bar)
         XCTAssertNil(bar.window)
@@ -277,7 +326,7 @@ final class BotMiniAppSessionTests: XCTestCase {
 
         let panelFrame = bar.convert(bar.bounds, to: window)
         XCTAssertEqual(panelFrame.maxY, keyboardInWindow.minY, accuracy: 1)
-        XCTAssertEqual(chat.xabberInputViewKeyboardTopConstraint?.constant ?? 0, -56, accuracy: 0.5)
+        XCTAssertEqual(chat.xabberInputViewKeyboardTopConstraint?.constant ?? 0, -48, accuracy: 0.5)
     }
 
     @MainActor
@@ -413,6 +462,12 @@ final class BotMiniAppSessionTests: XCTestCase {
         let barFrame = bar.convert(bar.bounds, to: window)
         XCTAssertEqual(barFrame.minX, detailFrame.minX, accuracy: 1)
         XCTAssertEqual(barFrame.maxX, detailFrame.maxX, accuracy: 1)
+        let separator = try XCTUnwrap(detail.view.subviews.first { $0 is MinimizedBotAppSeparator })
+        XCTAssertFalse(separator.isUserInteractionEnabled)
+        let separatorFrame = separator.convert(separator.bounds, to: window)
+        XCTAssertEqual(separatorFrame.minX, detailFrame.minX, accuracy: 1)
+        XCTAssertEqual(separatorFrame.maxX, detailFrame.maxX, accuracy: 1)
+        XCTAssertEqual(separatorFrame.maxY, barFrame.minY, accuracy: 1)
 
         let replacement = UINavigationController(rootViewController: UIViewController())
         split.setViewController(replacement, for: .secondary)
@@ -420,6 +475,8 @@ final class BotMiniAppSessionTests: XCTestCase {
         coordinator.refreshMinimizedBotAppBar()
         window.layoutIfNeeded()
         XCTAssertTrue(bar.superview === replacement.view)
+        XCTAssertTrue(separator.superview === replacement.view)
+        XCTAssertFalse(detail.view.subviews.contains { $0 is MinimizedBotAppSeparator })
         XCTAssertEqual(detail.additionalSafeAreaInsets.bottom, 0, accuracy: 0.5)
         XCTAssertEqual(list.additionalSafeAreaInsets.bottom, listInset, accuracy: 0.5)
     }

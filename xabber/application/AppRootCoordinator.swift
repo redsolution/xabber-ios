@@ -809,7 +809,7 @@ final class AppRootCoordinator: NSObject {
             window.rootViewController = makeOnboardingRoot()
 
         case .split:
-            window.rootViewController = makeSplitRoot(userInfo: userInfo)
+            window.rootViewController = MinimizedBotAppRootContainer(content: makeSplitRoot(userInfo: userInfo))
 
         case .tabs:
             window.rootViewController = MinimizedBotAppRootContainer(content: makeTabRoot())
@@ -1677,6 +1677,10 @@ final class AppRootCoordinator: NSObject {
 final class MinimizedBotAppRootContainer: UIViewController {
     let content: UIViewController
     private var contentBottom: NSLayoutConstraint?
+    private var originalCornerRadius: CGFloat?
+    private var originalMaskedCorners: CACornerMask = []
+    private var originalCornerCurve: CALayerCornerCurve = .circular
+    private var originalMasksToBounds = false
 
     init(content: UIViewController) {
         self.content = content
@@ -1692,6 +1696,7 @@ final class MinimizedBotAppRootContainer: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.backgroundColor = .black
         addChild(content)
         content.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(content.view)
@@ -1709,6 +1714,52 @@ final class MinimizedBotAppRootContainer: UIViewController {
     func reserveBottom(_ height: CGFloat) {
         loadViewIfNeeded()
         contentBottom?.constant = -max(0, height)
+        let layer = content.view.layer
+        if height > 0 {
+            if originalCornerRadius == nil {
+                originalCornerRadius = layer.cornerRadius
+                originalMaskedCorners = layer.maskedCorners
+                originalCornerCurve = layer.cornerCurve
+                originalMasksToBounds = layer.masksToBounds
+            }
+            layer.cornerRadius = 30
+            layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            layer.cornerCurve = .continuous
+            layer.masksToBounds = true
+        } else if let originalCornerRadius {
+            layer.cornerRadius = originalCornerRadius
+            layer.maskedCorners = originalMaskedCorners
+            layer.cornerCurve = originalCornerCurve
+            layer.masksToBounds = originalMasksToBounds
+            self.originalCornerRadius = nil
+        }
+    }
+}
+
+/// Draws the exposed background below a rounded content area in a split column.
+final class MinimizedBotAppSeparator: UIView {
+    private let shape = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        shape.fillColor = UIColor.black.cgColor
+        shape.fillRule = .evenOdd
+        layer.addSublayer(shape)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        shape.frame = bounds
+        let path = UIBezierPath(rect: bounds)
+        let content = CGRect(x: 0, y: -30, width: bounds.width, height: 60)
+        path.append(UIBezierPath(roundedRect: content,
+                                 byRoundingCorners: [.bottomLeft, .bottomRight],
+                                 cornerRadii: CGSize(width: 30, height: 30)))
+        shape.path = path.cgPath
     }
 }
 
@@ -1738,6 +1789,7 @@ final class MinimizedBotAppBarHost {
     private weak var container: UIViewController?
     private var bar: UIView?
     private let fill = UIView()
+    private let separator = MinimizedBotAppSeparator()
     private let layoutObserver = MinimizedBotAppLayoutObserver()
     private var constraints: [NSLayoutConstraint] = []
     private var layoutObserverConstraints: [NSLayoutConstraint] = []
@@ -1845,7 +1897,11 @@ final class MinimizedBotAppBarHost {
         defer { isRefreshing = false }
         guard let coordinator, let bar, let root = coordinator.presentationRootViewController,
               root.viewIfLoaded?.window === coordinator.window else { return }
-        var target: UIViewController = (root.parent as? MinimizedBotAppRootContainer) ?? root
+        var target: UIViewController = root
+        if let container = coordinator.window.rootViewController as? MinimizedBotAppRootContainer,
+           root.view.isDescendant(of: container.view) {
+            target = container
+        }
         if UIDevice.current.userInterfaceIdiom == .pad,
            let split = coordinator.splitController ?? (root as? UISplitViewController), !split.isCollapsed {
             let columns: [UISplitViewController.Column] = [.primary, .supplementary, .secondary]
@@ -1868,7 +1924,8 @@ final class MinimizedBotAppBarHost {
         if container !== target {
             detach()
             container = target
-            appliedInset = target is MinimizedBotAppRootContainer ? 0 : 56
+            appliedInset = target is MinimizedBotAppRootContainer ? 0 :
+                BotMiniAppMinimizedBar.height + BotMiniAppMinimizedBar.contentSpacing
             target.additionalSafeAreaInsets.bottom += appliedInset
             target.view.addSubview(layoutObserver)
             layoutObserver.translatesAutoresizingMaskIntoConstraints = false
@@ -1880,19 +1937,24 @@ final class MinimizedBotAppBarHost {
             ]
             NSLayoutConstraint.activate(layoutObserverConstraints)
             target.view.addSubview(fill)
+            target.view.addSubview(separator)
             target.view.addSubview(bar)
             fill.translatesAutoresizingMaskIntoConstraints = false
+            separator.translatesAutoresizingMaskIntoConstraints = false
             bar.translatesAutoresizingMaskIntoConstraints = false
         }
         target.view.bringSubviewToFront(fill)
+        target.view.bringSubviewToFront(separator)
         target.view.bringSubviewToFront(bar)
         let view = target.view!
         let safeBottom = max(0, view.safeAreaInsets.bottom - appliedInset)
         let overlap = Self.keyboardFrame(keyboardFrame, in: view).intersection(view.bounds)
         let dockedKeyboard = !overlap.isNull && overlap.width >= view.bounds.width - 1 && overlap.maxY >= view.bounds.maxY - 1
         let bottom = dockedKeyboard ? overlap.height : safeBottom
-        (target as? MinimizedBotAppRootContainer)?.reserveBottom(56 + bottom)
+        (target as? MinimizedBotAppRootContainer)?.reserveBottom(
+            BotMiniAppMinimizedBar.height + BotMiniAppMinimizedBar.contentSpacing + bottom)
         fill.isHidden = dockedKeyboard
+        separator.isHidden = target is MinimizedBotAppRootContainer
         guard lastBottom != bottom || constraints.isEmpty else {
             updateVisibleChat()
             return
@@ -1903,7 +1965,11 @@ final class MinimizedBotAppBarHost {
             bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -bottom),
-            bar.heightAnchor.constraint(equalToConstant: 56),
+            bar.heightAnchor.constraint(equalToConstant: BotMiniAppMinimizedBar.height),
+            separator.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 34),
             fill.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             fill.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
             fill.topAnchor.constraint(equalTo: bar.bottomAnchor),
@@ -1921,6 +1987,7 @@ final class MinimizedBotAppBarHost {
         lastBottom = nil
         bar?.removeFromSuperview()
         fill.removeFromSuperview()
+        separator.removeFromSuperview()
         layoutObserver.removeFromSuperview()
         (container as? MinimizedBotAppRootContainer)?.reserveBottom(0)
         if let container, appliedInset != 0 {
