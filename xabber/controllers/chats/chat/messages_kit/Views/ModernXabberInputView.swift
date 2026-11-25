@@ -3292,6 +3292,7 @@ class ModernXabberInputView: UIView {
         let shouldTrailToScheduled = !shouldTrailToSend && !self.scheduledMessagesButton.isHidden
         let showStickerButton = self.stickerOwner != nil && self.state == .normal
             && !self.isSelectionPanelShowed && !self.textField.isHidden
+            && (self.textField.text ?? "").isEmpty
         if self.stickerButton.isHidden == showStickerButton {
             self.stickerButton.isHidden = !showStickerButton
         }
@@ -3303,6 +3304,16 @@ class ModernXabberInputView: UIView {
         self.setConstraint(self.textFieldTrailingToScheduledButtonConstraint, active: !showStickerButton && shouldTrailToScheduled)
         self.setConstraint(self.textFieldTrailingToContentConstraint, active: !showStickerButton && !shouldTrailToSend && !shouldTrailToScheduled)
         self.setConstraint(self.textFieldTrailingToStickerButtonConstraint, active: showStickerButton)
+    }
+
+    private func updateStickerButtonForText() {
+        guard self.didActivateComposerConstraints else { return }
+        let wasHidden = self.stickerButton.isHidden
+        self.updateTextFieldTrailingConstraint()
+        guard wasHidden != self.stickerButton.isHidden else { return }
+        self.setNeedsLayout()
+        self.layoutIfNeeded()
+        self.invalidateIntrinsicContentSize()
     }
 
     private func currentComposerContentHeight() -> CGFloat {
@@ -4339,6 +4350,7 @@ class ModernXabberInputView: UIView {
         let rawText = textField.text ?? ""
         let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let previousVisualState = self.currentComposerTypingVisualState()
+        self.updateStickerButtonForText()
         
         self.textField.placeholderLabel.isHidden = !rawText.isEmpty
         self.message = trimmedText
@@ -4447,7 +4459,9 @@ class ModernXabberInputView: UIView {
         }
         self.isApplyingComposerMutation = false
         self.textField.placeholderLabel.isHidden = !self.textField.text.isEmpty
+        self.updateStickerButtonForText()
         self.updateScheduledMessagesButtonVisibility()
+        self.refreshBotCommandSuggestions()
     }
 
     private func currentComposerTypingVisualState() -> ComposerTypingVisualState {
@@ -4638,7 +4652,9 @@ class ModernXabberInputView: UIView {
             hideBotCommands()
             return
         }
-        setBotCommandButtonVisible(true)
+        let isEmpty = (textField.text ?? "").isEmpty
+        setBotCommandButtonVisible(isEmpty)
+        if !isEmpty { botCommandMenuForced = false }
         guard textField.markedTextRange == nil, let text = textField.attributedText,
               let host = botOverlayHost else {
             dismissBotCommandMenu()

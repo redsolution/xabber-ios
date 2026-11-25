@@ -510,10 +510,14 @@ final class ChatStickerPickerTests: XCTestCase {
         let view = ModernXabberInputView(frame: CGRect(x: 0, y: 0, width: 390, height: 49))
         view.delegate = delegate
         view.stickerOwner = owner
-        view.setComposerText("Unrelated draft")
 
         view.stickerButton.sendActions(for: .touchUpInside)
 
+        XCTAssertEqual(delegate.opened, 1)
+        view.setComposerText("Unrelated draft")
+        view.textViewDidChange(force: true)
+        XCTAssertTrue(view.stickerButton.isHidden)
+        view.stickerButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(delegate.opened, 1)
         XCTAssertEqual(view.textField.text, "Unrelated draft")
         view.changeState(to: .selection)
@@ -525,7 +529,54 @@ final class ChatStickerPickerTests: XCTestCase {
         view.showSelectionPanel()
         XCTAssertTrue(view.stickerButton.isHidden)
         view.hideSelectionPanel()
+        XCTAssertTrue(view.stickerButton.isHidden)
+        view.setComposerText(nil)
+        view.textViewDidChange(force: true)
         XCTAssertFalse(view.stickerButton.isHidden)
+    }
+
+    func testStickerButtonHidesForAnyTextInEveryChatTypeAndReturnsWhenCleared() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let view = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(view)
+        view.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        view.stickerOwner = owner
+
+        for type: ClientSynchronizationManager.ConversationType in [.regular, .group, .channel, .omemo, .omemo1, .axolotl, .notifications, .saved] {
+            view.mentionConversationType = type
+            for text in ["", "a", " ", "🦉", ""] {
+                view.textField.text = text
+                view.textViewDidChange(force: true)
+                view.layoutIfNeeded()
+                XCTAssertEqual(view.stickerButton.isHidden, !text.isEmpty, "\(type.rawValue): \(text.debugDescription)")
+            }
+        }
+    }
+
+    func testStickerEmojiSuggestionsRemainVisibleWhileStickerButtonIsHidden() async throws {
+        let owner = "sticker-suggestion-\(UUID().uuidString.lowercased())@example.com"
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup()) ?? .standard
+        let catalogue = ChatStickerCatalogue(defaults: defaults) { _, _ in Data(self.xml(version: 1).utf8) }
+        try await catalogue.install(manifestURL, owner: owner)
+        defer { try? catalogue.remove(manifestURL, owner: owner) }
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let view = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(view)
+        view.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        view.stickerOwner = owner
+        XCTAssertTrue(view.textField.becomeFirstResponder())
+        view.textField.text = "🦉"
+        view.textViewDidChange(force: true)
+        XCTAssertTrue(view.stickerButton.isHidden)
+        XCTAssertNotNil(viewWithIdentifier("chat.stickers.suggestions", in: host.view))
     }
 
     private func xml(version: Int, fileURL: String = "", secondSticker: Bool = false) -> String {

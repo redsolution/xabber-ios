@@ -4946,6 +4946,113 @@ final class ComposerBotCommandTests: XCTestCase {
         override var view: UIView? { target }
     }
 
+    func testProgrammaticDraftAndClearUpdateBothButtonsWithoutEditingCallback() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.stickerOwner = "owner@example.org"
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [] }
+        let button = try XCTUnwrap(composer.contentView.subviews.compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "chat-bot-commands" })
+        XCTAssertFalse(composer.textField.isFirstResponder)
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(composer.stickerButton.isHidden)
+
+        composer.setComposerText("draft")
+        XCTAssertTrue(button.isHidden)
+        XCTAssertTrue(composer.stickerButton.isHidden)
+        composer.clearComposer()
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(composer.stickerButton.isHidden)
+
+        composer.setComposerBody("group draft", references: [])
+        XCTAssertTrue(button.isHidden)
+        XCTAssertTrue(composer.stickerButton.isHidden)
+        composer.setComposerBody("", references: [])
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(composer.stickerButton.isHidden)
+    }
+
+    func testProgrammaticDraftRecalculatesWidthAndHeightWithScheduledMessages() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        func makeComposer(scheduled: Bool, y: CGFloat) -> ModernXabberInputView {
+            let composer = ModernXabberInputView(frame: CGRect(x: 0, y: y, width: 320, height: 64))
+            host.view.addSubview(composer)
+            composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+            composer.stickerOwner = "owner@example.org"
+            composer.botCommandsAllowed = true
+            composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+            composer.botCommandSuggestionsProvider = { [] }
+            composer.hasScheduledMessagesForCurrentChat = scheduled
+            composer.layoutIfNeeded()
+            return composer
+        }
+        let scheduled = makeComposer(scheduled: true, y: 600)
+        let regular = makeComposer(scheduled: false, y: 680)
+        XCTAssertFalse(scheduled.scheduledMessagesButton.isHidden)
+        XCTAssertLessThan(scheduled.textField.bounds.width, regular.textField.bounds.width)
+
+        let draft = String(repeating: "many words ", count: 28)
+        scheduled.setComposerText(draft)
+        regular.setComposerText(draft)
+        scheduled.layoutIfNeeded()
+        regular.layoutIfNeeded()
+        XCTAssertTrue(scheduled.scheduledMessagesButton.isHidden)
+        XCTAssertTrue(scheduled.stickerButton.isHidden)
+        XCTAssertEqual(scheduled.textField.bounds.width, regular.textField.bounds.width, accuracy: 0.5)
+        XCTAssertEqual(scheduled.intrinsicContentSize.height, scheduled.requiredInputTextViewHeight, accuracy: 1)
+        XCTAssertEqual(scheduled.intrinsicContentSize.height, regular.intrinsicContentSize.height, accuracy: 1)
+
+        scheduled.clearComposer()
+        scheduled.layoutIfNeeded()
+        XCTAssertFalse(scheduled.scheduledMessagesButton.isHidden)
+        XCTAssertFalse(scheduled.stickerButton.isHidden)
+        XCTAssertEqual(scheduled.intrinsicContentSize.height, scheduled.requiredInputTextViewHeight, accuracy: 1)
+    }
+
+    func testCommandButtonHidesForAnyInputWithoutDisablingAutocomplete() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        let button = try XCTUnwrap(composer.contentView.subviews.compactMap { $0 as? UIButton }
+            .first { $0.accessibilityIdentifier == "chat-bot-commands" })
+        XCTAssertFalse(composer.textField.isFirstResponder)
+        XCTAssertFalse(button.isHidden)
+        for text in ["a", " ", "🦉", ""] {
+            composer.textField.text = text
+            composer.textViewDidChange(force: true)
+            XCTAssertEqual(button.isHidden, !text.isEmpty, text.debugDescription)
+        }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.textViewDidChange(force: true)
+        XCTAssertTrue(button.isHidden)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertEqual(panel.tableViewRowCount, 1)
+    }
+
     func testCommandButtonVisibilityDoesNotDependOnFocusOrCatalogContents() throws {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -4970,13 +5077,16 @@ final class ComposerBotCommandTests: XCTestCase {
         XCTAssertTrue(composer.textField.becomeFirstResponder())
         composer.textField.text = "draft message"
         composer.refreshBotCommandSuggestions()
-        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(button.isHidden)
         XCTAssertTrue(composer.textField.resignFirstResponder())
-        XCTAssertFalse(button.isHidden, "Losing keyboard focus must not hide the button")
+        XCTAssertTrue(button.isHidden, "A draft keeps the button hidden after focus is lost")
 
         composer.botCommandsAllowed = false
         XCTAssertTrue(button.isHidden, "Non-bot and ineligible conversations do not show the button")
         composer.botCommandsAllowed = true
+        XCTAssertTrue(button.isHidden)
+        composer.textField.text = ""
+        composer.refreshBotCommandSuggestions()
         XCTAssertFalse(button.isHidden)
         composer.botStartAction = {}
         composer.botStartVisible = true
@@ -4993,8 +5103,6 @@ final class ComposerBotCommandTests: XCTestCase {
         let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
         host.view.addSubview(composer)
         composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
-        composer.textField.text = "draft message"
-        composer.textField.selectedRange = NSRange(location: 5, length: 0)
         composer.botCommandsAllowed = true
         composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
         composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
@@ -5013,10 +5121,15 @@ final class ComposerBotCommandTests: XCTestCase {
         button.sendActions(for: .touchUpInside)
         XCTAssertFalse(panel.isHidden)
         XCTAssertEqual(panel.tableViewRowCount, 1)
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h draft message"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertTrue(button.isHidden)
         panel.tableView(UITableView(), didSelectRowAt: IndexPath(row: 0, section: 0))
         XCTAssertEqual(composer.textField.text, "/help draft message")
         XCTAssertTrue(panel.isHidden)
-        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(button.isHidden)
     }
 
     func testCommandMenuFiltersAfterOpeningAndButtonFollowsSelectionMode() throws {
@@ -5047,6 +5160,9 @@ final class ComposerBotCommandTests: XCTestCase {
         XCTAssertTrue(button.isHidden)
         XCTAssertTrue(panel.isHidden)
         composer.hideSelectionPanel()
+        XCTAssertTrue(button.isHidden)
+        composer.textField.text = ""
+        composer.refreshBotCommandSuggestions()
         XCTAssertFalse(button.isHidden)
     }
 
@@ -5139,16 +5255,11 @@ final class ComposerBotCommandTests: XCTestCase {
             .first { $0.accessibilityIdentifier == "chat-bot-commands" })
         let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
         XCTAssertFalse(panel.isHidden)
-
-        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(button.isHidden)
+        _ = composer.perform(NSSelectorFromString("dismissBotCommandMenuFromOutside"))
         XCTAssertTrue(panel.isHidden)
-        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(button.isHidden)
         composer.refreshBotCommandSuggestions()
-        XCTAssertTrue(panel.isHidden)
-
-        button.sendActions(for: .touchUpInside)
-        XCTAssertFalse(panel.isHidden)
-        button.sendActions(for: .touchUpInside)
         XCTAssertTrue(panel.isHidden)
         composer.textField.text = "/he"
         composer.textField.selectedRange = NSRange(location: 3, length: 0)
@@ -5185,8 +5296,8 @@ final class ComposerBotCommandTests: XCTestCase {
         composer.textField.text = "draft"
         composer.refreshBotCommandSuggestions()
         composer.layoutIfNeeded()
-        XCTAssertFalse(button.isHidden)
-        XCTAssertLessThanOrEqual(button.frame.maxX, composer.textField.frame.minX)
+        XCTAssertTrue(button.isHidden)
+        XCTAssertEqual(composer.textField.frame.minX, composer.contentView.bounds.minX, accuracy: 0.5)
         XCTAssertEqual(composer.textField.text, "draft")
 
         composer.removeFromSuperview()
@@ -5229,14 +5340,13 @@ final class ComposerBotCommandTests: XCTestCase {
         let button = try XCTUnwrap(composer.contentView.subviews.compactMap { $0 as? UIButton }
             .first { $0.accessibilityIdentifier == "chat-bot-commands" })
         let field = composer.textField.convert(composer.textField.bounds, to: composer)
-        let command = button.convert(button.bounds, to: composer)
         let send = composer.sendButton.convert(composer.sendButton.bounds, to: composer)
         let miniApp = composer.botMiniAppButton.convert(composer.botMiniAppButton.bounds, to: composer)
-        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(button.isHidden)
         XCTAssertFalse(composer.sendButton.isHidden)
         XCTAssertFalse(composer.botMiniAppButton.isHidden)
         XCTAssertGreaterThan(field.width, 40)
-        XCTAssertLessThanOrEqual(command.maxX, field.minX)
+        XCTAssertEqual(field.minX, composer.contentView.convert(composer.contentView.bounds, to: composer).minX, accuracy: 0.5)
         XCTAssertLessThanOrEqual(field.maxX, send.minX)
         XCTAssertLessThanOrEqual(send.maxX, miniApp.minX)
         XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
@@ -5245,12 +5355,12 @@ final class ComposerBotCommandTests: XCTestCase {
         composer.textField.selectedRange = NSRange(location: (composer.textField.text as NSString).length, length: 0)
         composer.textViewDidChange(force: true)
         composer.layoutIfNeeded()
-        XCTAssertFalse(button.isHidden)
-        XCTAssertLessThanOrEqual(button.frame.maxX, composer.textField.frame.minX)
+        XCTAssertTrue(button.isHidden)
+        XCTAssertEqual(composer.textField.frame.minX, composer.contentView.bounds.minX, accuracy: 0.5)
         XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
     }
 
-    func testCommandButtonUpdatesScrollingWhenTextWidthCrossesHeightLimit() throws {
+    func testCommandButtonDoesNotReduceEditorWidthForLongDraft() throws {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
         window.rootViewController = host
@@ -5274,21 +5384,7 @@ final class ComposerBotCommandTests: XCTestCase {
         composer.botCommandsAllowed = true
         composer.refreshBotCommandSuggestions()
         composer.layoutIfNeeded()
-        let narrowHeight = fittingHeight()
-        XCTAssertGreaterThan(narrowHeight, wideHeight)
-
-        // Place the limit between the two real fitted heights, then verify both transitions.
-        composer.maxTextViewHeight = narrowHeight
-        composer.invalidateIntrinsicContentSize()
-        XCTAssertTrue(composer.textField.isScrollEnabled)
-        composer.botCommandsAllowed = false
-        composer.refreshBotCommandSuggestions()
-        composer.layoutIfNeeded()
-        XCTAssertFalse(composer.textField.isScrollEnabled)
-        composer.botCommandsAllowed = true
-        composer.refreshBotCommandSuggestions()
-        composer.layoutIfNeeded()
-        XCTAssertTrue(composer.textField.isScrollEnabled)
+        XCTAssertEqual(fittingHeight(), wideHeight, accuracy: 0.5)
     }
 
     func testCommandQueryRequiresInitialTokenAndCaretAtItsEnd() {
