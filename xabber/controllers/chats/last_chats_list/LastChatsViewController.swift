@@ -1698,6 +1698,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let entity: RosterItemEntity?
         let conversationType: ClientSynchronizationManager.ConversationType
         var hasBotMiniApp: Bool = false
+        var botMiniAppColorKey: String = ""
         let unread: Int
         let unreadString: String?
         let hasUnreadMention: Bool
@@ -1734,6 +1735,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     && a.entity == b.entity
                     && a.conversationType == b.conversationType
                     && a.hasBotMiniApp == b.hasBotMiniApp
+                    && a.botMiniAppColorKey == b.botMiniAppColorKey
                     && a.unread == b.unread
                     && a.unreadString == b.unreadString
                     && a.hasUnreadMention == b.hasUnreadMention
@@ -3425,6 +3427,19 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
             let enabledOwners = Array(enabledAccounts.value)
             Observable
+                .collection(from: realm.objects(AccountStorageItem.self).filter("jid IN %@", enabledOwners))
+                .map { accounts in
+                    Dictionary(uniqueKeysWithValues: accounts.map { ($0.jid, $0.colorKey) })
+                }
+                .distinctUntilChanged()
+                .skip(1)
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.resource)
+                })
+                .disposed(by: datasetBag)
+
+            Observable
                 .collection(from: realm.objects(RosterStorageItem.self).filter("owner IN %@", enabledOwners))
                 .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
                 .skip(1)
@@ -4529,6 +4544,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     }
             }
             let chatIdentityKeys = Set(collectionItems.map { [$0.jid, $0.owner].prp() })
+            let accountColorKeys = Dictionary(uniqueKeysWithValues: realm.objects(AccountStorageItem.self)
+                .filter("jid IN %@", collectionOwners).map { ($0.jid, $0.colorKey) })
             var botPrimaryKeys = Set<String>()
             var miniAppPrimaryKeys = Set<String>()
             realm.objects(BotCatalogStorageItem.self)
@@ -4703,11 +4720,12 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 let hasBotMiniApp = item.conversationType == .regular && item.jid != item.owner &&
                     miniAppPrimaryKeys.contains([item.jid, item.owner].prp()) &&
                     !blockedPrimaryKeys.contains([item.jid, item.owner].prp())
+                let botMiniAppColorKey = hasBotMiniApp ? (accountColorKeys[item.owner] ?? "") : ""
                 let fingerprint = Self.rowFingerprint(chat: item, message: presentationLastMessage,
                     projection: synchronizedPreview, resource: primaryResource,
                     devices: signalDeviceStateByKey[self.datasourceKey(jid: item.jid, owner: item.owner)] ?? [],
                     requiresVerification: verificationRequiredKeys.contains(self.datasourceKey(jid: item.jid, owner: item.owner)),
-                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? "") + "|bot:" + String(isBot) + "|miniapp:" + String(hasBotMiniApp))
+                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? "") + "|bot:" + String(isBot) + "|miniapp:" + String(hasBotMiniApp) + "|miniapp-color:" + botMiniAppColorKey)
                 if let cached = self.rowRenderCache[item.primary], cached.fingerprint == fingerprint {
                     self.syncLatencyWorkCounter.record(.rowHit)
                     return cached.row
@@ -4915,6 +4933,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     ),
                     conversationType: item.conversationType,
                     hasBotMiniApp: hasBotMiniApp,
+                    botMiniAppColorKey: botMiniAppColorKey,
                     unread: presentationLastMessage?.outgoing ?? false ? 0 : item.unread,
                     unreadString: nil,
                     hasUnreadMention: item.hasUnreadMention,

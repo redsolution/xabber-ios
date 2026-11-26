@@ -26,9 +26,25 @@ import Kingfisher
 class ChatListTableViewCell: UITableViewCell {
     static let cellName = "ChatListTableViewCell"
 
+    let miniAppBadge: UIView = {
+        let view = UIView()
+        view.layer.cornerRadius = 10
+        view.layer.masksToBounds = true
+        view.isUserInteractionEnabled = false
+        return view
+    }()
+
+    let miniAppLabel: UILabel = {
+        let label = UILabel()
+        label.font = .systemFont(ofSize: 13)
+        label.textColor = .white
+        label.textAlignment = .center
+        label.isAccessibilityElement = false
+        return label
+    }()
+
     let miniAppButton: UIButton = {
         let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "newspaper"), for: .normal)
         button.accessibilityIdentifier = "chat-list.bot-mini-app"
         button.accessibilityLabel = L10n.text("mini_app_open", fallback: "Open mini app")
         button.isHidden = true
@@ -37,8 +53,9 @@ class ChatListTableViewCell: UITableViewCell {
 
     private var miniAppAction: (() -> Void)?
 
-    func setMiniAppAction(_ action: (() -> Void)?) {
+    func setMiniAppAction(color: UIColor? = nil, _ action: (() -> Void)?) {
         miniAppAction = action
+        miniAppBadge.backgroundColor = color
         miniAppButton.isHidden = action == nil
     }
 
@@ -430,6 +447,7 @@ class ChatListTableViewCell: UITableViewCell {
                                 verAction: Bool) {
 
         setMiniAppAction(nil)
+        miniAppLabel.text = L10n.text("common__action__open", fallback: "Open")
         usernameLabel.font = AppearanceTypography.currentFont(textStyle: .body, weight: .medium)
         subtitleLabel.font = AppearanceTypography.currentFont(textStyle: .subheadline)
         messageLabel.font = AppearanceTypography.currentFont(textStyle: .subheadline)
@@ -704,6 +722,8 @@ class ChatListTableViewCell: UITableViewCell {
         bottomStack.addArrangedSubview(badgeStack)
         bottomStack.addArrangedSubview(miniAppButton)
         miniAppButton.addTarget(self, action: #selector(miniAppButtonTapped), for: .touchUpInside)
+        miniAppButton.addSubview(miniAppBadge)
+        miniAppBadge.addSubview(miniAppLabel)
         
         badgeStack.addArrangedSubview(subBadgeView)
         badgeStack.addArrangedSubview(mentionBadgeView)
@@ -739,13 +759,15 @@ class ChatListTableViewCell: UITableViewCell {
         userImageView.translatesAutoresizingMaskIntoConstraints = false
         avatarView.translatesAutoresizingMaskIntoConstraints = false
         statusIndicator.translatesAutoresizingMaskIntoConstraints = false
+        miniAppBadge.translatesAutoresizingMaskIntoConstraints = false
+        miniAppLabel.translatesAutoresizingMaskIntoConstraints = false
 
         statusIndicatorWidthConstraint = statusIndicator.widthAnchor.constraint(equalToConstant: 12)
         statusIndicatorHeightConstraint = statusIndicator.heightAnchor.constraint(equalToConstant: 12)
         statusIndicatorTrailingConstraint = statusIndicator.trailingAnchor.constraint(equalTo: userImageView.trailingAnchor, constant: -3)
         statusIndicatorBottomConstraint = statusIndicator.bottomAnchor.constraint(equalTo: userImageView.bottomAnchor, constant: -3)
 
-        let miniAppWidth = miniAppButton.widthAnchor.constraint(equalToConstant: 44)
+        let miniAppWidth = miniAppButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
         miniAppWidth.priority = UILayoutPriority(999)
 
         NSLayoutConstraint.activate([
@@ -768,6 +790,15 @@ class ChatListTableViewCell: UITableViewCell {
             bottomStack.heightAnchor.constraint(equalToConstant: 44),
             miniAppWidth,
             miniAppButton.heightAnchor.constraint(equalToConstant: 44),
+            badgeStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
+            miniAppBadge.centerYAnchor.constraint(equalTo: badgeStack.centerYAnchor),
+            miniAppBadge.leadingAnchor.constraint(equalTo: miniAppButton.leadingAnchor),
+            miniAppBadge.trailingAnchor.constraint(equalTo: miniAppButton.trailingAnchor),
+            miniAppBadge.heightAnchor.constraint(equalToConstant: 20),
+            miniAppLabel.leadingAnchor.constraint(equalTo: miniAppBadge.leadingAnchor, constant: 4),
+            miniAppLabel.trailingAnchor.constraint(equalTo: miniAppBadge.trailingAnchor, constant: -4),
+            miniAppLabel.topAnchor.constraint(equalTo: miniAppBadge.topAnchor),
+            miniAppLabel.bottomAnchor.constraint(equalTo: miniAppBadge.bottomAnchor),
             deliveryIndicator.widthAnchor.constraint(equalToConstant: 16),
 //            deliveryIndicator.heightAnchor.constraint(equalToConstant: 16),
             pinnedIndicator.widthAnchor.constraint(equalToConstant: 24),

@@ -90,6 +90,38 @@ final class LastChatsSyncLatencyRemediationTests: XCTestCase {
         XCTAssertFalse(try mappedRow(controller, fixture: fixture).hasBotMiniApp)
     }
 
+    func testMiniAppBadgeFollowsSingleAccountColorChanges() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let account = try XCTUnwrap(realm.object(ofType: AccountStorageItem.self, forPrimaryKey: fixture.owner))
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        try realm.write { account.colorKey = "purple" }
+        try BotCatalogStore(owner: fixture.owner).replace(jid: fixture.chat.jid, itemID: "current",
+                                                          data: JSONEncoder().encode([command]), realm: realm)
+        let (controller, table) = subscribedController(owners: [fixture.owner])
+        controller.isAppeared = true
+        let initial = try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid })
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        controller.configureChatCell(cell, with: initial)
+        XCTAssertEqual(cell.miniAppBadge.backgroundColor, AccountColorManager.shared.colorForKey("purple").primary)
+
+        let refreshed = expectation(description: "mini app badge follows account color")
+        table.didApply = { [weak controller, weak table] in
+            guard let controller,
+                  let row = controller.datasource.first(where: { $0.jid == fixture.chat.jid }),
+                  row.botMiniAppColorKey == "orange" else { return }
+            table?.didApply = nil
+            refreshed.fulfill()
+        }
+        try realm.write { account.colorKey = "orange" }
+        wait(for: [refreshed], timeout: 5)
+        let updated = try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid })
+        XCTAssertFalse(LastChatsViewController.Datasource.compareContent(initial, updated))
+        controller.configureChatCell(cell, with: updated)
+        XCTAssertEqual(cell.miniAppBadge.backgroundColor, AccountColorManager.shared.colorForKey("orange").primary)
+    }
+
     func testBotMiniAppCatalogUpdateRefreshesSubscribedChatList() throws {
         let fixture = try makeFixture()
         let realm = try WRealm.safe()

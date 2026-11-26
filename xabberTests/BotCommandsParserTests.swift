@@ -198,6 +198,38 @@ final class BotCommandsProjectionTests: XCTestCase {
 
 @MainActor
 final class BotMiniAppChatListCellTests: XCTestCase {
+    func testMiniAppBadgeMatchesUnreadPositionAndUsesCurrentAccountColor() {
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 390, height: 84)
+        func configure(color: UIColor, unread: Int) {
+            cell.configure("bot@example.test", owner: "owner@example.test", username: "Bot", attributedUsername: nil,
+                           message: "Hello", date: nil, deliveryState: nil, isMute: false, isSynced: true,
+                           isGroupchat: false, status: .online, entity: .bot, conversationType: .regular,
+                           unread: unread, unreadString: nil, indicator: .clear, isDraft: false, isAttachment: false,
+                           groupchatNickname: nil, isSystem: false, subRequest: false, avatarUrl: nil,
+                           hasErrorInChat: false, verAction: false)
+            cell.setMiniAppAction(color: color) { }
+            cell.layoutIfNeeded()
+        }
+
+        configure(color: .systemPurple, unread: 3)
+        let miniFrame = cell.miniAppBadge.convert(cell.miniAppBadge.bounds, to: cell.contentView)
+        let unreadFrame = cell.badgeView.convert(cell.badgeView.bounds, to: cell.contentView)
+        XCTAssertEqual(miniFrame.height, unreadFrame.height, accuracy: 0.5)
+        XCTAssertEqual(miniFrame.midY, unreadFrame.midY, accuracy: 0.5)
+        XCTAssertEqual(cell.miniAppBadge.layer.cornerRadius, cell.badgeView.layer.cornerRadius)
+        XCTAssertEqual(cell.miniAppBadge.backgroundColor, .systemPurple)
+        XCTAssertFalse(miniFrame.intersects(unreadFrame))
+        XCTAssertEqual(cell.miniAppLabel.text, L10n.text("common__action__open", fallback: "Open"))
+        XCTAssertNil(cell.miniAppButton.image(for: .normal))
+
+        configure(color: .systemOrange, unread: 0)
+        XCTAssertTrue(cell.badgeView.isHidden)
+        XCTAssertEqual(cell.miniAppBadge.backgroundColor, .systemOrange)
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+    }
+
     func testMiniAppButtonIsHiddenUntilAnActionIsProvidedAndHandlesItsOwnTap() {
         let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
         cell.frame = CGRect(x: 0, y: 0, width: 320, height: 84)
