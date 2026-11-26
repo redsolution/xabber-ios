@@ -958,6 +958,8 @@ extension LastChatsViewController: UITableViewDelegate {
             transaction.previousSecondarySnapshot.container,
             for: .secondary
         )
+        (splitViewController.view.window?.windowScene?.delegate as? SceneDelegate)?
+            .rootCoordinator?.refreshMinimizedBotAppBarAfterNavigation()
         let restoredSecondary = expandedSplitSecondarySnapshot(
             in: splitViewController
         )

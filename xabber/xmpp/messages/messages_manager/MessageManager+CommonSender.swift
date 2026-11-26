@@ -25,6 +25,50 @@ import RxRealm
 import RxSwift
 import CocoaLumberjack
 
+final class BotStartReceipt: Object {
+    static let commandText = "/start"
+    @objc dynamic var primary = ""
+    @objc dynamic var owner = ""
+    @objc dynamic var jid = ""
+    @objc dynamic var messageID = ""
+    @objc dynamic var subscriptionRequested = false
+    @objc dynamic var subscriptionSession = ""
+
+    override class func primaryKey() -> String? { "primary" }
+}
+
+/// Identifies a one-time reply and the outgoing message admitted with it.
+final class BotKeyboardReplyReceipt: Object {
+    @objc dynamic var primary = ""
+    @objc dynamic var owner = ""
+    @objc dynamic var jid = ""
+    @objc dynamic var sourcePrimary = ""
+    @objc dynamic var revision: Int64 = 0
+    @objc dynamic var messageID = ""
+
+    override class func primaryKey() -> String? { "primary" }
+
+    static func key(owner: String, peer: String, source: String, revision: Int64) -> String {
+        [owner, peer, source, String(revision)].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+}
+
+/// Internal admission context for a previously selected keyboard reply.
+public struct BotKeyboardReplyAdmission {
+    let sourcePrimary: String
+    let revision: Int64
+    let keyboardIndex: Int
+    let buttonIndex: Int
+    let isCurrent: () -> Bool
+    let isInline: Bool
+}
+
+/// Revalidates a published mini-app command in the outgoing Realm transaction.
+public struct BotWebAppCommandAdmission {
+    let node: String
+    let isCurrent: () -> Bool
+}
+
 private enum MessageMediaUploadTrace {
     static func log(_ event: String, details: [(String, Any?)] = []) {
         let renderedDetails = details.compactMap { key, value -> String? in
@@ -54,6 +98,16 @@ extension MessageManager {
         let body: String
         let count: Int
         let date: Date
+    }
+
+    /// Shared by normal sending and the atomic bot-reply admission.
+    private static func completeStoredTextStanza(_ stanza: XMPPMessage, body: String,
+                                                  messageID: String, owner: String) {
+        let bodyElement = DDXMLElement(name: "body", xmlns: "jabber:client")
+        bodyElement.stringValue = body
+        stanza.addChild(bodyElement)
+        stanza.addOriginId(messageID)
+        stanza.addAttribute(withName: "from", stringValue: owner)
     }
 
     internal static func outboundDestinationJID(
@@ -332,9 +386,7 @@ extension MessageManager {
                 contentElements = forwardedItems.map(\.referenceElement) + mentions + shiftReferenceRanges(item.createReferences(), by: offset)
             }
             for element in contentElements { stanzaToSave.addChild(element.copy() as! DDXMLElement) }
-            let savedBody = DDXMLElement(name: "body", xmlns: "jabber:client")
-            savedBody.stringValue = contentBody
-            stanzaToSave.addChild(savedBody)
+            Self.completeStoredTextStanza(stanzaToSave, body: contentBody, messageID: item.messageId, owner: owner)
 
             var encryptedAuthoredTime: Omemo2PayloadCodec.AuthoredTime?
             switch conversationType {
@@ -365,10 +417,7 @@ extension MessageManager {
             }
 
             stanza.addOriginId(item.messageId)
-            stanzaToSave.addOriginId(item.messageId)
-            
             stanza.addAttribute(withName: "from", stringValue: owner)
-            stanzaToSave.addAttribute(withName: "from", stringValue: owner)
             let missRetryElementOnResend = item.messageErrorCode == "405"
             let isDeliveryReceiptTimeoutRetry = retry && item.messageErrorCode == AccountSendCoordinator.deliveryReceiptTimeoutErrorCode
             let shouldUseDurableRegularQueue = item.conversationType == .regular && item.displayAs == .text
@@ -1277,9 +1326,27 @@ extension MessageManager {
         forwardOptions: ForwardSendOptions = .init(),
         groupMentionIntent: GroupMessageMentionIntent? = nil,
         groupMentionSenderRole: GroupMemberRole? = nil,
-        groupMentionAllCapabilityGranted: Bool = false
+        groupMentionAllCapabilityGranted: Bool = false,
+        preserveDraft: Bool = false,
+        botStartIsCurrent: (() -> Bool)? = nil,
+        botKeyboardAdmission: BotKeyboardReplyAdmission? = nil,
+        botWebAppAdmission: BotWebAppCommandAdmission? = nil
     ) -> String {
         guard optOutAllowsOutgoing(to: jid) else { return "" }
+        if let botStartIsCurrent {
+            guard botStartIsCurrent(), body == BotStartReceipt.commandText, conversationType == .regular,
+                  forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
+        }
+        if botKeyboardAdmission != nil {
+            guard botStartIsCurrent == nil, botWebAppAdmission == nil, conversationType == .regular, forwarded.isEmpty,
+                  references.isEmpty, childs.isEmpty, !isReport, preserveDraft else { return "" }
+        }
+        if let admission = botWebAppAdmission {
+            guard botStartIsCurrent == nil, botKeyboardAdmission == nil,
+                  admission.isCurrent(), body == "/" + admission.node,
+                  conversationType == .regular, forwarded.isEmpty, references.isEmpty,
+                  childs.isEmpty, !isReport, preserveDraft else { return "" }
+        }
         if !forwarded.isEmpty && !isReport {
             switch sendForwardingMessage(body, to: jid, forwarded: forwarded, conversationType: conversationType,
                     references: references, childs: childs, intent: forwardIntent, options: forwardOptions,
@@ -1342,7 +1409,7 @@ extension MessageManager {
             instance.updatePrimary()
             let prevMessageInstance = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))?.lastMessage
             let prevMessageId = prevMessageInstance?.messageId
-            if let prevMessageId = prevMessageId, isReport == false {
+            if let prevMessageId = prevMessageId, isReport == false, botStartIsCurrent == nil, botKeyboardAdmission == nil {
                 if !(prevMessageInstance?.outgoing ?? true) {
                     AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
                         user.chatMarkers.displayed(stream, message: prevMessageId)
@@ -1350,13 +1417,100 @@ extension MessageManager {
                 }
             }
             
+            var existingBotStartMessageID: String?
+            var existingKeyboardMessageID: String?
             try realm.write {
-                _ = instance.save(commitTransaction: false)
+                if let admission = botWebAppAdmission {
+                    guard admission.isCurrent(),
+                          realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [conversationJID, owner].prp()) == nil,
+                          BotMiniAppCommandSelection.firstNode(in: BotCatalogStore(owner: owner).snapshot(jid: conversationJID, realm: realm)) == admission.node else {
+                        throw NSError(domain: "MessageManager.BotWebApp", code: 1)
+                    }
+                }
+                if let botStartIsCurrent {
+                    guard botStartIsCurrent() else {
+                        throw NSError(domain: "MessageManager.BotStart", code: 1)
+                    }
+                    let receiptKey = [conversationJID, owner].prp()
+                    let receipt: BotStartReceipt
+                    if let existing = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey) {
+                        receipt = existing
+                    } else {
+                        receipt = BotStartReceipt()
+                        receipt.primary = receiptKey
+                        receipt.owner = owner
+                        receipt.jid = conversationJID
+                        realm.add(receipt)
+                    }
+                    if !receipt.messageID.isEmpty {
+                        existingBotStartMessageID = receipt.messageID
+                        return
+                    }
+                    receipt.messageID = instance.messageId
+                }
+                if let admission = botKeyboardAdmission {
+                    guard admission.isCurrent(),
+                          let selected = Self.botKeyboardText(in: realm, owner: owner, peer: conversationJID, admission: admission),
+                          selected.body == body else {
+                        throw NSError(domain: "MessageManager.BotKeyboard", code: 1)
+                    }
+                    if selected.oneTime {
+                        let key = BotKeyboardReplyReceipt.key(owner: owner, peer: conversationJID,
+                                                              source: admission.sourcePrimary, revision: admission.revision)
+                        if let existing = realm.object(ofType: BotKeyboardReplyReceipt.self, forPrimaryKey: key),
+                           !existing.messageID.isEmpty {
+                            existingKeyboardMessageID = existing.messageID
+                            return
+                        }
+                        let receipt = BotKeyboardReplyReceipt()
+                        receipt.primary = key
+                        receipt.owner = owner
+                        receipt.jid = conversationJID
+                        receipt.sourcePrimary = admission.sourcePrimary
+                        receipt.revision = admission.revision
+                        receipt.messageID = instance.messageId
+                        realm.add(receipt, update: .modified)
+                    }
+                }
+                guard instance.save(commitTransaction: false) else {
+                    throw NSError(domain: "MessageManager.OutgoingAdmission", code: 1)
+                }
+                if botKeyboardAdmission != nil {
+                    guard let destination = Self.outboundDestinationJID(
+                        for: conversationJID, conversationType: .regular, resource: nil
+                    ) else { throw NSError(domain: "MessageManager.BotKeyboard", code: 2) }
+                    let stanza = XMPPMessage(messageType: .chat, to: destination,
+                                             elementID: instance.messageId, child: nil)
+                    stanza.setXmlns("jabber:client")
+                    Self.completeStoredTextStanza(stanza, body: body, messageID: instance.messageId, owner: owner)
+                    instance.originalStanza = stanza
+                    instance.storeStanza(in: realm)
+                    let queued = OutgoingMessageQueueItem()
+                    queued.configure(owner: owner, conversationJid: conversationJID,
+                                     conversationType: .regular, messagePrimary: instance.primary,
+                                     originId: instance.messageId, stanzaXML: stanza.xmlString,
+                                     createdAt: instance.date, replayRequired: false)
+                    realm.add(queued)
+                    instance.trustedSource = realm.object(
+                        ofType: LastChatsStorageItem.self,
+                        forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: owner, conversationType: .regular)
+                    )?.isSynced ?? false
+                }
                 if isReport {
                     instance.markDeleted()
                 }
                 let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))
-                chat?.draftMessage = nil
+                if !preserveDraft {
+                    chat?.draftMessage = nil
+                }
+            }
+            if let existingBotStartMessageID { return existingBotStartMessageID }
+            if let existingKeyboardMessageID { return existingKeyboardMessageID }
+            if let prevMessageId = prevMessageId, (botStartIsCurrent != nil || botKeyboardAdmission != nil),
+               !(prevMessageInstance?.outgoing ?? true) {
+                AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
+                    user.chatMarkers.displayed(stream, message: prevMessageId)
+                })
             }
             if !isReport {
                 publishLocalOutgoingAdmission(
@@ -1365,6 +1519,11 @@ extension MessageManager {
                     conversationType: conversationType
                 )
             }
+            let admittedMessageID = instance.messageId
+            if botKeyboardAdmission != nil {
+                AccountManager.shared.find(for: self.owner)?.sendCoordinator.persistedRegularMessageAvailable()
+                return admittedMessageID
+            }
             self.processSender(
                 item: instance.primary,
                 childs: childs,
@@ -1372,11 +1531,105 @@ extension MessageManager {
                 groupMentionSenderRole: groupMentionSenderRole,
                 groupMentionAllCapabilityGranted: groupMentionAllCapabilityGranted
             )
+            return admittedMessageID
         } catch {
             DDLogDebug("cant store new message item")
             return ""
         }
-        return originalId
+    }
+
+    private static func botKeyboardText(in realm: Realm, owner: String, peer: String,
+                                         admission: BotKeyboardReplyAdmission) -> (body: String, oneTime: Bool)? {
+        guard !admission.sourcePrimary.isEmpty, admission.revision > 0,
+              let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: admission.sourcePrimary),
+              source.owner == owner, source.opponent == peer, source.conversationType == .regular,
+              !source.outgoing, !source.isDeleted, !source.isLocallyHiddenByReport,
+              source.deleteState == .visible,
+              source.effectiveAutoDeleteExpiresAt <= 0 || source.effectiveAutoDeleteExpiresAt > Date().timeIntervalSince1970,
+              source.botKeyboardRevision == admission.revision else { return nil }
+        guard let references = BotKeyboardReferenceAdmission.verifiedReferences(for: source, in: realm) else { return nil }
+        let keyboards = references.compactMap { $0.botKeyboard }
+        guard keyboards.indices.contains(admission.keyboardIndex),
+              admission.isInline || keyboards.count == 1 else { return nil }
+        let keyboard = keyboards[admission.keyboardIndex]
+        guard keyboard.kind == (admission.isInline ? .inline : .reply) else { return nil }
+        let buttons = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == admission.buttonIndex }
+        guard buttons.count == 1 else { return nil }
+        let body: String
+        switch buttons[0].action {
+        case .send(let text): body = text
+        case .command(let text) where admission.isInline: body = text
+        case .webapp(let text) where admission.isInline: body = text
+        default: return nil
+        }
+        guard !body.isEmpty else { return nil }
+        return (body, !admission.isInline && keyboard.oneTime)
+    }
+
+    func sendBotKeyboardReply(to jid: String, sourcePrimary: String, revision: Int64,
+                              keyboardIndex: Int, buttonIndex: Int,
+                              isCurrent: @escaping () -> Bool) -> String {
+        guard let peer = XMPPJID(string: jid)?.bare, peer != owner, isCurrent(),
+              let realm = try? WRealm.safe() else { return "" }
+        let admission = BotKeyboardReplyAdmission(sourcePrimary: sourcePrimary, revision: revision,
+                                                   keyboardIndex: keyboardIndex, buttonIndex: buttonIndex,
+                                                   isCurrent: isCurrent, isInline: false)
+        guard let reply = Self.botKeyboardText(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
+        return sendSimpleMessage(reply.body, to: peer, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botKeyboardAdmission: admission)
+    }
+
+    func sendBotKeyboardInline(to jid: String, sourcePrimary: String, revision: Int64,
+                               keyboardIndex: Int, buttonIndex: Int,
+                               isCurrent: @escaping () -> Bool) -> String {
+        guard let peer = XMPPJID(string: jid)?.bare, peer != owner, isCurrent(),
+              let realm = try? WRealm.safe() else { return "" }
+        let admission = BotKeyboardReplyAdmission(sourcePrimary: sourcePrimary, revision: revision,
+                                                   keyboardIndex: keyboardIndex, buttonIndex: buttonIndex,
+                                                   isCurrent: isCurrent, isInline: true)
+        guard let selected = Self.botKeyboardText(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
+        return sendSimpleMessage(selected.body, to: peer, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botKeyboardAdmission: admission)
+    }
+
+    func sendBotWebAppCommand(to jid: String, node: String, isCurrent: @escaping () -> Bool) -> String {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return "" }
+        return sendSimpleMessage("/" + node, to: bare, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true,
+                                 botWebAppAdmission: BotWebAppCommandAdmission(node: node, isCurrent: isCurrent))
+    }
+
+    func sendBotStart(to jid: String, isCurrent: @escaping () -> Bool) -> String {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return "" }
+        return sendSimpleMessage(BotStartReceipt.commandText, to: bare, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botStartIsCurrent: isCurrent)
+    }
+
+    func recordBotSubscriptionRequest(to jid: String, allowRetry: Bool = false, session: String = "", isCurrent: () -> Bool) -> Bool {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return false }
+        do {
+            let realm = try WRealm.safe()
+            var recorded = false
+            try realm.write {
+                guard isCurrent() else { return }
+                let key = [bare, owner].prp()
+                let receipt: BotStartReceipt
+                if let existing = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: key) {
+                    receipt = existing
+                } else {
+                    receipt = BotStartReceipt()
+                    receipt.primary = key
+                    receipt.owner = owner
+                    receipt.jid = bare
+                    realm.add(receipt)
+                }
+                guard (allowRetry || !receipt.subscriptionRequested), receipt.messageID.isEmpty else { return }
+                receipt.subscriptionRequested = true
+                receipt.subscriptionSession = session
+                recorded = true
+            }
+            return recorded
+        } catch { return false }
     }
 
     /// Admit the scheduled payload to the ordinary outgoing lane using a new

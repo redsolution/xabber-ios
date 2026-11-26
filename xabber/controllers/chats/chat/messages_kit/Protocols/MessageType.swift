@@ -21,6 +21,43 @@
 import Foundation
 import CoreLocation
 import MaterialComponents.MDCPalettes
+import CryptoKit
+
+struct BotKeyboardInlineHandle: Equatable {
+    let sourcePrimary: String
+    let revision: Int64
+    let referenceIndex: Int
+    let buttonIndex: Int
+    var referencePrimary: String = ""
+    var buttonFingerprint: Data = Data()
+
+    static func make(sourcePrimary: String, revision: Int64, referenceIndex: Int,
+                     referencePrimary: String, button: BotKeyboard.Button) -> BotKeyboardInlineHandle? {
+        guard !referencePrimary.isEmpty, let fingerprint = fingerprint(button) else { return nil }
+        return BotKeyboardInlineHandle(sourcePrimary: sourcePrimary, revision: revision,
+            referenceIndex: referenceIndex, buttonIndex: button.documentIndex,
+            referencePrimary: referencePrimary, buttonFingerprint: fingerprint)
+    }
+
+    func matches(referencePrimary: String, button: BotKeyboard.Button) -> Bool {
+        guard !self.referencePrimary.isEmpty, self.referencePrimary == referencePrimary,
+              button.documentIndex == buttonIndex,
+              let fingerprint = Self.fingerprint(button) else { return false }
+        return buttonFingerprint == fingerprint
+    }
+
+    private static func fingerprint(_ button: BotKeyboard.Button) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let encoded = try? encoder.encode(button) else { return nil }
+        return Data(SHA256.hash(data: encoded))
+    }
+}
+
+struct BotKeyboardInlinePreviewButton: Equatable {
+    let label: String
+    let handle: BotKeyboardInlineHandle
+}
 
 protocol MessageType {
     var primary: String { get }
@@ -59,11 +96,15 @@ protocol MessageType {
     var indicator: IndicatorType { get }
     var avatarUrl: String? { get }
     var attributedAuthor: NSAttributedString? { get }
+    var botKeyboardPreviewRows: [[String]] { get }
+    var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] { get }
     
 //    var queryIds: String? { get }
 }
 
 extension MessageType {
+    var botKeyboardPreviewRows: [[String]] { [] }
+    var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] { [] }
     var reservesAvatarSpace: Bool {
         withAvatar
     }

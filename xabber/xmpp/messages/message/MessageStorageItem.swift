@@ -568,6 +568,9 @@ class MessageStorageItem: Object {
     enum UnreadCounterBucket: String {
         case none
         case runtime
+        /// The server snapshot may already include this local live row. Keep
+        /// the evidence without adding it again to the server's aggregate.
+        case unresolvedSnapshotOverlap
     }
     
     override static func primaryKey() -> String? {
@@ -592,6 +595,11 @@ class MessageStorageItem: Object {
     
     @objc dynamic var body: String = ""
     @objc dynamic var legacyBody: String = ""
+
+    /// The sender's original callback address, distinct from archive and Realm IDs.
+    @objc dynamic var botKeyboardCallbackSourceID: String? = nil
+    /// Non-positive values mean no safe interactive keyboard revision exists.
+    @objc dynamic var botKeyboardRevision: Int64 = 0
     
     @objc dynamic var date: Date = Date() {
         didSet { refreshHistoryPositionComponents() }
@@ -600,6 +608,19 @@ class MessageStorageItem: Object {
     @objc dynamic var editDate: Date? = nil
     @objc dynamic var outgoing: Bool = false
     @objc dynamic var isRead: Bool = false
+    /// A visibly read incoming message still awaiting a proof-gated marker.
+    @objc dynamic var pendingDeferredDisplayed: Bool = false
+    @objc dynamic var deferredDisplayedStanzaID: String = ""
+    @objc dynamic var deferredDisplayedAttemptGeneration: String = ""
+    /// Marker attempt and acknowledged frontier are distinct from local reads.
+    @objc dynamic var normalDisplayedStanzaID: String = ""
+    @objc dynamic var displayedMarkerAcked: Bool = false
+    @objc dynamic var normalDisplayedAttemptBinding: String = ""
+    @objc dynamic var deferredDisplayedAttemptBinding: String = ""
+    @objc dynamic var displayedMarkerAcknowledgedBinding: String = ""
+    /// Durable provenance for live rows whose snapshot membership is unknown.
+    @objc dynamic var liveUnreadIngressKind_: String = ""
+    @objc dynamic var liveUnreadMembershipUnknown: Bool = false
     
     @objc dynamic var messageType: String = MessageDisplayType.text.rawValue
     
@@ -932,6 +953,9 @@ class MessageStorageItem: Object {
     var shouldPersistArchiveQueryId: Bool = false
     var shouldReconcileMAMArchiveIdentity: Bool = false
     var countsAsRuntimeUnread: Bool = false
+    var isLiveIncomingForTimeline: Bool = false
+    var liveIncomingConnectionGeneration: UInt64?
+    var liveIncomingIngressKind: String = ""
     var authenticatedScheduledDeliveryID: String?
 
     /// New rows use the outer MAM result ID. Legacy rows intentionally fall
@@ -991,6 +1015,9 @@ class MessageStorageItem: Object {
             "shouldReconcileMAMArchiveIdentity",
             "archivePrimarySelectionConflict",
             "countsAsRuntimeUnread",
+            "isLiveIncomingForTimeline",
+            "liveIncomingConnectionGeneration",
+            "liveIncomingIngressKind",
             "groupMentionIntent",
             "groupMentionSenderRole"
         ]
@@ -1849,6 +1876,8 @@ class MessageStorageItem: Object {
         _ messageContainer: XMPPMessage,
         editDate: Date
     ) -> [MessageMediaAttachmentStorageItem] {
+        let previousKeyboards = Array(references).compactMap { $0.botKeyboard }
+        let previousFallback = legacyBody
         let parsedReferences = parseReferences(
             messageContainer,
             primary: self.primary,
@@ -1856,6 +1885,18 @@ class MessageStorageItem: Object {
             owner: owner,
             sourceDate: date
         )
+        let nextKeyboards = parsedReferences.compactMap { $0.botKeyboard }
+        let nextFallback = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: "jabber:client").first?.stringValue ?? ""
+        if (!previousKeyboards.isEmpty || !nextKeyboards.isEmpty) &&
+            (previousKeyboards != nextKeyboards || previousFallback != nextFallback) {
+            // Overflow revokes interactive admission rather than reusing a
+            // revision. A later restoration requires explicit reconciliation.
+            if botKeyboardRevision < Int64.max && botKeyboardRevision >= 0 {
+                botKeyboardRevision += 1
+            } else {
+                botKeyboardRevision = -1
+            }
+        }
         let parsedInlineForwards = parseInlineMessages(
             messageContainer,
             parentId: primary,
@@ -1900,6 +1941,8 @@ class MessageStorageItem: Object {
             forName: "deferred", xmlns: XMPPMessageScheduleManager.namespace
         ) != nil ? ScheduledMessageContent.normalizeWebRanges(messageContainer) : messageContainer
         self.references.append(objectsIn: parseReferences(content, primary: self.primary, jid: opponent, owner: owner, sourceDate: date))
+        self.botKeyboardCallbackSourceID = Self.botCallbackSourceID(messageContainer)
+        self.botKeyboardRevision = self.references.contains(where: { $0.botKeyboard != nil }) ? 1 : 0
         self.groupMentionIntent = GroupMessageMentionsCodec.decode(from: messageContainer)
         self.body = normalizedIncomingTextBody(from: content)
         if messageContainer.from == nil {
@@ -1933,6 +1976,17 @@ class MessageStorageItem: Object {
 //        if self.displayAs == .text && self.createRefBody([:]).string.isEmpty {
 //            self.isDeleted = true
 //        }
+    }
+
+    private static func botCallbackSourceID(_ message: XMPPMessage) -> String? {
+        let origins = SCEReceivePolicy.children(of: message, named: "origin-id", xmlns: "urn:xmpp:sid:0")
+        // A message returned already replaced may carry a replacement's message
+        // ID. Without an original origin-id its callback identity is unknown.
+        let replaced = SCEReceivePolicy.children(of: message, named: "replaced", xmlns: "https://xabber.com/protocol/rewrite")
+        guard !origins.isEmpty || replaced.isEmpty,
+              let id = BotCallbackProtocol.sourceIdentifier(message),
+              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return id
     }
     
     internal var outgoingOperationalDate: Date {
@@ -2299,6 +2353,14 @@ class MessageStorageItem: Object {
 
         var shouldNotify: Bool = false
         var displayNameForNotification: String?
+        let isLiveIngress = self.conversationType == .regular &&
+            self.countsAsRuntimeUnread && self.isLiveIncomingForTimeline
+        let hasLiveProvenance = isLiveIngress &&
+            self.liveIncomingConnectionGeneration != nil &&
+            ["direct", "carbon"].contains(self.liveIncomingIngressKind)
+        if hasLiveProvenance {
+            self.liveUnreadIngressKind_ = self.liveIncomingIngressKind
+        }
 
         if let instance = realm.object(
             ofType: LastChatsStorageItem.self,
@@ -2321,7 +2383,13 @@ class MessageStorageItem: Object {
             displayNameForNotification = instance.rosterItem?.displayName
 
             if instance.lastMessage?.date ?? Date(timeIntervalSince1970: 1) > self.date {
-                self.isRead = true
+                if isLiveIngress {
+                    // Neither an older date nor matching raw IDs proves that
+                    // this newly received row was part of a sync snapshot.
+                    self.liveUnreadMembershipUnknown = true
+                } else {
+                    self.isRead = true
+                }
                 if self.outgoing,
                     self.archivedId.isNotEmpty,
                     let timeInterval = TimeInterval(self.archivedId) {
@@ -2818,6 +2886,10 @@ class MessageStorageItem: Object {
                     // A display marker cannot become an empty wire reference.
                     return
                 case .forwardContactData:
+                    return
+                case .keyboard:
+                    // Incoming interactive references are never re-created by
+                    // the ordinary outgoing reference serializer.
                     return
                 case .markup:
                     for style in reference.metadata?["styles"] as? [String] ?? [] {

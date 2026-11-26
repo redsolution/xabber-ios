@@ -112,6 +112,8 @@ extension MessageManager {
         let outcome: ArchivePersistenceOutcome
         var scheduledDeliveryID: String? = nil
         var logicalDuplicateProof: ArchiveLogicalDuplicateProof? = nil
+        var isLiveIncomingForTimeline = false
+        var liveIncomingConnectionGeneration: UInt64?
     }
 
     private func updateArchivePersistenceSummary(
@@ -179,6 +181,28 @@ extension MessageManager {
                 }
             }
         }
+        let account = AccountManager.shared.find(for: owner)
+        let incomingRows = outcomes.filter {
+            $0.isLiveIncomingForTimeline && $0.queryIds.isEmpty &&
+                ($0.outcome == .savedNew || $0.outcome == .updatedExisting) && !$0.isDeleted &&
+                $0.liveIncomingConnectionGeneration != nil
+        }
+        let incomingByGeneration = Dictionary(grouping: incomingRows) { $0.liveIncomingConnectionGeneration! }
+        if let account, !incomingByGeneration.isEmpty {
+            Task { [archiveEngine = account.archiveEngine] in
+                for (generation, generationRows) in incomingByGeneration {
+                    let byConversation = Dictionary(grouping: generationRows) {
+                        ArchiveConversationKey(owner: $0.owner, jid: $0.opponent, conversationType: $0.conversationType)
+                    }
+                    for (conversation, rows) in byConversation {
+                        await archiveEngine.liveIncomingDidPersist(ChatTimelineLiveIncomingAdmission(
+                            conversation: conversation, primaryIDs: rows.map(\.primaryID),
+                            connectionGeneration: generation
+                        ))
+                    }
+                }
+            }
+        }
         let liveRows = outcomes.filter {
             $0.queryIds.isEmpty &&
                 ($0.outcome == .savedNew || $0.outcome == .updatedExisting) &&
@@ -196,8 +220,7 @@ extension MessageManager {
                     source: .scheduledDelivery(id: id)
                 ))
             }
-            guard ArchiveCursor(rawValue: row.archiveCursorID) != nil,
-                  let account = AccountManager.shared.find(for: owner) else { return }
+            guard ArchiveCursor(rawValue: row.archiveCursorID) != nil, let account else { return }
             Task { [archiveEngine = account.archiveEngine] in
                 await archiveEngine.liveMessageDidPersist(
                     conversation: conversation,
@@ -1254,6 +1277,8 @@ extension MessageManager {
                 lhs.queryId == rhs.queryId &&
                 lhs.mamResultID == rhs.mamResultID &&
                 lhs.isMAMArchiveResult == rhs.isMAMArchiveResult &&
+                lhs.liveIncomingConnectionGeneration == rhs.liveIncomingConnectionGeneration &&
+                lhs.liveIncomingIngressKind == rhs.liveIncomingIngressKind &&
                 lhs.scheduledDeliveryID == rhs.scheduledDeliveryID &&
                 lhs.encryption == rhs.encryption &&
                 lhs.authenticatedSender == rhs.authenticatedSender
@@ -1279,8 +1304,10 @@ extension MessageManager {
         var messageId: String? = nil
         var shouldPersistArchiveQueryId: Bool = false
         var countsAsRuntimeUnread: Bool = false
+        let liveIncomingConnectionGeneration: UInt64?
+        let liveIncomingIngressKind: String
         
-        init(_ message: XMPPMessage, messageId: String?, archivedFrom: String?, isRead: Bool, date: Date, state: MessageStorageItem.MessageSendingState, forceUnreadState: Bool? = nil, clientSyncMessage: Bool = false, queryId: String?, mamResultID: String? = nil, isMAMArchiveResult: Bool = false, shouldPersistArchiveQueryId: Bool = false, countsAsRuntimeUnread: Bool = false, groupchatUserCard: DDXMLElement? = nil, readDate: Date? = nil, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, scheduledDeliveryID: String? = nil) {
+        init(_ message: XMPPMessage, messageId: String?, archivedFrom: String?, isRead: Bool, date: Date, state: MessageStorageItem.MessageSendingState, forceUnreadState: Bool? = nil, clientSyncMessage: Bool = false, queryId: String?, mamResultID: String? = nil, isMAMArchiveResult: Bool = false, shouldPersistArchiveQueryId: Bool = false, countsAsRuntimeUnread: Bool = false, liveIncomingConnectionGeneration: UInt64? = nil, liveIncomingIngressKind: String = "", groupchatUserCard: DDXMLElement? = nil, readDate: Date? = nil, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, scheduledDeliveryID: String? = nil) {
             if SCEReceivePolicy.hasOMEMO2(message), !encryption.isAuthenticated {
                 self.message = XMPPMessage(from: SCEReceivePolicy.sanitized(message, content: nil))
                 self.encryption = encryption.isEncrypted ? encryption : .unverifiedOMEMO
@@ -1302,6 +1329,8 @@ extension MessageManager {
             self.isMAMArchiveResult = isMAMArchiveResult
             self.shouldPersistArchiveQueryId = shouldPersistArchiveQueryId
             self.countsAsRuntimeUnread = countsAsRuntimeUnread
+            self.liveIncomingConnectionGeneration = liveIncomingConnectionGeneration
+            self.liveIncomingIngressKind = liveIncomingIngressKind
             self.readDate = readDate
             self.messageId = messageId
         }
@@ -1312,6 +1341,8 @@ extension MessageManager {
             hasher.combine(queryId)
             hasher.combine(mamResultID)
             hasher.combine(isMAMArchiveResult)
+            hasher.combine(liveIncomingConnectionGeneration)
+            hasher.combine(liveIncomingIngressKind)
             hasher.combine(scheduledDeliveryID)
             hasher.combine(encryption)
             hasher.combine(authenticatedSender)
@@ -1708,7 +1739,7 @@ extension MessageManager {
         }
     }
     
-    public func receiveCarbonForwarded(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+    public func receiveCarbonForwarded(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, liveIncomingConnectionGeneration: UInt64? = nil) {
         if let messageBare = getCarbonForwardedMessageContainer(message) {
             if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(messageBare)),
                routeCanonicalGroupMessage(message) == .consumed { return }
@@ -1721,12 +1752,14 @@ extension MessageManager {
                                      state: .sended,
                                      queryId: getMAMQueryId(message),
                                      countsAsRuntimeUnread: true,
+                                     liveIncomingConnectionGeneration: liveIncomingConnectionGeneration,
+                                     liveIncomingIngressKind: "carbon",
                                      encryption: encryption,
                                      authenticatedSender: authenticatedSender))
         }
     }
     
-    public func receiveRuntime(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+    public func receiveRuntime(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, liveIncomingConnectionGeneration: UInt64? = nil) {
         if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(message)),
            routeCanonicalGroupMessage(message) == .consumed {
             return
@@ -1740,6 +1773,8 @@ extension MessageManager {
                                  state: .sended,
                                  queryId: getMAMQueryId(message),
                                  countsAsRuntimeUnread: true,
+                                 liveIncomingConnectionGeneration: liveIncomingConnectionGeneration,
+                                 liveIncomingIngressKind: "direct",
                                  encryption: encryption,
                                  authenticatedSender: authenticatedSender))
     }
@@ -2289,6 +2324,10 @@ extension MessageManager {
                queryId.isNotEmpty {
                 archiveQueryIdsByPrimary[instance.primary, default: []].append(queryId)
             }
+            instance.isLiveIncomingForTimeline = item.countsAsRuntimeUnread &&
+                !item.originalOutgoing && !item.clientSyncMessage && !item.isMAMArchiveResult
+            instance.liveIncomingConnectionGeneration = item.liveIncomingConnectionGeneration
+            instance.liveIncomingIngressKind = item.liveIncomingIngressKind
             instance.countsAsRuntimeUnread = item.countsAsRuntimeUnread &&
                 !item.originalOutgoing &&
                 !instance.isRead &&
@@ -2786,7 +2825,9 @@ extension MessageManager {
                     archiveCursorID: durable.mamArchiveCursorID,
                     isDeleted: durable.isDeleted,
                     outcome: outcome,
-                    scheduledDeliveryID: scheduledDeliveryID
+                    scheduledDeliveryID: scheduledDeliveryID,
+                    isLiveIncomingForTimeline: message.isLiveIncomingForTimeline && !durable.outgoing,
+                    liveIncomingConnectionGeneration: message.liveIncomingConnectionGeneration
                 ),
                 sideEffects
             )

@@ -1,8 +1,97 @@
 import XCTest
+import RealmSwift
 @testable import xabber
 
 @MainActor
 final class MessageLabelLinkHitTestingTests: XCTestCase {
+    func testInlineHandleRejectsRecreatedReferenceAndChangedActionWithSameLabel() throws {
+        let original = BotKeyboard.Button(id: nil, label: "Same", action: .send("old"), documentIndex: 0)
+        let changed = BotKeyboard.Button(id: nil, label: "Same", action: .send("new"), documentIndex: 0)
+        let handle = try XCTUnwrap(BotKeyboardInlineHandle.make(sourcePrimary: "message", revision: 1,
+            referenceIndex: 0, referencePrimary: "reference-one", button: original))
+        XCTAssertTrue(handle.matches(referencePrimary: "reference-one", button: original))
+        XCTAssertFalse(handle.matches(referencePrimary: "reference-one", button: changed))
+        XCTAssertFalse(handle.matches(referencePrimary: "reference-two", button: original))
+    }
+
+    func testInlineSelectionRefreshesRealmAndRejectsHiddenOrExpiredSource() throws {
+        let configuration = Realm.Configuration(inMemoryIdentifier: UUID().uuidString)
+        let realm = try Realm(configuration: configuration)
+        let owner = "owner@example.test", peer = "bot@example.test"
+        let source = MessageStorageItem()
+        source.primary = "source"; source.owner = owner; source.opponent = peer
+        source.conversationType = .regular; source.outgoing = false; source.botKeyboardRevision = 1
+        let reference = MessageReferenceStorageItem()
+        reference.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: "Send", action: .send("hello"), documentIndex: 0)
+        try reference.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 1, language: nil,
+            oneTime: false, placeholder: nil, rows: [[button]], hasRejectedButtons: false))
+        BotKeyboardReferenceAdmission.markValidated(reference)
+        source.references.append(reference)
+        let handle = try XCTUnwrap(BotKeyboardInlineHandle.make(sourcePrimary: source.primary, revision: 1,
+            referenceIndex: 0, referencePrimary: reference.primary, button: button))
+        let catalog = BotCatalogStorageItem()
+        catalog.primary = [peer, owner].prp(); catalog.owner = owner; catalog.jid = peer; catalog.isBot = true
+        try realm.write { realm.add(source); realm.add(catalog) }
+        XCTAssertNotNil(BotKeyboardInlineSelection.read(handle, owner: owner, peer: peer, in: realm))
+
+        let replacement = MessageReferenceStorageItem()
+        replacement.kind = .keyboard
+        let altered = BotKeyboard.Button(id: nil, label: "Send", action: .send("different"), documentIndex: 0)
+        try replacement.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 1, language: nil,
+            oneTime: false, placeholder: nil, rows: [[altered]], hasRejectedButtons: false))
+        BotKeyboardReferenceAdmission.markValidated(replacement)
+        try realm.write { source.references.removeAll(); source.references.append(replacement) }
+        XCTAssertNil(BotKeyboardInlineSelection.read(handle, owner: owner, peer: peer, in: realm))
+        try realm.write { source.references.removeAll(); source.references.append(reference) }
+
+        try realm.write { source.isLocallyHiddenByReport = true }
+        XCTAssertNil(BotKeyboardInlineSelection.read(handle, owner: owner, peer: peer, in: realm))
+        try realm.write { source.isLocallyHiddenByReport = false; source.burnDate = Date().timeIntervalSince1970 - 1 }
+        XCTAssertNil(BotKeyboardInlineSelection.read(handle, owner: owner, peer: peer, in: realm))
+        try realm.write { source.burnDate = -1 }
+
+        let started = expectation(description: "background read")
+        let finished = expectation(description: "refreshed background read")
+        let proceed = DispatchSemaphore(value: 0)
+        DispatchQueue(label: "bot.keyboard.realm-refresh").async {
+            do {
+                let background = try Realm(configuration: configuration)
+                _ = background.object(ofType: MessageStorageItem.self, forPrimaryKey: "source")?.botKeyboardRevision
+                started.fulfill()
+                guard proceed.wait(timeout: .now() + 5) == .success else { finished.fulfill(); return }
+                XCTAssertNil(BotKeyboardInlineSelection.read(handle, owner: owner, peer: peer, in: background))
+            } catch { XCTFail("\(error)") }
+            finished.fulfill()
+        }
+        wait(for: [started], timeout: 5)
+        try realm.write { source.botKeyboardRevision = 2 }
+        proceed.signal()
+        wait(for: [finished], timeout: 5)
+    }
+    func testBotInlineLeaseInvalidatesOnSceneChangeAndCanBeReused() {
+        let lease = BotInlineScopeLease()
+        let first = lease.begin(sceneID: "first")
+        XCTAssertTrue(lease.isCurrent(first))
+        XCTAssertEqual(lease.begin(sceneID: "first"), first)
+        let second = lease.begin(sceneID: "second")
+        XCTAssertFalse(lease.isCurrent(first))
+        XCTAssertTrue(lease.isCurrent(second))
+        lease.invalidate()
+        XCTAssertFalse(lease.isCurrent(second))
+        let third = lease.begin(sceneID: "second")
+        XCTAssertTrue(lease.isCurrent(third))
+        XCTAssertNotEqual(second, third)
+    }
+
+    func testBotButtonURLPolicyAcceptsOnlyAbsoluteHTTPSWithoutCredentials() {
+        XCTAssertEqual(BotButtonURLPolicy.validatedURL("https://example.org:8443/a%20b?q=1")?.host, "example.org")
+        for value in ["http://example.org", "//example.org", "javascript:alert(1)",
+                      "https://user:password@example.org", "https:///path", "https://example.org/\nnext"] {
+            XCTAssertNil(BotButtonURLPolicy.validatedURL(value), value)
+        }
+    }
+
     func testAttributedLinkInvokesExactlyOneURLCallback() {
         let (label, delegate) = makeLinkedLabel(destination: "https://one.example")
 

@@ -1,4 +1,5 @@
 import XCTest
+import CoreLocation
 @testable import xabber
 
 @MainActor
@@ -57,6 +58,72 @@ final class TextMessageCellReuseTests: XCTestCase {
         cell.prepareForReuse()
 
         XCTAssertNil(cell.representedAvatarIdentity)
+    }
+
+    func testKeyboardPreviewIsDisabledAndClearedOnReuse() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        var message = makeMessage(primary: "keyboard-preview")
+        message.botKeyboardPreviewRows = [["Choose"]]
+        configure(cell, with: message)
+        XCTAssertEqual(cell.botKeyboardGrid.buttons.count, 1)
+        XCTAssertFalse(cell.botKeyboardGrid.buttons[0].isEnabled)
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.botKeyboardGrid.buttons.isEmpty)
+        XCTAssertTrue(cell.botKeyboardGrid.isHidden)
+    }
+
+    func testKeyboardTapUsesCurrentHandleAfterCellReuse() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let spy = KeyboardTapDelegateSpy()
+        var message = makeMessage(primary: "first")
+        let first = BotKeyboardInlineHandle(sourcePrimary: "first", revision: 2, referenceIndex: 1, buttonIndex: 4)
+        message.botKeyboardInlinePreviewRows = [[.init(label: "Same", handle: first)]]
+        configure(cell, with: message, delegate: spy)
+        let stale = cell.botKeyboardGrid.buttons[0]
+        var next = makeMessage(primary: "second")
+        let second = BotKeyboardInlineHandle(sourcePrimary: "second", revision: 3, referenceIndex: 0, buttonIndex: 7)
+        next.botKeyboardInlinePreviewRows = [[.init(label: "Same", handle: second)]]
+        configure(cell, with: next, delegate: spy)
+        stale.sendActions(for: .touchUpInside)
+        cell.botKeyboardGrid.buttons[0].sendActions(for: .touchUpInside)
+        XCTAssertEqual(spy.handles, [second])
+        cell.prepareForReuse()
+        stale.sendActions(for: .touchUpInside)
+        XCTAssertEqual(spy.handles, [second])
+    }
+
+    func testKeyboardTapForWrongRepresentedMessageIsDropped() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let spy = KeyboardTapDelegateSpy()
+        var message = makeMessage(primary: "current")
+        let stale = BotKeyboardInlineHandle(sourcePrimary: "other", revision: 1, referenceIndex: 0, buttonIndex: 0)
+        message.botKeyboardInlinePreviewRows = [[.init(label: "A", handle: stale)]]
+        configure(cell, with: message, delegate: spy)
+        cell.botKeyboardGrid.buttons[0].sendActions(for: .touchUpInside)
+        XCTAssertTrue(spy.handles.isEmpty)
+    }
+
+    func testKeyboardReuseDoesNotForwardOldButtonWhenPrimaryAndLabelMatch() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let spy = KeyboardTapDelegateSpy()
+        var first = makeMessage(primary: "same")
+        let oldButton = BotKeyboard.Button(id: nil, label: "Same", action: .send("old"), documentIndex: 0)
+        let oldHandle = try XCTUnwrap(BotKeyboardInlineHandle.make(sourcePrimary: "same", revision: 1,
+            referenceIndex: 0, referencePrimary: "old-reference", button: oldButton))
+        first.botKeyboardInlinePreviewRows = [[.init(label: "Same", handle: oldHandle)]]
+        configure(cell, with: first, delegate: spy)
+        let staleView = cell.botKeyboardGrid.buttons[0]
+
+        let newButton = BotKeyboard.Button(id: nil, label: "Same", action: .send("new"), documentIndex: 0)
+        let newHandle = try XCTUnwrap(BotKeyboardInlineHandle.make(sourcePrimary: "same", revision: 1,
+            referenceIndex: 0, referencePrimary: "new-reference", button: newButton))
+        var second = makeMessage(primary: "same")
+        second.botKeyboardInlinePreviewRows = [[.init(label: "Same", handle: newHandle)]]
+        configure(cell, with: second, delegate: spy)
+        staleView.sendActions(for: .touchUpInside)
+        cell.botKeyboardGrid.buttons[0].sendActions(for: .touchUpInside)
+        XCTAssertEqual(spy.handles, [newHandle])
+        XCTAssertFalse(oldHandle.matches(referencePrimary: "new-reference", button: newButton))
     }
 
     func testAttachmentReconfigurationReusesFileViewWhenIdentityMatches() throws {
@@ -152,8 +219,9 @@ final class TextMessageCellReuseTests: XCTestCase {
         return cell
     }
 
-    private func configure(_ cell: TextMessageCell, with message: ReuseTestMessage) {
+    private func configure(_ cell: TextMessageCell, with message: ReuseTestMessage, delegate: MessageCellDelegate? = nil) {
         let messagesCollectionView = MessagesCollectionView()
+        messagesCollectionView.messageCellDelegate = delegate
         let dataSource = ReuseMessagesDataSource(message: message)
         messagesCollectionView.messagesDataSource = dataSource
         cell.configure(with: message, at: IndexPath(item: 0, section: 0), and: messagesCollectionView)
@@ -187,6 +255,35 @@ final class TextMessageCellReuseTests: XCTestCase {
             context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
         }
     }
+}
+
+private final class KeyboardTapDelegateSpy: MessageCellDelegate {
+    var handles: [BotKeyboardInlineHandle] = []
+    func didTapBotKeyboard(_ handle: BotKeyboardInlineHandle) { handles.append(handle) }
+    func didTap(in cell: MessageCollectionViewCell) {}
+    func didTapMessage(in cell: MessageCollectionViewCell) {}
+    func didTapAvatar(in cell: MessageCollectionViewCell) {}
+    func didTapCellTopLabel(in cell: MessageCollectionViewCell) {}
+    func didTapMessageTopLabel(in cell: MessageCollectionViewCell) {}
+    func didTapMessageBottomLabel(in cell: MessageCollectionViewCell) {}
+    func onTapAttachment(cell: MessageCollectionViewCell, inlineItem: Bool, messageId: String?, index: Int, isSubforward: Bool) {}
+    func onTapVoiceCall(cell: MessageCollectionViewCell) {}
+    func onLongTap(cell: MessageCollectionViewCell) {}
+    func onLongTapMessage(cell: MessageCollectionViewCell) {}
+    func onSwipe(cell: MessageCollectionViewCell) {}
+    func didTapErrorButton(cell: MessageCollectionViewCell) {}
+    func didTapOnInitialFooterLabel(in cell: MessageCollectionViewCell) {}
+    func isInSelection() -> Bool { false }
+    func didTapOnFile(url: URL) {}
+    func didTapOnPhoto(message messagePrimary: String, urls: [URL], url: URL, referencePrimary: String, isSensitive: Bool) {}
+    func didTapOnVideo(message messagePrimary: String, url: URL?, referencePrimary: String, isSensitive: Bool) {}
+    func didTapOnLocation(message messagePrimary: String, referencePrimary: String, coordinate: CLLocationCoordinate2D, address: String?, geoURI: String) {}
+    func didTapOnContact(message messagePrimary: String, contact: ContactAttachment) {}
+    func didTapOnAudio(_ audioView: InlineAudiosGridView.AudioView?, url: URL?) {}
+    func didStopPlayingAudioCell() {}
+    func canChangeAudioPosition(for referencePrimary: String) -> Bool { false }
+    func didSetAudioPosition(_ audioView: InlineAudiosGridView.AudioView?, percentage: Float) -> TimeInterval { 0 }
+    func isSelected(primary: String) -> Bool { false }
 }
 
 private final class FakeAvatarLoader: ChatAvatarServing {
@@ -293,5 +390,7 @@ private struct ReuseTestMessage: MessageType {
     var timeMarkerText: NSAttributedString { NSAttributedString(string: "12:00") }
     var indicator: IndicatorType { .none }
     let avatarUrl: String?
+    var botKeyboardPreviewRows: [[String]] = []
+    var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] = []
     var attributedAuthor: NSAttributedString? { nil }
 }

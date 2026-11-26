@@ -1,10 +1,60 @@
 import XCTest
 import RealmSwift
+import XMPPFramework
 @testable import xabber
 
 final class GroupEventProcessorTests: XCTestCase {
     private let owner = "romeo@example.com/ios"
     private let group = "stage@example.com"
+
+    func testFirstAvailableGroupPresenceBootstrapsPartialSnapshotWithoutMembership() throws {
+        let realm = try makeRealm()
+        let repository = GroupRepository(realm: realm)
+        let processor = GroupEventProcessor(owner: owner, repository: { repository })
+        let first = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='stage@example.com/Group' to='romeo@example.com/ios'>
+          <group xmlns='https://xabber.com/protocol/groups' privacy='public'>
+            <info><name>Stage</name><status>discussion</status></info>
+            <settings><state>active</state></settings>
+          </group><show>chat</show>
+        </presence>
+        """))
+        XCTAssertEqual(try processor.process(XCTUnwrap(GroupStanzaRouter.route(first))), .handled)
+        let snapshot = try XCTUnwrap(realm.objects(GroupSnapshotStorageItem.self).first)
+        XCTAssertEqual(snapshot.groupJID, group)
+        XCTAssertEqual(snapshot.name, "Stage")
+        XCTAssertEqual(snapshot.status, "discussion")
+        XCTAssertTrue(realm.objects(GroupSelfMembershipStorageItem.self).isEmpty)
+        XCTAssertNil(try repository.activeGroup(owner: owner, groupJID: group))
+
+        let second = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='stage@example.com/Group'><group xmlns='https://xabber.com/protocol/groups' members='3'/></presence>
+        """))
+        XCTAssertEqual(try processor.process(XCTUnwrap(GroupStanzaRouter.route(second))), .handled)
+        XCTAssertEqual(snapshot.name, "Stage", "Absent fields in later patches are retained")
+        XCTAssertEqual(snapshot.memberCount, 3)
+        XCTAssertEqual(realm.objects(GroupSnapshotStorageItem.self).count, 1)
+
+        let explicitAvailable = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence type='available' from='stage@example.com/Group'><group xmlns='https://xabber.com/protocol/groups'><info><status>Updated</status></info></group></presence>
+        """))
+        XCTAssertEqual(try processor.process(XCTUnwrap(GroupStanzaRouter.route(explicitAvailable))), .handled)
+        XCTAssertEqual(snapshot.name, "Stage")
+        XCTAssertEqual(snapshot.status, "Updated")
+    }
+
+    func testAvailableGroupPresenceCannotReviveTombstone() throws {
+        let realm = try makeRealm()
+        let repository = GroupRepository(realm: realm)
+        try repository.recordDeletion(owner: owner, groupJID: group)
+        let processor = GroupEventProcessor(owner: owner, repository: { repository })
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='stage@example.com/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Old</name></info></group></presence>
+        """))
+        XCTAssertEqual(try processor.process(XCTUnwrap(GroupStanzaRouter.route(presence))), .handled)
+        XCTAssertTrue(realm.objects(GroupSnapshotStorageItem.self).isEmpty)
+        XCTAssertEqual(realm.objects(GroupSelfMembershipStorageItem.self).first?.stateRaw, GroupSelfMembershipState.none.rawValue)
+    }
 
     func testJoinReplyIsSentWhileWaitingAndActivationHappensAfterReply() throws {
         let realm = try makeRealm()
@@ -255,6 +305,21 @@ final class GroupEventProcessorTests: XCTestCase {
         XCTAssertTrue(projection.state.isDeleted)
         XCTAssertNil(projection.state.snapshot.info)
         XCTAssertEqual(deactivated, [group])
+    }
+
+    func testActivationReusesMixedCaseSynchronizedGroupChat() throws {
+        let realm = try makeApplicationRealm()
+        let chat = LastChatsStorageItem()
+        chat.jid = "Stage@EXAMPLE.COM"
+        chat.conversationType = .group
+        chat.setPrimary(withOwner: GroupStorageKey.bareJID(owner))
+        let primary = chat.primary
+        try realm.write { realm.add(chat) }
+
+        try GroupConversationProjectionStore.activate(owner: owner, groupJID: group, in: realm)
+
+        XCTAssertEqual(realm.objects(LastChatsStorageItem.self).filter("conversationType_ == %@", ClientSynchronizationManager.ConversationType.group.rawValue).count, 1)
+        XCTAssertNotNil(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary))
     }
 
     func testConversationProjectionStartsOnlyGroupChatAndCleanupIsConversationScoped() throws {

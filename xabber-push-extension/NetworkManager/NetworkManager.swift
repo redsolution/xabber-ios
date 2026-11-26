@@ -81,7 +81,18 @@ final class NetworkManager {
     }
 
     private func receive(_ outcome: PushArchiveHTTPClient.Outcome) {
-        PushExtensionDiagnostics.log("event=archive_adapter_outcome value=\(outcome)")
+        let containsBotPayload: Bool
+        if case .message(let message) = outcome {
+            let xml = message.xmlString(withOptions: 0)
+            containsBotPayload = PushExtensionDiagnostics.redactBotControl(xml) != xml
+        } else {
+            containsBotPayload = false
+        }
+        if containsBotPayload {
+            PushExtensionDiagnostics.log("event=archive_adapter_outcome bot_payload_redacted")
+        } else {
+            PushExtensionDiagnostics.log("event=archive_adapter_outcome value=\(outcome)")
+        }
         stateLock.lock()
         guard !cancelled, !didReceiveOutcome else { stateLock.unlock(); return }
         didReceiveOutcome = true
@@ -89,11 +100,19 @@ final class NetworkManager {
         switch outcome {
         case .message(let message):
             guard let preview = PushNotificationArchiveParser.parseHTTPArchivedMessage(message, owner: jid) else {
-                PushExtensionDiagnostics.log("event=archive_preview_rejected\n\(message.xmlString(withOptions: 0))")
+                if containsBotPayload {
+                    PushExtensionDiagnostics.log("event=archive_preview_rejected bot_payload_redacted")
+                } else {
+                    PushExtensionDiagnostics.log("event=archive_preview_rejected\n\(message.xmlString(withOptions: 0))")
+                }
                 if isActive { delegate?.networkManager(self, didDisconnectWithError: "archive unavailable") }
                 return
             }
-            PushExtensionDiagnostics.log("event=archive_preview_parsed route=\(preview.route) body=\(preview.body)")
+            if containsBotPayload {
+                PushExtensionDiagnostics.log("event=archive_preview_parsed bot_payload_redacted")
+            } else {
+                PushExtensionDiagnostics.log("event=archive_preview_parsed route=\(preview.route) body=\(preview.body)")
+            }
             stateLock.lock()
             guard !cancelled else { stateLock.unlock(); return }
             callbackTask = Task { [weak self] in

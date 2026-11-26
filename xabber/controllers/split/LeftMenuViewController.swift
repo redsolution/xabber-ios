@@ -493,6 +493,8 @@ enum LeftMenuSplitColumnInstaller {
         }
         splitViewController.setViewController(supplementaryNavigationController, for: .supplementary)
         splitViewController.setViewController(secondary, for: .secondary)
+        (splitViewController.view.window?.windowScene?.delegate as? SceneDelegate)?
+            .rootCoordinator?.refreshMinimizedBotAppBarAfterNavigation()
     }
 
     static func applyAccessibilityContainment(

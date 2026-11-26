@@ -317,6 +317,64 @@ private func referenceMessageBody(_ message: XMPPMessage) -> String {
     SCEReceivePolicy.children(of: message, named: "body", xmlns: "jabber:client").first?.stringValue ?? ""
 }
 
+/// Establishes that a keyboard belongs to the body actually shown by this
+/// client. Legacy rows are rechecked against the original stored stanza.
+enum BotKeyboardReferenceAdmission {
+    private static let marker = "botui_body_admission"
+
+    static func markValidated(_ reference: MessageReferenceStorageItem) {
+        var metadata = reference.metadata ?? [:]
+        metadata[marker] = 1
+        reference.metadata = metadata
+    }
+
+    static func isValid(_ keyboard: BotKeyboard, in message: XMPPMessage) -> Bool {
+        let bodies = SCEReceivePolicy.children(of: message, named: "body", xmlns: "jabber:client")
+        guard let visible = bodies.first,
+              visible.stringValue?.isEmpty == false,
+              keyboard.begin < keyboard.end else { return false }
+        let language = visible.attributeStringValue(forName: "xml:lang")
+        func sameLanguage(_ lhs: String?, _ rhs: String?) -> Bool {
+            switch (lhs, rhs) {
+            case (nil, nil): return true
+            case let (lhs?, rhs?): return !lhs.isEmpty && !rhs.isEmpty && lhs.caseInsensitiveCompare(rhs) == .orderedSame
+            default: return false
+            }
+        }
+        return sameLanguage(keyboard.language, language) &&
+            bodies.filter { sameLanguage($0.attributeStringValue(forName: "xml:lang"), language) }.count == 1
+    }
+
+    static func verifiedReferences(for source: MessageStorageItem, in realm: Realm) -> [MessageReferenceStorageItem]? {
+        let references = Array(source.references).filter { $0.kind == .keyboard }
+        guard references.allSatisfy({ $0.botKeyboard != nil }) else { return nil }
+        if references.isEmpty { return [] }
+        if references.allSatisfy({ $0.metadata?[marker] as? Int == 1 }) { return references }
+
+        // Previous app versions persisted keyboards before recording body
+        // admission. Verify them against their own complete stored stanza.
+        guard !source.outgoing, source.conversationType == .regular,
+              let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: source.primary + "_stanza"),
+              stored.owner == source.owner, stored.messageId == source.messageId,
+              let document = try? DDXMLDocument(xmlString: stored.stanza, options: 0),
+              let root = document.rootElement() else { return nil }
+        let message = XMPPMessage(from: root)
+        guard message.attributeStringValue(forName: "type") == "chat",
+              message.from?.bare == source.opponent, message.to?.bare == source.owner,
+              referenceMessageBody(message) == source.legacyBody else { return nil }
+        let wireReferences = SCEReceivePolicy.children(of: message, named: "reference", xmlns: referencesXMLNS)
+        let admissions = admittedMessageReferences(wireReferences, in: referenceMessageBody(message).xmlEscaping(reverse: false))
+        let reconstructed = admissions.compactMap { admission -> BotKeyboard? in
+            guard admission.kind == "keyboard",
+                  keyboardAdmissionIsUnambiguous(admission, among: admissions),
+                  let keyboard = BotKeyboardParser.parse(reference: admission.reference),
+                  isValid(keyboard, in: message) else { return nil }
+            return keyboard
+        }
+        return reconstructed == references.compactMap(\.botKeyboard) ? references : nil
+    }
+}
+
 /// Classifying a reference also grants it permission to hide its fallback body.
 /// Require the same qualified file/source shape used by materialization.
 private func fileSharingPayload(_ fileSharing: DDXMLElement) -> (file: DDXMLElement, uri: String)? {
@@ -531,6 +589,16 @@ private func admittedMessageReferences(
     return admitted
 }
 
+private func keyboardAdmissionIsUnambiguous(_ admission: MessageReferenceAdmission,
+                                           among admissions: [MessageReferenceAdmission]) -> Bool {
+    guard let range = admission.range else { return false }
+    return !admissions.contains { other in
+        guard other.index != admission.index, let otherRange = other.range,
+              other.kind == "keyboard" || other.kind == "quote" || other.removesBody else { return false }
+        return range.begin < otherRange.end && otherRange.begin < range.end
+    }
+}
+
 /// Wire callers must use these same admitted direct entries rather than
 /// independently choosing the first forwarded child of an arbitrary reference.
 /// Indices address the qualified direct-reference array, excluding foreign
@@ -656,6 +724,7 @@ func parseInlineMessages(
 
 func getReferenceType(_ ref: DDXMLElement) -> String? {
     guard SCEReceivePolicy.matches(ref, name: "reference", namespace: referencesXMLNS) else { return nil }
+    if BotKeyboardParser.parse(reference: ref) != nil { return "keyboard" }
     // A reference carrying forwarding and another payload cannot be given
     // separate media/forward interpretations by different consumers.
     if directElementChildren(of: ref).contains(where: {
@@ -731,6 +800,22 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
         if let messageDate { reference.sentDate = messageDate }
         var metadata: [String: Any] = [:]
         switch reference.kind {
+            case .keyboard:
+                guard forwardDepth == 0,
+                      message.attributeStringValue(forName: "type") == "chat",
+                      conversationTypeByMessage(message) == .regular,
+                      message.from?.bare == jid,
+                      message.to?.bare == owner,
+                      keyboardAdmissionIsUnambiguous(admission, among: admissions),
+                      let keyboard = BotKeyboardParser.parse(reference: ref),
+                      BotKeyboardReferenceAdmission.isValid(keyboard, in: message) else { return nil }
+                do {
+                    try reference.setBotKeyboard(keyboard)
+                    BotKeyboardReferenceAdmission.markValidated(reference)
+                    metadata = reference.metadata ?? [:]
+                } catch {
+                    return nil
+                }
             case .forwardContactData:
                 guard let card = ForwardContactDataCodec.decode(ref) else { return nil }
                 metadata = ForwardContactDataCodec.metadata(for: card)

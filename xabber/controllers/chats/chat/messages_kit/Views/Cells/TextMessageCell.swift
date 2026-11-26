@@ -485,6 +485,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }()
 
     let warningLabel = MessageContentCell.makeMessageWarningLabel()
+    let botKeyboardGrid = BotKeyboardGridView(style: .inlineGlass)
 
     var avatarPipeline: ChatAvatarServing = ChatAvatarPipeline.shared
     private(set) var representedAvatarIdentity: TextMessageCellAvatarIdentity?
@@ -524,6 +525,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         layoutFilesView(with: attributes)
         layoutLabelView(with: attributes)
         layoutWarningLabel(with: attributes)
+        layoutBotKeyboardGrid(with: attributes)
         layoutTimeMarker(with: attributes)
         ChatMessageFrameGeometryValidator.assertValid(
             frames: [
@@ -855,6 +857,35 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             size: attributes.warningInlineViewSize
         )
     }
+
+    func layoutBotKeyboardGrid(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.botKeyboardInlineViewSize != .zero else {
+            botKeyboardGrid.frame = .zero
+            return
+        }
+        let body = ChatMessageBubbleGeometry.bodyFrame(in: messageContainerView.frame, side: attributes.side)
+        let width = min(body.width, attributes.botKeyboardInlineViewSize.width)
+        let x = attributes.side == .left ? body.minX : body.maxX - width
+        botKeyboardGrid.frame = CGRect(x: x, y: messageContainerView.frame.maxY + 4,
+                                       width: width, height: attributes.botKeyboardInlineViewSize.height)
+
+        // The bubble mask is mirrored horizontally for incoming messages and
+        // vertically when its avatar is at the top. Match its visible corners.
+        var topLeft = messageContainerView.radius1
+        var topRight = messageContainerView.radius2
+        var bottomRight = messageContainerView.radius3
+        var bottomLeft = messageContainerView.radius4
+        if messageContainerView.side == .left {
+            swap(&topLeft, &topRight)
+            swap(&bottomLeft, &bottomRight)
+        }
+        if messageContainerView.topCorner {
+            swap(&topLeft, &bottomLeft)
+            swap(&topRight, &bottomRight)
+        }
+        botKeyboardGrid.setInlineCornerRadii(topLeft: topLeft, topRight: topRight,
+                                            bottomLeft: bottomLeft, bottomRight: bottomRight)
+    }
     
     public override func prepareForReuse() {
         
@@ -875,6 +906,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
+        botKeyboardGrid.configure(rows: [], onTap: { _ in })
+        botKeyboardGrid.isHidden = true
     }
     
     
@@ -891,6 +924,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         
         containerView.addSubview(labelContainer)
         containerView.addSubview(warningLabel)
+        backgroundContentView.addSubview(botKeyboardGrid)
         containerView.addSubview(timeMarker)
         labelContainer.addSubview(messageLabel)
     }
@@ -1027,6 +1061,29 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         reuseInlineViews: Bool,
         configuresInteractiveContent: Bool
     ) {
+        let previewButtons = message.botKeyboardInlinePreviewRows
+        var handles: [String: BotKeyboardInlineHandle] = [:]
+        let items: [[BotKeyboardGridView.Item]]
+        if previewButtons.isEmpty {
+            items = message.botKeyboardPreviewRows.enumerated().map { rowIndex, row in
+                row.enumerated().map { columnIndex, label in
+                    BotKeyboardGridView.Item(id: "\(rowIndex)-\(columnIndex)", label: label, enabled: false)
+                }
+            }
+        } else {
+            items = previewButtons.enumerated().map { rowIndex, row in
+                row.enumerated().map { columnIndex, button in
+                    let id = "\(rowIndex)-\(columnIndex)"
+                    handles[id] = button.handle
+                    return BotKeyboardGridView.Item(id: id, label: button.label, enabled: configuresInteractiveContent)
+                }
+            }
+        }
+        botKeyboardGrid.configure(rows: items, onTap: { [weak self] id in
+            guard let self, let handle = handles[id], self.messagePrimary == handle.sourcePrimary else { return }
+            self.delegate?.didTapBotKeyboard(handle)
+        })
+        botKeyboardGrid.isHidden = items.isEmpty
         messageLabel.configure {
             switch message.kind {
                 case .attributedText(let text):

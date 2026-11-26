@@ -181,6 +181,28 @@ class LastChatsStorageItem: Object {
 
 enum LastChatUnreadCounter {
 
+    /// Snapshot totals and live arrivals may overlap. Preserve the per-row
+    /// evidence until a later scoped proof resolves it, without double-counting
+    /// it as an independently known runtime contribution.
+    static func preserveUnresolvedLiveRowsForSnapshot(
+        owner: String, jid: String,
+        conversationType: ClientSynchronizationManager.ConversationType, in realm: Realm
+    ) {
+        guard conversationType == .regular else { return }
+        let rows = realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND unreadCounterBucket_ == %@ AND outgoing == false AND isRead == false",
+            owner, jid, conversationType.rawValue, MessageStorageItem.UnreadCounterBucket.runtime.rawValue)
+        for row in rows {
+            row.unreadCounterBucket = .unresolvedSnapshotOverlap
+            // Only a row with authenticated live provenance may enter the
+            // exact-live read path; legacy rows retain evidence without
+            // acquiring a provenance that was never recorded.
+            if ["direct", "carbon"].contains(row.liveUnreadIngressKind_) {
+                row.liveUnreadMembershipUnknown = true
+            }
+        }
+    }
+
     static func applySynchronizationSnapshot(
         to chat: LastChatsStorageItem,
         count: Int,
@@ -256,6 +278,11 @@ enum LastChatUnreadCounter {
         for message: MessageStorageItem,
         from chat: LastChatsStorageItem
     ) {
+        if message.unreadCounterBucket == .unresolvedSnapshotOverlap {
+            message.unreadCounterBucket = .none
+            refreshTotal(for: chat)
+            return
+        }
         guard message.unreadCounterBucket == .runtime else {
             refreshTotal(for: chat)
             return

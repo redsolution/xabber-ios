@@ -203,6 +203,10 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
             self.advanceReadBoundaryIfStillMeaningfullyVisible(to: readTarget)
         }
 
+        if effectiveWork.contains(.advanceReadBoundary) {
+            self.scheduleExactVisibleReads(frameDecision.visibleUnreadForExactRead)
+        }
+
         if ChatVisibleMentionReadScrollTriggerPolicy.shouldFlush(
             pendingMessagePrimaries:
                 self.readVisiblePresentationCoordinator.pendingMessagePrimaries,
@@ -238,6 +242,139 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
         self.retainedMessageAnchor = nil
         self.scrollFramePlanner.invalidateFloatingDate()
     }
+
+    @objc internal func handleStickerPanelChatPan(_ gesture: UIPanGestureRecognizer) {
+        let translationY = gesture.translation(in: view).y
+        let initialTouchY = gesture.location(in: view).y - translationY
+        let panelTop = inlineStickerPanel?.viewIfLoaded?.frame.minY ?? initialTouchY
+        updateFallbackStickerPanelDrag(
+            state: gesture.state,
+            translationY: translationY,
+            velocityY: gesture.velocity(in: view).y,
+            activationDistance: max(0, panelTop - initialTouchY)
+        )
+    }
+
+    /// Move the in-chat panel with the scroll gesture and keep it visible
+    /// until the gesture commits its dismissal.
+    internal func updateFallbackStickerPanelDrag(
+        state: UIGestureRecognizer.State,
+        translationY: CGFloat,
+        velocityY: CGFloat,
+        activationDistance: CGFloat = 0
+    ) {
+        guard isInlineStickerPanelVisible,
+              let panelView = inlineStickerPanel?.viewIfLoaded,
+              let input = xabberInputView else {
+            cancelFallbackStickerPanelInteractiveDismissal()
+            return
+        }
+
+        let height = max(0, inlineStickerPanelHeightConstraint?.constant ?? panelView.bounds.height)
+        switch state {
+        case .began:
+            guard height > 0, !fallbackStickerPanelDragSettling else { return }
+            fallbackStickerPanelDragActive = true
+            fallbackStickerPanelDragOffset = 0
+            fallbackStickerPanelActivationDistance = max(0, activationDistance)
+            fallbackStickerPanelDragBoundsSize = view.bounds.size
+        case .changed, .ended:
+            guard fallbackStickerPanelDragActive else { return }
+            let offset = min(height, max(0, translationY - fallbackStickerPanelActivationDistance))
+            fallbackStickerPanelDragOffset = offset
+            panelView.transform = CGAffineTransform(translationX: 0, y: offset)
+            // Reveal the resting composer underneath as the panel slides away.
+            input.isHidden = offset == 0
+            input.accessibilityElementsHidden = offset > 0 ? true : fallbackStickerPanelComposerAccessibilityHidden
+            let restingHeight = chatComposerVisualHeight + view.safeAreaInsets.bottom +
+                input.botReplyObstruction
+            let panelObstruction = currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight
+            applyChatComposerFrameUpdate(
+                inputHeight: max(restingHeight, panelObstruction - offset),
+                source: .keyboardFrame,
+                wasNearBottom: false,
+                visibleAnchor: nil
+            )
+            guard state == .ended else { return }
+            let shouldDismiss = offset >= height / 2 || (offset > 0 && velocityY > 500)
+            if shouldDismiss {
+                fallbackStickerPanelDragActive = false
+                fallbackStickerPanelDragOffset = 0
+                fallbackStickerPanelActivationDistance = 0
+                input.accessibilityElementsHidden = fallbackStickerPanelComposerAccessibilityHidden
+                setInlineStickerPanelVisible(false)
+            } else {
+                restoreFallbackStickerPanelAfterDrag()
+            }
+        case .cancelled, .failed:
+            guard fallbackStickerPanelDragActive else { return }
+            restoreFallbackStickerPanelAfterDrag()
+        default:
+            break
+        }
+    }
+
+    private func restoreFallbackStickerPanelAfterDrag() {
+        guard let panelView = inlineStickerPanel?.viewIfLoaded,
+              let input = xabberInputView else { return }
+        fallbackStickerPanelDragActive = false
+        fallbackStickerPanelDragSettling = true
+        fallbackStickerPanelDragGeneration &+= 1
+        let generation = fallbackStickerPanelDragGeneration
+        fallbackStickerPanelDragOffset = 0
+        fallbackStickerPanelActivationDistance = 0
+        if !input.isHidden { input.accessibilityElementsHidden = true }
+        let updates = {
+            panelView.transform = .identity
+            self.applyChatComposerFrameUpdate(
+                inputHeight: self.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
+                source: .keyboardFrame,
+                wasNearBottom: false,
+                visibleAnchor: nil
+            )
+        }
+        let completion: (Bool) -> Void = { [weak self, weak panelView, weak input] _ in
+            guard let self, let panelView, let input,
+                  self.fallbackStickerPanelDragGeneration == generation,
+                  self.fallbackStickerPanelDragSettling,
+                  self.isInlineStickerPanelVisible,
+                  self.inlineStickerPanel?.viewIfLoaded === panelView else { return }
+            self.fallbackStickerPanelDragSettling = false
+            input.isHidden = true
+            input.accessibilityElementsHidden = self.fallbackStickerPanelComposerAccessibilityHidden
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            UIView.performWithoutAnimation(updates)
+            completion(true)
+        } else {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: updates, completion: completion)
+        }
+    }
+
+    internal func cancelFallbackStickerPanelInteractiveDismissal() {
+        guard fallbackStickerPanelDragActive || fallbackStickerPanelDragSettling else { return }
+        fallbackStickerPanelDragActive = false
+        fallbackStickerPanelDragSettling = false
+        fallbackStickerPanelDragGeneration &+= 1
+        fallbackStickerPanelDragOffset = 0
+        fallbackStickerPanelActivationDistance = 0
+        xabberInputView?.accessibilityElementsHidden = fallbackStickerPanelComposerAccessibilityHidden
+    }
+
+    internal func reconcileFallbackStickerPanelInteractiveBounds() {
+        guard (fallbackStickerPanelDragActive || fallbackStickerPanelDragSettling),
+              fallbackStickerPanelDragBoundsSize != view.bounds.size else { return }
+        cancelFallbackStickerPanelInteractiveDismissal()
+        guard isInlineStickerPanelVisible,
+              let panelView = inlineStickerPanel?.viewIfLoaded else { return }
+        UIView.performWithoutAnimation {
+            panelView.layer.removeAllAnimations()
+            panelView.transform = .identity
+            xabberInputView?.isHidden = true
+            updateChatCollectionInsets()
+        }
+    }
+
     
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         self.flushPendingScrollWork()
@@ -268,6 +405,11 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     }
     
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === messagesCollectionView,
+           !archivePendingLiveIncomingPrimaryIDs.isEmpty,
+           isNearBottom() {
+            drainPendingLiveIncomingAdmissions()
+        }
         self.enqueueScrollWork(
             visibleIndexPaths: self.currentVisibleIndexPaths(),
             work: [

@@ -25,6 +25,7 @@ import Realm
 import YubiKit
 import CocoaLumberjack
 import AVFoundation
+import XMPPFramework
 
 
 extension ChatViewController: UIPickerViewDelegate {
@@ -61,7 +62,6 @@ extension ChatViewController: XabberInputBarDelegate {
 
     func composerTextViewDidEndEditing(_ textView: InputTextView) {
         guard textView === self.xabberInputView?.textField else { return }
-        self.finishStickerKeyboardHandoff()
         self.composerFirstFocusRecoveryState.noteEditingEnded()
         self.composerFirstFocusRecoveryWorkItem?.cancel()
         self.composerFirstFocusRecoveryWorkItem = nil
@@ -851,6 +851,7 @@ extension ChatViewController: XabberInputBarDelegate {
     
     func onTextDidChange(to text: String?) {
         self.draftMessageText.accept(text)
+        self.refreshBotStartVisibility()
     }
 
     func sendButtonLongPressMenuRequested(sourceView: UIView, payload _: ComposerMessagePayload) {
@@ -1033,8 +1034,6 @@ extension ChatViewController: XabberInputBarDelegate {
                     guard let self, self.canScheduleSticker(in: context) else { return }
                     self.sendScheduledSticker(sticker, deliverAt: date)
                 }
-                self.suspendStickerKeyboard()
-                datePicker.onDismiss = { [weak self] in self?.restoreStickerKeyboardIfNeeded() }
                 self.present(datePicker, animated: true)
             },
             onKeyboard: { [weak self] in
@@ -1049,7 +1048,6 @@ extension ChatViewController: XabberInputBarDelegate {
                       navigation.topViewController === self else { return }
                 let settings = ChatStickerPackSettingsViewController(owner: context.owner)
                 self.stickerPackSettingsController = settings
-                self.suspendStickerKeyboard()
                 navigation.pushViewController(settings, animated: true)
             }
         )
@@ -1238,6 +1236,9 @@ extension ChatViewController: XabberInputBarDelegate {
         let forwardedIDs = self.forwardedIds.value
         let editedMessage = self.editMessageId.value
         let recordingSession = self.activeAudioRecordingSessionID
+        var webAppAttempt: BotWebAppLaunchFlights.Token?
+        var webAppAccount: Account?
+        var webAppScope: BotWebAppLaunchFlights.Scope?
         self.isComposerSendAdmissionInFlight = true
         if primary == nil {
             self.beginSendToLocalRowSignpost()
@@ -1246,6 +1247,9 @@ extension ChatViewController: XabberInputBarDelegate {
         let autoScrollRequest = primary == nil ? self.pendingOutgoingAutoScrollRequest : nil
 
         let completion: (String) -> Void = { [weak self] messageID in
+            if messageID.isEmpty, let attempt = webAppAttempt {
+                webAppAccount?.botWebAppLaunches.cancelUnsent(attempt)
+            }
             let applyAdmission = {
                 guard let self else { return }
                 self.isComposerSendAdmissionInFlight = false
@@ -1291,36 +1295,69 @@ extension ChatViewController: XabberInputBarDelegate {
             completion("")
             return
         }
-        account.action { user, _ in
-            guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
-                completion("")
-                return
+        if primary == nil, conversationType == .regular,
+           let node = currentBotWebAppNode(for: payload.body),
+           let scene = viewIfLoaded?.window?.windowScene, scene.activationState == .foregroundActive,
+           let peer = XMPPJID(string: jid)?.bare {
+            let commandText = payload.body
+            let current: () -> Bool = { [weak self, weak account, weak scene] in
+                guard let self, let account, let scene, Thread.isMainThread,
+                      AccountManager.shared.find(for: owner) === account,
+                      self.owner == owner, XMPPJID(string: self.jid)?.bare == peer,
+                      self.conversationType == .regular,
+                      self.viewIfLoaded?.window?.windowScene === scene,
+                      scene.activationState == .foregroundActive,
+                      self.currentBotWebAppNode(for: commandText) == node else { return false }
+                return true
             }
-            user.messages.readLastMessage(jid: jid, conversationType: conversationType)
-            if let primary {
-                let accepted = user.messages.editSimpleMessage(
+            webAppAccount = account
+            webAppScope = BotWebAppLaunchFlights.Scope(owner: owner, bot: peer)
+            if forwarded.isEmpty, payload.references.isEmpty {
+                webAppAttempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
+                                                     appID: node, isCurrent: current)
+            }
+        }
+        let send = {
+            account.action { user, _ in
+                guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
+                    completion("")
+                    return
+                }
+                user.messages.readLastMessage(jid: jid, conversationType: conversationType)
+                if let primary {
+                    let accepted = user.messages.editSimpleMessage(
+                        payload.body,
+                        primary: primary,
+                        references: payload.references,
+                        groupMentionIntent: payload.groupMentionIntent,
+                        groupMentionSenderRole: payload.groupMentionSenderRole,
+                        groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
+                    )
+                    completion(accepted ? primary : "")
+                    return
+                }
+                let messageID = user.messages.sendSimpleMessage(
                     payload.body,
-                    primary: primary,
+                    to: jid,
+                    forwarded: forwarded,
+                    conversationType: conversationType,
                     references: payload.references,
+                    forwardIntent: forwardIntent,
                     groupMentionIntent: payload.groupMentionIntent,
                     groupMentionSenderRole: payload.groupMentionSenderRole,
                     groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
                 )
-                completion(accepted ? primary : "")
-                return
+                completion(messageID)
             }
-            let messageID = user.messages.sendSimpleMessage(
-                payload.body,
-                to: jid,
-                forwarded: forwarded,
-                conversationType: conversationType,
-                references: payload.references,
-                forwardIntent: forwardIntent,
-                groupMentionIntent: payload.groupMentionIntent,
-                groupMentionSenderRole: payload.groupMentionSenderRole,
-                groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
-            )
-            completion(messageID)
+        }
+        if let scope = webAppScope {
+            BotWebAppComposerAdmission.perform(scope: scope, attempt: webAppAttempt,
+                coordinator: account.botWebAppLaunches, send: send, blocked: {
+                    completion("")
+                    self.showBotWebAppFailure()
+                })
+        } else {
+            send()
         }
     }
 }

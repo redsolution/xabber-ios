@@ -85,6 +85,7 @@ class BaseViewController: UIViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        (view.window?.windowScene?.delegate as? SceneDelegate)?.rootCoordinator?.refreshMinimizedBotAppBar()
 //        getAppTabBar()?.hide()
     }
     

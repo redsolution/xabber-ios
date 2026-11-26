@@ -10,6 +10,120 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     )
 
     @MainActor
+    func testBotStartWaitsForAuthoritativeEmptyArchiveAndTracksState() throws {
+        try withBotStartFixture { controller, _ in
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "An archive that has not loaded is not known to be empty")
+            controller.archiveWindowState = .authoritativeEmpty(target: .latest,
+                freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "empty-bot"))
+            XCTAssertTrue(controller.xabberInputView.botStartVisible)
+            controller.archiveWindowState = .skeleton(reason: .offline, target: .latest)
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "A stale empty result must not survive loss of archive authority")
+        }
+    }
+
+    @MainActor
+    func testMiniAppComposerAvailabilityFollowsPublishedCatalogAndBlocking() throws {
+        try withBotStartFixture { controller, realm in
+            XCTAssertFalse(controller.xabberInputView.botMiniAppAvailable)
+            let command = BotCommand(node: "dashboard", kind: "webapp", category: nil,
+                                     names: [.init(languageTag: nil, value: "Dashboard")],
+                                     descriptions: [], usages: [], icon: nil)
+            let store = BotCatalogStore(owner: conversation.owner)
+            try store.replace(jid: conversation.jid, itemID: "v1", data: JSONEncoder().encode([command]), realm: realm)
+            pumpBotStartNotifications()
+            XCTAssertTrue(controller.xabberInputView.botMiniAppAvailable)
+            let blocked = BlockStorageItem()
+            blocked.set(jid: conversation.jid, owner: conversation.owner)
+            try realm.write { realm.add(blocked) }
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botMiniAppAvailable)
+            try realm.write { realm.delete(blocked) }
+            pumpBotStartNotifications()
+            XCTAssertTrue(controller.xabberInputView.botMiniAppAvailable)
+            try store.deny(jid: conversation.jid, realm: realm)
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botMiniAppAvailable)
+        }
+    }
+
+    @MainActor
+    func testBotStartDisappearsWhenAnyIncomingOrOutgoingHistoryArrives() throws {
+        for outgoing in [false, true] {
+            try withBotStartFixture { controller, realm in
+                controller.archiveWindowState = .authoritativeEmpty(target: .latest,
+                    freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "empty-bot"))
+                XCTAssertTrue(controller.xabberInputView.botStartVisible)
+                let item = message(primary: "bot-history-\(outgoing)", archiveID: "5")
+                item.body = outgoing ? "Hi" : "Welcome"
+                item.outgoing = outgoing
+                try realm.write { realm.add(item) }
+                pumpBotStartNotifications()
+                XCTAssertFalse(controller.xabberInputView.botStartVisible, "Any real history must remove Start")
+            }
+        }
+    }
+
+    @MainActor
+    func testBotStartDoesNotHideDraftOrKnownRemoteHistory() throws {
+        try withBotStartFixture { controller, realm in
+            let chat = LastChatsStorageItem()
+            chat.jid = conversation.jid
+            chat.conversationType = .regular
+            chat.setPrimary(withOwner: conversation.owner)
+            chat.draftMessage = "unsent draft"
+            try realm.write { realm.add(chat) }
+            controller.archiveWindowState = .authoritativeEmpty(target: .latest,
+                freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "empty-bot"))
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "Existing drafts must remain editable")
+
+            try realm.write {
+                chat.draftMessage = nil
+                chat.lastMessageId = "server-has-history"
+            }
+            pumpBotStartNotifications()
+            XCTAssertFalse(controller.xabberInputView.botStartVisible, "A sync preview is evidence of existing history")
+        }
+    }
+
+    @MainActor
+    private func withBotStartFixture(_ body: (ChatViewController, Realm) throws -> Void) throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "bot-start-history-\(UUID().uuidString)")
+        let previousAccounts = AccountManager.shared.users
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "bot-start-history-account"))
+        AccountManager.shared.users = previousAccounts.filter { $0.jid != conversation.owner } + [account]
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = .regular
+        controller.archiveWindowIntent = ArchiveWindowIntent(conversation: conversation,
+            locator: .latest, contextBefore: 20, contextAfter: 0, priority: .target)
+        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        controller.xabberInputView = ModernXabberInputView(frame: CGRect(x: 0, y: 800, width: 390, height: 44))
+        defer {
+            controller.setBotCommandObservationForTests(active: false)
+            account.queue.sync {}
+            AccountManager.shared.users = previousAccounts
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let realm = try WRealm.safe()
+        try BotCatalogStore(owner: conversation.owner).confirmBot(jid: conversation.jid, realm: realm)
+        controller.setBotCommandObservationForTests(active: true)
+        pumpBotStartNotifications()
+        XCTAssertTrue(controller.xabberInputView.botCommandsAllowed, "Fixture must confirm the bot before checking Start")
+        try body(controller, realm)
+    }
+
+    @MainActor
+    private func pumpBotStartNotifications() {
+        let end = Date().addingTimeInterval(0.3)
+        while Date() < end {
+            _ = RunLoop.current.run(mode: .default, before: min(end, Date().addingTimeInterval(0.01)))
+        }
+    }
+
+    @MainActor
     func testCachedMessagesStayVisibleWithTerminalRecoveryAndWithoutOfflineBanner() throws {
         for state: ArchiveWindowState in [
             .skeleton(reason: .offline, target: .latest),
@@ -2030,10 +2144,10 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             "snapshot.provisionalLocalOutgoingPrimaryIDs"
         ))
         XCTAssertTrue(apply.contains(
-            "forceBottomAlignmentTarget: shouldAlignToNewest"
+            "forceBottomAlignmentTarget: pinsBottom"
         ))
         XCTAssertTrue(apply.contains(
-            "session.reprepareLocalOutgoingPresentation("
+            "session.reprepareLivePresentation("
         ))
 
         let implementation = binding + drain + apply
@@ -2363,6 +2477,114 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertEqual(session.snapshot.cause, .storeChange)
     }
 
+    @MainActor
+    func testDeferredLiveIncomingDrainsWhenReaderReturnsToBottom() async throws {
+        let existing = message(primary: "p10", archiveID: "10")
+        let incoming = message(primary: "live-return-to-bottom", archiveID: "")
+        incoming.outgoing = false
+        let session = makeTimelineSession(store: ChatArchiveBoundaryDecisionStore(items: [existing, incoming]))
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.timelineSession = session
+        controller.archiveLiveIncomingAdmissionTask = Task {}
+        controller.archiveWindowCommittedCoverageGeneration = 1
+        controller.showSkeletonObserver.accept(false)
+        defer { controller.archiveLiveIncomingAdmissionTask?.cancel() }
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(try makeSnapshot(generation: 1)))
+        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 500))
+        let collection = controller.messagesCollectionView
+        collection.frame = controller.view.bounds
+        collection.contentSize = CGSize(width: 390, height: 2_000)
+        collection.contentOffset = .zero
+        controller.archivePendingLiveIncomingConnectionGeneration = 1
+        controller.archivePendingLiveIncomingPrimaryIDs = (0..<session.snapshot.residentHardLimit).map { "missing-\($0)" } + [incoming.primary]
+
+        controller.drainPendingLiveIncomingAdmissions()
+        XCTAssertNil(session.snapshot.item(primary: incoming.primary))
+        XCTAssertNil(controller.archiveLiveIncomingAdmissionInFlightID)
+
+        collection.contentOffset = CGPoint(x: 0, y: 1_500)
+        controller.scrollViewDidScroll(collection)
+        for _ in 0..<100 where controller.archiveLiveIncomingAdmissionInFlightID != nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNotNil(session.snapshot.item(primary: incoming.primary))
+        XCTAssertFalse(controller.archivePendingLiveIncomingPrimaryIDs.contains(incoming.primary))
+    }
+
+    @MainActor
+    func testLiveIncomingPartialMaterializationRetainsMissingRowForRetry() async throws {
+        let existing = message(primary: "p10", archiveID: "10")
+        let available = message(primary: "live-available", archiveID: "")
+        let delayed = message(primary: "live-delayed", archiveID: "")
+        available.outgoing = false
+        delayed.outgoing = false
+        let store = ChatArchiveBoundaryDecisionStore(items: [existing, available])
+        let session = makeTimelineSession(store: store)
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.timelineSession = session
+        controller.archiveLiveIncomingAdmissionTask = Task {}
+        controller.archiveWindowCommittedCoverageGeneration = 1
+        controller.showSkeletonObserver.accept(false)
+        defer { controller.archiveLiveIncomingAdmissionTask?.cancel() }
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(try makeSnapshot(generation: 1)))
+        controller.archivePendingLiveIncomingConnectionGeneration = 1
+        controller.archivePendingLiveIncomingPrimaryIDs = [available.primary, delayed.primary]
+
+        controller.drainPendingLiveIncomingAdmissions()
+        for _ in 0..<100 where controller.archiveLiveIncomingAdmissionInFlightID != nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNotNil(session.snapshot.item(primary: available.primary))
+        XCTAssertEqual(controller.archivePendingLiveIncomingPrimaryIDs, [delayed.primary])
+        XCTAssertNil(session.snapshot.item(primary: delayed.primary))
+
+        store.append(delayed)
+        controller.drainPendingLiveIncomingAdmissions()
+        for _ in 0..<100 where controller.archiveLiveIncomingAdmissionInFlightID != nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertNotNil(session.snapshot.item(primary: delayed.primary))
+        XCTAssertTrue(controller.archivePendingLiveIncomingPrimaryIDs.isEmpty)
+    }
+
+    @MainActor
+    func testLiveIncomingSurvivesAReadCommandBeforeTheQueuedUIKitDrain() async throws {
+        let existing = message(primary: "p10", archiveID: "10")
+        let incoming = message(primary: "p11", archiveID: "11")
+        incoming.mamArchiveId = ""
+        incoming.outgoing = false
+        let session = makeTimelineSession(store: ChatArchiveBoundaryDecisionStore(items: [existing, incoming]))
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.timelineSession = session
+        XCTAssertNotNil(session.installArchiveEngineVerifiedWindow(try makeSnapshot(generation: 1)))
+        controller.ensureTimelineStoreSnapshotBindingForCurrentAppearance()
+        let rebased = expectation(description: "live snapshot rebased onto current read generation")
+        controller.timelineStoreSnapshotReceiveObserverForTests = { snapshot, disposition in
+            guard snapshot.generation == session.snapshot.generation,
+                  disposition != .ignored else { return }
+            XCTAssertNotNil(snapshot.item(primary: incoming.primary))
+            XCTAssertEqual(snapshot.cause, .liveIncomingAdmission)
+            rebased.fulfill()
+        }
+
+        _ = try XCTUnwrap(session.admitLiveIncoming(ChatTimelineLiveIncomingAdmission(
+            conversation: conversation, primaryIDs: [incoming.primary], connectionGeneration: 1
+        )))
+        XCTAssertTrue(session.advanceReadBoundary(toPrimary: existing.primary))
+
+        await fulfillment(of: [rebased], timeout: 1)
+        controller.timelineStoreSnapshotReceiveObserverForTests = nil
+    }
+
     func testStorePresentationEpochRejectsDatasourceLayoutAndMappingContextDrift() {
         let captured = storePresentationEpoch(
             datasourceGeneration: 10,
@@ -2402,6 +2624,97 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
                 searchText: "archive"
             )
         ))
+        XCTAssertFalse(ChatTimelineStorePresentationEpochPolicy.isCurrent(
+            captured,
+            current: storePresentationEpoch(
+                datasourceGeneration: 10,
+                layoutGeneration: 3,
+                width: 320,
+                searchText: nil,
+                botInlineAllowed: true
+            )
+        ))
+    }
+
+    @MainActor
+    func testInlineKeyboardRemapsWhenIdentityAndBlockChangeWithoutMovingTimeline() async throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(
+            inMemoryIdentifier: "inline-remap-\(UUID().uuidString)"
+        )
+        let previousAccounts = AccountManager.shared.users
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "inline-remap-account"))
+        AccountManager.shared.users = previousAccounts.filter { $0.jid != conversation.owner } + [account]
+        defer {
+            account.queue.sync {}
+            AccountManager.shared.users = previousAccounts
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let realm = try WRealm.safe()
+        let controller = try controllerWithCommittedMessage()
+        let item = message(primary: "p10", archiveID: "10")
+        item.messageId = "retained-message"
+        item.body = "Previously authenticated and committed content"
+        item.legacyBody = item.body
+        let reference = MessageReferenceStorageItem()
+        reference.primary = "inline-reference"
+        reference.kind = .keyboard
+        let button = BotKeyboard.Button(id: nil, label: "Go", action: .send("Go"), documentIndex: 0)
+        try reference.setBotKeyboard(BotKeyboard(kind: .inline, begin: 0, end: 2,
+            language: nil, oneTime: false, placeholder: nil, rows: [[button]], hasRejectedButtons: false))
+        BotKeyboardReferenceAdmission.markValidated(reference)
+        item.references.append(reference)
+        item.botKeyboardRevision = 1
+        try realm.write { realm.add(item) }
+        let session = makeTimelineSession(store: ChatArchiveBoundaryDecisionStore(items: [item.freeze()]))
+        controller.timelineSession = session
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(makeSnapshot(generation: 7)))
+        controller.datasource = controller.mapDataset(dataset: session.snapshot.items)
+        XCTAssertEqual(controller.datasource.first { $0.primary == item.primary }?.botKeyboardPreviewEnabled, false)
+        XCTAssertEqual(controller.datasource.first { $0.primary == item.primary }?.botKeyboards.count, 1)
+        XCTAssertTrue(controller.datasource.contains { $0.isFakeMessage }, "The real mapping includes a date separator")
+        let generation = session.snapshot.generation
+        controller.setBotCommandObservationForTests(active: true)
+        defer { controller.setBotCommandObservationForTests(active: false) }
+
+        let shown = expectation(description: "identity confirmation remaps the committed message")
+        var didShow = false
+        controller.datasourceDidSetForTests = { rows in
+            if !didShow, rows.first(where: { $0.primary == item.primary })?.botKeyboardPreviewEnabled == true {
+                didShow = true
+                shown.fulfill()
+            }
+        }
+        try BotCatalogStore(owner: conversation.owner).confirmBot(jid: conversation.jid, realm: realm)
+        await fulfillment(of: [shown], timeout: 3)
+        XCTAssertEqual(session.snapshot.generation, generation)
+
+        let hidden = expectation(description: "blocking remaps the committed message")
+        var didHide = false
+        controller.datasourceDidSetForTests = { rows in
+            if !didHide, rows.first(where: { $0.primary == item.primary })?.botKeyboardPreviewEnabled == false {
+                didHide = true
+                hidden.fulfill()
+            }
+        }
+        let block = BlockStorageItem()
+        block.set(jid: conversation.jid, owner: conversation.owner)
+        try realm.write { realm.add(block) }
+        await fulfillment(of: [hidden], timeout: 3)
+        XCTAssertEqual(session.snapshot.generation, generation)
+
+        let shownAgain = expectation(description: "unblocking restores the committed keyboard")
+        var didShowAgain = false
+        controller.datasourceDidSetForTests = { rows in
+            if !didShowAgain, rows.first(where: { $0.primary == item.primary })?.botKeyboardPreviewEnabled == true {
+                didShowAgain = true
+                shownAgain.fulfill()
+            }
+        }
+        try realm.write { realm.delete(block) }
+        await fulfillment(of: [shownAgain], timeout: 3)
+        XCTAssertEqual(session.snapshot.generation, generation)
+        controller.datasourceDidSetForTests = nil
     }
 
     func testStoreMappingCarriesPresentationEpochAndRemapsStaleResult() throws {
@@ -4303,7 +4616,8 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         datasourceGeneration: UInt64,
         layoutGeneration: Int,
         width: CGFloat,
-        searchText: String?
+        searchText: String?,
+        botInlineAllowed: Bool = false
     ) -> ChatTimelineStorePresentationEpoch {
         ChatTimelineStorePresentationEpoch(
             datasourceGeneration: datasourceGeneration,
@@ -4327,7 +4641,8 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             ),
             inSearchMode: searchText != nil,
             revealedSensitiveMediaPrimaries: [],
-            canPinMessages: false
+            canPinMessages: false,
+            botInlineAllowed: botInlineAllowed
         )
     }
 
@@ -4372,7 +4687,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
 }
 
 private final class ChatArchiveBoundaryDecisionStore: ChatTimelineSessionStore {
-    private let storedItems: [MessageStorageItem]
+    private var storedItems: [MessageStorageItem]
     private(set) var observedBaselines: [ChatTimelineStoreObservationBaseline] = []
     private var onChange: ((ChatTimelineStoreChange) -> Void)?
 
@@ -4381,6 +4696,11 @@ private final class ChatArchiveBoundaryDecisionStore: ChatTimelineSessionStore {
     }
 
     var diagnosticsSnapshot: ChatTimelineStoreDiagnosticsSnapshot { .empty }
+
+    func append(_ item: MessageStorageItem) {
+        storedItems.append(item)
+        storedItems = ChatTimelineOrdering.deduplicatedChronological(storedItems)
+    }
 
     func latest(limit: Int) -> [MessageStorageItem] {
         Array(storedItems.suffix(max(0, limit)))

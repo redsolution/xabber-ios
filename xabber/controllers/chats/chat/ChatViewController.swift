@@ -1625,12 +1625,25 @@ struct ChatReadVisibleMessageIdentity: Hashable {
     let jid: String
     let messageId: String
     let sentDate: Date
+
+    func matchesByteExact(_ other: Self) -> Bool {
+        primary.utf8.elementsEqual(other.primary.utf8) &&
+            owner.utf8.elementsEqual(other.owner.utf8) &&
+            jid.utf8.elementsEqual(other.jid.utf8) &&
+            messageId.utf8.elementsEqual(other.messageId.utf8) &&
+            sentDate == other.sentDate
+    }
 }
 
 struct ChatReadVisibleRowPresentationIdentity: Hashable {
     let message: ChatReadVisibleMessageIdentity
     let section: Int
     let datasourceGeneration: UInt64
+
+    func matchesByteExact(_ other: Self) -> Bool {
+        section == other.section && datasourceGeneration == other.datasourceGeneration &&
+            message.matchesByteExact(other.message)
+    }
 }
 
 struct ChatReadVisibleGeometrySignature: Equatable {
@@ -2088,35 +2101,17 @@ enum ChatTimelineStoreSnapshotPresentationPolicy {
             return .reject
         }
         let snapshotPrimaryIDs = Set(snapshot.items.map(\.primary))
+        let inserted = snapshotPrimaryIDs.subtracting(presentedPrimaryIDs)
         switch snapshot.cause {
-        case .storeChange:
-            let inserted = snapshotPrimaryIDs.subtracting(presentedPrimaryIDs)
-            guard inserted.isSubset(
-                    of: snapshot.provisionalLocalOutgoingPrimaryIDs
-                  ),
+        case .storeChange, .localOutgoingAdmission, .liveIncomingAdmission:
+            guard (snapshot.cause == .storeChange || !inserted.isEmpty),
+                  inserted.isSubset(of: snapshot.provisionalPresentationPrimaryIDs),
                   inserted.allSatisfy({ primary in
-                    guard let item = snapshot.item(primary: primary) else {
-                        return false
-                    }
-                    return item.outgoing &&
-                        !item.isDeleted &&
-                        !item.isLocallyHiddenByReport
-                  }) else {
-                return .reject
-            }
-        case .localOutgoingAdmission:
-            let inserted = snapshotPrimaryIDs.subtracting(presentedPrimaryIDs)
-            guard !inserted.isEmpty,
-                  inserted.isSubset(
-                    of: snapshot.provisionalLocalOutgoingPrimaryIDs
-                  ),
-                  inserted.allSatisfy({ primary in
-                    guard let item = snapshot.item(primary: primary) else {
-                        return false
-                    }
-                    return item.outgoing &&
-                        !item.isDeleted &&
-                        !item.isLocallyHiddenByReport
+                    guard let item = snapshot.item(primary: primary),
+                          !item.isDeleted, !item.isLocallyHiddenByReport else { return false }
+                    return item.outgoing
+                        ? snapshot.provisionalLocalOutgoingPrimaryIDs.contains(primary)
+                        : snapshot.provisionalLiveIncomingPrimaryIDs.contains(primary)
                   }) else {
                 return .reject
             }
@@ -2140,6 +2135,7 @@ struct ChatTimelineStorePresentationEpoch: Equatable {
     let inSearchMode: Bool
     let revealedSensitiveMediaPrimaries: Set<String>
     let canPinMessages: Bool
+    var botInlineAllowed: Bool = false
 }
 
 enum ChatTimelineStorePresentationEpochPolicy {
@@ -2261,7 +2257,8 @@ struct ChatTimelineStoreSnapshotApplyCoordinator {
     ) -> ChatTimelineStoreSnapshotReceiveDisposition {
         guard candidateBindingGeneration == bindingGeneration,
               snapshot.cause == .storeChange ||
-                snapshot.cause == .localOutgoingAdmission else {
+                snapshot.cause == .localOutgoingAdmission ||
+                snapshot.cause == .liveIncomingAdmission else {
             return .ignored
         }
         let newestSeenGeneration = [
@@ -2491,6 +2488,7 @@ class ChatViewController: MessagesViewController {
         }
         var queryIds: String?
         var isRead: Bool
+        var isUnresolvedLiveUnread: Bool = false
         var selectedSearchResultId: String? = nil
         var isHadHistoryGap: Bool = false
         var tailed: Bool = false
@@ -2509,6 +2507,31 @@ class ChatViewController: MessagesViewController {
         
         var avatarUrl: String?
         var attributedAuthor: NSAttributedString? = nil
+        var botKeyboards: [BotKeyboard] = []
+        var botKeyboardReferencePrimaries: [String] = []
+        var botKeyboardPreviewEnabled = false
+        var botKeyboardPreviewTapEnabled = false
+        var botKeyboardRevision: Int64 = 0
+
+        var botKeyboardPreviewRows: [[String]] {
+            guard botKeyboardPreviewEnabled else { return [] }
+            return botKeyboards.filter { $0.kind == .inline }.flatMap { $0.rows.map { $0.map(\.label) } }
+        }
+
+        var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] {
+            guard botKeyboardPreviewEnabled, botKeyboardPreviewTapEnabled, botKeyboardRevision > 0,
+                  botKeyboardReferencePrimaries.count == botKeyboards.count else { return [] }
+            return botKeyboards.enumerated().filter { $0.element.kind == .inline }.flatMap { referenceIndex, keyboard in
+                keyboard.rows.map { row in
+                    row.compactMap { button -> BotKeyboardInlinePreviewButton? in
+                        guard let handle = BotKeyboardInlineHandle.make(sourcePrimary: primary, revision: botKeyboardRevision,
+                            referenceIndex: referenceIndex, referencePrimary: botKeyboardReferencePrimaries[referenceIndex],
+                            button: button) else { return nil }
+                        return BotKeyboardInlinePreviewButton(label: button.label, handle: handle)
+                    }
+                }
+            }
+        }
         
         static func compareContent(_ a: ChatViewController.Datasource, _ b: ChatViewController.Datasource) -> Bool {
             return a.primary == b.primary &&
@@ -2527,8 +2550,14 @@ class ChatViewController: MessagesViewController {
                 a.archivedId == b.archivedId &&
                 a.mamArchiveId == b.mamArchiveId &&
                 a.isRead == b.isRead &&
+                a.isUnresolvedLiveUnread == b.isUnresolvedLiveUnread &&
                 ChatViewController.Datasource.iconForMetadata(for: a.errorMetadata) == ChatViewController.Datasource.iconForMetadata(for: b.errorMetadata) &&
                 a.messageWarningText == b.messageWarningText &&
+                a.botKeyboards == b.botKeyboards &&
+                a.botKeyboardReferencePrimaries == b.botKeyboardReferencePrimaries &&
+                a.botKeyboardPreviewEnabled == b.botKeyboardPreviewEnabled &&
+                a.botKeyboardPreviewTapEnabled == b.botKeyboardPreviewTapEnabled &&
+                a.botKeyboardRevision == b.botKeyboardRevision &&
                 a.selectedSearchResultId == b.selectedSearchResultId &&
                 a.queryIds == b.queryIds &&
 //                a.tailed == b.tailed &&
@@ -2572,6 +2601,7 @@ class ChatViewController: MessagesViewController {
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
             xabberInputView?.stickerOwner = stickerSelectionOwner
+            rebindBotCommandCatalogIfVisible()
         }
     }
 
@@ -2581,6 +2611,7 @@ class ChatViewController: MessagesViewController {
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
+            rebindBotCommandCatalogIfVisible()
         }
     }
 
@@ -2591,6 +2622,7 @@ class ChatViewController: MessagesViewController {
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
             xabberInputView?.stickerOwner = stickerSelectionOwner
+            rebindBotCommandCatalogIfVisible()
         }
     }
 
@@ -2640,6 +2672,10 @@ class ChatViewController: MessagesViewController {
     var archiveWindowStateTask: Task<Void, Never>?
     var archiveLiveEdgeAdmissionTask: Task<Void, Never>?
     var archiveLocalOutgoingAdmissionTask: Task<Void, Never>?
+    var archiveLiveIncomingAdmissionTask: Task<Void, Never>?
+    var archivePendingLiveIncomingPrimaryIDs: [String] = []
+    var archivePendingLiveIncomingConnectionGeneration: UInt64?
+    var archiveLiveIncomingAdmissionInFlightID: UUID?
     var archivePendingLocalOutgoingAdmissions:
         [String: ChatTimelineLocalOutgoingAdmission] = [:]
     var archiveLocalOutgoingAdmissionInFlightPrimaryIDs: Set<String> = []
@@ -2657,9 +2693,13 @@ class ChatViewController: MessagesViewController {
     var archiveEnginePresentationDemandEngine: AccountArchiveEngine?
     var archivePreparedOpenIntent: ArchiveWindowIntent?
     var archivePreparedOpenRequest: ChatOpenMessageRequest?
-    var archiveWindowState: ArchiveWindowState?
+    var archiveWindowState: ArchiveWindowState? {
+        didSet { refreshBotStartVisibility() }
+    }
     var archiveWindowActivity: ArchiveWindowActivity = .idle
-    var archiveWindowIntent: ArchiveWindowIntent?
+    var archiveWindowIntent: ArchiveWindowIntent? {
+        didSet { refreshBotStartVisibility() }
+    }
     var archiveWindowApplyGeneration: UInt64 = 0
     var archiveWindowAuthoritativeEmptyApplyGeneration: UInt64?
     var archiveWindowAuthoritativeEmptyMappingGeneration: Int?
@@ -2676,6 +2716,7 @@ class ChatViewController: MessagesViewController {
         ChatCommittedTimelineLocalPresentationToken?
     var committedTimelineSensitiveRevealRemapPending = false
     var committedTimelineSensitiveRevealRemapRetryCount = 0
+    var committedTimelineBotInlineRemapPending = false
     var archiveWindowAtomicApplyRetryCount = 0
     var archiveWindowAtomicApplyRetryWorkItem: DispatchWorkItem?
     var archiveHistoryFailureVisibleSnapshot: ChatArchiveFailureVisibleSnapshot?
@@ -2703,6 +2744,7 @@ class ChatViewController: MessagesViewController {
         didSet {
             rebuildScrollResidentMetadata()
             assert(Thread.isMainThread, "Chat datasource geometry is main-owned")
+            if exactVisibleReadWriting { exactVisibleReadResampleRequested = true }
             self.lastReadVisibleGeometrySignature = nil
             _ = self.readVisiblePresentationCoordinator
                 .invalidateUnstartedFlushesForGeometryChange()
@@ -2842,6 +2884,27 @@ class ChatViewController: MessagesViewController {
     lazy var scheduledMessageActionCoordinator = ScheduledMessageActionCoordinator(service: scheduledMessageService)
     var sendOptionsContextMenu: ContextMenu?
     private var scheduledMessagesComposerButtonToken: NotificationToken?
+    private var botCommandCatalogToken: NotificationToken?
+    private var botCommandAccountStatus: Disposable?
+    private var botCommandSnapshot: BotCatalogSnapshot?
+    func currentBotWebAppNode(for text: String) -> String? {
+        guard xabberInputView?.botCommandsAllowed == true else { return nil }
+        return BotCommandsProjection.webAppNode(snapshot: botCommandSnapshot, text: text)
+    }
+    private var botCommandLanguage: String?
+    private var botCommandSuggestions: [ComposerBotCommandSuggestion] = []
+    private var botCommandObservationGeneration: UInt64 = 0
+    private var botCommandCatalogRevision: UInt64 = 0
+    private var botStartReceiptToken: NotificationToken?
+    private var botStartRosterToken: NotificationToken?
+    private var botStartBlockToken: NotificationToken?
+    private var botStartHistoryToken: NotificationToken?
+    private var botStartChatToken: NotificationToken?
+    private var botStartVisibilityRefresh: (() -> Void)?
+    private var botStartRetryConfirmed = false
+    private var botReplyMessageToken: NotificationToken?
+    private var botReplyReceiptToken: NotificationToken?
+    private var botReplySnapshot: BotReplyChatProjection.Snapshot?
     
 // ForwardedMessages
     var forwardedIds: BehaviorRelay<Set<String>> = BehaviorRelay(value: Set<String>())
@@ -4046,7 +4109,8 @@ class ChatViewController: MessagesViewController {
         }
         let results = realm
             .objects(ResourceStorageItem.self)
-            .filter("owner == %@ AND jid == %@", self.owner, self.jid)
+            .filter("owner == %@ AND jid == %@ AND statusExt != %@", self.owner, self.jid,
+                    ResourceStorageItem.pendingGroupStatusExt)
             .sorted(by: [
                 SortDescriptor(keyPath: "timestamp", ascending: false),
                 SortDescriptor(keyPath: "priority", ascending: false)
@@ -4367,6 +4431,16 @@ class ChatViewController: MessagesViewController {
     internal var readVisibleStableLayoutRetryWorkItem: DispatchWorkItem? = nil
     internal let readVisiblePresentationCoordinator =
         ChatReadVisiblePresentationCoordinator()
+    // Main-owned state for bounded, exact reads of late live rows.
+    private var exactVisibleReadRealm: Realm?
+    private var exactVisibleReadOpening = false
+    private var exactVisibleReadWriting = false
+    private var exactVisibleReadResampleRequested = false
+    private var exactVisibleReadCapacityExceeded = false
+    private var exactVisibleReadPending: [String: (
+        row: ChatReadVisibleRowPresentationIdentity, generation: UInt64
+    )] = [:]
+    private var exactVisibleReadInFlight: Set<String> = []
     internal var lastReadVisibleGeometrySignature:
         ChatReadVisibleGeometrySignature? = nil
     internal var readVisiblePresentationSnapshotProvider:
@@ -4417,6 +4491,14 @@ class ChatViewController: MessagesViewController {
           ChatObserverModelOnlyAssimilationRejectionReason?) -> Void)?
     internal var readBoundaryPrecommitBarrierForTests:
         ((ChatScrollVisibleRow) -> Void)?
+    internal var lateVisibleReadTerminalForTests: ((Bool) -> Void)?
+    internal var lateVisibleReadDidQueueForTests: (() -> Void)?
+    internal var lateVisibleReadOpenForTests:
+        ((@escaping (Result<Realm, Error>) -> Void) -> Void)?
+    internal var lateVisibleReadPendingPrimariesForTests: Set<String> {
+        assert(Thread.isMainThread)
+        return Set(exactVisibleReadPending.keys)
+    }
     internal var readVisibleItemFrameProviderForTests:
         ((IndexPath) -> CGRect?)?
     /// Deterministic seams for exercising the real transient-highlight
@@ -4602,14 +4684,16 @@ class ChatViewController: MessagesViewController {
     internal var lastAppliedChatKeyboardLayoutSignature: ChatKeyboardLayoutUpdateSignature?
     internal var currentChatKeyboardVisibleHeight: CGFloat = 0
     internal var lastDockedStickerPanelKeyboard: (height: CGFloat, viewSize: CGSize)?
-    internal var stickerKeyboardHandoffHeight: CGFloat?
     internal var inlineStickerPanel: ChatStickerPickerViewController?
     internal var inlineStickerPanelHeightConstraint: NSLayoutConstraint?
-    internal var stickerKeyboardResponder: ChatStickerKeyboardResponder?
-    internal var stickerKeyboardInputView: ChatStickerKeyboardInputView? {
-        stickerKeyboardResponder?.keyboardController.keyboard
-    }
     internal var isInlineStickerPanelVisible = false
+    internal var fallbackStickerPanelDragActive = false
+    internal var fallbackStickerPanelDragSettling = false
+    internal var fallbackStickerPanelDragGeneration: UInt = 0
+    internal var fallbackStickerPanelDragBoundsSize: CGSize = .zero
+    internal var fallbackStickerPanelDragOffset: CGFloat = 0
+    internal var fallbackStickerPanelActivationDistance: CGFloat = 0
+    internal var fallbackStickerPanelComposerAccessibilityHidden = false
     internal weak var stickerPackSettingsController: ChatStickerPackSettingsViewController?
 
     private var isReconcilingFocusedComposerLayout = false
@@ -5540,8 +5624,8 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        reconcileFallbackStickerPanelInteractiveBounds()
         updateInlineStickerPanelLayout()
-        reconcileStickerKeyboardHandoff()
         updateTopPanelNavigationLayout()
         commitPendingWidthTransitionLayoutRemapIfReady()
         recordWidthTransitionLayoutFinalizationObservationIfNeeded()
@@ -5628,6 +5712,9 @@ class ChatViewController: MessagesViewController {
         self.installSearchNavigationButtons()
         
         self.messagesCollectionView.keyboardDismissMode = .interactive
+        self.messagesCollectionView.panGestureRecognizer.addTarget(
+            self, action: #selector(handleStickerPanelChatPan(_:))
+        )
         let initialLayoutMetrics = ChatComposerKeyboardLayoutMetrics.make(
             visualHeight: inputHeight,
             visibleKeyboardHeight: 0,
@@ -5725,13 +5812,15 @@ class ChatViewController: MessagesViewController {
         committedTimelineLocalPresentationToken = nil
         committedTimelineSensitiveRevealRemapPending = false
         committedTimelineSensitiveRevealRemapRetryCount = 0
+        committedTimelineBotInlineRemapPending = false
         let bindingGeneration =
             timelineStoreSnapshotApplyCoordinator.replaceBinding()
         guard let session = timelineSession else { return }
 
         session.onSnapshot = { [weak self, weak session] snapshot in
             guard snapshot.cause == .storeChange ||
-                    snapshot.cause == .localOutgoingAdmission else {
+                    snapshot.cause == .localOutgoingAdmission ||
+                    snapshot.cause == .liveIncomingAdmission else {
                 return
             }
             DispatchQueue.main.async { [weak self, weak session] in
@@ -5741,6 +5830,9 @@ class ChatViewController: MessagesViewController {
                     session: session,
                     bindingGeneration: bindingGeneration
                 )
+                if snapshot.cause == .storeChange, self.timelineSession === session {
+                    self.drainPendingLiveIncomingAdmissions()
+                }
             }
         }
     }
@@ -5793,6 +5885,13 @@ class ChatViewController: MessagesViewController {
             timelineStoreSnapshotApplyCoordinator.bindingGeneration
         guard self.timelineSession === session else { return }
 
+        if pending.generation != session.snapshot.generation,
+           let reprepared = session.reprepareLivePresentation(pending) {
+            receiveTimelineStoreSnapshot(
+                reprepared, session: session, bindingGeneration: bindingGeneration
+            )
+            return
+        }
         switch timelineStoreSnapshotPresentationAction(
             for: pending,
             session: session
@@ -5858,7 +5957,8 @@ class ChatViewController: MessagesViewController {
             inSearchMode: mappingContext.inSearchMode,
             revealedSensitiveMediaPrimaries:
                 mappingContext.revealedSensitiveMediaPrimaries,
-            canPinMessages: mappingContext.canPinMessages
+            canPinMessages: mappingContext.canPinMessages,
+            botInlineAllowed: mappingContext.botInlineAllowed
         )
     }
 
@@ -5918,7 +6018,7 @@ class ChatViewController: MessagesViewController {
             return
         }
         guard session.snapshot.generation == snapshot.generation else {
-            let reprepared = session.reprepareLocalOutgoingPresentation(
+            let reprepared = session.reprepareLivePresentation(
                 snapshot
             )
             finishTimelineStoreSnapshotApply(
@@ -5981,13 +6081,17 @@ class ChatViewController: MessagesViewController {
         let outgoingInsertions = insertedPrimaryIDs.intersection(
             snapshot.provisionalLocalOutgoingPrimaryIDs
         )
+        let introducesIncoming = !insertedPrimaryIDs.isDisjoint(
+            with: snapshot.provisionalLiveIncomingPrimaryIDs
+        )
         let shouldAlignToNewest = !outgoingInsertions.isEmpty && (
             isNearBottom() || outgoingInsertions.contains { primary in
                 guard let item = snapshot.item(primary: primary) else { return false }
                 return XMPPMessageScheduleManager.deliveredScheduleID(in: item) == nil
             }
         )
-        let restoreAnchor = shouldAlignToNewest
+        let pinsBottom = shouldAlignToNewest || (introducesIncoming && isNearBottom())
+        let restoreAnchor = pinsBottom
             ? nil
             : captureTimelineStoreSnapshotAnchor(
                 retainedPrimaryIDs: mappedPrimaryIDs
@@ -6028,7 +6132,7 @@ class ChatViewController: MessagesViewController {
             invalidateLayout: false,
             preparedLayouts: mappingResult.layoutSnapshot,
             suppressDefaultBottomScroll: true,
-            forceBottomAlignmentTarget: shouldAlignToNewest
+            forceBottomAlignmentTarget: pinsBottom
                 ? .newestRealMessage
                 : nil,
             anchorRestorePhase: restoreAnchor == nil ? .none : .applyTransaction,
@@ -6051,6 +6155,9 @@ class ChatViewController: MessagesViewController {
                         self.timelineSession === session
                 } else {
                     remainsAuthorized = false
+                }
+                if didCommit && remainsAuthorized && introducesIncoming && !pinsBottom {
+                    self.shouldShowScrollDownButton.accept(true)
                 }
                 self.finishTimelineStoreSnapshotApply(
                     generation: snapshot.generation,
@@ -6235,6 +6342,7 @@ class ChatViewController: MessagesViewController {
         committedTimelineLocalPresentationToken = nil
         committedTimelineSensitiveRevealRemapPending = false
         committedTimelineSensitiveRevealRemapRetryCount = 0
+        committedTimelineBotInlineRemapPending = false
         timelineStoreSnapshotApplyCoordinator.invalidateBinding()
     }
 
@@ -6908,14 +7016,17 @@ class ChatViewController: MessagesViewController {
             return
         }
 
-        if let height = stickerKeyboardHandoffHeight {
-            keyboardTopConstraint.isActive = false
-            bottomConstraint.constant = -max(0, height - chatComposerVisualHeight)
-            bottomConstraint.isActive = true
-        } else {
-            bottomConstraint.isActive = false
-            keyboardTopConstraint.isActive = true
-        }
+        bottomConstraint.isActive = false
+        keyboardTopConstraint.constant = -minimizedAppKeyboardInset
+        keyboardTopConstraint.isActive = true
+    }
+
+    private var minimizedAppKeyboardInset: CGFloat {
+        guard currentChatKeyboardVisibleHeight > 0,
+              let scene = viewIfLoaded?.window?.windowScene,
+              let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator,
+              coordinator.minimizedBotAppAffects(view) else { return 0 }
+        return BotMiniAppMinimizedBar.height + BotMiniAppMinimizedBar.contentSpacing
     }
 
     internal var chatComposerVisualHeight: CGFloat {
@@ -6935,18 +7046,18 @@ class ChatViewController: MessagesViewController {
         includesRestingComposerFrame: Bool = false
     ) -> ChatComposerKeyboardLayoutMetrics {
         let visualHeight = explicitVisualHeight ?? chatComposerVisualHeight
-        if let height = stickerKeyboardHandoffHeight {
-            return ChatComposerKeyboardLayoutMetrics(
-                visualHeight: visualHeight,
-                collectionObstructionHeight: height
-            )
-        }
-        let metrics = ChatComposerKeyboardLayoutMetrics.make(
+        let baseMetrics = ChatComposerKeyboardLayoutMetrics.make(
             visualHeight: visualHeight,
             visibleKeyboardHeight: self.currentChatKeyboardVisibleHeight,
             bottomSafeAreaHeight: self.view.safeAreaInsets.bottom,
             searchOwnsKeyboard: self.isChatSearchInputKeyboardOwned,
             stickerPanelHeight: isInlineStickerPanelVisible ? inlineStickerPanelContentHeight : nil
+        )
+        let replyObstruction: CGFloat = isInlineStickerPanelVisible || isChatSearchInputKeyboardOwned
+            ? 0 : (xabberInputView?.botReplyObstruction ?? 0)
+        let metrics = ChatComposerKeyboardLayoutMetrics(
+            visualHeight: baseMetrics.visualHeight,
+            collectionObstructionHeight: baseMetrics.collectionObstructionHeight + minimizedAppKeyboardInset + replyObstruction
         )
         guard !isInlineStickerPanelVisible, !self.isChatSearchInputKeyboardOwned,
               let inputView = self.xabberInputView,
@@ -6963,7 +7074,7 @@ class ChatViewController: MessagesViewController {
         let actualObstruction = max(0, self.view.bounds.maxY - inputView.frame.minY)
         return ChatComposerKeyboardLayoutMetrics(
             visualHeight: metrics.visualHeight,
-            collectionObstructionHeight: max(metrics.collectionObstructionHeight, actualObstruction)
+            collectionObstructionHeight: max(metrics.collectionObstructionHeight, actualObstruction + replyObstruction)
         )
     }
 
@@ -6992,15 +7103,15 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func reconcileChatCollectionInsetsWithVisibleComposer() {
-        guard !isInlineStickerPanelVisible, stickerKeyboardHandoffHeight == nil,
+        guard !isInlineStickerPanelVisible,
               !self.isChatSearchInputKeyboardOwned,
               let inputView = self.xabberInputView,
               inputView.superview === self.view,
               inputView.frame.height > 0 else {
             return
         }
-        let actualObstruction = max(0, self.view.bounds.maxY - inputView.frame.minY)
-        let lowerObstruction = max(0, self.view.bounds.maxY - inputView.frame.maxY)
+        let actualObstruction = max(0, self.view.bounds.maxY - inputView.frame.minY) + inputView.botReplyObstruction
+        let lowerObstruction = max(0, self.view.bounds.maxY - inputView.frame.maxY - minimizedAppKeyboardInset)
         self.currentChatKeyboardVisibleHeight = lowerObstruction > self.view.safeAreaInsets.bottom + 0.5
             ? lowerObstruction : 0
         let expectedBottomInset = actualObstruction + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing
@@ -7946,6 +8057,7 @@ class ChatViewController: MessagesViewController {
             return
         }
         self.lastReadVisibleGeometrySignature = signature
+        if self.exactVisibleReadWriting { self.exactVisibleReadResampleRequested = true }
         _ = self.readVisiblePresentationCoordinator
             .invalidateUnstartedFlushesForGeometryChange()
         if scheduleStableRetry {
@@ -8207,13 +8319,225 @@ class ChatViewController: MessagesViewController {
             meaningfullyVisibleReadPrimaries: meaningfullyVisiblePrimaries,
             work: [.advanceReadBoundary]
         )
-        guard let target = ChatScrollFramePlanner().plan(
+        let decision = ChatScrollFramePlanner().plan(
             request: request,
             currentReadPosition: self.currentViewportReadBoundaryPosition()
-        ).readTarget else {
-            return false
-        }
+        )
+        self.scheduleExactVisibleReads(decision.visibleUnreadForExactRead)
+        guard let target = decision.readTarget else { return false }
         return self.advanceReadBoundaryIfStillMeaningfullyVisible(to: target)
+    }
+
+    /// Late or membership-unresolved live rows require an exact visible read.
+    /// The normal date-range path can acknowledge unrelated unseen history.
+    internal func scheduleExactVisibleReads(_ rows: [ChatScrollVisibleRow]) {
+        assert(Thread.isMainThread)
+        guard !rows.isEmpty, conversationType == .regular,
+              canAdvanceReadStateFromVisiblePresentation() else { return }
+        synchronizeReadVisibleGeometryEpoch(scheduleStableRetry: false)
+        let identities = meaningfullyVisibleRealMessagePresentationIdentitiesForRead(
+            indexPaths: rows.map { IndexPath(item: 0, section: $0.section) }
+        )
+        let allVisibleIdentities = meaningfullyVisibleRealMessagePresentationIdentitiesForRead()
+        let generation = readVisiblePresentationCoordinator.generation
+        exactVisibleReadPending = exactVisibleReadPending.filter { entry in
+            guard let visible = allVisibleIdentities[entry.key] else { return false }
+            return entry.value.generation == generation && visible.matchesByteExact(entry.value.row)
+        }
+        for row in rows {
+            guard let identity = identities[row.primary] else { continue }
+            if exactVisibleReadInFlight.contains(row.primary) {
+                exactVisibleReadResampleRequested = true
+                continue
+            }
+            guard exactVisibleReadPending.count + exactVisibleReadInFlight.count < 16 else {
+                exactVisibleReadCapacityExceeded = true
+                break
+            }
+            exactVisibleReadPending[row.primary] = (identity, generation)
+        }
+        startExactVisibleReadIfNeeded()
+    }
+
+    private func startExactVisibleReadIfNeeded() {
+        assert(Thread.isMainThread)
+        guard !exactVisibleReadPending.isEmpty, !exactVisibleReadWriting,
+              canAdvanceReadStateFromVisiblePresentation() else { return }
+        guard let realm = exactVisibleReadRealm else {
+            guard !exactVisibleReadOpening else { return }
+            exactVisibleReadOpening = true
+            let completion: (Result<Realm, Error>) -> Void = { [weak self] result in
+                guard let self else { return }
+                assert(Thread.isMainThread)
+                self.exactVisibleReadOpening = false
+                switch result {
+                case .success(let realm):
+                    self.exactVisibleReadRealm = realm
+                    self.startExactVisibleReadIfNeeded()
+                case .failure(let error):
+                    DDLogDebug("ChatViewController: exact visible read open failed: \(error.localizedDescription)")
+#if DEBUG || CHAT_PERFORMANCE_LAB
+                    self.lateVisibleReadTerminalForTests?(false)
+#endif
+                }
+            }
+#if DEBUG || CHAT_PERFORMANCE_LAB
+            if let openForTests = lateVisibleReadOpenForTests {
+                openForTests(completion)
+                return
+            }
+#endif
+            Realm.asyncOpen(configuration: .defaultConfiguration, callbackQueue: .main, callback: completion)
+            return
+        }
+
+        let candidates = exactVisibleReadPending
+        exactVisibleReadPending.removeAll()
+        exactVisibleReadInFlight = Set(candidates.keys)
+        exactVisibleReadWriting = true
+        let owner = self.owner
+        let jid = self.jid
+        let conversationType = self.conversationType
+        realm.beginAsyncWrite { [weak self] in
+            guard let self else { realm.cancelWrite(); return }
+            assert(Thread.isMainThread)
+            // The transaction may have refreshed Realm and run notifications.
+            // Re-sample the current UIKit state only after acquiring it.
+            self.synchronizeReadVisibleGeometryEpoch(scheduleStableRetry: false)
+            guard self.owner.utf8.elementsEqual(owner.utf8), self.jid.utf8.elementsEqual(jid.utf8),
+                  self.conversationType == conversationType,
+                  self.canAdvanceReadStateFromVisiblePresentation(),
+                  let chat = realm.object(ofType: LastChatsStorageItem.self,
+                    forPrimaryKey: LastChatsStorageItem.genPrimary(
+                        jid: jid, owner: owner, conversationType: conversationType
+                    )) else {
+                realm.cancelWrite()
+                self.finishExactVisibleRead(changed: false)
+                return
+            }
+            var changed = false
+            var changedStanzaIds: Set<String> = []
+            for (_, candidate) in candidates {
+                let expected = candidate.row
+                guard self.readVisiblePresentationCoordinator.generation == candidate.generation,
+                      self.canAdvanceReadStateFromVisiblePresentation(),
+                      self.scrollResidentMetadata.generation == expected.datasourceGeneration else { continue }
+                let path = IndexPath(item: 0, section: expected.section)
+                guard let item = self.datasourceItem(at: path), !item.isFakeMessage,
+                      self.readVisibleMessageIdentity(for: item).matchesByteExact(expected.message),
+                      let frame = self.currentReadVisibleItemFrame(at: path),
+                      ChatReadVisiblePresentationPolicy.isMeaningfullyVisible(
+                        itemFrame: frame, viewport: self.currentReadVisibleViewport()
+                      ), let message = realm.object(ofType: MessageStorageItem.self,
+                                                   forPrimaryKey: expected.message.primary),
+                      message.owner.utf8.elementsEqual(owner.utf8),
+                      message.opponent.utf8.elementsEqual(jid.utf8),
+                      message.conversationType == conversationType,
+                      message.messageId.utf8.elementsEqual(expected.message.messageId.utf8),
+                      message.sentDate == expected.message.sentDate,
+                      !message.outgoing, !message.isRead, !message.isDeleted,
+                      !message.isLocallyHiddenByReport, message.messageId.isNotEmpty else { continue }
+                let isRuntime = message.unreadCounterBucket == .runtime
+                let isUnknownLive = message.liveUnreadMembershipUnknown &&
+                    ["direct", "carbon"].contains(message.liveUnreadIngressKind_)
+                guard isRuntime || isUnknownLive else { continue }
+                // A previously read copy on another resource can lack a local
+                // read time. Starting its afterburn now could extend its TTL.
+                if isUnknownLive && message.afterburnInterval > 0 &&
+                    message.readDate <= 1 && message.burnDate <= 1 && message.autoDeleteExpiresAt <= 0 {
+                    continue
+                }
+                // No lock, dispatch or await between this final main-owned
+                // presentation gate and the first Realm property mutation.
+                guard self.owner.utf8.elementsEqual(owner.utf8), self.jid.utf8.elementsEqual(jid.utf8),
+                      self.conversationType == conversationType,
+                      self.canAdvanceReadStateFromVisiblePresentation(),
+                      self.readVisiblePresentationCoordinator.generation == candidate.generation else { continue }
+                message.isRead = true
+                guard DeferredDisplayedMarkerStore.enqueueVisibleRead(message, in: realm) else {
+                    realm.cancelWrite()
+                    self.finishExactVisibleRead(changed: false)
+                    return
+                }
+                message.state = .read
+                let now = Date().timeIntervalSince1970
+                if message.readDate <= 1 && !(isUnknownLive && message.afterburnInterval > 0) {
+                    message.readDate = now
+                }
+                if message.afterburnInterval > 0 && message.autoDeleteExpiresAt <= 0 && message.burnDate <= 1 {
+                    message.burnDate = (message.readDate > 1 ? message.readDate : now) + message.afterburnInterval
+                }
+                if isRuntime {
+                    LastChatUnreadCounter.removeUnreadContribution(for: message, from: chat)
+                }
+                if message.archivedId.isNotEmpty { changedStanzaIds.insert(message.archivedId) }
+                changed = true
+            }
+            guard changed else {
+                realm.cancelWrite()
+                self.finishExactVisibleRead(changed: false)
+                return
+            }
+            let committedStanzaIds = changedStanzaIds
+            realm.commitAsyncWrite(self.makeExactVisibleReadCommitCompletion(
+                owner: owner, jid: jid, conversationType: conversationType.rawValue,
+                stanzaIds: committedStanzaIds
+            ))
+        }
+#if DEBUG || CHAT_PERFORMANCE_LAB
+        lateVisibleReadDidQueueForTests?()
+#endif
+    }
+
+    private func finishExactVisibleRead(changed: Bool) {
+        assert(Thread.isMainThread)
+        exactVisibleReadWriting = false
+        exactVisibleReadInFlight.removeAll()
+        let shouldResample = exactVisibleReadResampleRequested ||
+            (exactVisibleReadCapacityExceeded && changed)
+        exactVisibleReadResampleRequested = false
+        exactVisibleReadCapacityExceeded = false
+#if DEBUG || CHAT_PERFORMANCE_LAB
+        lateVisibleReadTerminalForTests?(changed)
+#endif
+        guard shouldResample || changed else { return }
+        let generation = readVisiblePresentationCoordinator.generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.readVisiblePresentationCoordinator.generation == generation,
+                  self.canAdvanceReadStateFromVisiblePresentation() else { return }
+            if shouldResample {
+                _ = self.advanceReadBoundaryFromVisibleMessages(
+                    indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+                )
+            } else {
+                self.startExactVisibleReadIfNeeded()
+            }
+        }
+    }
+
+    internal func makeExactVisibleReadCommitCompletion(
+        owner: String, jid: String, conversationType: String, stanzaIds: Set<String>,
+        clearNotifications: @escaping (String, String, String, Set<String>) -> Void = {
+            NotifyManager.shared.clearExactMessageNotifications(
+                owner: $0, jid: $1, conversationType: $2, stanzaIds: $3
+            )
+        },
+        kickDeferredMarker: @escaping (String, String, String) -> Void = { owner, jid, rawType in
+            guard let type = ClientSynchronizationManager.ConversationType(rawValue: rawType) else { return }
+            DeferredDisplayedMarkerCoordinator.shared.kick(owner: owner, jid: jid, conversationType: type)
+        }
+    ) -> (Error?) -> Void {
+        { [weak self] error in
+            if let error {
+                DDLogDebug("ChatViewController: exact visible read commit failed: \(error.localizedDescription)")
+            } else {
+                if !stanzaIds.isEmpty {
+                    clearNotifications(owner, jid, conversationType, stanzaIds)
+                }
+                kickDeferredMarker(owner, jid, conversationType)
+            }
+            self?.finishExactVisibleRead(changed: error == nil)
+        }
     }
 
     @discardableResult
@@ -8233,9 +8557,24 @@ class ChatViewController: MessagesViewController {
 
         self.setViewportReadBoundaryTarget(target)
         self.messagesToReadObserver.accept(Set<String>())
-        AccountManager.shared.find(for: self.owner)?.messages.readMessage(target.primary, last: false)
-        self.rebuildUnreadMentionItems()
-        self.refreshUnreadMentionsNavigatorState(animated: true)
+        let result = AccountManager.shared.find(for: self.owner)?
+            .messages.readMessage(target.primary, last: false) ?? .notPerformed
+        if result == .blockedByUnresolved {
+            // Range read cannot acknowledge an unseen unresolved row. Keep
+            // the visible rows eligible for individual proof-gated reads.
+            let generation = self.readVisiblePresentationCoordinator.generation
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
+                      self.readVisiblePresentationCoordinator.generation == generation,
+                      self.canAdvanceReadStateFromVisiblePresentation() else { return }
+                _ = self.advanceReadBoundaryFromVisibleMessages(
+                    indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+                )
+            }
+        } else if result == .committed {
+            self.rebuildUnreadMentionItems()
+            self.refreshUnreadMentionsNavigatorState(animated: true)
+        }
         return true
     }
 
@@ -8357,6 +8696,11 @@ class ChatViewController: MessagesViewController {
                 .resumeAfterApplicationForeground(
                     snapshot: self.readVisiblePresentationSnapshot()
                 )
+            if self.conversationType == .regular {
+                _ = self.advanceReadBoundaryFromVisibleMessages(
+                    indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+                )
+            }
             _ = self.flushPendingVisibleReadTarget()
             self.retryPendingVisibleUnreadMentionReconciliation()
         }
@@ -8725,6 +9069,7 @@ class ChatViewController: MessagesViewController {
 
         self.lowPrioritySubscribtions()
         self.observeScheduledMessagesForComposerButton()
+        self.observeBotCommandCatalog()
         self.setupEncryptedChat()
         UIView.performWithoutAnimation {
             self.configureNavbar()
@@ -8768,7 +9113,6 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        restoreStickerKeyboardIfNeeded()
         ChatComposerFirstFocusDiagnostics.shared.noteChatViewDidAppear()
         if self.isHandlingCancelledInteractiveReappearance {
             self.isHandlingCancelledInteractiveReappearance = false
@@ -8996,6 +9340,7 @@ class ChatViewController: MessagesViewController {
         self.certificateUpdateTimer?.invalidate()
         self.certificateUpdateTimer = nil
         self.pendingNavigationTransitionWork.removeAll(keepingCapacity: false)
+        self.stopObservingBotCommandCatalog()
         self.scheduledMessagesComposerButtonToken?.invalidate()
         self.scheduledMessagesComposerButtonToken = nil
         self.readVisiblePresentationCoordinator.invalidatePresentation()
@@ -9141,8 +9486,10 @@ class ChatViewController: MessagesViewController {
         self.archiveWindowStateTask?.cancel()
         self.archiveLiveEdgeAdmissionTask?.cancel()
         self.archiveLocalOutgoingAdmissionTask?.cancel()
+        self.archiveLiveIncomingAdmissionTask?.cancel()
         self.archiveWindowActivityTask?.cancel()
         self.archiveSearchStateTask?.cancel()
+        self.stopObservingBotCommandCatalog()
         self.scheduledMessagesComposerButtonToken?.invalidate()
         self.unsubscribe()
         self.removeObservers()
@@ -9580,4 +9927,529 @@ extension ChatViewController: TappedPhotoInMediaGalleryDelegate {
         navigationController?.popViewController(animated: true)
     }
     
+}
+
+
+/// Converts immutable catalog snapshots into composer data without retaining Realm objects.
+enum BotCommandsProjection {
+    static func firstWebAppNode(snapshot: BotCatalogSnapshot?) -> String? {
+        BotMiniAppCommandSelection.firstNode(in: snapshot)
+    }
+
+    static func webAppNode(snapshot: BotCatalogSnapshot?, text: String) -> String? {
+        guard text.first == "/", let snapshot, snapshot.isBot, !snapshot.accessDenied,
+              let data = snapshot.data,
+              let commands = try? JSONDecoder().decode([BotCommand].self, from: data),
+              let first = text.split(whereSeparator: { $0.isWhitespace }).first,
+              first.first == "/", first.count > 1 else { return nil }
+        let node = String(first.dropFirst())
+        return commands.contains(where: { $0.node == node && $0.kind == "webapp" }) ? node : nil
+    }
+
+    static func suggestions(snapshot: BotCatalogSnapshot?, languageTag: String, eligible: Bool) -> [ComposerBotCommandSuggestion] {
+        guard eligible, let snapshot, snapshot.isBot, !snapshot.accessDenied,
+              let data = snapshot.data,
+              let commands = try? JSONDecoder().decode([BotCommand].self, from: data) else { return [] }
+        return commands.filter(\.isExecutable).map { command in
+            ComposerBotCommandSuggestion(node: command.node,
+                                         title: command.localizedName(languageTag: languageTag),
+                                         detail: command.localizedDescription(languageTag: languageTag))
+        }
+    }
+}
+
+private enum BotStartFlights {
+    private static let lock = NSLock()
+    private static var active = Set<String>()
+    static let processSession = UUID().uuidString
+
+    static func begin(_ key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return active.insert(key).inserted
+    }
+
+    static func end(_ key: String) {
+        lock.lock()
+        active.remove(key)
+        lock.unlock()
+    }
+}
+
+enum BotStartSubscriptionDecision: Equatable {
+    case sendStart
+    case requestSubscription
+    case awaitRoster
+
+    static func decide(subscribed: Bool, pending: Bool, requested: Bool, allowRetry: Bool = false, rosterReady: Bool = false, sameSession: Bool = false) -> Self {
+        if subscribed || pending { return .sendStart }
+        return !requested || (allowRetry && rosterReady && !sameSession) ? .requestSubscription : .awaitRoster
+    }
+}
+
+enum BotStartConnectionPolicy {
+    static func isCurrent(expected: UInt64?, actual: UInt64?, sameStream: Bool, authenticated: Bool) -> Bool {
+        guard let expected, let actual else { return false }
+        return sameStream && authenticated && expected == actual
+    }
+}
+
+enum BotStartExecution {
+    enum Result: Equatable {
+        case admitted(String)
+        case unavailable
+        case awaitRoster
+    }
+
+    static func run(
+        decision: BotStartSubscriptionDecision,
+        isCurrent: () -> Bool,
+        recordSubscription: () -> Bool,
+        subscribe: () -> Void,
+        admit: () -> String
+    ) -> Result {
+        guard isCurrent() else { return .unavailable }
+        switch decision {
+        case .requestSubscription:
+            guard recordSubscription(), isCurrent() else { return .unavailable }
+            subscribe()
+        case .awaitRoster:
+            return .awaitRoster
+        case .sendStart:
+            break
+        }
+        guard isCurrent() else { return .unavailable }
+        let messageID = admit()
+        return messageID.isEmpty ? .unavailable : .admitted(messageID)
+    }
+}
+
+extension ChatViewController {
+    /// Refresh when the archive state or composer text changes without a Realm write.
+    internal func refreshBotStartVisibility() {
+        botStartVisibilityRefresh?()
+    }
+
+    private static func botStartHasKnownHistory(in realm: Realm, owner: String, jid: String) -> Bool {
+        let chat = realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular))
+        if chat?.lastMessage != nil || chat?.lastMessageId.isEmpty == false ||
+            chat?.syncSnapshotLastArchiveId?.isEmpty == false { return true }
+        return !realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND isDeleted == false",
+            owner, jid, ClientSynchronizationManager.ConversationType.regular.rawValue
+        ).isEmpty
+    }
+
+    private func stopObservingBotCommandCatalog() {
+        botCommandObservationGeneration &+= 1
+        invalidateBotInlineScopeLease()
+        botStartVisibilityRefresh = nil
+        botStartHistoryToken?.invalidate()
+        botStartHistoryToken = nil
+        botStartChatToken?.invalidate()
+        botStartChatToken = nil
+        botReplyMessageToken?.invalidate()
+        botReplyMessageToken = nil
+        botReplyReceiptToken?.invalidate()
+        botReplyReceiptToken = nil
+        botReplySnapshot = nil
+        botCommandCatalogToken?.invalidate()
+        botCommandCatalogToken = nil
+        botStartReceiptToken?.invalidate()
+        botStartReceiptToken = nil
+        botStartRosterToken?.invalidate()
+        botStartRosterToken = nil
+        botStartBlockToken?.invalidate()
+        botStartBlockToken = nil
+        botStartRetryConfirmed = false
+        botCommandAccountStatus?.dispose()
+        botCommandAccountStatus = nil
+        botCommandSnapshot = nil
+        botCommandLanguage = nil
+        botCommandSuggestions = []
+        if isViewLoaded {
+            xabberInputView?.botCommandsAllowed = false
+            xabberInputView?.botCommandScope = nil
+            xabberInputView?.botCommandSuggestionsProvider = nil
+            xabberInputView?.botMiniAppAvailable = false
+            xabberInputView?.botMiniAppAction = nil
+            xabberInputView?.botStartVisible = false
+            xabberInputView?.botStartEnabled = false
+            xabberInputView?.botStartAction = nil
+            xabberInputView?.botReplyPanelEnabled = false
+            xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
+        }
+    }
+
+    private func rebindBotCommandCatalogIfVisible() {
+        guard isViewLoaded else { return }
+        stopObservingBotCommandCatalog()
+        guard view.window != nil else { return }
+        observeBotCommandCatalog()
+    }
+
+    #if DEBUG || CHAT_PERFORMANCE_LAB
+    internal func setBotCommandObservationForTests(active: Bool) {
+        if active { observeBotCommandCatalog() } else { stopObservingBotCommandCatalog() }
+    }
+    #endif
+
+    private func observeBotCommandCatalog() {
+        stopObservingBotCommandCatalog()
+        guard conversationType == .regular, !owner.isEmpty,
+              let bare = XMPPJID(string: jid)?.bare, bare != owner,
+              XMPPJID(string: bare)?.isServer == false,
+              let account = AccountManager.shared.find(for: owner),
+              let realm = try? WRealm.safe() else { return }
+        let owner = self.owner
+        let generation = botCommandObservationGeneration
+        let results = realm.objects(BotCatalogStorageItem.self).filter("owner == %@ AND jid == %@", owner, bare)
+        let receiptKey = [bare, owner].prp()
+        let refreshMiniApp: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            let snapshot = BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)
+            self.xabberInputView?.botMiniAppAvailable = !blocked &&
+                BotCommandsProjection.firstWebAppNode(snapshot: snapshot) != nil
+        }
+        xabberInputView?.botMiniAppAction = { [weak self, weak account] in
+            guard let self, let account, Thread.isMainThread,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  !self.isInSelectionMode.value, !self.inSearchMode.value,
+                  let scene = self.viewIfLoaded?.window?.windowScene,
+                  scene.activationState == .foregroundActive,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe(),
+                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,
+                  let node = BotCommandsProjection.firstWebAppNode(
+                    snapshot: BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)) else { return }
+            if let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator,
+               coordinator.minimizedBotApp?.resumeForComposer(appID: node, owner: owner, bot: bare,
+                   sceneID: scene.session.persistentIdentifier) == true { return }
+
+            let lease = self.botInlineScopeLease
+            let leaseToken = lease.watch(scene)
+
+            let uiIsCurrent: () -> Bool = { [weak self, weak account, weak scene] in
+                guard let self, let account, let scene, Thread.isMainThread,
+                      lease.isCurrent(leaseToken),
+                      self.botCommandObservationGeneration == generation,
+                      self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                      self.conversationType == .regular,
+                      self.viewIfLoaded?.window?.windowScene === scene,
+                      scene.activationState == .foregroundActive,
+                      AccountManager.shared.find(for: owner) === account,
+                      let realm = try? WRealm.safe(),
+                      realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil else { return false }
+                return BotCommandsProjection.firstWebAppNode(
+                    snapshot: BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)) == node
+            }
+            guard let attempt = self.beginBotWebAppAttempt(account: account, peer: bare, scene: scene,
+                                                           appID: node, isCurrent: uiIsCurrent) else {
+                self.showBotWebAppFailure()
+                return
+            }
+            account.action { user, stream in
+                let senderIsCurrent: () -> Bool = { [weak account, weak stream] in
+                    guard let account, let stream, user === account,
+                          lease.isCurrent(leaseToken),
+                          AccountManager.shared.find(for: owner) === account,
+                          user.presences.canPersistBotCatalog,
+                          let realm = try? WRealm.safe() else { return false }
+                    realm.refresh()
+                    guard realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,
+                          BotCommandsProjection.firstWebAppNode(
+                            snapshot: BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)) == node else { return false }
+                    return BotStartConnectionPolicy.isCurrent(expected: attempt.stream,
+                        actual: user.archiveEngineConnectionGeneration(for: stream),
+                        sameStream: stream === user.xmppStream,
+                        authenticated: stream.isAuthenticated) &&
+                        user.sendReadiness.snapshot.canFlushApplicationStanzas
+                }
+                let failed: (Bool) -> Void = { [weak self, weak account] uncertain in
+                    guard let account else { return }
+                    let canceled = uncertain ? account.botWebAppLaunches.cancelUncertain(attempt)
+                                             : account.botWebAppLaunches.cancelUnsent(attempt)
+                    guard canceled else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, uiIsCurrent() else { return }
+                        self.showBotWebAppFailure()
+                    }
+                }
+                guard user.sendBotWebAppWithoutQueue(peer: bare, node: node,
+                                                     isCurrent: senderIsCurrent, onFailure: failed) != nil else {
+                    failed(false)
+                    return
+                }
+            }
+        }
+        var observedInlineEligibility =
+            BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true &&
+            realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+        let refreshInline: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let allowed = BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true &&
+                realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+            let changed = allowed != observedInlineEligibility
+            observedInlineEligibility = allowed
+            let displayedStateIsStale = self.datasource.contains {
+                !$0.isFakeMessage && $0.botKeyboards.contains(where: { $0.kind == .inline }) &&
+                    $0.botKeyboardPreviewEnabled != allowed
+            }
+            if changed || displayedStateIsStale {
+                self.requestBotInlineKeyboardRemap()
+            }
+        }
+        let refreshReply: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let allowed = self.botCommandSnapshot?.isBot == true &&
+                realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
+            let snapshot = allowed ? BotReplyChatProjection.current(in: realm, owner: owner, peer: bare) : nil
+            guard snapshot != self.botReplySnapshot || self.xabberInputView?.botReplyPanelEnabled != (snapshot != nil) else { return }
+            self.botReplySnapshot = snapshot
+            guard let snapshot else {
+                self.xabberInputView?.botReplyPanelEnabled = false
+                self.xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
+                return
+            }
+            let rows = snapshot.keyboard.rows.map { row in
+                row.map { BotKeyboardGridView.Item(id: String($0.documentIndex), label: $0.label) }
+            }
+            self.xabberInputView?.configureBotReplyPanel(rows: rows, placeholder: snapshot.keyboard.placeholder) { [weak self, weak account] id in
+                guard let self, let account, let buttonIndex = Int(id), let window = self.view.window else { return }
+                let isCurrent: () -> Bool = { [weak self, weak account, weak window] in
+                    guard let self, let account, let window,
+                          self.isViewLoaded, self.view.window === window,
+                          self.botCommandObservationGeneration == generation,
+                          self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                          self.conversationType == .regular,
+                          self.xabberInputView?.botReplyPanelEnabled == true,
+                          self.xabberInputView?.botReplyPanel.isHidden == false,
+                          AccountManager.shared.find(for: owner) === account,
+                          let realm = try? WRealm.safe(),
+                          realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil,
+                          BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true,
+                          BotReplyChatProjection.current(in: realm, owner: owner, peer: bare) == snapshot else { return false }
+                    return true
+                }
+                guard isCurrent() else { self.rebindBotCommandCatalogIfVisible(); return }
+                let id = account.messages.sendBotKeyboardReply(to: bare, sourcePrimary: snapshot.sourcePrimary,
+                    revision: snapshot.revision, keyboardIndex: 0, buttonIndex: buttonIndex, isCurrent: isCurrent)
+                if id.isEmpty {
+                    self.view.makeToast(L10n.text("unexpected_error", fallback: "Unexpected error"))
+                }
+            }
+            self.xabberInputView?.botReplyPanelEnabled = true
+        }
+        botReplyMessageToken = BotReplyChatProjection.candidates(in: realm, owner: owner, peer: bare)
+            .observe { _ in refreshReply() }
+        botReplyReceiptToken = realm.objects(BotKeyboardReplyReceipt.self)
+            .filter("owner == %@ AND jid == %@", owner, bare).observe { _ in refreshReply() }
+        let refreshStart: () -> Void = { [weak self, weak account] in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return }
+            let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            let receipt = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey)
+            let chat = realm.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: bare, owner: owner, conversationType: .regular))
+            let isAuthoritativeEmpty: Bool
+            if case .authoritativeEmpty(target: .latest, freshnessToken: _) = self.archiveWindowState,
+               self.archiveWindowIntent?.conversation == self.archiveEngineConversationKey,
+               self.archiveWindowIntent?.locator == .latest {
+                isAuthoritativeEmpty = true
+            } else {
+                isAuthoritativeEmpty = false
+            }
+            let hasDraft = chat?.draftMessage?.isEmpty == false ||
+                self.xabberInputView?.textField.text?.isEmpty == false
+            self.xabberInputView?.botStartVisible = self.botCommandSnapshot?.isBot == true
+                && !blocked && isAuthoritativeEmpty && !hasDraft
+                && !Self.botStartHasKnownHistory(in: realm, owner: owner, jid: bare)
+                && (receipt?.messageID.isEmpty ?? true)
+            self.xabberInputView?.botStartEnabled = !blocked && account.xmppStream.isAuthenticated
+        }
+        botStartVisibilityRefresh = refreshStart
+        xabberInputView?.botStartAction = { [weak self, weak account] in
+            guard let self, let account, self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  self.xabberInputView?.botStartVisible == true,
+                  self.xabberInputView?.textField.text?.isEmpty != false,
+                  AccountManager.shared.find(for: owner) === account,
+                  BotStartFlights.begin(receiptKey) else { return }
+            self.xabberInputView?.botStartEnabled = false
+            let allowRetry = self.botStartRetryConfirmed
+            let finish: (Bool, Bool) -> Void = { [weak self] success, awaitingRoster in
+                BotStartFlights.end(receiptKey)
+                DispatchQueue.main.async {
+                    guard let self, self.botCommandObservationGeneration == generation else { return }
+                    self.botStartRetryConfirmed = awaitingRoster
+                    refreshStart()
+                    if awaitingRoster {
+                        self.view.makeToast(L10n.text("bot_start_subscription_unconfirmed", fallback: "Subscription not confirmed. Reconnect and tap Start to retry."))
+                    } else if !success {
+                        self.view.makeToast(L10n.text("unexpected_error", fallback: "Unexpected error"))
+                    }
+                }
+            }
+            account.action { user, stream in
+                let expectedGeneration = user.archiveEngineConnectionGeneration(for: stream)
+                let session = expectedGeneration.map { "\(BotStartFlights.processSession)-\($0)" } ?? ""
+                let current = {
+                    guard AccountManager.shared.find(for: owner) === user,
+                          user.presences.canPersistBotCatalog,
+                          BotStartConnectionPolicy.isCurrent(expected: expectedGeneration,
+                              actual: user.archiveEngineConnectionGeneration(for: stream),
+                              sameStream: stream === user.xmppStream,
+                              authenticated: stream.isAuthenticated),
+                          let realm = try? WRealm.safe() else { return false }
+                    let chat = realm.object(ofType: LastChatsStorageItem.self,
+                        forPrimaryKey: LastChatsStorageItem.genPrimary(jid: bare, owner: owner, conversationType: .regular))
+                    return realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil &&
+                        BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)?.isBot == true &&
+                        chat?.draftMessage?.isEmpty != false &&
+                        !Self.botStartHasKnownHistory(in: realm, owner: owner, jid: bare)
+                }
+                guard current(), let realm = try? WRealm.safe() else { finish(false, false); return }
+                guard user.roster.isInitialRosterAuthoritative else {
+                    user.roster.requestInitialRosterForBotStartIfNeeded(stream)
+                    finish(false, true)
+                    return
+                }
+                let continueStart: () -> Void = {
+                    guard current(), let currentRealm = try? WRealm.safe() else { finish(false, false); return }
+                    let roster = currentRealm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: bare, owner: owner))
+                    let subscribed = roster?.subscribtion == .to || roster?.subscribtion == .both
+                    let pending = roster?.ask == .out || roster?.ask == .both
+                    let receipt = currentRealm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey)
+                    let requested = receipt?.subscriptionRequested == true
+                    let sameSession = requested && (receipt?.subscriptionSession.isEmpty != false || receipt?.subscriptionSession == session)
+                    let decision = BotStartSubscriptionDecision.decide(subscribed: subscribed, pending: pending, requested: requested,
+                                                                        allowRetry: allowRetry, rosterReady: user.roster.isInitialRosterAuthoritative,
+                                                                        sameSession: sameSession)
+                    let result = BotStartExecution.run(
+                        decision: decision,
+                        isCurrent: current,
+                        recordSubscription: { user.messages.recordBotSubscriptionRequest(to: bare, allowRetry: allowRetry, session: session, isCurrent: current) },
+                        subscribe: { user.presences.subscribe(stream, jid: bare) },
+                        admit: { user.messages.sendBotStart(to: bare, isCurrent: current) }
+                    )
+                    switch result {
+                    case .admitted: finish(true, false)
+                    case .awaitRoster: finish(false, true)
+                    case .unavailable: finish(false, false)
+                    }
+                }
+                if realm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: bare, owner: owner)) != nil {
+                    continueStart()
+                } else {
+                    user.roster.setContact(stream, jid: bare, mutationMode: .acknowledged) { _, _, success in
+                        guard success else { finish(false, false); return }
+                        user.action { _, _ in continueStart() }
+                    }
+                }
+            }
+        }
+        botStartReceiptToken = realm.objects(BotStartReceipt.self).filter("primary == %@", receiptKey).observe { _ in refreshStart() }
+        botStartRosterToken = realm.objects(RosterStorageItem.self).filter("primary == %@", RosterStorageItem.genPrimary(jid: bare, owner: owner)).observe { _ in refreshStart() }
+        botStartHistoryToken = realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@",
+            owner, bare, ClientSynchronizationManager.ConversationType.regular.rawValue
+        ).observe { _ in refreshStart() }
+        botStartChatToken = realm.objects(LastChatsStorageItem.self).filter("primary == %@",
+            LastChatsStorageItem.genPrimary(jid: bare, owner: owner, conversationType: .regular)
+        ).observe { _ in refreshStart() }
+        botStartBlockToken = realm.objects(BlockStorageItem.self).filter("primary == %@", receiptKey).observe { [weak self, weak account] _ in
+            guard let self, let account,
+                  self.botCommandObservationGeneration == generation,
+                  AccountManager.shared.find(for: owner) === account,
+                  let currentRealm = try? WRealm.safe() else { return }
+            let blocked = currentRealm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
+            self.xabberInputView?.refreshBotCommandSuggestions()
+            refreshMiniApp()
+            refreshStart()
+            refreshReply()
+            refreshInline()
+            if !blocked {
+                account.action { user, stream in user.botCatalog.fetch(jid: bare, on: stream) }
+            }
+        }
+        xabberInputView?.botCommandSuggestionsProvider = { [weak self, weak account] in
+            guard let self, let account,
+                  AccountManager.shared.find(for: owner) === account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  let realm = try? WRealm.safe(),
+                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bare, owner].prp()) == nil else { return [] }
+            let language = LocalizationRuntime.shared.context.locale.identifier
+            if self.botCommandLanguage != language {
+                self.botCommandSuggestions = BotCommandsProjection.suggestions(snapshot: self.botCommandSnapshot, languageTag: language, eligible: true)
+                self.botCommandLanguage = language
+            }
+            return self.botCommandSuggestions
+        }
+        botCommandAccountStatus = account.statusState.asObservable()
+            .map { $0 != .offline }
+            .distinctUntilChanged()
+            .observe(on: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self, weak account] online in
+                guard let self, let account,
+                      self.botCommandObservationGeneration == generation,
+                      self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                      AccountManager.shared.find(for: owner) === account else { return }
+                self.botCommandCatalogRevision &+= 1
+                self.xabberInputView?.botCommandScope = ComposerBotCommandScope(
+                    owner: owner, jid: bare, revision: self.botCommandCatalogRevision
+                )
+                refreshStart()
+                guard online, let currentRealm = try? WRealm.safe(),
+                      currentRealm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil else { return }
+                account.action { user, stream in
+                    user.botCatalog.fetch(jid: bare, on: stream)
+                }
+            })
+        botCommandCatalogToken = results.observe { [weak self, weak account] _ in
+            guard let self, let account,
+                  AccountManager.shared.find(for: owner) === account,
+                  self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular, let realm = try? WRealm.safe() else { return }
+            self.botCommandSnapshot = BotCatalogStore(owner: owner).snapshot(jid: bare, realm: realm)
+            self.botCommandLanguage = nil
+            self.botCommandCatalogRevision &+= 1
+            self.xabberInputView?.botCommandScope = ComposerBotCommandScope(
+                owner: owner, jid: bare, revision: self.botCommandCatalogRevision
+            )
+            let blocked = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) != nil
+            self.xabberInputView?.botCommandsAllowed = !blocked && self.botCommandSnapshot?.isBot == true
+            self.xabberInputView?.refreshBotCommandSuggestions()
+            refreshMiniApp()
+            refreshStart()
+            refreshReply()
+            refreshInline()
+        }
+    }
 }

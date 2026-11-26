@@ -3431,10 +3431,19 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
             Observable
                 .collection(from: realm.objects(ResourceStorageItem.self).filter("owner IN %@", enabledOwners))
-                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
                 .skip(1)
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
                 .subscribe(onNext: { _ in
                     self.scheduleProjectionRefresh(.resource)
+                })
+                .disposed(by: datasetBag)
+
+            Observable
+                .collection(from: realm.objects(BotCatalogStorageItem.self).filter("owner IN %@", enabledOwners))
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+                .skip(1)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.resource)
                 })
                 .disposed(by: datasetBag)
 
@@ -4471,8 +4480,18 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         synchronizedVCardTitlesByIdentity[presentationKey] = title
                     }
             }
-            let rosterJIDs = Array(Set(collectionItems.compactMap { $0.rosterItem?.jid }))
+            // Group presence is keyed directly by group JID and need not have
+            // a linked roster contact. Keep it in the batched resource lookup.
+            let rosterJIDs = Array(Set(collectionItems.flatMap { item -> [String] in
+                var jids = item.rosterItem.map { [$0.jid] } ?? []
+                if item.conversationType == .group { jids.append(GroupStorageKey.bareJID(item.jid)) }
+                return jids
+            }))
             var resourcesByIdentity: [String: ResourceStorageItem] = [:]
+            var groupResourcesByIdentity: [String: ResourceStorageItem] = [:]
+            let groupResourceTypes: Set<String> = [RosterItemEntity.groupchat.rawValue,
+                RosterItemEntity.privateChat.rawValue, RosterItemEntity.incognitoChat.rawValue,
+                ResourceStorageItem.pendingGroupStatusExt]
             if collectionOwners.isNotEmpty && rosterJIDs.isNotEmpty {
                 syncLatencyWorkCounter.record(.resourceQuery)
                 realm.objects(ResourceStorageItem.self)
@@ -4480,10 +4499,24 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     .sorted(by: [SortDescriptor(keyPath: "timestamp", ascending: false),
                         SortDescriptor(keyPath: "priority", ascending: false)])
                     .forEach { resource in
-                        let key = [resource.owner, resource.jid].prp()
-                        if resourcesByIdentity[key] == nil { resourcesByIdentity[key] = resource }
+                        if groupResourceTypes.contains(resource.statusExt) {
+                            let key = GroupStorageKey.groupPrimary(owner: resource.owner, groupJID: resource.jid)
+                            if let current = groupResourcesByIdentity[key] {
+                                // An offline resource must not hide another live one.
+                                if current.status == .offline && resource.status != .offline {
+                                    groupResourcesByIdentity[key] = resource
+                                }
+                            } else {
+                                groupResourcesByIdentity[key] = resource
+                            }
+                        } else {
+                            let key = [resource.owner, resource.jid].prp()
+                            if resourcesByIdentity[key] == nil { resourcesByIdentity[key] = resource }
+                        }
                     }
             }
+            let botPrimaryKeys = Set(realm.objects(BotCatalogStorageItem.self)
+                .filter("owner IN %@ AND isBot == true", collectionOwners).map(\.primary))
             let enabledAccountCount = max(enabledAccounts.value.count, AccountManager.shared.users.count)
             
             let invites = showsSpecialMessageBanners
@@ -4628,14 +4661,22 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 
                 let subscriptionRequest: Bool = item.rosterItem?.isThereSubscriptionRequest() ?? false
                 
-                let primaryResource = item.rosterItem.flatMap {
-                    resourcesByIdentity[[$0.owner, $0.jid].prp()]
+                let primaryResource: ResourceStorageItem?
+                if item.conversationType == .group {
+                    primaryResource = groupResourcesByIdentity[
+                        GroupStorageKey.groupPrimary(owner: item.owner, groupJID: item.jid)
+                    ]
+                } else {
+                    primaryResource = item.rosterItem.flatMap {
+                        resourcesByIdentity[[$0.owner, $0.jid].prp()]
+                    }
                 }
+                let isBot = botPrimaryKeys.contains([item.jid, item.owner].prp())
                 let fingerprint = Self.rowFingerprint(chat: item, message: presentationLastMessage,
                     projection: synchronizedPreview, resource: primaryResource,
                     devices: signalDeviceStateByKey[self.datasourceKey(jid: item.jid, owner: item.owner)] ?? [],
                     requiresVerification: verificationRequiredKeys.contains(self.datasourceKey(jid: item.jid, owner: item.owner)),
-                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? ""))
+                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? "") + "|bot:" + String(isBot))
                 if let cached = self.rowRenderCache[item.primary], cached.fingerprint == fingerprint {
                     self.syncLatencyWorkCounter.record(.rowHit)
                     return cached.row
@@ -4838,7 +4879,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     isMute: item.isMuted,
                     isSynced: item.isSynced,
                     status: isSavedConversation ? SavedMessagesChatListPresentationPolicy.status : primaryResource?.status ?? .offline,
-                    entity: isSavedConversation ? SavedMessagesChatListPresentationPolicy.entity : primaryResource?.entity ?? .contact,
+                    entity: isSavedConversation ? SavedMessagesChatListPresentationPolicy.entity : BotBadgeProjection.entity(
+                        resource: primaryResource?.entity, isBot: isBot, conversationType: item.conversationType
+                    ),
                     conversationType: item.conversationType,
                     unread: presentationLastMessage?.outgoing ?? false ? 0 : item.unread,
                     unreadString: nil,

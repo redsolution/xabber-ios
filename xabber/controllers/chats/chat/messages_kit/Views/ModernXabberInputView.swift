@@ -1272,6 +1272,54 @@ class ModernXabberInputView: UIView {
         }
     }
 
+    final class BotCommandPanel: UIView, UITableViewDataSource, UITableViewDelegate {
+        private let table = UITableView(frame: .zero, style: .plain)
+        private var commands: [ComposerBotCommandSuggestion] = []
+        var onSelect: ((ComposerBotCommandSuggestion) -> Void)?
+        var tableViewRowCount: Int { commands.count }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            let surface = UIVisualEffectView(effect: NativeGlassBarStyle.makeEffect(role: .sheet, interactive: true))
+            NativeGlassBarStyle.applySurface(to: surface, role: .sheet, cornerStyle: .fixed(14), interactive: true)
+            addSubview(surface)
+            surface.fillSuperview()
+            table.backgroundColor = .clear
+            table.dataSource = self
+            table.delegate = self
+            surface.contentView.addSubview(table)
+            table.fillSuperview()
+            isHidden = true
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func update(_ commands: [ComposerBotCommandSuggestion]) {
+            self.commands = commands
+            isHidden = commands.isEmpty
+            table.reloadData()
+        }
+
+        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { commands.count }
+
+        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            let command = commands[indexPath.row]
+            cell.textLabel?.text = "/\(command.node) — \(command.title)"
+            cell.detailTextLabel?.text = command.detail
+            cell.textLabel?.adjustsFontForContentSizeCategory = true
+            cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
+            cell.backgroundColor = .clear
+            return cell
+        }
+
+        func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            guard commands.indices.contains(indexPath.row) else { return }
+            onSelect?(commands[indexPath.row])
+        }
+    }
+
     final class MentionSuggestionsPanel: UIView, UITableViewDataSource, UITableViewDelegate {
 
         final class SuggestionCell: UITableViewCell {
@@ -2244,8 +2292,15 @@ class ModernXabberInputView: UIView {
     private var mainInputTrailingToRootConstraint: NSLayoutConstraint?
     private var mainInputTrailingToTimerConstraint: NSLayoutConstraint?
     private var mainInputTrailingToRecordConstraint: NSLayoutConstraint?
+    private var mainInputTrailingToBotMiniAppConstraint: NSLayoutConstraint?
+    private var botMiniAppTrailingToRecordConstraint: NSLayoutConstraint?
+    private var botMiniAppTrailingToRootConstraint: NSLayoutConstraint?
+    private var timerTrailingToRecordConstraint: NSLayoutConstraint?
+    private var timerTrailingToBotMiniAppConstraint: NSLayoutConstraint?
     private var contentViewTopToGlassConstraint: NSLayoutConstraint?
     private var contentViewTopToContextPreviewConstraint: NSLayoutConstraint?
+    private var textFieldLeadingToContentConstraint: NSLayoutConstraint?
+    private var textFieldLeadingToBotCommandConstraint: NSLayoutConstraint?
     private var textFieldTrailingToContentConstraint: NSLayoutConstraint?
     private var textFieldTrailingToScheduledButtonConstraint: NSLayoutConstraint?
     private var textFieldTrailingToSendButtonConstraint: NSLayoutConstraint?
@@ -2838,6 +2893,84 @@ class ModernXabberInputView: UIView {
     var mentionAllCandidateProvider: ((String) -> ComposerMentionCandidate?)? = nil
     var mentionMembersCountProvider: (() -> Int)? = nil
     var mentionUsersReloadHandler: (() -> Void)? = nil
+    /// The owner supplies the current account-scoped, localized catalogue.
+    var botCommandSuggestionsProvider: (() -> [ComposerBotCommandSuggestion])? {
+        didSet { refreshBotCommandSuggestions() }
+    }
+    /// The owner disables commands while editing, recording, blocked, or switching chats.
+    var botCommandsAllowed: Bool = false {
+        didSet { refreshBotCommandSuggestions() }
+    }
+    var botCommandScope: ComposerBotCommandScope? {
+        didSet {
+            if botCommandScope != oldValue { hideBotCommands() }
+            refreshBotCommandSuggestions()
+        }
+    }
+    private let botCommandPanel = BotCommandPanel(frame: .zero)
+    private lazy var botCommandDismissGesture: UITapGestureRecognizer = {
+        let gesture = UITapGestureRecognizer(target: self, action: #selector(dismissBotCommandMenuFromOutside))
+        gesture.name = "chat-bot-commands-dismiss"
+        gesture.cancelsTouchesInView = false
+        gesture.delaysTouchesEnded = false
+        gesture.delegate = self
+        return gesture
+    }()
+    private var dismissedBotCommandQuery: ComposerBotCommandQuery?
+    /// Disabled until the owner supplies a verified reply snapshot and router.
+    var botReplyPanelEnabled = false { didSet { layoutBotReplyPanel() } }
+    private(set) lazy var botReplyPanel: BotReplyKeyboardPanel = {
+        let panel = BotReplyKeyboardPanel()
+        panel.isHidden = true
+        panel.onSizeChange = { [weak self] in self?.layoutBotReplyPanel() }
+        return panel
+    }()
+    private(set) var botReplyObstruction: CGFloat = 0
+    private var botReplySavedPlaceholder: String?
+    private var botReplyAppliedPlaceholder: String?
+    #if DEBUG
+    let botReplyPreviewPanel: BotReplyKeyboardPreviewPanel = {
+        let panel = BotReplyKeyboardPreviewPanel()
+        panel.isHidden = true
+        return panel
+    }()
+    private var botReplyPreviewRows: [[String]] = []
+    #endif
+    private let botCommandButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.isHidden = true
+        return button
+    }()
+    private var botCommandMenuForced = false
+    private var presentedBotCommandScope: ComposerBotCommandScope?
+    var botMiniAppAction: (() -> Void)? { didSet { updateBotMiniAppAvailability() } }
+    var botMiniAppAvailable = false { didSet { updateBotMiniAppAvailability() } }
+    let botMiniAppButton: UIButton = {
+        let button = UIButton(type: .system)
+        let configuration = UIImage.SymbolConfiguration(pointSize: NativeGlassBarStyle.iconSize, weight: .regular)
+        button.setImage(UIImage(systemName: "newspaper", withConfiguration: configuration), for: .normal)
+        button.tintColor = .secondaryLabel
+        button.isAccessibilityElement = true
+        button.accessibilityIdentifier = "chat.composer.bot_mini_app"
+        button.accessibilityLabel = L10n.text("mini_app_open", fallback: "Open mini app")
+        button.isHidden = true
+        ModernXabberInputView.applyDetachedGlassButtonStyle(to: button)
+        return button
+    }()
+    var botStartAction: (() -> Void)? { didSet { updateBotStartControl(); refreshBotCommandSuggestions() } }
+    var botStartVisible = false { didSet { updateBotStartControl(); refreshBotCommandSuggestions() } }
+    var botStartEnabled = false { didSet { updateBotStartControl() } }
+    let botStartButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.setTitle(L10n.text("bot_start", fallback: "Start"), for: .normal)
+        button.accessibilityIdentifier = "chat-bot-start"
+        button.backgroundColor = .clear
+        button.tintColor = .label
+        button.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.isHidden = true
+        return button
+    }()
     var groupMentionSenderRole: GroupMemberRole? = nil
     var groupMentionAllCapabilityGranted: Bool = false
     private var currentMentionQuery: ComposerMentionQueryState? = nil
@@ -2894,9 +3027,36 @@ class ModernXabberInputView: UIView {
     override func didMoveToSuperview() {
         super.didMoveToSuperview()
         guard self.superview != nil else {
+            self.botCommandDismissGesture.view?.removeGestureRecognizer(self.botCommandDismissGesture)
             self.mentionPanel.removeFromSuperview()
+            self.botCommandPanel.removeFromSuperview()
+            self.botReplyPanel.removeFromSuperview()
+            #if DEBUG
+            self.botReplyPreviewPanel.removeFromSuperview()
+            #endif
             self.hideStickerSuggestions()
             return
+        }
+        updateBotStartControl()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+            botCommandPanel.removeFromSuperview()
+            botReplyPanel.removeFromSuperview()
+            setBotReplyPresentation(visible: false, obstruction: 0)
+            #if DEBUG
+            botReplyPreviewPanel.removeFromSuperview()
+            #endif
+        } else {
+            refreshBotCommandSuggestions()
+            updateBotStartControl()
+            layoutBotReplyPanel()
+            #if DEBUG
+            layoutBotReplyPreview()
+            #endif
         }
     }
 
@@ -3080,17 +3240,32 @@ class ModernXabberInputView: UIView {
              .checkContactDevices, .pendingOptOut, .skeleton, .selection, .search:
             shouldLayoutRecord = false
         }
+        let shouldShowBotMiniApp = self.botMiniAppAvailable && self.botMiniAppAction != nil
+            && self.state == .normal && !self.isSelectionPanelShowed
+        if self.botMiniAppButton.isHidden == shouldShowBotMiniApp {
+            self.botMiniAppButton.isHidden = !shouldShowBotMiniApp
+        }
+        if self.botMiniAppButton.isEnabled != shouldShowBotMiniApp {
+            self.botMiniAppButton.isEnabled = shouldShowBotMiniApp
+        }
         let shouldTrailToTimer = !self.timerButton.isHidden && shouldLayoutRecord
-        let shouldTrailToRecord = !shouldTrailToTimer && shouldLayoutRecord
+        let shouldTrailToMiniApp = !shouldTrailToTimer && shouldShowBotMiniApp
+        let shouldTrailToRecord = !shouldTrailToTimer && !shouldShowBotMiniApp && shouldLayoutRecord
+        let miniAppBeforeRecord = shouldShowBotMiniApp && shouldLayoutRecord
 
         self.setConstraint(self.mainInputLeadingToAttachConstraint, active: shouldLeadToAttach)
         self.setConstraint(self.mainInputLeadingToRootConstraint, active: !shouldLeadToAttach)
         self.setConstraint(self.mainInputTrailingToTimerConstraint, active: shouldTrailToTimer)
+        self.setConstraint(self.mainInputTrailingToBotMiniAppConstraint, active: shouldTrailToMiniApp)
         self.setConstraint(self.mainInputTrailingToRecordConstraint, active: shouldTrailToRecord)
         self.setConstraint(
             self.mainInputTrailingToRootConstraint,
-            active: !shouldTrailToTimer && !shouldTrailToRecord
+            active: !shouldTrailToTimer && !shouldTrailToMiniApp && !shouldTrailToRecord
         )
+        self.setConstraint(self.botMiniAppTrailingToRecordConstraint, active: miniAppBeforeRecord)
+        self.setConstraint(self.botMiniAppTrailingToRootConstraint, active: !miniAppBeforeRecord)
+        self.setConstraint(self.timerTrailingToBotMiniAppConstraint, active: miniAppBeforeRecord)
+        self.setConstraint(self.timerTrailingToRecordConstraint, active: !miniAppBeforeRecord)
 
         self.updateTextFieldTrailingConstraint()
         self.setConstraint(
@@ -3100,11 +3275,24 @@ class ModernXabberInputView: UIView {
         self.startPositionRecordButton = self.recordButton.center
     }
 
+    private func updateBotMiniAppAvailability() {
+        guard self.didActivateComposerConstraints else { return }
+        self.updateComposerControlLayout()
+        self.setNeedsLayout()
+    }
+
+    @objc private func onBotMiniAppButtonTouchUp() {
+        guard self.botMiniAppAvailable, self.state == .normal,
+              !self.isSelectionPanelShowed, !self.botMiniAppButton.isHidden else { return }
+        self.botMiniAppAction?()
+    }
+
     private func updateTextFieldTrailingConstraint() {
         let shouldTrailToSend = self.state == .normal && self.currentComposerActionMode == .textSend
         let shouldTrailToScheduled = !shouldTrailToSend && !self.scheduledMessagesButton.isHidden
         let showStickerButton = self.stickerOwner != nil && self.state == .normal
             && !self.isSelectionPanelShowed && !self.textField.isHidden
+            && (self.textField.text ?? "").isEmpty
         if self.stickerButton.isHidden == showStickerButton {
             self.stickerButton.isHidden = !showStickerButton
         }
@@ -3116,6 +3304,16 @@ class ModernXabberInputView: UIView {
         self.setConstraint(self.textFieldTrailingToScheduledButtonConstraint, active: !showStickerButton && shouldTrailToScheduled)
         self.setConstraint(self.textFieldTrailingToContentConstraint, active: !showStickerButton && !shouldTrailToSend && !shouldTrailToScheduled)
         self.setConstraint(self.textFieldTrailingToStickerButtonConstraint, active: showStickerButton)
+    }
+
+    private func updateStickerButtonForText() {
+        guard self.didActivateComposerConstraints else { return }
+        let wasHidden = self.stickerButton.isHidden
+        self.updateTextFieldTrailingConstraint()
+        guard wasHidden != self.stickerButton.isHidden else { return }
+        self.setNeedsLayout()
+        self.layoutIfNeeded()
+        self.invalidateIntrinsicContentSize()
     }
 
     private func currentComposerContentHeight() -> CGFloat {
@@ -3195,6 +3393,7 @@ class ModernXabberInputView: UIView {
         self.addSubview(self.attachButton)
         self.addSubview(self.timerButton)
         self.addSubview(self.recordButton)
+        self.addSubview(self.botMiniAppButton)
         self.addSubview(self.recordLockButton)
         self.mainInputShadowView.clipsToBounds = false
         self.contentView.backgroundColor = .clear
@@ -3211,6 +3410,7 @@ class ModernXabberInputView: UIView {
             self.timerButton,
             self.sendButton,
             self.recordButton,
+            self.botMiniAppButton,
             self.recordLockButton
         ].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
         self.scheduledMessagesButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -3219,7 +3419,10 @@ class ModernXabberInputView: UIView {
         self.scheduledMessagesButton.setContentCompressionResistancePriority(.required, for: .vertical)
         self.mainInputGlassView.contentView.addSubview(self.contextPreviewPanel)
         self.mainInputGlassView.contentView.addSubview(self.contentView)
+        self.botStartButton.translatesAutoresizingMaskIntoConstraints = false
+        self.mainInputGlassView.contentView.addSubview(self.botStartButton)
         self.contentView.addSubview(self.textField)
+        self.contentView.addSubview(self.botCommandButton)
         self.contentView.addSubview(self.stickerButton)
         self.contentView.addSubview(self.scheduledMessagesButton)
         self.contentView.addSubview(self.sendButton)
@@ -3231,6 +3434,7 @@ class ModernXabberInputView: UIView {
         self.bringSubviewToFront(self.attachButton)
         self.bringSubviewToFront(self.timerButton)
         self.bringSubviewToFront(self.recordButton)
+        self.bringSubviewToFront(self.botMiniAppButton)
         self.bringSubviewToFront(self.recordLockButton)
         
         [
@@ -3262,8 +3466,18 @@ class ModernXabberInputView: UIView {
         }
         self.timerButton.addTarget(self,  action: #selector(self.onTimerButtonTouchUp), for: .touchUpInside)
         self.recordButton.addTarget(self, action: #selector(self.onRecordButtonTouchUp), for: .touchUpInside)
+        self.botMiniAppButton.addTarget(self, action: #selector(self.onBotMiniAppButtonTouchUp), for: .touchUpInside)
         self.sendButton.addTarget(self, action: #selector(self.onTextSendButtonTouchUp), for: .touchUpInside)
         self.scheduledMessagesButton.addTarget(self, action: #selector(self.onScheduledMessagesButtonTouchUp), for: .touchUpInside)
+        self.botCommandButton.tintColor = self.attachButton.tintColor
+        ModernXabberInputView.removeChrome(from: self.botCommandButton)
+        self.botCommandButton.translatesAutoresizingMaskIntoConstraints = false
+        self.botCommandButton.setTitle("/", for: .normal)
+        self.botCommandButton.accessibilityLabel = L10n.text("bot_commands", fallback: "Bot commands")
+        self.botCommandButton.accessibilityIdentifier = "chat-bot-commands"
+        self.botCommandButton.addTarget(self, action: #selector(self.openBotCommandMenu), for: .touchUpInside)
+        self.botCommandPanel.onSelect = { [weak self] item in self?.insertBotCommand(item) }
+        self.botStartButton.addTarget(self, action: #selector(self.onBotStart), for: .touchUpInside)
         self.recordLockButton.addTarget(self, action: #selector(self.onRecordLockButtonTouchUp), for: .touchUpInside)
         self.stateButton.addTarget(self,  action: #selector(self.onStateButtonTouchUp), for: .touchUpInside)
         self.recordPanel.onCancel = { [weak self] in
@@ -3330,6 +3544,13 @@ class ModernXabberInputView: UIView {
             if state != oldValue {
                 onComposerStateChange?(state)
             }
+            updateBotStartControl()
+            refreshBotCommandSuggestions()
+            updateBotMiniAppAvailability()
+            layoutBotReplyPanel()
+            #if DEBUG
+            layoutBotReplyPreview()
+            #endif
         }
     }
     
@@ -3343,6 +3564,7 @@ class ModernXabberInputView: UIView {
         if state != .normal {
             self.hideMentionSuggestions()
             self.hideStickerSuggestions()
+            self.hideBotCommands()
         }
         if state != .pendingOptOut {
             self.stateButton.accessibilityIdentifier = nil
@@ -3509,7 +3731,12 @@ class ModernXabberInputView: UIView {
         self.searchPanel.isHidden = !isSearchActive
     }
     
-    var isSelectionPanelShowed: Bool = false
+    var isSelectionPanelShowed: Bool = false {
+        didSet {
+            updateBotMiniAppAvailability()
+            refreshBotCommandSuggestions()
+        }
+    }
     
     public func showSelectionPanel() {
         self.textField.resignFirstResponder()
@@ -3622,6 +3849,7 @@ class ModernXabberInputView: UIView {
     private func showContextPreview(mode: ComposerContextPreviewView.Mode) {
         let wasShowingContextPreview = self.isContextPreviewShowed
         self.activeContextPreviewMode = mode
+        self.layoutBotReplyPanel()
         self.topInset = LiquidGlassMetrics.contextPreviewReservedHeight
         self.contextPreviewPanel.configure(mode: mode)
         self.contextPreviewPanel.isHidden = false
@@ -3642,6 +3870,7 @@ class ModernXabberInputView: UIView {
             return
         }
         self.activeContextPreviewMode = nil
+        self.layoutBotReplyPanel()
         self.topInset = 0
         self.update(screenHeight: self.screenHeight, keyboardHeight: self.keyboardHeight, animate: true) {
             self.contextPreviewPanel.isHidden = true
@@ -3735,10 +3964,32 @@ class ModernXabberInputView: UIView {
             equalTo: self.recordButton.leadingAnchor,
             constant: -LiquidGlassMetrics.buttonSpacing
         )
+        let mainTrailingToBotMiniApp = self.mainInputShadowView.trailingAnchor.constraint(
+            equalTo: self.botMiniAppButton.leadingAnchor,
+            constant: -LiquidGlassMetrics.buttonSpacing
+        )
+        let botMiniAppTrailingToRecord = self.botMiniAppButton.trailingAnchor.constraint(
+            equalTo: self.recordButton.leadingAnchor,
+            constant: -LiquidGlassMetrics.buttonSpacing
+        )
+        let botMiniAppTrailingToRoot = self.botMiniAppButton.trailingAnchor.constraint(equalTo: self.trailingAnchor)
+        let timerTrailingToRecord = self.timerButton.trailingAnchor.constraint(
+            equalTo: self.recordButton.leadingAnchor,
+            constant: -LiquidGlassMetrics.buttonSpacing
+        )
+        let timerTrailingToBotMiniApp = self.timerButton.trailingAnchor.constraint(
+            equalTo: self.botMiniAppButton.leadingAnchor,
+            constant: -LiquidGlassMetrics.buttonSpacing
+        )
         let contentTopToGlass = self.contentView.topAnchor.constraint(equalTo: self.mainInputGlassView.contentView.topAnchor)
         let contentTopToContextPreview = self.contentView.topAnchor.constraint(
             equalTo: self.contextPreviewPanel.bottomAnchor,
             constant: LiquidGlassMetrics.contextPreviewComposerGap
+        )
+        let textFieldLeadingToContent = self.textField.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor)
+        let textFieldLeadingToBotCommand = self.textField.leadingAnchor.constraint(
+            equalTo: self.botCommandButton.trailingAnchor,
+            constant: LiquidGlassMetrics.buttonSpacing
         )
         let textFieldTrailingToContent = self.textField.trailingAnchor.constraint(equalTo: self.contentView.trailingAnchor)
         let textFieldTrailingToScheduledButton = self.textField.trailingAnchor.constraint(
@@ -3758,15 +4009,26 @@ class ModernXabberInputView: UIView {
         self.mainInputTrailingToRootConstraint = mainTrailingToRoot
         self.mainInputTrailingToTimerConstraint = mainTrailingToTimer
         self.mainInputTrailingToRecordConstraint = mainTrailingToRecord
+        self.mainInputTrailingToBotMiniAppConstraint = mainTrailingToBotMiniApp
+        self.botMiniAppTrailingToRecordConstraint = botMiniAppTrailingToRecord
+        self.botMiniAppTrailingToRootConstraint = botMiniAppTrailingToRoot
+        self.timerTrailingToRecordConstraint = timerTrailingToRecord
+        self.timerTrailingToBotMiniAppConstraint = timerTrailingToBotMiniApp
         self.contentViewTopToGlassConstraint = contentTopToGlass
         self.contentViewTopToContextPreviewConstraint = contentTopToContextPreview
+        self.textFieldLeadingToContentConstraint = textFieldLeadingToContent
+        self.textFieldLeadingToBotCommandConstraint = textFieldLeadingToBotCommand
         self.textFieldTrailingToContentConstraint = textFieldTrailingToContent
         self.textFieldTrailingToScheduledButtonConstraint = textFieldTrailingToScheduledButton
         self.textFieldTrailingToSendButtonConstraint = textFieldTrailingToSendButton
         mainLeadingToRoot.isActive = false
         mainTrailingToRoot.isActive = false
         mainTrailingToTimer.isActive = false
+        mainTrailingToBotMiniApp.isActive = false
+        botMiniAppTrailingToRecord.isActive = false
+        timerTrailingToBotMiniApp.isActive = false
         contentTopToContextPreview.isActive = false
+        textFieldLeadingToBotCommand.isActive = false
         textFieldTrailingToScheduledButton.isActive = false
         textFieldTrailingToSendButton.isActive = false
 
@@ -3781,18 +4043,25 @@ class ModernXabberInputView: UIView {
             self.mainInputGlassView.topAnchor.constraint(equalTo: self.mainInputShadowView.topAnchor),
             self.mainInputGlassView.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
 
+            self.botStartButton.leadingAnchor.constraint(equalTo: self.mainInputGlassView.contentView.leadingAnchor),
+            self.botStartButton.trailingAnchor.constraint(equalTo: self.mainInputGlassView.contentView.trailingAnchor),
+            self.botStartButton.topAnchor.constraint(equalTo: self.mainInputGlassView.contentView.topAnchor),
+            self.botStartButton.bottomAnchor.constraint(equalTo: self.mainInputGlassView.contentView.bottomAnchor),
+
             self.attachButton.leadingAnchor.constraint(equalTo: self.leadingAnchor),
             self.attachButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
             self.attachButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
             self.attachButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
 
-            self.timerButton.trailingAnchor.constraint(
-                equalTo: self.recordButton.leadingAnchor,
-                constant: -LiquidGlassMetrics.buttonSpacing
-            ),
+            timerTrailingToRecord,
             self.timerButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
             self.timerButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
             self.timerButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+
+            botMiniAppTrailingToRoot,
+            self.botMiniAppButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
+            self.botMiniAppButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+            self.botMiniAppButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
 
             self.recordButton.trailingAnchor.constraint(equalTo: self.trailingAnchor),
             self.recordButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
@@ -3823,10 +4092,15 @@ class ModernXabberInputView: UIView {
             contentTopToGlass,
             self.contentView.bottomAnchor.constraint(equalTo: self.mainInputGlassView.contentView.bottomAnchor),
 
-            self.textField.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor),
+            textFieldLeadingToContent,
             textFieldTrailingToContent,
             self.textField.topAnchor.constraint(equalTo: self.contentView.topAnchor, constant: LiquidGlassMetrics.textVerticalInset),
             self.textField.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor, constant: -LiquidGlassMetrics.textVerticalInset),
+
+            self.botCommandButton.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor),
+            self.botCommandButton.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor),
+            self.botCommandButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+            self.botCommandButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
 
             self.stickerButton.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor),
             self.stickerButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.scheduledMessagesButtonWidth),
@@ -3856,6 +4130,11 @@ class ModernXabberInputView: UIView {
         self.synchronizeSearchPanelInteractivity()
         self.layoutLiquidGlassAppearance()
         self.layoutStickerSuggestions()
+        self.layoutBotCommands()
+        self.layoutBotReplyPanel()
+        #if DEBUG
+        self.layoutBotReplyPreview()
+        #endif
         if shouldResetRecordingButton {
             self.lastWidthForRecordingButtonReset = self.bounds.width
             self.resetRecordingButtonPositionAndVisibility(animated: false, enforceVisibility: false)
@@ -3966,6 +4245,7 @@ class ModernXabberInputView: UIView {
         [
             self.attachButton,
             self.timerButton,
+            self.botMiniAppButton,
             self.recordLockButton
         ].forEach {
             ModernXabberInputView.applyDetachedGlassButtonStyle(
@@ -3986,6 +4266,7 @@ class ModernXabberInputView: UIView {
         let alwaysVisibleChromeButtons = [
             self.attachButton,
             self.timerButton,
+            self.botMiniAppButton,
             self.recordLockButton
         ]
         alwaysVisibleChromeButtons.forEach { button in
@@ -4069,6 +4350,7 @@ class ModernXabberInputView: UIView {
         let rawText = textField.text ?? ""
         let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let previousVisualState = self.currentComposerTypingVisualState()
+        self.updateStickerButtonForText()
         
         self.textField.placeholderLabel.isHidden = !rawText.isEmpty
         self.message = trimmedText
@@ -4106,6 +4388,7 @@ class ModernXabberInputView: UIView {
         self.delegate?.onTextDidChange(to: trimmedText.isEmpty ? nil : trimmedText)
         self.updateMentionSuggestions()
         self.updateStickerSuggestions()
+        self.refreshBotCommandSuggestions()
     }
 
     func baseComposerAttributes() -> [NSAttributedString.Key: Any] {
@@ -4176,7 +4459,9 @@ class ModernXabberInputView: UIView {
         }
         self.isApplyingComposerMutation = false
         self.textField.placeholderLabel.isHidden = !self.textField.text.isEmpty
+        self.updateStickerButtonForText()
         self.updateScheduledMessagesButtonVisibility()
+        self.refreshBotCommandSuggestions()
     }
 
     private func currentComposerTypingVisualState() -> ComposerTypingVisualState {
@@ -4262,6 +4547,278 @@ class ModernXabberInputView: UIView {
         self.isMentionUsersReloadInFlight = false
         self.mentionPanel.isHidden = true
         self.mentionPanel.removeFromSuperview()
+    }
+
+    private var botOverlayHost: UIView? {
+        var responder: UIResponder? = self
+        while let next = responder?.next {
+            if let controller = next as? UIViewController, controller.isViewLoaded,
+               controller.view.window === window {
+                return controller.view
+            }
+            responder = next
+        }
+        return nil
+    }
+
+    func updateBotOverlayLayout() {
+        layoutBotCommands()
+        layoutBotReplyPanel()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
+    }
+
+    func configureBotReplyPanel(rows: [[BotKeyboardGridView.Item]], placeholder: String?,
+                                onSelect: @escaping (String) -> Void) {
+        botReplyPanel.configure(rows: rows, placeholder: placeholder, onSelect: onSelect)
+        layoutBotReplyPanel()
+    }
+
+    private func layoutBotReplyPanel() {
+        guard botReplyPanelEnabled, !botReplyPanel.grid.buttons.isEmpty,
+              state == .normal, !isSelectionPanelShowed, !isContextPreviewShowed,
+              botCommandPanel.isHidden, botStartButton.isHidden,
+              let host = botOverlayHost else {
+            botReplyPanel.isHidden = true
+            setBotReplyPresentation(visible: false, obstruction: 0)
+            return
+        }
+        if botReplyPanel.superview !== host { host.addSubview(botReplyPanel) }
+        let composerFrame = convert(bounds, to: host)
+        let safe = host.bounds.inset(by: host.safeAreaInsets)
+        // The command button is inside the composer, so it does not occupy
+        // any of the overlay area above the input.
+        let leadingInset: CGFloat = 8
+        let width = min(max(0, composerFrame.width - leadingInset - 8), safe.width)
+        let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
+        let height = botReplyPanel.sizeThatFits(CGSize(width: width, height: availableHeight)).height
+        let x = min(max(safe.minX, composerFrame.minX + leadingInset), safe.maxX - width)
+        botReplyPanel.frame = CGRect(x: x, y: composerFrame.minY - height - 8, width: width, height: height)
+        botReplyPanel.isHidden = height <= 0
+        setBotReplyPresentation(visible: height > 0, obstruction: height > 0 ? height + 8 : 0)
+    }
+
+    private func setBotReplyPresentation(visible: Bool, obstruction: CGFloat) {
+        let requested = visible ? botReplyPanel.placeholder : nil
+        if let applied = botReplyAppliedPlaceholder, applied != requested {
+            if textField.placeholder == applied { textField.placeholder = botReplySavedPlaceholder }
+            botReplyAppliedPlaceholder = nil
+            botReplySavedPlaceholder = nil
+        }
+        if let requested, botReplyAppliedPlaceholder == nil {
+            botReplySavedPlaceholder = textField.placeholder
+            botReplyAppliedPlaceholder = requested
+            textField.placeholder = requested
+        }
+        guard botReplyObstruction != obstruction else { return }
+        botReplyObstruction = obstruction
+        notifyHeightChangedForCurrentContext()
+    }
+
+    #if DEBUG
+    /// Test-only visual fixture. The buttons never execute and the composer
+    /// text and placeholder remain owned by the normal input flow.
+    func setBotReplyPreview(rows: [[String]]) {
+        botReplyPreviewRows = rows.filter { !$0.isEmpty }
+        botReplyPreviewPanel.configure(rows: botReplyPreviewRows)
+        layoutBotReplyPreview()
+    }
+
+    private func layoutBotReplyPreview() {
+        guard !botReplyPreviewRows.isEmpty, state == .normal,
+              botCommandPanel.isHidden,
+              botStartButton.isHidden, let host = botOverlayHost else {
+            botReplyPreviewPanel.isHidden = true
+            return
+        }
+        if botReplyPreviewPanel.superview !== host { host.addSubview(botReplyPreviewPanel) }
+        let composerFrame = convert(bounds, to: host)
+        let safe = host.bounds.inset(by: host.safeAreaInsets)
+        let width = min(max(0, composerFrame.width - 16), safe.width)
+        let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
+        let height = botReplyPreviewPanel.sizeThatFits(CGSize(width: width, height: availableHeight)).height
+        botReplyPreviewPanel.isHidden = height <= 0
+        let originX = min(max(safe.minX, composerFrame.minX + 8), safe.maxX - width)
+        botReplyPreviewPanel.frame = CGRect(x: originX,
+                                            y: composerFrame.minY - height - 8,
+                                            width: width, height: height)
+    }
+    #endif
+
+    func refreshBotCommandSuggestions() {
+        guard botCommandsAllowed, let scope = botCommandScope, state == .normal, !isSelectionPanelShowed,
+              textField.isEditable, !(botStartVisible && botStartAction != nil) else {
+            hideBotCommands()
+            return
+        }
+        let isEmpty = (textField.text ?? "").isEmpty
+        setBotCommandButtonVisible(isEmpty)
+        if !isEmpty { botCommandMenuForced = false }
+        guard textField.markedTextRange == nil, let text = textField.attributedText,
+              let host = botOverlayHost else {
+            dismissBotCommandMenu()
+            return
+        }
+        let query = textField.isFirstResponder
+            ? ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange) : nil
+        if let dismissed = dismissedBotCommandQuery, query != dismissed {
+            dismissedBotCommandQuery = nil
+        }
+        let matches: [ComposerBotCommandSuggestion]
+        let commands = botCommandSuggestionsProvider?() ?? []
+        if let query, query != dismissedBotCommandQuery {
+            matches = commands.filter { query.prefix.isEmpty || $0.node.range(of: query.prefix, options: [.anchored, .caseInsensitive]) != nil }
+        } else if botCommandMenuForced {
+            matches = commands
+        } else {
+            matches = []
+        }
+        if !matches.isEmpty, botCommandPanel.superview !== host { host.addSubview(botCommandPanel) }
+        presentedBotCommandScope = matches.isEmpty ? nil : scope
+        botCommandPanel.update(matches)
+        if matches.isEmpty {
+            botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+        } else if botCommandDismissGesture.view !== host {
+            host.addGestureRecognizer(botCommandDismissGesture)
+        }
+        layoutBotCommands()
+        updateBotStartControl()
+        layoutBotReplyPanel()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
+    }
+
+    private func layoutBotCommands() {
+        guard let host = botOverlayHost, botCommandButton.superview != nil else { return }
+        if !botCommandPanel.isHidden {
+            let desiredHeight = min(240, CGFloat(botCommandPanel.tableViewRowCount) * 52)
+            let composerFrame = convert(bounds, to: host)
+            let safe = host.bounds.inset(by: host.safeAreaInsets)
+            let height = min(desiredHeight, max(0, composerFrame.minY - safe.minY - 8))
+            let buttonFrame = botCommandButton.convert(botCommandButton.bounds, to: host)
+            let x = min(safe.maxX, max(safe.minX, buttonFrame.maxX + 8))
+            let width = max(0, min(composerFrame.maxX - 8, safe.maxX) - x)
+            botCommandPanel.frame = CGRect(x: x, y: composerFrame.minY - height - 8, width: width, height: height)
+        }
+    }
+
+    private func setBotCommandButtonVisible(_ visible: Bool) {
+        let changed = botCommandButton.isHidden == visible
+        let previousHeight = changed ? requiredInputTextViewHeight : 0
+        botCommandButton.isHidden = !visible
+        if visible {
+            setConstraint(textFieldLeadingToContentConstraint, active: false)
+            setConstraint(textFieldLeadingToBotCommandConstraint, active: true)
+        } else {
+            setConstraint(textFieldLeadingToBotCommandConstraint, active: false)
+            setConstraint(textFieldLeadingToContentConstraint, active: true)
+        }
+        guard changed else { return }
+        // Width affects text wrapping, so measure the new layout before
+        // recalculating the composer's intrinsic height.
+        setNeedsLayout()
+        layoutIfNeeded()
+        if abs(requiredInputTextViewHeight - previousHeight) > 0.5 {
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    private func hideBotCommands() {
+        botCommandMenuForced = false
+        dismissedBotCommandQuery = nil
+        botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+        presentedBotCommandScope = nil
+        setBotCommandButtonVisible(false)
+        botCommandPanel.update([])
+        updateBotStartControl()
+        layoutBotReplyPanel()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
+    }
+
+    private func updateBotStartControl() {
+        let visible = botStartVisible && botStartAction != nil && state == .normal
+        botStartButton.isHidden = !visible
+        botStartButton.isEnabled = visible && botStartEnabled
+        contentView.isHidden = visible
+        if visible {
+            // The start action replaces the editor; dismiss any transient UI
+            // anchored to an editor that is no longer visible.
+            botCommandMenuForced = false
+            dismissedBotCommandQuery = nil
+            presentedBotCommandScope = nil
+            botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+            setBotCommandButtonVisible(false)
+            botCommandPanel.update([])
+            hideMentionSuggestions()
+            hideStickerSuggestions()
+            if textField.isFirstResponder { textField.resignFirstResponder() }
+        }
+        layoutBotReplyPanel()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
+    }
+
+    @objc private func onBotStart() {
+        guard botStartVisible, botStartEnabled, state == .normal, botCommandPanel.isHidden else { return }
+        botStartAction?()
+    }
+
+    @objc private func openBotCommandMenu() {
+        if !botCommandPanel.isHidden {
+            dismissBotCommandMenu()
+            return
+        }
+        dismissedBotCommandQuery = nil
+        botCommandMenuForced = true
+        refreshBotCommandSuggestions()
+    }
+
+    @objc private func dismissBotCommandMenuFromOutside() {
+        dismissBotCommandMenu()
+    }
+
+    private func dismissBotCommandMenu() {
+        if let text = textField.attributedText {
+            dismissedBotCommandQuery = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange)
+        } else {
+            dismissedBotCommandQuery = nil
+        }
+        botCommandMenuForced = false
+        presentedBotCommandScope = nil
+        botCommandPanel.update([])
+        botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+        updateBotStartControl()
+        layoutBotReplyPanel()
+        #if DEBUG
+        layoutBotReplyPreview()
+        #endif
+    }
+
+    private func insertBotCommand(_ command: ComposerBotCommandSuggestion) {
+        guard botCommandsAllowed, let scope = botCommandScope, scope == presentedBotCommandScope,
+              state == .normal, textField.markedTextRange == nil,
+              botCommandSuggestionsProvider?().contains(command) == true,
+              let text = textField.attributedText else { return }
+        let result: ComposerTextMutation
+        if let query = ComposerBotCommandEditor.query(in: text, selectedRange: textField.selectedRange) {
+            result = ComposerBotCommandEditor.insert(node: command.node, in: text, query: query, attributes: baseComposerAttributes())
+        } else if botCommandMenuForced {
+            let prefix = "/" + command.node + " "
+            let updated = NSMutableAttributedString(string: prefix, attributes: baseComposerAttributes())
+            updated.append(text)
+            result = ComposerTextMutation(attributedText: updated, selectedRange: NSRange(location: (prefix as NSString).length, length: 0))
+        } else {
+            return
+        }
+        applyComposerAttributedText(result.attributedText, selectedRange: result.selectedRange)
+        hideBotCommands()
+        textViewDidChange()
+        textField.becomeFirstResponder()
     }
 
     private func updateMentionSuggestions() {
@@ -5209,6 +5766,7 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
             self.delegate?.composerTextViewDidBeginEditing(textView)
         }
         self.updateStickerSuggestions()
+        self.refreshBotCommandSuggestions()
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
@@ -5223,11 +5781,14 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
             self.normalizeTypingAttributesAtCursor()
         }
         self.updateMentionSuggestions()
+        self.refreshBotCommandSuggestions()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
         self.hideMentionSuggestions()
         self.hideStickerSuggestions()
+        self.dismissBotCommandMenu()
+        self.refreshBotCommandSuggestions()
         if let textView = textView as? InputTextView {
             self.delegate?.composerTextViewDidEndEditing(textView)
         }
@@ -5297,7 +5858,13 @@ extension ModernXabberInputView: UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return false
+        return gestureRecognizer === botCommandDismissGesture
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === botCommandDismissGesture else { return true }
+        guard let view = touch.view else { return true }
+        return !view.isDescendant(of: botCommandPanel) && !view.isDescendant(of: botCommandButton)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -5495,6 +6062,56 @@ struct ComposerMentionQueryState: Equatable {
 struct ComposerTextMutation {
     let attributedText: NSAttributedString
     let selectedRange: NSRange
+}
+
+struct ComposerBotCommandQuery: Equatable {
+    let prefix: String
+    let replacementRange: NSRange
+}
+
+struct ComposerBotCommandSuggestion: Equatable {
+    let node: String
+    let title: String
+    let detail: String?
+}
+
+struct ComposerBotCommandScope: Equatable {
+    let owner: String
+    let jid: String
+    let revision: UInt64
+}
+
+enum ComposerBotCommandEditor {
+    static func query(in attributedText: NSAttributedString, selectedRange: NSRange) -> ComposerBotCommandQuery? {
+        let text = attributedText.string as NSString
+        guard selectedRange.length == 0,
+              selectedRange.location >= 1,
+              selectedRange.location <= text.length,
+              text.character(at: 0) == 47 else { return nil }
+        let prefix = text.substring(with: NSRange(location: 1, length: selectedRange.location - 1))
+        guard !prefix.contains(where: { $0.isWhitespace || $0.isNewline }) else { return nil }
+        if selectedRange.location < text.length {
+            let next = text.substring(with: NSRange(location: selectedRange.location, length: 1))
+            guard next.rangeOfCharacter(from: .whitespacesAndNewlines) != nil else { return nil }
+        }
+        return ComposerBotCommandQuery(prefix: prefix, replacementRange: NSRange(location: 0, length: selectedRange.location))
+    }
+
+    static func insert(
+        node: String,
+        in attributedText: NSAttributedString,
+        query: ComposerBotCommandQuery,
+        attributes: [NSAttributedString.Key: Any]
+    ) -> ComposerTextMutation {
+        let text = attributedText.string as NSString
+        let remainderLocation = NSMaxRange(query.replacementRange)
+        let needsSpace = remainderLocation == text.length
+        let insertion = "/" + node + (needsSpace ? " " : "")
+        let result = NSMutableAttributedString(attributedString: attributedText)
+        result.replaceCharacters(in: query.replacementRange, with: NSAttributedString(string: insertion, attributes: attributes))
+        let caret = (insertion as NSString).length + (needsSpace ? 0 : 1)
+        return ComposerTextMutation(attributedText: result, selectedRange: NSRange(location: caret, length: 0))
+    }
 }
 
 enum ComposerMentionQueryDetector {

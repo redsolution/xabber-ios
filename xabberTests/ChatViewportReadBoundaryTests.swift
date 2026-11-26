@@ -1,6 +1,7 @@
 import XCTest
 import RealmSwift
 import UIKit
+import XMPPFramework
 @testable import xabber
 
 final class ChatViewportReadBoundaryTests: XCTestCase {
@@ -2383,6 +2384,833 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         controller.flushPendingScrollWork()
     }
 
+    func testLiveReceiverRetainsDirectAndForwardedCarbonProvenance() throws {
+        let receiver = MessageManager(withOwner: owner, activeStream: false)
+        receiver.unsubscribeReceiver()
+        defer { receiver.clearQueue(); receiver.unsubscribeReceiver() }
+        let inner = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(jid)/ios' to='\(owner)' id='late-origin' type='chat'><body>hello</body><delay xmlns='urn:xmpp:delay' stamp='2026-11-17T09:00:00Z'/></message>")
+        receiver.receiveRuntime(inner, liveIncomingConnectionGeneration: 42)
+        let direct = try XCTUnwrap(receiver.performMessageQueueSync { receiver.queuedMessages.first })
+        XCTAssertEqual(direct.liveIncomingIngressKind, "direct")
+        XCTAssertEqual(direct.liveIncomingConnectionGeneration, 42)
+        receiver.clearQueue()
+        let carbon = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(owner)' to='\(owner)/ios'><received xmlns='urn:xmpp:carbons:2'><forwarded xmlns='urn:xmpp:forward:0'><delay xmlns='urn:xmpp:delay' stamp='2026-11-17T09:00:00Z'/>\(inner.xmlString)</forwarded></received></message>")
+        receiver.receiveCarbonForwarded(carbon, liveIncomingConnectionGeneration: 42)
+        let forwarded = try XCTUnwrap(receiver.performMessageQueueSync { receiver.queuedMessages.first })
+        XCTAssertEqual(forwarded.liveIncomingIngressKind, "carbon")
+        XCTAssertEqual(forwarded.liveIncomingConnectionGeneration, 42)
+    }
+
+    func testLateLiveIngressWithUnknownSnapshotMembershipDoesNotGuessCounter() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let prior = try storedMessage(primary: "incoming-last")
+        let now = Date()
+        let late = makeMessage(primary: "unknown-membership", archivedId: "other-id", date: now.addingTimeInterval(-5))
+        late.countsAsRuntimeUnread = true
+        late.isLiveIncomingForTimeline = true
+        late.liveIncomingConnectionGeneration = 42
+        late.liveIncomingIngressKind = "direct"
+        try realm.write {
+            prior.date = now
+            prior.sentDate = now
+            prior.isRead = true
+            prior.unreadCounterBucket = .none
+            chat.syncUnreadCount = 0
+            chat.syncSnapshotLastArchiveId = prior.archivedId
+            chat.runtimeUnreadCount = 0
+            chat.unread = 0
+            _ = late.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+        let stored = try storedMessage(primary: late.primary)
+        XCTAssertFalse(stored.isRead)
+        XCTAssertEqual(stored.liveUnreadIngressKind_, "direct")
+        XCTAssertTrue(stored.liveUnreadMembershipUnknown)
+        XCTAssertEqual(stored.unreadCounterBucket, .none)
+        XCTAssertEqual(chat.syncUnreadCount, 0)
+        XCTAssertEqual(chat.runtimeUnreadCount, 0)
+        XCTAssertEqual(chat.unread, 0)
+    }
+
+    func testNewerDirectLiveRowPersistsSourceWithoutInventingUnknownMembership() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let prior = try storedMessage(primary: "incoming-last")
+        let now = Date()
+        let live = makeMessage(primary: "newer-live-source", archivedId: "source-id", date: now)
+        live.countsAsRuntimeUnread = true
+        live.isLiveIncomingForTimeline = true
+        live.liveIncomingConnectionGeneration = 42
+        live.liveIncomingIngressKind = "direct"
+        try realm.write {
+            prior.date = now.addingTimeInterval(-5)
+            prior.sentDate = prior.date
+            prior.unreadCounterBucket = .none
+            chat.syncUnreadCount = 0
+            chat.runtimeUnreadCount = 0
+            chat.unread = 0
+            _ = live.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+        let stored = try storedMessage(primary: live.primary)
+        XCTAssertEqual(stored.liveUnreadIngressKind_, "direct")
+        XCTAssertFalse(stored.liveUnreadMembershipUnknown)
+        XCTAssertEqual(stored.unreadCounterBucket, .runtime)
+        XCTAssertEqual(chat.runtimeUnreadCount, 1)
+    }
+
+    func testLateIngressWithoutConnectionGenerationDoesNotInventProvenance() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let prior = try storedMessage(primary: "incoming-last")
+        let now = Date()
+        let late = makeMessage(primary: "unscoped-late", archivedId: "", date: now.addingTimeInterval(-5))
+        late.countsAsRuntimeUnread = true
+        late.isLiveIncomingForTimeline = true
+        late.liveIncomingIngressKind = "direct"
+        try realm.write {
+            prior.date = now
+            prior.sentDate = now
+            _ = late.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+        let stored = try storedMessage(primary: late.primary)
+        XCTAssertFalse(stored.isRead)
+        XCTAssertTrue(stored.liveUnreadIngressKind_.isEmpty)
+        XCTAssertTrue(stored.liveUnreadMembershipUnknown)
+    }
+
+    func testLateLiveRawSnapshotIDCollisionRemainsUnknown() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let prior = try storedMessage(primary: "incoming-last")
+        let now = Date()
+        let late = makeMessage(primary: "unproven-id-collision", archivedId: "snapshot-last",
+                               date: now.addingTimeInterval(-5))
+        late.countsAsRuntimeUnread = true
+        late.isLiveIncomingForTimeline = true
+        late.liveIncomingConnectionGeneration = 42
+        late.liveIncomingIngressKind = "carbon"
+        try realm.write {
+            prior.date = now
+            prior.sentDate = now
+            chat.syncUnreadCount = 0
+            chat.syncSnapshotLastArchiveId = "snapshot-last"
+            chat.runtimeUnreadCount = 0
+            chat.unread = 0
+            _ = late.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+        let stored = try storedMessage(primary: late.primary)
+        XCTAssertFalse(stored.isRead, "Matching opaque raw IDs without issuer proof do not prove a read")
+        XCTAssertEqual(stored.liveUnreadIngressKind_, "carbon")
+        XCTAssertTrue(stored.liveUnreadMembershipUnknown)
+        XCTAssertEqual(stored.unreadCounterBucket, .none)
+        XCTAssertEqual(chat.unread, 0)
+    }
+
+    func testRangeReadDoesNotAcknowledgeUnresolvedRowOutsideVisibleTarget() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let unseen = try storedMessage(primary: "incoming-old")
+        let target = try storedMessage(primary: "incoming-last")
+        let chat = try storedChat()
+        try realm.write {
+            unseen.liveUnreadIngressKind_ = "direct"
+            unseen.liveUnreadMembershipUnknown = true
+            unseen.unreadCounterBucket = .none
+            unseen.isRead = false
+        }
+        let syncBefore = chat.syncUnreadCount
+        let runtimeBefore = chat.runtimeUnreadCount
+        let queue = DispatchQueue(label: "ChatViewportReadBoundaryTests.blocked-range")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        AccountManager.shared.users.append(account)
+        defer { account.messages.updateSendingMessagesTimer?.invalidate() }
+        account.messages.readMessage(target.primary, last: false)
+        queue.sync {}
+        realm.refresh()
+        XCTAssertFalse(unseen.isRead)
+        XCTAssertFalse(target.isRead)
+        XCTAssertEqual(chat.syncUnreadCount, syncBefore)
+        XCTAssertEqual(chat.runtimeUnreadCount, runtimeBefore)
+        XCTAssertTrue(wire.displayedIDs.isEmpty, "Unseen unresolved rows must not be acknowledged indirectly")
+    }
+
+    func testUnresolvedRowInAnotherConversationDoesNotBlockNormalRead() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let target = try storedMessage(primary: "incoming-last")
+        let other = makeMessage(primary: "other-peer-unknown", archivedId: "other", date: target.date)
+        other.opponent = "other@example.test"
+        other.liveUnreadIngressKind_ = "direct"
+        other.liveUnreadMembershipUnknown = true
+        try realm.write { realm.add(other) }
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        manager.readMessage(target.primary, last: false)
+        realm.refresh()
+        XCTAssertTrue(target.isRead)
+        XCTAssertFalse(other.isRead)
+    }
+
+    func testOtherConversationTypesKeepTheirNormalRangeRead() throws {
+        let realm = try WRealm.safe()
+        let unknown = makeMessage(primary: "regular-unknown", archivedId: "regular", date: Date())
+        unknown.liveUnreadMembershipUnknown = true
+        unknown.liveUnreadIngressKind_ = "direct"
+        let types: [ClientSynchronizationManager.ConversationType] = [.group, .omemo]
+        let messages = types.enumerated().map { index, type in
+            let message = makeMessage(primary: "other-type-\(index)", archivedId: "other-\(index)", date: Date())
+            message.conversationType = type
+            return message
+        }
+        try realm.write {
+            realm.add(unknown)
+            realm.add(messages)
+        }
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        defer { manager.updateSendingMessagesTimer?.invalidate() }
+        for message in messages {
+            XCTAssertEqual(manager.readMessage(message.primary, last: false), .committed)
+            XCTAssertTrue(message.isRead)
+            XCTAssertFalse(message.pendingDeferredDisplayed)
+        }
+        XCTAssertFalse(unknown.isRead)
+    }
+
+    @MainActor
+    func testBlockedRangeReadStillReadsOnlyVisibleTargetExactly() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let unseen = try storedMessage(primary: "incoming-old")
+        try realm.write {
+            unseen.liveUnreadIngressKind_ = "direct"
+            unseen.liveUnreadMembershipUnknown = true
+            unseen.unreadCounterBucket = .none
+            unseen.isRead = false
+        }
+        let queue = DispatchQueue(label: "ChatViewportReadBoundaryTests.exact-fallback")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        AccountManager.shared.users.append(account)
+        defer { account.messages.updateSendingMessagesTimer?.invalidate() }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200), usesDetachedTimeline: false)
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+        let exactCommitted = expectation(description: "visible target committed exactly")
+        controller.lateVisibleReadTerminalForTests = { changed in
+            if changed { exactCommitted.fulfill() }
+        }
+        enqueueOrdinaryViewportRead(on: controller)
+        XCTAssertTrue(controller.flushPendingVisibleReadTarget())
+        wait(for: [exactCommitted], timeout: 5)
+        realm.refresh()
+        XCTAssertFalse(unseen.isRead)
+        let target = try storedMessage(primary: "incoming-last")
+        XCTAssertTrue(target.isRead)
+        XCTAssertTrue(target.pendingDeferredDisplayed)
+        XCTAssertEqual(try storedChat().syncUnreadCount, 1)
+        XCTAssertEqual(try storedChat().runtimeUnreadCount, 0)
+        queue.sync {}
+        XCTAssertTrue(wire.displayedIDs.isEmpty)
+    }
+
+    @MainActor
+    func testDatasourceMappingPreservesUnknownLiveUnreadForPlanner() throws {
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let item = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            item.liveUnreadIngressKind_ = "direct"
+            item.liveUnreadMembershipUnknown = true
+        }
+        let controller = makeController()
+        controller.loadViewIfNeeded()
+        let mapped = controller.mapDataset(dataset: [item.freeze()])
+        let row = try XCTUnwrap(mapped.first { $0.primary == item.primary })
+        XCTAssertTrue(row.isUnresolvedLiveUnread)
+        XCTAssertFalse(row.isRead)
+    }
+
+    @MainActor
+    func testVisibleLateProvisionalIncomingMarksReadWithoutRegressiveDisplayed() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .normal)
+    }
+
+    @MainActor
+    func testLateVisibleReadDoesNotCommitAfterPresentationBecomesCovered() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .coverWhileWaitingForWriter)
+    }
+
+    @MainActor
+    func testLateVisibleReadRetriesAfterBackgroundWithoutScroll() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .backgroundWhileWaitingForWriter)
+    }
+
+    @MainActor
+    func testLateVisibleReadRetriesAfterOpenErrorOnNextStableEvent() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .openFailureThenStableEvent)
+    }
+
+    @MainActor
+    func testLateVisibleReadRetriesSkippedRowAfterItBecomesVisible() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .mixedVisibility)
+    }
+
+    @MainActor
+    func testLateVisibleReadDoesNotSpinWhenMoreThanBatchLimitRemainStale() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .overCapacity)
+    }
+
+    @MainActor
+    func testLateVisibleReadReplacesHiddenPendingRowsWhileRealmOpens() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .pendingReplacedDuringOpen)
+    }
+
+    @MainActor
+    func testLateReadDoesNotStartQueuedRetryAfterBackground() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .backgroundBeforeDeferredRetry)
+    }
+
+    @MainActor
+    func testVisibleUnknownLiveRowIsReadWithoutGuessingSnapshotCount() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .unknownMembership)
+    }
+
+    @MainActor
+    func testVisibleOverlappingUnreadStaysAccountedUntilProvenAndReadIsIdempotent() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .unresolvedOverlap)
+    }
+
+    @MainActor
+    func testVisibleUnknownLiveRowWithNoBoundaryUsesExactRead() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .unknownWithoutBoundary)
+    }
+
+    @MainActor
+    func testUnknownAfterburnWithoutReadTimestampStaysUnread() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .unknownAfterburn)
+    }
+
+    @MainActor
+    func testUnknownAfterburnWithKnownReadTimestampDoesNotExtendDeadline() throws {
+        try exerciseVisibleLateProvisionalIncoming(mode: .unknownKnownAfterburn)
+    }
+
+    private enum LateReadMode {
+        case normal, coverWhileWaitingForWriter, backgroundWhileWaitingForWriter, openFailureThenStableEvent, mixedVisibility, overCapacity, pendingReplacedDuringOpen, backgroundBeforeDeferredRetry, unknownMembership, unresolvedOverlap, unknownWithoutBoundary, unknownAfterburn, unknownKnownAfterburn
+    }
+
+    @MainActor
+    private func exerciseVisibleLateProvisionalIncoming(mode: LateReadMode) throws {
+        let queue = DispatchQueue(label: "ChatViewportReadBoundaryTests.late-visible")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        AccountManager.shared.users.append(account)
+        defer {
+            account.messages.updateSendingMessagesTimer?.invalidate()
+            account.messages.updateSendingMessagesTimer = nil
+        }
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let knownReadTime = Date().timeIntervalSince1970 - 15
+        try realm.write {
+            let prior = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: "incoming-old")!
+            prior.date = Date(timeIntervalSince1970: 200)
+            prior.sentDate = prior.date
+            prior.isRead = true
+            prior.state = .read
+            let late = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: "incoming-last")!
+            late.date = Date(timeIntervalSince1970: 100)
+            late.sentDate = late.date
+            late.archivedId = ""
+            late.mamArchiveId = ""
+            late.isRead = false
+            late.state = .deliver
+            if mode == .unknownMembership || mode == .unresolvedOverlap || mode == .unknownWithoutBoundary || mode == .unknownAfterburn || mode == .unknownKnownAfterburn {
+                late.unreadCounterBucket = mode == .unresolvedOverlap ? .unresolvedSnapshotOverlap : .none
+                late.liveUnreadIngressKind_ = "direct"
+                late.liveUnreadMembershipUnknown = true
+                if mode == .unknownAfterburn {
+                    late.afterburnInterval = 60
+                    late.readDate = 0
+                    late.burnDate = -1
+                    late.autoDeleteExpiresAt = 0
+                } else if mode == .unknownKnownAfterburn {
+                    late.afterburnInterval = 60
+                    late.readDate = knownReadTime
+                    late.burnDate = -1
+                    late.autoDeleteExpiresAt = 0
+                }
+                let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey:
+                    LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular))!
+                chat.runtimeUnreadCount = 0
+                chat.unread = chat.syncUnreadCount
+            }
+            if mode == .mixedVisibility {
+                let second = makeMessage(
+                    primary: "incoming-second", archivedId: "",
+                    date: Date(timeIntervalSince1970: 90), unreadCounterBucket: .runtime
+                )
+                realm.add(second)
+                let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey:
+                    LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular))!
+                chat.runtimeUnreadCount = 2
+                chat.unread = chat.syncUnreadCount + 2
+            } else if mode == .overCapacity || mode == .pendingReplacedDuringOpen || mode == .backgroundBeforeDeferredRetry {
+                for index in 0..<16 {
+                    let message = makeMessage(
+                        primary: "incoming-extra-\(index)", archivedId: "",
+                        date: Date(timeIntervalSince1970: 80 - Double(index)),
+                        unreadCounterBucket: .runtime
+                    )
+                    realm.add(message)
+                }
+                let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey:
+                    LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular))!
+                chat.runtimeUnreadCount = 17
+                chat.unread = chat.syncUnreadCount + 17
+            }
+        }
+
+        let controller = makeController()
+        let layout = configureReadGeometry(
+            for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "", sentDate: Date(timeIntervalSince1970: 100),
+            usesDetachedTimeline: false
+        )
+        let session = try XCTUnwrap(controller.timelineSession)
+        let cursor = try XCTUnwrap(ArchiveCursor(rawValue: "100"))
+        let segment = try XCTUnwrap(ArchiveCoverageSegment(
+            oldest: cursor, newest: cursor, reachesArchiveStart: true,
+            reachesLiveEdge: true, fingerprint: "session:1", isVerified: true
+        ))
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(ArchiveWindowSnapshot(
+            messagePrimaryIDs: ["incoming-old"], target: .latest,
+            verifiedSegment: segment, coverageGeneration: 1,
+            freshnessToken: .sessionMAM(connectionGeneration: 1, queryID: "late-read")
+        )))
+        if mode != .unknownWithoutBoundary {
+            XCTAssertTrue(session.advanceReadBoundary(toPrimary: "incoming-old"))
+        }
+        let incomingIDs = ["incoming-last"] + (mode == .mixedVisibility ? ["incoming-second"] :
+            (mode == .overCapacity || mode == .pendingReplacedDuringOpen || mode == .backgroundBeforeDeferredRetry) ?
+                (0..<16).map { "incoming-extra-\($0)" } : [])
+        let incoming = try XCTUnwrap(session.admitLiveIncoming(.init(
+            conversation: ArchiveConversationKey(owner: owner, jid: jid, conversationType: .regular),
+            primaryIDs: incomingIDs, connectionGeneration: 1
+        )))
+        XCTAssertTrue(incoming.provisionalLiveIncomingPrimaryIDs.contains("incoming-last"))
+        XCTAssertFalse(try storedMessage(primary: "incoming-last").isRead)
+
+        controller.datasource = incoming.items.map { item in
+            var row = makeDatasource(primary: item.primary, archivedId: item.archivedId, sentDate: item.sentDate)
+            row.isUnresolvedLiveUnread = item.liveUnreadMembershipUnknown
+            return row
+        }
+        let lateSection = try XCTUnwrap(incoming.items.firstIndex { $0.primary == "incoming-last" })
+        controller.syncCurrentPage(with: ChatDatasetWindow(minIndex: 0, maxIndex: incoming.items.count))
+        controller.rebuildScrollResidentMetadata()
+        let latePath = IndexPath(item: 0, section: lateSection)
+        let secondPath = incoming.items.firstIndex { $0.primary == "incoming-second" }
+            .map { IndexPath(item: 0, section: $0) }
+        var frames = [latePath: CGRect(x: 0, y: 20, width: 320, height: 80)]
+        if let secondPath { frames[secondPath] = CGRect(x: 0, y: 110, width: 320, height: 80) }
+        if mode == .overCapacity || mode == .pendingReplacedDuringOpen || mode == .backgroundBeforeDeferredRetry {
+            frames.removeAll()
+            for (offset, item) in incoming.items.enumerated() where incomingIDs.contains(item.primary) {
+                frames[IndexPath(item: 0, section: offset)] = CGRect(
+                    x: 0, y: CGFloat(45 * (frames.count + 1)), width: 320, height: 44
+                )
+            }
+        }
+        layout.frames = frames
+        layout.invalidateLayout()
+        controller.messagesCollectionView.reloadData()
+        controller.messagesCollectionView.layoutIfNeeded()
+        controller.messagesCollectionView.bounds = CGRect(x: 0, y: 0, width: 320,
+            height: (mode == .overCapacity || mode == .pendingReplacedDuringOpen || mode == .backgroundBeforeDeferredRetry) ?
+                900 : (mode == .mixedVisibility ? 210 : 100))
+        controller.messagesCollectionView.contentInset = .zero
+        controller.messagesCollectionView.setContentOffset(.zero, animated: false)
+        authorizeReadVisiblePresentation(controller)
+        XCTAssertTrue(try XCTUnwrap(controller.readVisibleRowGeometryDiagnosticsForTesting(at: latePath)).isMeaningfullyVisible)
+
+        if mode == .backgroundBeforeDeferredRetry {
+            controller.readVisibleItemFrameProviderForTests = { frames[$0] }
+            controller.messagesCollectionView.layoutIfNeeded()
+            let firstCommit = expectation(description: "first batch committed")
+            let unexpectedRetry = expectation(description: "no queued retry while backgrounded")
+            unexpectedRetry.isInverted = true
+            var begins = 0
+            controller.lateVisibleReadDidQueueForTests = {
+                begins += 1
+                if begins == 2 { unexpectedRetry.fulfill() }
+            }
+            controller.lateVisibleReadTerminalForTests = { [weak controller] changed in
+                guard changed else { return }
+                _ = controller?.readVisiblePresentationCoordinator.suspendForApplicationBackground()
+                firstCommit.fulfill()
+            }
+            _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: Array(frames.keys))
+            wait(for: [firstCommit], timeout: 5)
+            wait(for: [unexpectedRetry], timeout: 0.25)
+            XCTAssertEqual(begins, 1)
+            return
+        }
+
+        if mode == .pendingReplacedDuringOpen {
+            controller.messagesCollectionView.layoutIfNeeded()
+            let paths = frames.keys.sorted { $0.section < $1.section }
+            XCTAssertEqual(paths.count, 17)
+            let replacementPath = try XCTUnwrap(paths.last)
+            let replacementPrimary = try XCTUnwrap(controller.datasourceItem(at: replacementPath)?.primary)
+            var visible = Set(paths.prefix(16))
+            controller.readVisibleItemFrameProviderForTests = { path in
+                visible.contains(path) ? frames[path] : CGRect(x: 0, y: 1200, width: 320, height: 44)
+            }
+            var pendingOpen: ((Result<Realm, Error>) -> Void)?
+            controller.lateVisibleReadOpenForTests = { pendingOpen = $0 }
+            _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: Array(paths.prefix(16)))
+            XCTAssertEqual(controller.lateVisibleReadPendingPrimariesForTests.count, 16)
+            let finishOpen = try XCTUnwrap(pendingOpen)
+            visible = [replacementPath]
+            controller.synchronizeReadVisibleGeometryEpoch(scheduleStableRetry: false)
+            _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: [replacementPath])
+            XCTAssertEqual(controller.lateVisibleReadPendingPrimariesForTests, [replacementPrimary])
+            let committed = expectation(description: "newly visible row is not starved")
+            controller.lateVisibleReadTerminalForTests = { changed in
+                if changed { committed.fulfill() }
+            }
+            finishOpen(.success(realm))
+            wait(for: [committed], timeout: 5)
+            realm.refresh()
+            XCTAssertTrue(try storedMessage(primary: replacementPrimary).isRead)
+            XCTAssertEqual(try storedChat().runtimeUnreadCount, 16)
+            return
+        }
+
+        if mode == .overCapacity {
+            controller.readVisibleItemFrameProviderForTests = { frames[$0] }
+            controller.messagesCollectionView.layoutIfNeeded()
+            let firstTwo = expectation(description: "initial batch and one bounded resample")
+            let unexpectedThird = expectation(description: "no endless begin/cancel loop")
+            unexpectedThird.isInverted = true
+            var terminals = 0
+            var begins = 0
+            controller.lateVisibleReadDidQueueForTests = { begins += 1 }
+            controller.lateVisibleReadTerminalForTests = { [weak controller] _ in
+                terminals += 1
+                if terminals == 2 { firstTwo.fulfill() }
+                if terminals == 3 {
+                    controller?.readVisiblePresentationSnapshotProvider = {
+                        self.readVisiblePresentationSnapshot(
+                            isTopNavigationDestination: true, hasCoveringPresentation: true
+                        )
+                    }
+                    unexpectedThird.fulfill()
+                }
+            }
+            _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: Array(frames.keys))
+            wait(for: [firstTwo], timeout: 5)
+            wait(for: [unexpectedThird], timeout: 0.25)
+            XCTAssertLessThanOrEqual(begins, 2)
+            return
+        }
+
+        // A second Realm holds the actual writer lock. beginAsyncWrite must not
+        // block main, and must revalidate UI only after this writer releases it.
+        let waitingForWriter = mode == .coverWhileWaitingForWriter ||
+            mode == .backgroundWhileWaitingForWriter || mode == .mixedVisibility
+        let releaseWriter = DispatchSemaphore(value: 0)
+        var queued: XCTestExpectation?
+        if waitingForWriter {
+            let writerAcquired = expectation(description: "another Realm holds writer")
+            queued = expectation(description: "async write is queued")
+            let configuration = Realm.Configuration.defaultConfiguration
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let writer = try Realm(configuration: configuration)
+                    writer.beginWrite()
+                    writerAcquired.fulfill()
+                    _ = releaseWriter.wait(timeout: .now() + 10)
+                    writer.cancelWrite()
+                } catch {
+                    XCTFail("Unable to establish writer barrier: \(error)")
+                }
+            }
+            wait(for: [writerAcquired], timeout: 5)
+        }
+        let cancelledOrCommitted = expectation(description: "first exact read finished")
+        var firstChanged: Bool?
+        controller.lateVisibleReadTerminalForTests = { changed in
+            firstChanged = changed
+            cancelledOrCommitted.fulfill()
+        }
+        var openAttempts = 0
+        if mode == .openFailureThenStableEvent {
+            controller.lateVisibleReadOpenForTests = { completion in
+                openAttempts += 1
+                completion(.failure(NSError(domain: "LateReadOpenTest", code: 1)))
+            }
+        }
+        controller.lateVisibleReadDidQueueForTests = { queued?.fulfill() }
+        let schedulingStarted = Date()
+        let readPaths = [latePath] + (secondPath.map { [$0] } ?? [])
+        _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: readPaths)
+        if waitingForWriter {
+            XCTAssertLessThan(Date().timeIntervalSince(schedulingStarted), 1,
+                              "Scheduling must not wait for the other Realm writer on main")
+        }
+        if let queued {
+            wait(for: [queued], timeout: 5)
+            controller.lateVisibleReadDidQueueForTests = nil
+        }
+        if mode == .coverWhileWaitingForWriter {
+            controller.readVisiblePresentationSnapshotProvider = {
+                self.readVisiblePresentationSnapshot(
+                    isTopNavigationDestination: true, hasCoveringPresentation: true
+                )
+            }
+        } else if mode == .backgroundWhileWaitingForWriter {
+            _ = controller.readVisiblePresentationCoordinator.suspendForApplicationBackground()
+        } else if mode == .mixedVisibility, let secondPath {
+            controller.readVisibleItemFrameProviderForTests = { path in
+                path == secondPath ? CGRect(x: 0, y: 400, width: 320, height: 80) : frames[path]
+            }
+            controller.synchronizeReadVisibleGeometryEpoch(scheduleStableRetry: false)
+        }
+        if waitingForWriter { releaseWriter.signal() }
+        wait(for: [cancelledOrCommitted], timeout: 5)
+        realm.refresh()
+        if mode == .unknownAfterburn {
+            XCTAssertEqual(firstChanged, false)
+            let message = try storedMessage(primary: "incoming-last")
+            XCTAssertFalse(message.isRead)
+            XCTAssertFalse(message.pendingDeferredDisplayed)
+            XCTAssertTrue(message.liveUnreadMembershipUnknown)
+            XCTAssertEqual(try storedChat().syncUnreadCount, 1)
+            XCTAssertEqual(try storedChat().runtimeUnreadCount, 0)
+            return
+        }
+        if mode == .mixedVisibility, let secondPath {
+            XCTAssertEqual(firstChanged, true)
+            XCTAssertTrue(try storedMessage(primary: "incoming-last").isRead)
+            XCTAssertFalse(try storedMessage(primary: "incoming-second").isRead)
+            XCTAssertEqual(try storedChat().runtimeUnreadCount, 1)
+            controller.datasource[lateSection].isRead = true
+            controller.readVisibleItemFrameProviderForTests = { frames[$0] }
+            let secondCommitted = expectation(description: "skipped row becomes visible and is read")
+            controller.lateVisibleReadTerminalForTests = { changed in
+                if changed { secondCommitted.fulfill() }
+            }
+            _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: [secondPath])
+            wait(for: [secondCommitted], timeout: 5)
+            realm.refresh()
+            XCTAssertTrue(try storedMessage(primary: "incoming-second").isRead)
+            XCTAssertEqual(try storedChat().runtimeUnreadCount, 0)
+            XCTAssertEqual(try storedChat().syncUnreadCount, 1)
+            XCTAssertFalse(wire.displayedIDs.contains("incoming-second"))
+            return
+        }
+        if waitingForWriter || mode == .openFailureThenStableEvent {
+            XCTAssertEqual(firstChanged, false)
+            XCTAssertFalse(try storedMessage(primary: "incoming-last").isRead)
+            XCTAssertEqual(try storedChat().runtimeUnreadCount, 1)
+            if mode == .coverWhileWaitingForWriter { return }
+
+            let committed = expectation(description: "foreground retry committed once")
+            var commits = 0
+            controller.lateVisibleReadTerminalForTests = { changed in
+                if changed { commits += 1; committed.fulfill() }
+            }
+            if mode == .openFailureThenStableEvent {
+                drainMainQueue(description: "no retry before a new event")
+                XCTAssertEqual(openAttempts, 1)
+                controller.lateVisibleReadOpenForTests = nil
+                _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: [latePath])
+            } else {
+                controller.didBecomeActive()
+            }
+            wait(for: [committed], timeout: 5)
+            XCTAssertEqual(commits, 1)
+            realm.refresh()
+        }
+        queue.sync {}
+        XCTAssertTrue(try storedMessage(primary: "incoming-last").isRead,
+                      "A newly received row that is genuinely visible must not remain unread just because its date predates the frontier")
+        if mode == .unknownMembership || mode == .unresolvedOverlap || mode == .unknownWithoutBoundary || mode == .unknownKnownAfterburn {
+            let message = try storedMessage(primary: "incoming-last")
+            XCTAssertTrue(message.pendingDeferredDisplayed)
+            XCTAssertTrue(message.liveUnreadMembershipUnknown)
+            XCTAssertEqual(try storedChat().syncUnreadCount, 1)
+            XCTAssertEqual(try storedChat().runtimeUnreadCount, 0)
+            if mode == .unresolvedOverlap {
+                XCTAssertEqual(message.unreadCounterBucket, .unresolvedSnapshotOverlap)
+                let unchangedReadDate = message.readDate
+                let unchangedStanzaID = message.deferredDisplayedStanzaID
+                controller.datasource[lateSection].isRead = false
+                controller.datasource[lateSection].isUnresolvedLiveUnread = true
+                controller.rebuildScrollResidentMetadata()
+                let retryFinished = expectation(description: "duplicate exact read leaves unresolved accounting unchanged")
+                controller.lateVisibleReadTerminalForTests = { changed in
+                    XCTAssertFalse(changed)
+                    retryFinished.fulfill()
+                }
+                _ = controller.advanceReadBoundaryFromVisibleMessages(indexPaths: [latePath])
+                wait(for: [retryFinished], timeout: 5)
+                realm.refresh()
+                XCTAssertEqual(message.unreadCounterBucket, .unresolvedSnapshotOverlap)
+                XCTAssertEqual(message.readDate, unchangedReadDate)
+                XCTAssertEqual(message.deferredDisplayedStanzaID, unchangedStanzaID)
+                XCTAssertEqual(try storedChat().syncUnreadCount, 1)
+                XCTAssertEqual(try storedChat().runtimeUnreadCount, 0)
+            }
+            if mode == .unknownKnownAfterburn {
+                XCTAssertEqual(message.readDate, knownReadTime)
+                XCTAssertEqual(message.burnDate, knownReadTime + 60)
+            }
+        }
+        XCTAssertEqual(session.snapshot.readBoundary?.primary,
+                       mode == .unknownWithoutBoundary ? nil : "incoming-old",
+                       "Do not regress or invent a monotonic boundary")
+        XCTAssertFalse(wire.displayedIDs.contains("incoming-last"), "Do not send a regressive displayed marker")
+    }
+
+    func testLateGroupLivePersistenceKeepsExistingBehavior() throws {
+        let realm = try WRealm.safe()
+        let now = Date()
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = jid
+        chat.conversationType = .group
+        chat.primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group)
+        let prior = makeMessage(primary: "group-prior", archivedId: "group-prior-id", date: now)
+        prior.conversationType = .group
+        let late = makeMessage(primary: "group-late", archivedId: "", date: now.addingTimeInterval(-5))
+        late.conversationType = .group
+        late.countsAsRuntimeUnread = true
+        chat.lastMessage = prior
+        try realm.write {
+            realm.add(prior)
+            realm.add(chat)
+            _ = late.applyMessagePersistence(in: realm, silentNotifications: true)
+        }
+        let stored = try storedMessage(primary: late.primary)
+        XCTAssertTrue(stored.isRead)
+        XCTAssertEqual(stored.unreadCounterBucket, .none)
+    }
+
+    @MainActor
+    func testExactReadNotificationCleanupSurvivesControllerDeallocation() {
+        weak var weakController: ChatViewController? = nil
+        var calls: [(String, String, String, Set<String>)] = []
+        var markerKicks: [(String, String, String)] = []
+        var completion: ((Error?) -> Void)!
+        autoreleasepool {
+            let controller = ChatViewController()
+            weakController = controller
+            completion = controller.makeExactVisibleReadCommitCompletion(
+                owner: owner, jid: jid,
+                conversationType: ClientSynchronizationManager.ConversationType.regular.rawValue,
+                stanzaIds: ["late"],
+                clearNotifications: { calls.append(($0, $1, $2, $3)) },
+                kickDeferredMarker: { markerKicks.append(($0, $1, $2)) }
+            )
+        }
+        drainMainQueue(description: "release autoreleased controller")
+        XCTAssertNil(weakController)
+        completion(NSError(domain: "ExactReadCommitTest", code: 1))
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertTrue(markerKicks.isEmpty)
+        completion(nil)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first?.0, owner)
+        XCTAssertEqual(calls.first?.1, jid)
+        XCTAssertEqual(calls.first?.2, ClientSynchronizationManager.ConversationType.regular.rawValue)
+        XCTAssertEqual(calls.first?.3, ["late"])
+        XCTAssertEqual(markerKicks.count, 1)
+        XCTAssertEqual(markerKicks.first?.0, owner)
+        XCTAssertEqual(markerKicks.first?.1, jid)
+        XCTAssertEqual(markerKicks.first?.2, ClientSynchronizationManager.ConversationType.regular.rawValue)
+    }
+
+    @MainActor
+    func testExactReadKicksDeferredMarkerEvenWithoutNotificationID() {
+        let controller = ChatViewController()
+        var kickCount = 0
+        var notificationCount = 0
+        let completion = controller.makeExactVisibleReadCommitCompletion(
+            owner: owner, jid: jid,
+            conversationType: ClientSynchronizationManager.ConversationType.regular.rawValue,
+            stanzaIds: [],
+            clearNotifications: { _, _, _, _ in notificationCount += 1 },
+            kickDeferredMarker: { _, _, _ in kickCount += 1 }
+        )
+        completion(nil)
+        XCTAssertEqual(kickCount, 1)
+        XCTAssertEqual(notificationCount, 0)
+    }
+
+    func testExactReadNotificationRemovalPreservesOtherOwnersChatsAndMessages() {
+        let preview = LocalMessageNotificationPreviewFactory.make(
+            originalStanzaXML: nil, owner: owner, routeJid: jid,
+            conversationType: ClientSynchronizationManager.ConversationType.regular.rawValue,
+            archivedId: "late", messageId: "message", sentAt: Date(),
+            fallbackBody: "hello", senderJid: nil, senderNickname: nil, senderUserId: nil
+        )
+        let records: [(identifier: String, userInfo: [AnyHashable: Any])] = [
+            ("match", preview.route.userInfo()),
+            ("other-owner", ["owner": "other", "jid": jid, "stanzaId": "late", "conversation_type": "regular"]),
+            ("other-chat", ["owner": owner, "jid": "other", "stanzaId": "late", "conversation_type": "regular"]),
+            ("other-message", ["owner": owner, "jid": jid, "stanzaId": "older", "timestamp": 1, "conversation_type": "regular"]),
+            ("other-type", ["owner": owner, "jid": jid, "stanzaId": "late", "conversation_type": "omemo"]),
+            ("unknown-type", ["owner": owner, "jid": jid, "stanzaId": "late"]),
+            ("missing-id", ["owner": owner, "jid": jid])
+        ]
+        XCTAssertEqual(
+            NotifyManager.exactMessageNotificationIdentifiers(
+                records, owner: owner, jid: jid,
+                conversationType: ClientSynchronizationManager.ConversationType.regular.rawValue,
+                stanzaIds: ["late"]
+            ), ["match"]
+        )
+        XCTAssertTrue(NotifyManager.exactMessageNotificationIdentifiers(
+            records, owner: owner, jid: jid, conversationType: "regular", stanzaIds: [""]
+        ).isEmpty)
+        let opaqueRecords: [(identifier: String, userInfo: [AnyHashable: Any])] = [
+            ("normalized-other", ["owner": owner, "jid": jid, "stanzaId": "e\u{301}", "conversation_type": "regular"]),
+            ("exact", ["owner": owner, "jid": jid, "stanzaId": "\u{e9}", "conversation_type": "regular"])
+        ]
+        XCTAssertEqual(NotifyManager.exactMessageNotificationIdentifiers(
+            opaqueRecords, owner: owner, jid: jid,
+            conversationType: ClientSynchronizationManager.ConversationType.regular.rawValue,
+            stanzaIds: ["\u{e9}"]
+        ), ["exact"])
+    }
+
+    func testExactVisibleReadIdentityUsesOpaqueBytes() {
+        let date = Date(timeIntervalSince1970: 10)
+        let original = ChatReadVisibleMessageIdentity(primary: "p-\u{e9}", owner: owner, jid: jid,
+                                                       messageId: "m-\u{e9}", sentDate: date)
+        let replacement = ChatReadVisibleMessageIdentity(primary: "p-e\u{301}", owner: owner, jid: jid,
+                                                          messageId: "m-e\u{301}", sentDate: date)
+        XCTAssertFalse(original.matchesByteExact(replacement))
+        XCTAssertTrue(original.matchesByteExact(original))
+    }
+
     private func makeController(
         conversationType: ClientSynchronizationManager.ConversationType = .regular
     ) -> ChatViewController {
@@ -2533,7 +3361,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
 
     private func readVisiblePresentationSnapshot(
         isTopNavigationDestination: Bool,
-        isTransitionActive: Bool = false
+        isTransitionActive: Bool = false,
+        hasCoveringPresentation: Bool = false
     ) -> ChatReadVisiblePresentationSnapshot {
         ChatReadVisiblePresentationSnapshot(
             isApplicationActive: true,
@@ -2542,7 +3371,7 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
             isKeyWindow: true,
             isTopNavigationDestination: isTopNavigationDestination,
             isVisibleSplitSecondary: false,
-            hasCoveringPresentation: false,
+            hasCoveringPresentation: hasCoveringPresentation,
             isTransitionActive: isTransitionActive
         )
     }
@@ -2843,5 +3672,20 @@ private final class ChatReadGeometryLayout: UICollectionViewLayout {
         let attributes = UICollectionViewLayoutAttributes(forCellWith: indexPath)
         attributes.frame = frame
         return attributes
+    }
+}
+
+private final class ReadMarkerCapturingStream: XMPPStream {
+    private let lock = NSLock()
+    private var storedDisplayedIDs: [String] = []
+    override var isAuthenticated: Bool { true }
+    override var isConnected: Bool { true }
+    override func send(_ element: DDXMLElement) {
+        guard let marker = element.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0"),
+              let id = marker.attributeStringValue(forName: "id") else { return }
+        lock.lock(); storedDisplayedIDs.append(id); lock.unlock()
+    }
+    var displayedIDs: [String] {
+        lock.lock(); defer { lock.unlock() }; return storedDisplayedIDs
     }
 }

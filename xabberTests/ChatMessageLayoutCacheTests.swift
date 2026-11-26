@@ -160,6 +160,104 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         XCTAssertNotEqual(oldKey, editedKey)
     }
 
+    func testKeyboardSnapshotChangeInvalidatesLayoutAndContent() {
+        var first = makeDatasource(primary: "same", text: "Fallback")
+        let button = BotKeyboard.Button(id: nil, label: "Choose", action: .send("one"), documentIndex: 0)
+        let keyboard = BotKeyboard(kind: .inline, begin: 0, end: 8, language: nil, oneTime: false,
+                                   placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        first.botKeyboards = [keyboard]
+        var second = first
+        let changedButton = BotKeyboard.Button(id: nil, label: "Choose", action: .send("two"), documentIndex: 0)
+        second.botKeyboards = [BotKeyboard(kind: .inline, begin: 0, end: 8, language: nil, oneTime: false,
+                                          placeholder: nil, rows: [[changedButton]], hasRejectedButtons: false)]
+        XCTAssertFalse(ChatViewController.Datasource.compareContent(first, second))
+        XCTAssertNotEqual(ChatMessageLayoutKey(message: first, context: context(width: 390)),
+                          ChatMessageLayoutKey(message: second, context: context(width: 390)))
+        XCTAssertNotEqual(ChatMessageLayoutSignature(first), ChatMessageLayoutSignature(second))
+    }
+
+    func testInlineKeyboardPreviewRequiresExplicitFlagAndReservesHeight() {
+        var message = makeDatasource(primary: "keyboard-preview", text: "Pick")
+        let button = BotKeyboard.Button(id: nil, label: "Choose", action: .send("value"), documentIndex: 0)
+        message.botKeyboards = [BotKeyboard(kind: .inline, begin: 0, end: 4, language: nil,
+                                            oneTime: false, placeholder: nil, rows: [[button]], hasRejectedButtons: false)]
+        let hidden = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        XCTAssertEqual(hidden.botKeyboardInlineViewSize, .zero)
+        message.botKeyboardPreviewEnabled = true
+        let shown = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        XCTAssertGreaterThanOrEqual(shown.botKeyboardInlineViewSize.height, 44)
+        XCTAssertEqual(shown.botKeyboardInlineViewSize.width, shown.messageContainerSize.width - 8)
+        XCTAssertEqual(shown.cellSize.height, shown.messageContainerSize.height + 4 + shown.botKeyboardInlineViewSize.height)
+        XCTAssertLessThan(shown.messageContainerSize.height, hidden.messageContainerSize.height + shown.botKeyboardInlineViewSize.height)
+        XCTAssertNotEqual(ChatMessageLayoutKey(message: message, context: context(width: 390)),
+                          ChatMessageLayoutKey(message: { var copy = message; copy.botKeyboardPreviewEnabled = false; return copy }(), context: context(width: 390)))
+    }
+
+    func testInlineKeyboardWidensShortMessageOnlyAsMuchAsItsLabelsRequire() {
+        func message(_ labels: [[String]], text: String = "Hi") -> ChatViewController.Datasource {
+            var item = makeDatasource(primary: "keyboard-width", text: text)
+            let rows = labels.map { row in row.enumerated().map { index, label in
+                BotKeyboard.Button(id: nil, label: label, action: .send(label), documentIndex: index)
+            } }
+            item.botKeyboards = [BotKeyboard(kind: .inline, begin: 0, end: 2, language: nil,
+                                             oneTime: false, placeholder: nil, rows: rows, hasRejectedButtons: false)]
+            item.botKeyboardPreviewEnabled = true
+            return item
+        }
+
+        let noKeyboard = ChatMessageLayoutCalculator.measure(makeDatasource(primary: "plain", text: "Hi"), context(width: 390))
+        let short = ChatMessageLayoutCalculator.measure(message([["OK"]]), context(width: 390))
+        let longer = ChatMessageLayoutCalculator.measure(message([["Open profile"]]), context(width: 390))
+        let pair = ChatMessageLayoutCalculator.measure(message([["OK", "Open profile"]]), context(width: 390))
+        let wideMessage = ChatMessageLayoutCalculator.measure(message([["OK"]], text: String(repeating: "Long message ", count: 8)), context(width: 390))
+
+        XCTAssertGreaterThan(short.messageContainerSize.width, noKeyboard.messageContainerSize.width)
+        XCTAssertLessThan(short.messageContainerSize.width, 200)
+        XCTAssertGreaterThan(longer.messageContainerSize.width, short.messageContainerSize.width)
+        XCTAssertGreaterThan(pair.messageContainerSize.width, longer.messageContainerSize.width)
+        XCTAssertEqual(short.botKeyboardInlineViewSize.width, short.messageContainerSize.width - 8)
+        XCTAssertEqual(pair.botKeyboardInlineViewSize.width, pair.messageContainerSize.width - 8)
+        XCTAssertGreaterThan(wideMessage.messageContainerSize.width, short.messageContainerSize.width)
+        XCTAssertEqual(wideMessage.botKeyboardInlineViewSize.width, wideMessage.messageContainerSize.width - 8)
+    }
+
+    func testInlineKeyboardClampsAndWrapsOnNarrowScreen() {
+        var item = makeDatasource(primary: "narrow-keyboard", text: "Hi")
+        let labels = ["A very long button label that needs to wrap", "Second long button"]
+        let buttons = labels.enumerated().map { index, label in
+            BotKeyboard.Button(id: nil, label: label, action: .send(label), documentIndex: index)
+        }
+        item.botKeyboards = [BotKeyboard(kind: .inline, begin: 0, end: 2, language: nil,
+                                         oneTime: false, placeholder: nil, rows: [buttons], hasRejectedButtons: false)]
+        item.botKeyboardPreviewEnabled = true
+        let layout = ChatMessageLayoutCalculator.measure(item, context(width: 220))
+        XCTAssertLessThan(layout.messageContainerSize.width, 220)
+        XCTAssertEqual(layout.botKeyboardInlineViewSize.width, layout.messageContainerSize.width - 8)
+        XCTAssertGreaterThan(layout.botKeyboardInlineViewSize.height, 2 * BotKeyboardGridGeometry.minimumHeight)
+        XCTAssertEqual(layout.cellSize.height, layout.messageContainerSize.height + 4 + layout.botKeyboardInlineViewSize.height)
+    }
+
+    func testInlinePreviewCarriesOriginalReferenceAndDocumentIndices() {
+        var message = makeDatasource(primary: "source", text: "Fallback")
+        let button = BotKeyboard.Button(id: nil, label: "Go", action: .send("data"), documentIndex: 7)
+        let reply = BotKeyboard(kind: .reply, begin: 0, end: 8, language: nil, oneTime: false,
+                                placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        let inline = BotKeyboard(kind: .inline, begin: 0, end: 8, language: nil, oneTime: false,
+                                 placeholder: nil, rows: [[button]], hasRejectedButtons: false)
+        message.botKeyboards = [reply, inline]
+        message.botKeyboardReferencePrimaries = ["reply-reference", "inline-reference"]
+        message.botKeyboardRevision = 4
+        XCTAssertTrue(message.botKeyboardInlinePreviewRows.isEmpty)
+        message.botKeyboardPreviewEnabled = true
+        XCTAssertTrue(message.botKeyboardInlinePreviewRows.isEmpty)
+        message.botKeyboardPreviewTapEnabled = true
+        XCTAssertEqual(message.botKeyboardInlinePreviewRows.first?.first?.handle,
+                       BotKeyboardInlineHandle.make(sourcePrimary: "source", revision: 4, referenceIndex: 1,
+                                                    referencePrimary: "inline-reference", button: button))
+        if case .attributedText(let body) = message.kind { XCTAssertEqual(body.string, "Fallback") }
+        else { XCTFail("expected fallback") }
+    }
+
     func testExactPrimaryRevisionInvalidationLeavesOtherResidentLayout() throws {
         let first = makeDatasource(primary: "first")
         let second = makeDatasource(primary: "second")

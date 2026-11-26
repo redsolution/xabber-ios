@@ -15,7 +15,7 @@ final class ChatStickerPickerTests: XCTestCase {
         panel.updatePanelSurface(reduceTransparency: false)
 
         let surface = try XCTUnwrap(panel.view.subviews.compactMap { $0 as? UIVisualEffectView }.first)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), panel.traitCollection.userInterfaceIdiom != .phone {
             XCTAssertTrue(surface.effect is UIGlassEffect)
         } else {
             XCTAssertTrue(surface.effect is UIBlurEffect)
@@ -45,7 +45,7 @@ final class ChatStickerPickerTests: XCTestCase {
         XCTAssertEqual(surface.contentView.backgroundColor, UIColor.clear)
     }
 
-    func testInlinePickerButtonsUseApplicationColorInBothHosts() throws {
+    func testInlinePickerButtonsUseApplicationColor() throws {
         let panel = ChatStickerPickerViewController(
             owner: owner, canSchedule: { false }, onSend: { _ in }, onSchedule: { _ in }
         )
@@ -60,13 +60,10 @@ final class ChatStickerPickerTests: XCTestCase {
             "chat.stickers.collapse"
         ] + ChatStickerStarterPack.all.map { "chat.stickers.install.\($0.id)" }
 
-        for keyboardBottomInset in [nil, CGFloat(34)] {
-            panel.setKeyboardHostBottomInset(keyboardBottomInset)
-            for id in buttonIDs {
-                let button = try XCTUnwrap(viewWithIdentifier(id, in: panel.view) as? UIButton)
-                XCTAssertEqual(button.tintColor.resolvedColor(with: button.traitCollection), appTint, id)
-                XCTAssertEqual(button.configuration?.baseForegroundColor?.resolvedColor(with: button.traitCollection), appTint, id)
-            }
+        for id in buttonIDs {
+            let button = try XCTUnwrap(viewWithIdentifier(id, in: panel.view) as? UIButton)
+            XCTAssertEqual(button.tintColor.resolvedColor(with: button.traitCollection), appTint, id)
+            XCTAssertEqual(button.configuration?.baseForegroundColor?.resolvedColor(with: button.traitCollection), appTint, id)
         }
     }
 
@@ -355,7 +352,6 @@ final class ChatStickerPickerTests: XCTestCase {
         let panel = ChatStickerPickerViewController(
             owner: owner, catalogue: catalogue, canSchedule: { false }, onSend: { _ in }, onSchedule: { _ in }
         )
-        panel.setKeyboardHostBottomInset(34)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 344))
         window.rootViewController = panel
         window.isHidden = false
@@ -514,10 +510,14 @@ final class ChatStickerPickerTests: XCTestCase {
         let view = ModernXabberInputView(frame: CGRect(x: 0, y: 0, width: 390, height: 49))
         view.delegate = delegate
         view.stickerOwner = owner
-        view.setComposerText("Unrelated draft")
 
         view.stickerButton.sendActions(for: .touchUpInside)
 
+        XCTAssertEqual(delegate.opened, 1)
+        view.setComposerText("Unrelated draft")
+        view.textViewDidChange(force: true)
+        XCTAssertTrue(view.stickerButton.isHidden)
+        view.stickerButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(delegate.opened, 1)
         XCTAssertEqual(view.textField.text, "Unrelated draft")
         view.changeState(to: .selection)
@@ -529,7 +529,54 @@ final class ChatStickerPickerTests: XCTestCase {
         view.showSelectionPanel()
         XCTAssertTrue(view.stickerButton.isHidden)
         view.hideSelectionPanel()
+        XCTAssertTrue(view.stickerButton.isHidden)
+        view.setComposerText(nil)
+        view.textViewDidChange(force: true)
         XCTAssertFalse(view.stickerButton.isHidden)
+    }
+
+    func testStickerButtonHidesForAnyTextInEveryChatTypeAndReturnsWhenCleared() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let view = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(view)
+        view.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        view.stickerOwner = owner
+
+        for type: ClientSynchronizationManager.ConversationType in [.regular, .group, .channel, .omemo, .omemo1, .axolotl, .notifications, .saved] {
+            view.mentionConversationType = type
+            for text in ["", "a", " ", "🦉", ""] {
+                view.textField.text = text
+                view.textViewDidChange(force: true)
+                view.layoutIfNeeded()
+                XCTAssertEqual(view.stickerButton.isHidden, !text.isEmpty, "\(type.rawValue): \(text.debugDescription)")
+            }
+        }
+    }
+
+    func testStickerEmojiSuggestionsRemainVisibleWhileStickerButtonIsHidden() async throws {
+        let owner = "sticker-suggestion-\(UUID().uuidString.lowercased())@example.com"
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup()) ?? .standard
+        let catalogue = ChatStickerCatalogue(defaults: defaults) { _, _ in Data(self.xml(version: 1).utf8) }
+        try await catalogue.install(manifestURL, owner: owner)
+        defer { try? catalogue.remove(manifestURL, owner: owner) }
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let view = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(view)
+        view.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        view.stickerOwner = owner
+        XCTAssertTrue(view.textField.becomeFirstResponder())
+        view.textField.text = "🦉"
+        view.textViewDidChange(force: true)
+        XCTAssertTrue(view.stickerButton.isHidden)
+        XCTAssertNotNil(viewWithIdentifier("chat.stickers.suggestions", in: host.view))
     }
 
     private func xml(version: Int, fileURL: String = "", secondSticker: Bool = false) -> String {
@@ -625,5 +672,275 @@ final class ChatStickerPickerTests: XCTestCase {
         func recordAndPlayPanelPlayButtonTouchUp(sessionID: UUID) {}
         func didStopPlayingAudio() {}
         func didSetAudioPositionBar(percentage: Float) -> TimeInterval { 0 }
+    }
+}
+
+@MainActor
+final class ChatStickerInteractiveFallbackTests: XCTestCase {
+    func testVisibleWindowDragRestoresOriginalComposerAccessibility() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let chat = makeChat()
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = chat
+        window.makeKeyAndVisible()
+        defer {
+            chat.performTerminalChatResourceTeardownForTesting()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        let input = chat.xabberInputView!
+        input.textField.text = "Draft"
+        XCTAssertFalse(input.accessibilityElementsHidden)
+        let panel = ChatStickerPickerViewController(
+            owner: chat.owner, canSchedule: { false }, onSend: { _ in }, onSchedule: { _ in }
+        )
+        chat.installInlineStickerPanel(panel)
+        chat.setInlineStickerPanelVisible(true, animated: false)
+        XCTAssertTrue(input.isHidden)
+        XCTAssertFalse(chat.fallbackStickerPanelComposerAccessibilityHidden)
+        let height = try XCTUnwrap(chat.inlineStickerPanelHeightConstraint).constant
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: height * 0.8, velocityY: 0)
+        XCTAssertTrue(input.accessibilityElementsHidden)
+        chat.updateFallbackStickerPanelDrag(state: .ended, translationY: height * 0.8, velocityY: 0)
+
+        XCTAssertFalse(chat.isInlineStickerPanelVisible)
+        XCTAssertFalse(input.isHidden)
+        XCTAssertFalse(input.accessibilityElementsHidden)
+        XCTAssertEqual(input.textField.text, "Draft")
+    }
+
+    func testPanelPreservesExplicitlyHiddenComposerAccessibility() {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        input.accessibilityElementsHidden = true
+        chat.stickerPickerButtonTouchUp()
+        let height = chat.inlineStickerPanelHeightConstraint?.constant ?? 0
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: height * 0.8, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .ended, translationY: height * 0.8, velocityY: 0)
+
+        XCTAssertFalse(input.isHidden)
+        XCTAssertTrue(input.accessibilityElementsHidden)
+    }
+
+    func testCancelledPartialDragThenFullDragClosesAndRestoresAccessibleComposer() async throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        input.textField.text = "Draft"
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded)
+        let height = try XCTUnwrap(chat.inlineStickerPanelHeightConstraint).constant
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0, activationDistance: 20)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 120, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .ended, translationY: 120, velocityY: 0)
+        let settled = expectation(for: NSPredicate { _, _ in
+            MainActor.assumeIsolated { !chat.fallbackStickerPanelDragSettling }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [settled], timeout: 2)
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertTrue(input.isHidden)
+        XCTAssertFalse(chat.fallbackStickerPanelComposerAccessibilityHidden)
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0, activationDistance: 20)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: height + 20, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .ended, translationY: height + 20, velocityY: 0)
+
+        XCTAssertFalse(chat.isInlineStickerPanelVisible, "Moving the panel offscreen must complete its lifecycle")
+        XCTAssertFalse(input.isHidden)
+        XCTAssertFalse(input.accessibilityElementsHidden)
+        XCTAssertEqual(input.textField.text, "Draft")
+        XCTAssertEqual(panel.transform.ty, height, accuracy: 0.5)
+    }
+
+    func testResizingDuringDragRestoresPanelAndCancelsGesture() throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded)
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 100, velocityY: 0)
+        XCTAssertFalse(chat.xabberInputView.isHidden)
+
+        chat.view.frame.size = CGSize(width: 700, height: 500)
+        chat.view.setNeedsLayout()
+        chat.view.layoutIfNeeded()
+        chat.reconcileFallbackStickerPanelInteractiveBounds()
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertFalse(chat.fallbackStickerPanelDragActive)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+        XCTAssertTrue(chat.xabberInputView.isHidden)
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,
+                       chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight +
+                       ChatFloatingHeaderLayoutPolicy.composerMessageSpacing, accuracy: 0.5)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 220, velocityY: 0)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+    }
+
+    func testExternalCloseDuringDragRestoresAccessibilityAndAllowsReopening() throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        input.textField.text = "Draft"
+        chat.stickerPickerButtonTouchUp()
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 100, velocityY: 0)
+        XCTAssertTrue(input.accessibilityElementsHidden)
+
+        chat.setInlineStickerPanelVisible(false, animated: false)
+        chat.setInlineStickerPanelVisible(true, animated: false)
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertTrue(input.isHidden)
+        XCTAssertFalse(chat.fallbackStickerPanelComposerAccessibilityHidden)
+        XCTAssertEqual(input.textField.text, "Draft")
+        XCTAssertEqual(try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded).transform.ty, 0, accuracy: 0.5)
+    }
+
+    func testDraggingWhilePanelReturnsAfterCancellationDoesNotInterruptSettling() throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded)
+        chat.fallbackStickerPanelDragSettling = true
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 80, velocityY: 0)
+
+        XCTAssertFalse(chat.fallbackStickerPanelDragActive)
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+        chat.fallbackStickerPanelDragSettling = false
+    }
+
+    func testPanelMovesOnlyAfterTouchReachesItsTopAndTracksReversal() throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded)
+        let originalInset = chat.messagesCollectionView.contentInset.bottom
+
+        chat.updateFallbackStickerPanelDrag(
+            state: .began, translationY: 0, velocityY: 0, activationDistance: 100
+        )
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 75, velocityY: 0)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom, originalInset, accuracy: 0.5)
+
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 150, velocityY: 0)
+        XCTAssertEqual(panel.transform.ty, 50, accuracy: 0.5)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 110, velocityY: -200)
+        XCTAssertEqual(panel.transform.ty, 10, accuracy: 0.5)
+        UIView.performWithoutAnimation {
+            chat.updateFallbackStickerPanelDrag(state: .ended, translationY: 75, velocityY: 700)
+        }
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible, "A fast drag ending above the panel must not dismiss it")
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+    }
+
+    func testDownwardDragTracksFingerAndCancellationRestoresPanelAndDraft() async throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        input.textField.text = "Draft"
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded)
+        let originalInset = chat.messagesCollectionView.contentInset.bottom
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 90, velocityY: 0)
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertEqual(panel.transform.ty, 90, accuracy: 0.5)
+        XCTAssertLessThan(chat.messagesCollectionView.contentInset.bottom, originalInset)
+
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 35, velocityY: -200)
+        XCTAssertEqual(panel.transform.ty, 35, accuracy: 0.5)
+        UIView.performWithoutAnimation {
+            chat.updateFallbackStickerPanelDrag(state: .cancelled, translationY: 35, velocityY: 0)
+        }
+
+        let settled = expectation(for: NSPredicate { _, _ in
+            MainActor.assumeIsolated { !chat.fallbackStickerPanelDragSettling }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [settled], timeout: 2)
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+        XCTAssertTrue(input.isHidden)
+        XCTAssertEqual(input.textField.text, "Draft")
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom, originalInset, accuracy: 0.5)
+    }
+
+    func testUpwardOrShortReversedDragLeavesPanelOpen() async throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded)
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: -90, velocityY: -200)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: 60, velocityY: 100)
+        UIView.performWithoutAnimation {
+            chat.updateFallbackStickerPanelDrag(state: .ended, translationY: 20, velocityY: -200)
+        }
+
+        let settled = expectation(for: NSPredicate { _, _ in
+            MainActor.assumeIsolated { !chat.fallbackStickerPanelDragSettling }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [settled], timeout: 2)
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+        XCTAssertTrue(chat.xabberInputView.isHidden)
+    }
+
+    func testCompletedDownwardDragDismissesAndCanReopenPanel() throws {
+        let chat = makeChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        input.textField.text = "Draft"
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel?.viewIfLoaded)
+        let height = try XCTUnwrap(chat.inlineStickerPanelHeightConstraint).constant
+
+        chat.updateFallbackStickerPanelDrag(state: .began, translationY: 0, velocityY: 0)
+        chat.updateFallbackStickerPanelDrag(state: .changed, translationY: height * 0.7, velocityY: 0)
+        XCTAssertEqual(panel.transform.ty, height * 0.7, accuracy: 0.5)
+        UIView.performWithoutAnimation {
+            chat.updateFallbackStickerPanelDrag(state: .ended, translationY: height * 0.7, velocityY: 0)
+        }
+
+        XCTAssertFalse(chat.isInlineStickerPanelVisible)
+        XCTAssertFalse(input.isHidden)
+        XCTAssertEqual(input.textField.text, "Draft")
+        chat.setInlineStickerPanelVisible(true, animated: false)
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertEqual(panel.transform.ty, 0, accuracy: 0.5)
+    }
+
+    private func makeChat() -> ChatViewController {
+        let chat = ChatViewController()
+        chat.owner = "sticker-owner@example.com"
+        chat.jid = "sticker-contact@example.com"
+        chat.conversationType = .regular
+        chat.ownerSender = Sender(id: chat.owner, displayName: "Owner")
+        chat.opponentSender = Sender(id: chat.jid, displayName: "Contact")
+        chat.showSkeletonObserver.accept(false)
+        chat.loadViewIfNeeded()
+        chat.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        chat.view.layoutIfNeeded()
+        return chat
     }
 }

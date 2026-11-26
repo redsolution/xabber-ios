@@ -8,6 +8,31 @@ import KissXML
 final class PushNotificationRoutingTests: XCTestCase {
     private let owner = "romeo@example.com"
 
+    func testWebAppLaunchNeverCreatesArchivedNotificationPreview() {
+        let xml = """
+        <message type='headline' from='bot@example.com' to='romeo@example.com'>
+          <body>Open app</body>
+          <webapp-launch xmlns='https://xabber.com/protocol/webapp'>
+            <url href='https://example.test' method='post'><field name='token'>secret</field></url>
+          </webapp-launch>
+        </message>
+        """
+        XCTAssertNil(PushNotificationArchiveParser.parseArchivedMessage(xmlString: xml, owner: owner))
+        let forged = """
+        <message type='headline' from='bot@example.com' to='romeo@example.com'>
+          <body>Open app</body>
+          <webapp-launch xmlns='https://xabber.com/protocol/webapp'/>
+          <invite xmlns='https://xabber.com/protocol/groups'/>
+        </message>
+        """
+        let document = try? DDXMLDocument(xmlString: forged, options: 0)
+        if let root = document?.rootElement() {
+            XCTAssertNil(PushNotificationArchiveParser.parsePushHeadline(root, owner: owner))
+        } else {
+            XCTFail("Invalid fixture")
+        }
+    }
+
     private final class LeftMenuAcknowledgementSpy: LeftMenuSelectRootScreenDelegate {
         var acknowledgement = false
         private(set) var receivedOwner: String?

@@ -135,16 +135,40 @@ enum SCEReceivePolicy {
 
     /// Internal consumers historically address tags by their unprefixed name.
     /// Canonicalize prefixes, preserving each expanded QName and all values.
+    static func copyDeclaredNamespaces(from element: DDXMLElement, to copy: DDXMLElement) {
+        for namespace in element.namespaces ?? [] {
+            guard let name = namespace.name, !name.isEmpty else { continue }
+            // The XML prefix is predefined and KissXML cannot copy its
+            // implicit namespace node. Its attributes remain on the element.
+            if name == "xml" && namespace.stringValue == "http://www.w3.org/XML/1998/namespace" {
+                continue
+            }
+            if let copied = namespace.copy() as? DDXMLNode {
+                copy.addNamespace(copied)
+            } else if let value = namespace.stringValue,
+                      let recreated = DDXMLNode.namespace(withName: name, stringValue: value) as? DDXMLNode {
+                copy.addNamespace(recreated)
+            }
+        }
+    }
+
     static func canonicalElementCopy(_ element: DDXMLElement) -> DDXMLElement {
         let name = element.localName ?? element.name ?? ""
         let candidate: DDXMLElement? = DDXMLElement(name: name, xmlns: element.uri ?? "")
         guard let copy = candidate else {
             return element.copy() as! DDXMLElement
         }
-        for namespace in element.namespaces ?? [] where namespace.name?.isEmpty == false {
-            copy.addNamespace(namespace.copy() as! DDXMLNode)
+        copyDeclaredNamespaces(from: element, to: copy)
+        for attribute in element.attributes ?? [] {
+            // KissXML's detached attribute copy drops its namespace prefix.
+            // Preserve the qualified name so XML serialization can bind it
+            // to the declarations copied above (or the predefined xml prefix).
+            if let name = attribute.name, name.contains(":"), let value = attribute.stringValue {
+                copy.addAttribute(withName: name, stringValue: value)
+            } else {
+                copy.addAttribute(attribute.copy() as! DDXMLNode)
+            }
         }
-        for attribute in element.attributes ?? [] { copy.addAttribute(attribute.copy() as! DDXMLNode) }
         for child in element.children ?? [] {
             if let child = child as? DDXMLElement { copy.addChild(canonicalElementCopy(child)) }
             else { copy.addChild(child.copy() as! DDXMLNode) }

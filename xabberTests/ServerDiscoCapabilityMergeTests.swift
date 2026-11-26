@@ -1,6 +1,7 @@
 import XCTest
 import XMPPFramework
 import RxSwift
+import RealmSwift
 @testable import xabber
 
 final class ServerDiscoCapabilityMergeTests: XCTestCase {
@@ -460,6 +461,53 @@ final class ServerDiscoCapabilityMergeTests: XCTestCase {
         )
     }
 
+    func testBotDiscoProbeRejectsUncorrelatedPeerBeforeAcceptingCorrectResponse() throws {
+        let account = makeAccount(graceInterval: 0.02)
+        let stream = BotDiscoCapturingStream()
+        account.disco.requestBotIdentity(stream, jid: "weather@example.test")
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        let spoof = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='attacker@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        account.disco.observeBotIdentity(spoof)
+        XCTAssertFalse(account.presences.isKnownBot(jid: "attacker@example.test"))
+        let inboundGet = try XMPPIQ(xmlString: "<iq type='get' id='\(id)' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>")
+        account.disco.observeBotIdentity(inboundGet)
+        let result = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        account.disco.observeBotIdentity(result)
+        XCTAssertTrue(account.presences.isKnownBot(jid: "weather@example.test"))
+    }
+
+    func testExplicitStreamResetRejectsOutstandingBotCatalogAndDiscoReplies() throws {
+        let account = makeAccount(graceInterval: 0.02)
+        let stream = BotDiscoCapturingStream()
+        let peer = "bot-\(UUID().uuidString.lowercased())@example.test"
+        account.botCatalog.fetch(jid: peer, on: stream)
+        let catalogRequest = try XCTUnwrap(stream.sent.first { $0.element(forName: "pubsub") != nil })
+        let discoRequest = try XCTUnwrap(stream.sent.first { $0.element(forName: "query") != nil })
+        let catalogID = try XCTUnwrap(catalogRequest.attributeStringValue(forName: "id"))
+        let discoID = try XCTUnwrap(discoRequest.attributeStringValue(forName: "id"))
+        account.resetStream()
+
+        let catalog = try XMPPIQ(xmlString: "<iq type='result' id='\(catalogID)' from='\(peer)'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        let disco = try XMPPIQ(xmlString: "<iq type='result' id='\(discoID)' from='\(peer)'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        XCTAssertFalse(account.botCatalog.receive(iq: catalog, from: stream))
+        account.disco.observeBotIdentity(disco)
+        XCTAssertFalse(account.presences.isKnownBot(jid: peer))
+    }
+
+    func testResourceDiscoTimeoutDropsLateIdentityResponse() throws {
+        let account = makeAccount(graceInterval: 0.02)
+        let stream = BotDiscoCapturingStream()
+        var expire: (() -> Void)?
+        account.disco.botDiscoveryTimeoutScheduler = { expire = $0 }
+        let peer = "bot-\(UUID().uuidString.lowercased())@example.test/mobile"
+        account.disco.requestIdentity(stream, for: try XCTUnwrap(XMPPJID(string: peer)))
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        try XCTUnwrap(expire)()
+        let late = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='\(peer)'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        account.disco.observeBotIdentity(late)
+        XCTAssertFalse(account.presences.isKnownBot(jid: peer))
+    }
+
     private func makeAccountAndConfigureDiscovery(
         graceInterval: TimeInterval = 0.02
     ) -> (Account, ServerDiscoCapabilityCapturingStream) {
@@ -555,6 +603,12 @@ private enum ServerDiscoCapabilityMergeTestError: Error {
     case missingTerminalCapabilities
 }
 
+private final class BotDiscoCapturingStream: XMPPStream {
+    var sent: [DDXMLElement] = []
+    override var isAuthenticated: Bool { true }
+    override func send(_ element: DDXMLElement) { sent.append(element) }
+}
+
 private final class ServerDiscoCapabilityCapturingStream: XMPPStream {
     private var discoInfoRequestIDs: [String: String] = [:]
     private var discoInfoRequestTargets: [String] = []
@@ -575,5 +629,311 @@ private final class ServerDiscoCapabilityCapturingStream: XMPPStream {
 
     func discoInfoRequestCount(to target: String) -> Int {
         discoInfoRequestTargets.filter { $0 == target }.count
+    }
+}
+
+final class BotIdentityEvidenceTests: XCTestCase {
+    private var previousConfiguration: Realm.Configuration!
+
+    override func setUp() {
+        super.setUp()
+        previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+    }
+
+    override func tearDown() {
+        Realm.Configuration.defaultConfiguration = previousConfiguration
+        previousConfiguration = nil
+        super.tearDown()
+    }
+
+    func testPresenceEvidenceRequiresDirectBotMarkerAndKeepsAccountScope() throws {
+        let first = PresenceManager(withOwner: "alice@example.test", withoutSubscribtion: true)
+        let second = PresenceManager(withOwner: "bob@example.test", withoutSubscribtion: true)
+        let valid = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='weather@example.test/mobile'><x xmlns='https://xabber.com/protocol/bot'><name>Weather</name></x></presence>"))
+        let nested = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='other@example.test/mobile'><wrapper><x xmlns='https://xabber.com/protocol/bot'/></wrapper></presence>"))
+        let wrong = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='wrong@example.test/mobile'><x xmlns='urn:other'/></presence>"))
+
+        first.observeBotPresence(valid)
+        first.observeBotPresence(nested)
+        first.observeBotPresence(wrong)
+
+        XCTAssertTrue(first.isKnownBot(jid: "weather@example.test"))
+        XCTAssertFalse(first.isKnownBot(jid: "other@example.test"))
+        XCTAssertFalse(first.isKnownBot(jid: "wrong@example.test"))
+        XCTAssertFalse(second.isKnownBot(jid: "weather@example.test"))
+        XCTAssertTrue(PresenceManager(withOwner: "alice@example.test", withoutSubscribtion: true)
+            .isKnownBot(jid: "weather@example.test"))
+    }
+
+    func testInvalidatedAccountCannotRecreateIdentity() throws {
+        let manager = PresenceManager(withOwner: "alice@example.test", withoutSubscribtion: true)
+        manager.invalidatePendingPresencePersistence()
+        manager.confirmBot(jid: "weather@example.test")
+        XCTAssertFalse(manager.isKnownBot(jid: "weather@example.test"))
+    }
+
+    func testDiscoEvidenceRequiresDirectClientBotIdentity() throws {
+        let valid = try XMPPIQ(xmlString: "<iq type='result' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        let unrelated = try XMPPIQ(xmlString: "<iq type='result' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='phone'/></query></iq>")
+        let error = try XMPPIQ(xmlString: "<iq type='error' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='client' type='bot'/></query></iq>")
+        let wrongNamespace = try XMPPIQ(xmlString: "<iq type='result' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'><identity xmlns='urn:other' category='client' type='bot'/></query></iq>")
+        XCTAssertTrue(ServerDiscoManager.containsBotIdentity(valid))
+        XCTAssertFalse(ServerDiscoManager.containsBotIdentity(unrelated))
+        XCTAssertFalse(ServerDiscoManager.containsBotIdentity(error))
+        XCTAssertFalse(ServerDiscoManager.containsBotIdentity(wrongNamespace))
+    }
+}
+
+final class BotCatalogStoreTests: XCTestCase {
+    func testAccountScopedSnapshotsReplaceAndPersistIdentity() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let alice = BotCatalogStore(owner: "alice@example.test")
+        let bob = BotCatalogStore(owner: "bob@example.test")
+        let jid = "weather@example.test"
+
+        try alice.confirmBot(jid: jid, realm: realm)
+        try alice.replace(jid: jid, itemID: "current", data: Data("first".utf8), realm: realm)
+        try bob.replace(jid: jid, itemID: "current", data: Data("other".utf8), realm: realm)
+        try alice.replace(jid: jid, itemID: "current", data: Data("[]".utf8), realm: realm)
+
+        let restored = BotCatalogStore(owner: "alice@example.test")
+        let snapshot = try XCTUnwrap(restored.snapshot(jid: jid, realm: realm))
+        XCTAssertTrue(snapshot.isBot)
+        XCTAssertEqual(snapshot.data, Data("[]".utf8))
+        XCTAssertEqual(bob.snapshot(jid: jid, realm: realm)?.data, Data("other".utf8))
+    }
+
+    func testDeniedAccessHidesSnapshotUntilFreshRead() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let store = BotCatalogStore(owner: "alice@example.test")
+        let jid = "weather@example.test"
+        try store.replace(jid: jid, itemID: "current", data: Data("one".utf8), realm: realm)
+        try store.deny(jid: jid, realm: realm)
+        XCTAssertNil(store.snapshot(jid: jid, realm: realm)?.data)
+        XCTAssertTrue(store.snapshot(jid: jid, realm: realm)?.isBot == true)
+        try store.replace(jid: jid, itemID: "current", data: Data("two".utf8), realm: realm)
+        XCTAssertEqual(store.snapshot(jid: jid, realm: realm)?.data, Data("two".utf8))
+    }
+}
+
+final class BotCatalogTransportTests: XCTestCase {
+    private final class Stream: XMPPStream {
+        var sent: [DDXMLElement] = []
+        var onSend: (() -> Void)?
+        override var isAuthenticated: Bool { true }
+        override func send(_ element: DDXMLElement) { sent.append(element); onSend?() }
+    }
+
+    func testFetchAcceptsOnlyCorrelatedPeerAndPersistsSnapshot() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        manager.fetch(jid: "weather@example.test", on: stream)
+        manager.fetch(jid: "weather@example.test", on: stream)
+        XCTAssertEqual(stream.sent.count, 1)
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        let spoof = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='attacker@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        XCTAssertFalse(manager.receive(iq: spoof, from: stream))
+        let inboundGet = try XMPPIQ(xmlString: "<iq type='get' id='\(id)' from='weather@example.test'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>")
+        XCTAssertFalse(manager.receive(iq: inboundGet, from: stream))
+        let valid = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        XCTAssertTrue(manager.receive(iq: valid, from: stream))
+        let realm = try WRealm.safe()
+        let snapshot = try XCTUnwrap(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+        XCTAssertTrue(snapshot.isBot)
+        XCTAssertEqual(try JSONDecoder().decode([BotCommand].self, from: XCTUnwrap(snapshot.data)), [])
+    }
+
+    func testFetchAlsoProbesDiscoBeforeSubscription() {
+        var probed: [String] = []
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true },
+                                        onDiscoveryNeeded: { peer, _ in probed.append(peer) })
+        let stream = Stream()
+        manager.fetch(jid: "weather@example.test/resource", on: stream)
+        manager.fetch(jid: "weather@example.test", on: stream)
+        XCTAssertEqual(probed, ["weather@example.test"])
+    }
+
+    func testPushWinsOverEarlierFetchAndKeepsBodyInMessagePipeline() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        stream.myJID = XMPPJID(string: "alice@example.test/ios")
+        manager.fetch(jid: "weather@example.test", on: stream)
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        let push = try XMPPMessage(xmlString: "<message from='weather@example.test' to='alice@example.test/ios'><body>Hello</body><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'><command node='help'><name>Help</name></command></commands></item></items></event></message>")
+        XCTAssertFalse(manager.receive(message: push, from: stream))
+        let stale = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        XCTAssertTrue(manager.receive(iq: stale, from: stream))
+        let realm = try WRealm.safe()
+        let snapshot = try XCTUnwrap(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+        XCTAssertEqual(try JSONDecoder().decode([BotCommand].self, from: XCTUnwrap(snapshot.data)).map(\.node), ["help"])
+        let wrongNamespace = try XMPPMessage(xmlString: "<message from='weather@example.test'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><retract xmlns='urn:other' id='current'/></items></event></message>")
+        _ = manager.receive(message: wrongNamespace, from: stream)
+        let retained = try XCTUnwrap(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm)?.data)
+        XCTAssertEqual(try JSONDecoder().decode([BotCommand].self, from: retained).map(\.node), ["help"])
+    }
+
+    func testDisconnectBeforeStorageCommitDiscardsOldResponse() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        manager.fetch(jid: "weather@example.test", on: stream)
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        manager.beforePersistForTesting = { [weak manager] in manager?.reset() }
+        let response = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        XCTAssertTrue(manager.receive(iq: response, from: stream))
+        let realm = try WRealm.safe()
+        XCTAssertNil(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+    }
+
+    func testUnrelatedRetractDoesNotDiscardInFlightFetch() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        manager.fetch(jid: "weather@example.test", on: stream)
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        let retract = try XMPPMessage(xmlString: "<message from='weather@example.test'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><retract id='unrelated'/></items></event></message>")
+        XCTAssertTrue(manager.receive(message: retract, from: stream))
+        let result = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        XCTAssertTrue(manager.receive(iq: result, from: stream))
+        let realm = try WRealm.safe()
+        XCTAssertTrue(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm)?.isBot == true)
+    }
+
+    func testResetWaitsUntilAcceptedSnapshotCommits() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        manager.fetch(jid: "weather@example.test", on: stream)
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        let attempted = DispatchSemaphore(value: 0)
+        let resetFinished = DispatchSemaphore(value: 0)
+        manager.afterValidationForTesting = { [weak manager] in
+            guard let manager else { return }
+            DispatchQueue.global().async {
+                attempted.signal()
+                manager.reset()
+                resetFinished.signal()
+            }
+            XCTAssertEqual(attempted.wait(timeout: .now() + 2), .success)
+            XCTAssertEqual(resetFinished.wait(timeout: .now() + 0.1), .timedOut)
+        }
+        let response = try XMPPIQ(xmlString: "<iq type='result' id='\(id)' from='weather@example.test'><pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></pubsub></iq>")
+        XCTAssertTrue(manager.receive(iq: response, from: stream))
+        XCTAssertEqual(resetFinished.wait(timeout: .now() + 2), .success)
+    }
+
+    func testUnsupportedMessageTypesCannotChangeCatalog() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        for type in ["groupchat", "error"] {
+            let message = try XMPPMessage(xmlString: "<message type='\(type)' from='weather@example.test'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></event></message>")
+            XCTAssertFalse(manager.receive(message: message, from: stream))
+        }
+        let realm = try WRealm.safe()
+        XCTAssertNil(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+    }
+
+    func testDelayedEventPreservesCurrentSnapshotAndRequestsFreshState() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let store = BotCatalogStore(owner: "alice@example.test")
+        let peer = "weather@example.test"
+        let original = Data("existing snapshot".utf8)
+        try store.replace(jid: peer, itemID: "current", data: original, realm: realm)
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        let refresh = expectation(description: "delayed event requests a fresh snapshot")
+        stream.onSend = { refresh.fulfill() }
+        let delayed = try XMPPMessage(xmlString: "<message from='weather@example.test'><delay xmlns='urn:xmpp:delay' stamp='2020-01-01T00:00:00Z'/><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></event></message>")
+        XCTAssertTrue(manager.receive(message: delayed, from: stream))
+        XCTAssertEqual(store.snapshot(jid: peer, realm: realm)?.data, original)
+        wait(for: [refresh], timeout: 3)
+        XCTAssertEqual(stream.sent.count, 1)
+    }
+
+    func testOfflineStorageEventRequestsFreshStateEvenWithoutDelayElement() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let manager = BotCatalogManager(owner: "alice@example.test", isCurrent: { true })
+        let stream = Stream()
+        let refresh = expectation(description: "offline storage event requests refresh")
+        stream.onSend = { refresh.fulfill() }
+        let message = try XMPPMessage(xmlString: "<message from='weather@example.test'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='https://xabber.com/protocol/bot-commands'><item id='current'><commands xmlns='https://xabber.com/protocol/bot-commands'/></item></items></event></message>")
+        XCTAssertTrue(manager.receive(message: message, from: stream, delayed: true))
+        let realm = try WRealm.safe()
+        XCTAssertNil(BotCatalogStore(owner: "alice@example.test").snapshot(jid: "weather@example.test", realm: realm))
+        wait(for: [refresh], timeout: 3)
+    }
+}
+
+final class BotCapabilityAdvertisementTests: XCTestCase {
+    private final class Stream: XMPPStream {
+        var sent: [DDXMLElement] = []
+        override func send(_ element: DDXMLElement) { sent.append(element) }
+    }
+
+    func testWebAppFeatureTracksRuntimeAndAppearsInDisco() throws {
+        let disabled = ServerDiscoManager(withOwner: "alice@example.test")
+        disabled.registerBotWebAppFeature(enabled: false)
+        let disabledVersion = disabled.generateVer()
+        XCTAssertFalse(disabled.clientFeatures.contains(BotWebAppLaunch.namespace))
+        let enabled = ServerDiscoManager(withOwner: "alice@example.test")
+        enabled.registerBotWebAppFeature(enabled: true)
+        enabled.registerBotWebAppFeature(enabled: true)
+        XCTAssertNotEqual(enabled.generateVer(), disabledVersion)
+        let stream = Stream()
+        enabled.sendIdentity(stream, to: XMPPJID(string: "requester@example.test"), for: "id", node: nil)
+        let query = try XCTUnwrap(stream.sent.first?.element(forName: "query"))
+        XCTAssertEqual(query.elements(forName: "feature").filter {
+            $0.attributeStringValue(forName: "var") == BotWebAppLaunch.namespace
+        }.count, 1)
+    }
+
+    func testBotUIFeatureAppearsOnceInDiscoResponse() throws {
+        let manager = ServerDiscoManager(withOwner: "alice@example.test")
+        manager.registerClientFeature(BotKeyboardParser.namespace)
+        manager.registerClientFeature(BotKeyboardParser.namespace)
+
+        let stream = Stream()
+        manager.sendIdentity(stream, to: XMPPJID(string: "requester@example.test"), for: "id", node: nil)
+        let query = try XCTUnwrap(stream.sent.first?.element(forName: "query"))
+        XCTAssertEqual(query.elements(forName: "feature").filter {
+            $0.attributeStringValue(forName: "var") == BotKeyboardParser.namespace
+        }.count, 1)
+    }
+
+    func testCapabilitiesRegisterOnceAndRespondWithRequestedNode() throws {
+        let manager = ServerDiscoManager(withOwner: "alice@example.test")
+        let feature = "https://xabber.com/protocol/bot-commands+notify"
+        manager.registerClientFeature(feature)
+        let version = manager.generateVer()
+        manager.registerClientFeature(feature)
+        XCTAssertEqual(manager.clientFeatures.filter { $0 == feature }.count, 1)
+        XCTAssertEqual(manager.generateVer(), version)
+        let stream = Stream()
+        let node = "https://www.xabber.com#\(version)"
+        manager.sendIdentity(stream, to: XMPPJID(string: "requester@example.test"), for: "id", node: node)
+        let query = try XCTUnwrap(stream.sent.first?.element(forName: "query"))
+        XCTAssertEqual(query.attributeStringValue(forName: "node"), node)
+        XCTAssertEqual(query.elements(forName: "feature").filter { $0.attributeStringValue(forName: "var") == feature }.count, 1)
     }
 }

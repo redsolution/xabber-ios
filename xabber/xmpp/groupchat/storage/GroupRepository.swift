@@ -78,7 +78,8 @@ final class GroupRepository {
     func applyPatch(
         _ patch: GroupPatch,
         owner: String,
-        groupJID: String
+        groupJID: String,
+        allowCreateForAvailablePresence: Bool = false
     ) throws -> GroupRepositoryMutationResult {
         let context = try makeContext(owner: owner, groupJID: groupJID)
         if case let .value(jid) = patch.jid {
@@ -91,14 +92,23 @@ final class GroupRepository {
                 result = .ignoredInactiveMembership
                 return
             }
-            guard let item = self.realm.object(
+            let existingItem = self.realm.object(
                 ofType: GroupSnapshotStorageItem.self,
                 forPrimaryKey: context.groupPrimary
-            ) else {
+            )
+            guard existingItem != nil || allowCreateForAvailablePresence else {
                 throw GroupRepositoryError.missingGroup(context.groupJID)
             }
-
+            let item = existingItem ?? GroupSnapshotStorageItem()
+            if existingItem == nil {
+                item.primary = context.groupPrimary
+                item.owner = context.owner
+                item.groupJID = context.groupJID
+            }
             self.apply(patch, to: item)
+            if existingItem == nil {
+                self.realm.add(item, update: .error)
+            }
         }
         return result
     }

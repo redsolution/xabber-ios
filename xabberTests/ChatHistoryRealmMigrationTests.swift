@@ -23,7 +23,7 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
     }
 
     func testCurrentSchemaIsNonDestructiveAndIndexesActualHistoryPredicates() {
-        XCTAssertEqual(XabberRealmSchema.current, 27)
+        XCTAssertEqual(XabberRealmSchema.current, 37)
         let configuration = makeRealmMigrationConfiguration(
             scheme: XabberRealmSchema.current
         )
@@ -52,6 +52,112 @@ final class ChatHistoryRealmMigrationTests: XCTestCase {
             "associatedJid",
             "date"
         ]))
+    }
+
+    func testSchema36AddsEmptyCorrectionJournalWithoutLosingBoundary() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 36)
+        old.objectTypes = [BotReplyKeyboardBoundary.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let boundary = BotReplyKeyboardBoundary()
+            boundary.primary = "kept"
+            boundary.owner = "owner@example.test"
+            boundary.sourceID = "message"
+            try realm.write { realm.add(boundary) }
+        }
+        var updated = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        updated.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: updated)
+            XCTAssertEqual(realm.object(ofType: BotReplyKeyboardBoundary.self, forPrimaryKey: "kept")?.sourceID, "message")
+            XCTAssertTrue(realm.objects(BotCorrectionCheckpoint.self).isEmpty)
+            XCTAssertTrue(realm.objects(BotCorrectionEvent.self).isEmpty)
+        }
+    }
+
+    func testSchema35AddsEmptyReplyBoundary() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 35)
+        old.objectTypes = [BotKeyboardReplyReceipt.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let receipt = BotKeyboardReplyReceipt()
+            receipt.primary = "kept"
+            receipt.owner = "owner@example.test"
+            receipt.messageID = "message"
+            try realm.write { realm.add(receipt) }
+        }
+        var updated = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        updated.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: updated)
+            XCTAssertEqual(realm.object(ofType: BotKeyboardReplyReceipt.self, forPrimaryKey: "kept")?.messageID, "message")
+            XCTAssertTrue(realm.objects(BotReplyKeyboardBoundary.self).isEmpty)
+        }
+    }
+
+    func testSchema34AddsReplyReceiptsWithoutLosingStartReceipt() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 34)
+        old.objectTypes = [BotStartReceipt.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let receipt = BotStartReceipt()
+            receipt.primary = "start"
+            receipt.owner = "owner@example.test"
+            receipt.messageID = "outgoing"
+            try realm.write { realm.add(receipt) }
+        }
+        var updated = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        updated.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: updated)
+            XCTAssertEqual(realm.object(ofType: BotStartReceipt.self, forPrimaryKey: "start")?.messageID, "outgoing")
+            XCTAssertTrue(realm.objects(BotKeyboardReplyReceipt.self).isEmpty)
+        }
+    }
+
+    func testSchema32PreservesMessageReferencesWhenKeyboardStorageIsAdded() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 32)
+        old.objectTypes = [MessageReferenceStorageItem.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let row = MessageReferenceStorageItem()
+            row.primary = "old-reference"
+            row.owner = "owner@example.org"
+            row.kind = .mention
+            row.metadata_ = "{\"uri\":\"xmpp:user@example.org\"}"
+            try realm.write { realm.add(row) }
+        }
+        var upgraded = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        upgraded.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: upgraded)
+            let row = try XCTUnwrap(realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: "old-reference"))
+            XCTAssertEqual(row.owner, "owner@example.org")
+            XCTAssertEqual(row.kind, .mention)
+            XCTAssertEqual(row.metadata?["uri"] as? String, "xmpp:user@example.org")
+            XCTAssertNil(row.botKeyboardData)
+        }
+    }
+
+    func testSchema31AddsEmptyBotStartReceiptsWithoutLosingCatalog() throws {
+        var old = Realm.Configuration(fileURL: realmURL, schemaVersion: 31)
+        old.objectTypes = [BotCatalogStorageItem.self]
+        try autoreleasepool {
+            let realm = try Realm(configuration: old)
+            let row = BotCatalogStorageItem()
+            row.primary = "legacy-bot"
+            row.owner = "owner@example.test"
+            row.jid = "bot@example.test"
+            row.isBot = true
+            try realm.write { realm.add(row) }
+        }
+        var upgraded = makeRealmMigrationConfiguration(scheme: XabberRealmSchema.current)
+        upgraded.fileURL = realmURL
+        try autoreleasepool {
+            let realm = try Realm(configuration: upgraded)
+            XCTAssertTrue(try XCTUnwrap(realm.object(ofType: BotCatalogStorageItem.self, forPrimaryKey: "legacy-bot")).isBot)
+            XCTAssertTrue(realm.objects(BotStartReceipt.self).isEmpty)
+        }
     }
 
     func testLocalPositionDoesNotInterpretOrChangeWhenArchiveIdentityChanges() {

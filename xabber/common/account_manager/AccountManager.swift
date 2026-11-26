@@ -1257,6 +1257,7 @@ public class AccountManager: NSObject {
 
     private func performPostRealmAccountDeletionCleanup(jid: String) throws {
         removeAccountFromMemory(jid: jid)
+        MiniAppOriginBindings().removeAccount(jid)
         try ScheduledMessageActionJournal.shared.invalidate(forOwner: jid)
         try ScheduledOMEMO2.removePreviews(owner: jid)
         Task { @MainActor in ChatStickerCatalogue.shared.removeAccount(jid) }
