@@ -26,6 +26,26 @@ import Kingfisher
 class ChatListTableViewCell: UITableViewCell {
     static let cellName = "ChatListTableViewCell"
 
+    let miniAppButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "newspaper"), for: .normal)
+        button.accessibilityIdentifier = "chat-list.bot-mini-app"
+        button.accessibilityLabel = L10n.text("mini_app_open", fallback: "Open mini app")
+        button.isHidden = true
+        return button
+    }()
+
+    private var miniAppAction: (() -> Void)?
+
+    func setMiniAppAction(_ action: (() -> Void)?) {
+        miniAppAction = action
+        miniAppButton.isHidden = action == nil
+    }
+
+    @objc private func miniAppButtonTapped() {
+        miniAppAction?()
+    }
+
     private struct LocalizedFormatters {
         let revision: UInt64
         let time: DateFormatter
@@ -409,6 +429,7 @@ class ChatListTableViewCell: UITableViewCell {
                                 hasErrorInChat: Bool,
                                 verAction: Bool) {
 
+        setMiniAppAction(nil)
         usernameLabel.font = AppearanceTypography.currentFont(textStyle: .body, weight: .medium)
         subtitleLabel.font = AppearanceTypography.currentFont(textStyle: .subheadline)
         messageLabel.font = AppearanceTypography.currentFont(textStyle: .subheadline)
@@ -608,6 +629,7 @@ class ChatListTableViewCell: UITableViewCell {
     
     override func prepareForReuse() {
         super.prepareForReuse()
+        setMiniAppAction(nil)
         deliveryIndicator.image = nil
         usernameLabel.textColor = .label//UIColor(red:0.13, green:0.13, blue:0.13, alpha:1)
         usernameLabel.text = nil
@@ -680,6 +702,8 @@ class ChatListTableViewCell: UITableViewCell {
         labelsStack.addArrangedSubview(messageLabel)
         bottomStack.addArrangedSubview(labelsStack)
         bottomStack.addArrangedSubview(badgeStack)
+        bottomStack.addArrangedSubview(miniAppButton)
+        miniAppButton.addTarget(self, action: #selector(miniAppButtonTapped), for: .touchUpInside)
         
         badgeStack.addArrangedSubview(subBadgeView)
         badgeStack.addArrangedSubview(mentionBadgeView)
@@ -721,6 +745,9 @@ class ChatListTableViewCell: UITableViewCell {
         statusIndicatorTrailingConstraint = statusIndicator.trailingAnchor.constraint(equalTo: userImageView.trailingAnchor, constant: -3)
         statusIndicatorBottomConstraint = statusIndicator.bottomAnchor.constraint(equalTo: userImageView.bottomAnchor, constant: -3)
 
+        let miniAppWidth = miniAppButton.widthAnchor.constraint(equalToConstant: 44)
+        miniAppWidth.priority = UILayoutPriority(999)
+
         NSLayoutConstraint.activate([
             accountIndicator.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 0.5),
             accountIndicator.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
@@ -739,6 +766,8 @@ class ChatListTableViewCell: UITableViewCell {
             statusIndicatorTrailingConstraint,
             statusIndicatorBottomConstraint,
             bottomStack.heightAnchor.constraint(equalToConstant: 44),
+            miniAppWidth,
+            miniAppButton.heightAnchor.constraint(equalToConstant: 44),
             deliveryIndicator.widthAnchor.constraint(equalToConstant: 16),
 //            deliveryIndicator.heightAnchor.constraint(equalToConstant: 16),
             pinnedIndicator.widthAnchor.constraint(equalToConstant: 24),

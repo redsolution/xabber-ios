@@ -64,6 +64,89 @@ final class LastChatsSyncLatencyRemediationTests: XCTestCase {
         super.tearDown()
     }
 
+    func testBotMiniAppAvailabilityTracksCatalogAndBlocking() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let controller = mappingController(owners: [fixture.owner])
+        XCTAssertFalse(try mappedRow(controller, fixture: fixture).hasBotMiniApp)
+
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        try BotCatalogStore(owner: fixture.owner).replace(jid: fixture.chat.jid, itemID: "current",
+                                                          data: JSONEncoder().encode([command]), realm: realm)
+        let available = try mappedRow(controller, fixture: fixture)
+        XCTAssertTrue(available.hasBotMiniApp)
+
+        let blocked = BlockStorageItem()
+        blocked.set(jid: fixture.chat.jid, owner: fixture.owner)
+        try realm.write { realm.add(blocked) }
+        let unavailable = try mappedRow(controller, fixture: fixture)
+        XCTAssertFalse(unavailable.hasBotMiniApp)
+        XCTAssertFalse(LastChatsViewController.Datasource.compareContent(available, unavailable))
+
+        try realm.write { realm.delete(blocked) }
+        XCTAssertTrue(try mappedRow(controller, fixture: fixture).hasBotMiniApp)
+        try BotCatalogStore(owner: fixture.owner).deny(jid: fixture.chat.jid, realm: realm)
+        XCTAssertFalse(try mappedRow(controller, fixture: fixture).hasBotMiniApp)
+    }
+
+    func testBotMiniAppCatalogUpdateRefreshesSubscribedChatList() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let (controller, table) = subscribedController(owners: [fixture.owner])
+        controller.isAppeared = true
+        XCTAssertFalse(try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid }).hasBotMiniApp)
+        pumpMainRunLoop(for: 0.4)
+
+        let refreshed = expectation(description: "mini app becomes available in the chat list")
+        table.didApply = { [weak controller, weak table] in
+            guard controller?.datasource.first(where: { $0.jid == fixture.chat.jid })?.hasBotMiniApp == true else { return }
+            table?.didApply = nil
+            refreshed.fulfill()
+        }
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        try BotCatalogStore(owner: fixture.owner).replace(jid: fixture.chat.jid, itemID: "current",
+                                                          data: JSONEncoder().encode([command]), realm: realm)
+        wait(for: [refreshed], timeout: 5)
+    }
+
+    func testChatListConfiguresMiniAppButtonAndClearsItForReusedBotRow() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let otherBot = LastChatsStorageItem()
+        otherBot.owner = fixture.owner
+        otherBot.jid = "other-bot@example.invalid"
+        otherBot.conversationType = .regular
+        otherBot.setPrimary(withOwner: fixture.owner)
+        otherBot.messageDate = Date(timeIntervalSince1970: 100)
+        try realm.write { realm.add(otherBot) }
+
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        let store = BotCatalogStore(owner: fixture.owner)
+        try store.replace(jid: fixture.chat.jid, itemID: "current",
+                          data: JSONEncoder().encode([command]), realm: realm)
+        try store.confirmBot(jid: otherBot.jid, realm: realm)
+
+        let controller = mappingController(owners: [fixture.owner])
+        let rows = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
+        let appRow = try XCTUnwrap(rows.first { $0.jid == fixture.chat.jid })
+        let otherRow = try XCTUnwrap(rows.first { $0.jid == otherBot.jid })
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+
+        controller.configureChatCell(cell, with: appRow)
+        XCTAssertFalse(cell.miniAppButton.isHidden)
+        XCTAssertEqual(cell.miniAppButton.accessibilityIdentifier, "chat-list.bot-mini-app")
+
+        controller.configureChatCell(cell, with: otherRow)
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+
+        controller.configureChatCell(cell, with: appRow)
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+    }
+
     func testGroupResourceWithoutRosterDrivesStatusAndRefreshesTheRow() throws {
         let fixture = try makeFixture()
         let another = try makeFixture(owner: "another-owner@example.invalid")

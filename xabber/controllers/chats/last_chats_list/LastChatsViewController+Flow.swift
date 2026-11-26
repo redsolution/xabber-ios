@@ -23,9 +23,188 @@ import UIKit
 import RealmSwift
 import CocoaLumberjack
 import YubiKit
+import XMPPFramework
+
+/// Serializes leaving the list against admission of a transient launch send.
+final class BotMiniAppListLaunchTracker {
+    private struct Entry {
+        var sendStarted: Bool
+        let cancel: (Bool) -> Void
+    }
+
+    private let lock = NSLock()
+    private var entries: [UUID: Entry] = [:]
+
+    func register(_ id: UUID, cancel: @escaping (Bool) -> Void) {
+        lock.lock()
+        entries[id] = Entry(sendStarted: false, cancel: cancel)
+        lock.unlock()
+    }
+
+    func beginSend(_ id: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard entries[id] != nil else { return false }
+        entries[id]?.sendStarted = true
+        return true
+    }
+
+    func finish(_ id: UUID) {
+        lock.lock()
+        entries.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let pending = Array(entries.values)
+        entries.removeAll()
+        lock.unlock()
+        pending.forEach { $0.cancel($0.sendStarted) }
+    }
+
+    deinit {
+        cancelAll()
+    }
+}
 
 extension LastChatsViewController {
 
+    /// Opens the bot's published mini app without creating a chat message.
+    func openBotMiniApp(owner: String, jid: String, displayName: String? = nil) {
+        guard Thread.isMainThread, isAppeared,
+              let peer = XMPPJID(string: jid)?.bare, peer == jid, peer != owner,
+              XMPPJID(string: peer)?.isServer == false,
+              let account = AccountManager.shared.find(for: owner),
+              let scene = viewIfLoaded?.window?.windowScene,
+              scene.activationState == .foregroundActive,
+              let realm = try? WRealm.safe(),
+              realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, owner].prp()) == nil,
+              let node = BotCommandsProjection.firstWebAppNode(
+                snapshot: BotCatalogStore(owner: owner).snapshot(jid: peer, realm: realm)) else { return }
+
+        let sceneID = scene.session.persistentIdentifier
+        if let coordinator = (scene.delegate as? SceneDelegate)?.rootCoordinator,
+           coordinator.minimizedBotApp?.resumeForComposer(appID: node, owner: owner, bot: peer,
+                                                          sceneID: sceneID) == true {
+            return
+        }
+
+        let lease = botMiniAppScopeLease
+        let leaseToken = lease.watch(scene)
+        let uiIsCurrent: () -> Bool = { [weak self, weak account, weak scene] in
+            guard let self, let account, let scene, Thread.isMainThread,
+                  lease.isCurrent(leaseToken), self.isAppeared,
+                  self.viewIfLoaded?.window?.windowScene === scene,
+                  scene.activationState == .foregroundActive,
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe(),
+                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, owner].prp()) == nil else {
+                return false
+            }
+            return BotCommandsProjection.firstWebAppNode(
+                snapshot: BotCatalogStore(owner: owner).snapshot(jid: peer, realm: realm)) == node
+        }
+
+        let stream = account.xmppStream
+        guard BotWebAppLaunch.runtimeEnabled, stream.isAuthenticated,
+              account.sendReadiness.snapshot.canFlushApplicationStanzas,
+              let generation = account.archiveEngineConnectionGeneration(for: stream) else {
+            showBotMiniAppLaunchFailure()
+            return
+        }
+        let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: peer)
+        guard !account.botWebAppLaunches.hasPending(scope: scope) else {
+            showBotMiniAppLaunchFailure()
+            return
+        }
+        let tracker = botMiniAppLaunchTracker
+        var attemptID: UUID?
+        guard let attempt = account.botWebAppLaunches.begin(
+            scope: scope, stream: generation, scene: sceneID, appID: node,
+            isCurrent: { [weak account, weak stream] in
+                guard let account, let stream, account.xmppStream === stream,
+                      stream.isAuthenticated, account.sendReadiness.snapshot.canFlushApplicationStanzas,
+                      account.archiveEngineConnectionGeneration(for: stream) == generation else { return false }
+                return uiIsCurrent()
+            },
+            onFailure: { [weak self] _ in
+                if let attemptID { tracker.finish(attemptID) }
+                self?.showBotMiniAppLaunchFailure()
+            },
+            deliver: { [weak self, weak account] descriptor, requiresConfirmation in
+                if let attemptID { tracker.finish(attemptID) }
+                guard let self, let account else { return }
+                BotMiniAppPresenter.present(descriptor, from: self as UIViewController, account: account,
+                    owner: owner, bot: peer, sceneID: sceneID, appID: descriptor.trustedAppID,
+                    requiresConfirmation: requiresConfirmation, displayName: displayName,
+                    isCurrent: uiIsCurrent) { [weak self] result in
+                        guard let self else { return }
+                        switch result {
+                        case .presented:
+                            break
+                        case .unavailable:
+                            guard uiIsCurrent() else { return }
+                            self.showBotMiniAppLaunchFailure()
+                        case .unsupportedMethod:
+                            guard uiIsCurrent(), self.presentedViewController == nil else { return }
+                            let alert = UIAlertController(title: nil, message: descriptor.fallback, preferredStyle: .alert)
+                            alert.addAction(UIAlertAction(title: L10n.text("common__action__ok", fallback: "OK"), style: .default))
+                            self.present(alert, animated: true)
+                        }
+                    }
+            }) else {
+            showBotMiniAppLaunchFailure()
+            return
+        }
+        attemptID = attempt.id
+        tracker.register(attempt.id) { [weak account] uncertain in
+            guard let account else { return }
+            if uncertain {
+                account.botWebAppLaunches.cancelUncertain(attempt)
+            } else {
+                account.botWebAppLaunches.cancelUnsent(attempt)
+            }
+        }
+        account.action { [weak account] user, stream in
+            guard tracker.beginSend(attempt.id) else { return }
+            let senderIsCurrent: () -> Bool = { [weak account, weak stream] in
+                guard let account, let stream, user === account,
+                      lease.isCurrent(leaseToken), AccountManager.shared.find(for: owner) === account,
+                      user.presences.canPersistBotCatalog, let realm = try? WRealm.safe() else { return false }
+                realm.refresh()
+                guard realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, owner].prp()) == nil,
+                      BotCommandsProjection.firstWebAppNode(
+                        snapshot: BotCatalogStore(owner: owner).snapshot(jid: peer, realm: realm)) == node else { return false }
+                return BotStartConnectionPolicy.isCurrent(expected: attempt.stream,
+                    actual: user.archiveEngineConnectionGeneration(for: stream),
+                    sameStream: stream === user.xmppStream, authenticated: stream.isAuthenticated) &&
+                    user.sendReadiness.snapshot.canFlushApplicationStanzas
+            }
+            let failed: (Bool) -> Void = { [weak self, weak account] uncertain in
+                tracker.finish(attempt.id)
+                guard let account else { return }
+                let canceled = uncertain ? account.botWebAppLaunches.cancelUncertain(attempt)
+                                         : account.botWebAppLaunches.cancelUnsent(attempt)
+                guard canceled else { return }
+                DispatchQueue.main.async {
+                    guard let self, uiIsCurrent() else { return }
+                    self.showBotMiniAppLaunchFailure()
+                }
+            }
+            guard user.sendBotWebAppWithoutQueue(peer: peer, node: node,
+                                                 isCurrent: senderIsCurrent, onFailure: failed) != nil else {
+                failed(false)
+                return
+            }
+        }
+    }
+
+    private func showBotMiniAppLaunchFailure() {
+        let message = L10n.text("chat_attachment_status_send_failed_title", fallback: "Send failed")
+        view.makeToast(message)
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
 
 
     internal final func showRegisterYubikeyDialog() {

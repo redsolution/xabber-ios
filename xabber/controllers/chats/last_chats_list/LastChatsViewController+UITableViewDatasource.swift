@@ -102,6 +102,16 @@ extension LastChatsViewController: UITableViewDataSource {
             hasErrorInChat: item.hasErrorInChat,
             verAction: item.isVerificationActionRequired
         )
+        if item.hasBotMiniApp {
+            let owner = item.owner
+            let jid = item.jid
+            let displayName = item.username
+            cell.setMiniAppAction { [weak self] in
+                self?.openBotMiniApp(owner: owner, jid: jid, displayName: displayName)
+            }
+        } else {
+            cell.setMiniAppAction(nil)
+        }
         if let thumbnail = item.stickerThumbnail {
             cell.applyStickerThumbnail(thumbnail, accessibilityLabel: item.message)
         }

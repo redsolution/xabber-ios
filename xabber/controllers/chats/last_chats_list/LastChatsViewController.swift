@@ -1697,6 +1697,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let status: ResourceStatus
         let entity: RosterItemEntity?
         let conversationType: ClientSynchronizationManager.ConversationType
+        var hasBotMiniApp: Bool = false
         let unread: Int
         let unreadString: String?
         let hasUnreadMention: Bool
@@ -1732,6 +1733,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     && a.status == b.status
                     && a.entity == b.entity
                     && a.conversationType == b.conversationType
+                    && a.hasBotMiniApp == b.hasBotMiniApp
                     && a.unread == b.unread
                     && a.unreadString == b.unreadString
                     && a.hasUnreadMention == b.hasUnreadMention
@@ -1928,6 +1930,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     internal var isFirstLayout: Bool = false
     
     internal var isAppeared: Bool = false
+    internal let botMiniAppScopeLease = BotInlineScopeLease()
+    internal let botMiniAppLaunchTracker = BotMiniAppListLaunchTracker()
     private var rootChatActivationGeneration: UInt = 0
     private var rootChatActivationTarget: LastChatsNavigationSingleFlightCoordinator.Target?
     private var pendingRootChatActivation: (
@@ -3447,6 +3451,15 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 })
                 .disposed(by: datasetBag)
 
+            Observable
+                .collection(from: realm.objects(BlockStorageItem.self).filter("owner IN %@", enabledOwners))
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+                .skip(1)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.resource)
+                })
+                .disposed(by: datasetBag)
+
             canUpdateDataset = true
             runDatasetUpdateTask()
             
@@ -4515,8 +4528,23 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         }
                     }
             }
-            let botPrimaryKeys = Set(realm.objects(BotCatalogStorageItem.self)
-                .filter("owner IN %@ AND isBot == true", collectionOwners).map(\.primary))
+            let chatIdentityKeys = Set(collectionItems.map { [$0.jid, $0.owner].prp() })
+            var botPrimaryKeys = Set<String>()
+            var miniAppPrimaryKeys = Set<String>()
+            realm.objects(BotCatalogStorageItem.self)
+                .filter("owner IN %@ AND isBot == true", collectionOwners)
+                .forEach { bot in
+                    guard chatIdentityKeys.contains(bot.primary) else { return }
+                    botPrimaryKeys.insert(bot.primary)
+                    let snapshot = BotCatalogSnapshot(isBot: bot.isBot, itemID: bot.itemID,
+                                                      data: bot.accessDenied ? nil : bot.data,
+                                                      accessDenied: bot.accessDenied)
+                    if BotMiniAppCommandSelection.firstNode(in: snapshot) != nil {
+                        miniAppPrimaryKeys.insert(bot.primary)
+                    }
+                }
+            let blockedPrimaryKeys = Set(realm.objects(BlockStorageItem.self)
+                .filter("owner IN %@", collectionOwners).map(\.primary))
             let enabledAccountCount = max(enabledAccounts.value.count, AccountManager.shared.users.count)
             
             let invites = showsSpecialMessageBanners
@@ -4672,11 +4700,14 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     }
                 }
                 let isBot = botPrimaryKeys.contains([item.jid, item.owner].prp())
+                let hasBotMiniApp = item.conversationType == .regular && item.jid != item.owner &&
+                    miniAppPrimaryKeys.contains([item.jid, item.owner].prp()) &&
+                    !blockedPrimaryKeys.contains([item.jid, item.owner].prp())
                 let fingerprint = Self.rowFingerprint(chat: item, message: presentationLastMessage,
                     projection: synchronizedPreview, resource: primaryResource,
                     devices: signalDeviceStateByKey[self.datasourceKey(jid: item.jid, owner: item.owner)] ?? [],
                     requiresVerification: verificationRequiredKeys.contains(self.datasourceKey(jid: item.jid, owner: item.owner)),
-                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? "") + "|bot:" + String(isBot))
+                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? "") + "|bot:" + String(isBot) + "|miniapp:" + String(hasBotMiniApp))
                 if let cached = self.rowRenderCache[item.primary], cached.fingerprint == fingerprint {
                     self.syncLatencyWorkCounter.record(.rowHit)
                     return cached.row
@@ -4883,6 +4914,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         resource: primaryResource?.entity, isBot: isBot, conversationType: item.conversationType
                     ),
                     conversationType: item.conversationType,
+                    hasBotMiniApp: hasBotMiniApp,
                     unread: presentationLastMessage?.outgoing ?? false ? 0 : item.unread,
                     unreadString: nil,
                     hasUnreadMention: item.hasUnreadMention,
@@ -6559,6 +6591,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        botMiniAppScopeLease.invalidate()
+        botMiniAppLaunchTracker.cancelAll()
         markChatNavigationPresenterWillDisappear()
         beginNavigationTransitionDeferralIfNeeded()
         NotifyManager.shared.setLastChats(displayed: false)

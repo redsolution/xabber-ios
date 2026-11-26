@@ -2,6 +2,47 @@ import XCTest
 @testable import xabber
 
 final class BotWebAppLaunchFlightsTests: XCTestCase {
+    func testListLaunchCancellationDistinguishesUnsentAndUncertain() throws {
+        let tracker = BotMiniAppListLaunchTracker()
+        let unsent = UUID()
+        let inFlight = UUID()
+        var cancelled: [UUID: Bool] = [:]
+        tracker.register(unsent) { cancelled[unsent] = $0 }
+        tracker.register(inFlight) { cancelled[inFlight] = $0 }
+        XCTAssertTrue(tracker.beginSend(inFlight))
+
+        tracker.cancelAll()
+
+        XCTAssertEqual(cancelled[unsent], false)
+        XCTAssertEqual(cancelled[inFlight], true)
+        XCTAssertFalse(tracker.beginSend(unsent))
+        XCTAssertFalse(tracker.beginSend(inFlight))
+    }
+
+    func testListLaunchCancellationQuarantinesOnlySentAttempt() throws {
+        let tracker = BotMiniAppListLaunchTracker()
+        let flights = BotWebAppLaunchFlights(timeout: 15)
+        let sentScope = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "sent")
+        let unsentScope = BotWebAppLaunchFlights.Scope(owner: "alice", bot: "unsent")
+        let sent = try XCTUnwrap(flights.begin(scope: sentScope, stream: 1, scene: "a", now: 0))
+        let unsent = try XCTUnwrap(flights.begin(scope: unsentScope, stream: 1, scene: "a", now: 0))
+        tracker.register(sent.id) { uncertain in
+            if uncertain { flights.cancelUncertain(sent) } else { flights.cancelUnsent(sent) }
+        }
+        tracker.register(unsent.id) { uncertain in
+            if uncertain { flights.cancelUncertain(unsent) } else { flights.cancelUnsent(unsent) }
+        }
+        XCTAssertTrue(tracker.beginSend(sent.id))
+
+        tracker.cancelAll()
+
+        let retrySent = try XCTUnwrap(flights.begin(scope: sentScope, stream: 1, scene: "a", now: 1))
+        let retryUnsent = try XCTUnwrap(flights.begin(scope: unsentScope, stream: 1, scene: "a", now: 1))
+        XCTAssertTrue(retrySent.isAmbiguous)
+        XCTAssertFalse(retryUnsent.isAmbiguous)
+        XCTAssertNil(flights.receive(scope: sentScope, stream: 1, now: 2))
+        XCTAssertEqual(flights.receiveForUserReview(scope: sentScope, stream: 1, now: 2), retrySent)
+    }
     func testPendingStateIsScopedAndExpires() throws {
         var now: TimeInterval = 0
         let coordinator = BotWebAppLaunchCoordinator<String>(clock: { now }, schedule: { $0() },
@@ -181,5 +222,71 @@ final class BotWebAppLaunchFlightsTests: XCTestCase {
         coordinator.clear(owner: "alice")
         scheduled.removeFirst()()
         XCTAssertEqual(delivered, 0)
+    }
+}
+
+@MainActor
+final class BotMiniAppChatListLaunchScopeTests: XCTestCase {
+    func testLeavingChatListCancelsAResponseAlreadyScheduledForPresentation() throws {
+        let list = LastChatsViewController()
+        let lease = list.botMiniAppScopeLease
+        let leaseToken = lease.begin(sceneID: "scene-a")
+        var scheduled: [() -> Void] = []
+        var opened: [String] = []
+        let coordinator = BotWebAppLaunchCoordinator<String>(
+            clock: { 0 },
+            schedule: { scheduled.append($0) },
+            scheduleTimeout: { _, _ in }
+        )
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        _ = try XCTUnwrap(coordinator.begin(
+            scope: scope,
+            stream: 1,
+            scene: "scene-a",
+            appID: "console",
+            isCurrent: { lease.isCurrent(leaseToken) },
+            deliver: { value, _ in opened.append(value) }
+        ))
+        XCTAssertTrue(coordinator.receive(scope: scope, stream: 1, value: "launch"))
+        XCTAssertEqual(scheduled.count, 1)
+
+        list.viewWillDisappear(false)
+        scheduled.removeFirst()()
+
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertFalse(lease.isCurrent(leaseToken))
+        let nextLease = lease.begin(sceneID: "scene-a")
+        XCTAssertNotEqual(nextLease, leaseToken)
+        XCTAssertTrue(lease.isCurrent(nextLease))
+    }
+
+    func testListLaunchResponseIsBoundToOwnerBotAndStream() throws {
+        let list = LastChatsViewController()
+        let lease = list.botMiniAppScopeLease
+        let leaseToken = lease.begin(sceneID: "scene-a")
+        var opened: [String] = []
+        let coordinator = BotWebAppLaunchCoordinator<String>(
+            clock: { 0 },
+            schedule: { $0() },
+            scheduleTimeout: { _, _ in }
+        )
+        let scope = BotWebAppLaunchFlights.Scope(owner: "alice@example.test", bot: "bot@example.test")
+        _ = try XCTUnwrap(coordinator.begin(
+            scope: scope,
+            stream: 7,
+            scene: "scene-a",
+            appID: "console",
+            isCurrent: { lease.isCurrent(leaseToken) },
+            deliver: { value, _ in opened.append(value) }
+        ))
+        XCTAssertFalse(coordinator.receive(
+            scope: .init(owner: "other@example.test", bot: scope.bot), stream: 7, value: "wrong-owner"
+        ))
+        XCTAssertFalse(coordinator.receive(
+            scope: .init(owner: scope.owner, bot: "other@example.test"), stream: 7, value: "wrong-bot"
+        ))
+        XCTAssertFalse(coordinator.receive(scope: scope, stream: 8, value: "wrong-stream"))
+        XCTAssertTrue(coordinator.receive(scope: scope, stream: 7, value: "expected"))
+        XCTAssertEqual(opened, ["expected"])
     }
 }

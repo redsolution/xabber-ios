@@ -197,6 +197,51 @@ final class BotCommandsProjectionTests: XCTestCase {
 }
 
 @MainActor
+final class BotMiniAppChatListCellTests: XCTestCase {
+    func testMiniAppButtonIsHiddenUntilAnActionIsProvidedAndHandlesItsOwnTap() {
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 320, height: 84)
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+
+        var taps = 0
+        cell.setMiniAppAction { taps += 1 }
+        cell.layoutIfNeeded()
+        XCTAssertFalse(cell.miniAppButton.isHidden)
+        XCTAssertEqual(cell.miniAppButton.accessibilityIdentifier, "chat-list.bot-mini-app")
+        XCTAssertGreaterThanOrEqual(cell.miniAppButton.bounds.width, 44)
+        XCTAssertGreaterThanOrEqual(cell.miniAppButton.bounds.height, 44)
+        cell.miniAppButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(taps, 1)
+
+        cell.setMiniAppAction(nil)
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+        cell.miniAppButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(taps, 1)
+    }
+
+    func testReuseClearsThePreviousMiniAppAction() {
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        var taps = 0
+        cell.setMiniAppAction { taps += 1 }
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+        cell.miniAppButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(taps, 0)
+    }
+
+    func testReplacingActionDispatchesOnlyToTheNewRow() {
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        var opened: [String] = []
+        cell.setMiniAppAction { opened.append("first@example.test") }
+        cell.setMiniAppAction { opened.append("second@example.test") }
+
+        cell.miniAppButton.sendActions(for: .touchUpInside)
+
+        XCTAssertEqual(opened, ["second@example.test"])
+    }
+}
+
+@MainActor
 final class BotBadgeProjectionTests: XCTestCase {
     func testGroupConversationUsesGroupBadgeWithoutRosterResource() {
         for resource: RosterItemEntity? in [nil, .contact, .bot] {
