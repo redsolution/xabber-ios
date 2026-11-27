@@ -74,7 +74,7 @@
           "argumentCount": 0,
           "fallback": "Connection error",
           "formatSignature": [],
-          "line": 838,
+          "line": 844,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -13083,7 +13083,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10397,
+          "line": 10468,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -15183,7 +15183,7 @@
           "argumentCount": 0,
           "fallback": "Server",
           "formatSignature": [],
-          "line": 5516,
+          "line": 5518,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -18026,7 +18026,7 @@
           "argumentCount": 0,
           "fallback": "Loading earlier messages",
           "formatSignature": [],
-          "line": 8952,
+          "line": 9023,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31113,7 +31113,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 5338,
+          "line": 5340,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31877,7 +31877,7 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 6573,
+          "line": 6575,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -59099,7 +59099,7 @@
           "argumentCount": 0,
           "fallback": "Bad request",
           "formatSignature": [],
-          "line": 865,
+          "line": 871,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59149,7 +59149,7 @@
           "argumentCount": 0,
           "fallback": "Conflict",
           "formatSignature": [],
-          "line": 864,
+          "line": 870,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59185,7 +59185,7 @@
           "argumentCount": 0,
           "fallback": "Contact unavailable",
           "formatSignature": [],
-          "line": 861,
+          "line": 867,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59221,7 +59221,7 @@
           "argumentCount": 0,
           "fallback": "Forbidden",
           "formatSignature": [],
-          "line": 862,
+          "line": 868,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59566,7 +59566,7 @@
           "argumentCount": 0,
           "fallback": "Internal error",
           "formatSignature": [],
-          "line": 859,
+          "line": 865,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59580,7 +59580,7 @@
           "argumentCount": 0,
           "fallback": "Internal error",
           "formatSignature": [],
-          "line": 878,
+          "line": 884,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59616,7 +59616,7 @@
           "argumentCount": 0,
           "fallback": "Internal server error",
           "formatSignature": [],
-          "line": 866,
+          "line": 872,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59652,7 +59652,7 @@
           "argumentCount": 0,
           "fallback": "JID mailformed",
           "formatSignature": [],
-          "line": 868,
+          "line": 874,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59688,7 +59688,7 @@
           "argumentCount": 0,
           "fallback": "Item not found",
           "formatSignature": [],
-          "line": 867,
+          "line": 873,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59802,7 +59802,7 @@
           "argumentCount": 0,
           "fallback": "Remote server not found",
           "formatSignature": [],
-          "line": 875,
+          "line": 881,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59838,7 +59838,7 @@
           "argumentCount": 0,
           "fallback": "Subscription required",
           "formatSignature": [],
-          "line": 877,
+          "line": 883,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59874,7 +59874,7 @@
           "argumentCount": 0,
           "fallback": "Feature not implemented",
           "formatSignature": [],
-          "line": 863,
+          "line": 869,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59910,7 +59910,7 @@
           "argumentCount": 0,
           "fallback": "Policy violation",
           "formatSignature": [],
-          "line": 872,
+          "line": 878,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59946,7 +59946,7 @@
           "argumentCount": 0,
           "fallback": "Recipient unavailable",
           "formatSignature": [],
-          "line": 873,
+          "line": 879,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -59982,7 +59982,7 @@
           "argumentCount": 0,
           "fallback": "Redirect",
           "formatSignature": [],
-          "line": 874,
+          "line": 880,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -60018,7 +60018,7 @@
           "argumentCount": 0,
           "fallback": "Remote server timeout",
           "formatSignature": [],
-          "line": 876,
+          "line": 882,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -60054,7 +60054,7 @@
           "argumentCount": 0,
           "fallback": "Not acceptable",
           "formatSignature": [],
-          "line": 869,
+          "line": 875,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -60118,7 +60118,7 @@
           "argumentCount": 0,
           "fallback": "Not allowed",
           "formatSignature": [],
-          "line": 870,
+          "line": 876,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -60154,7 +60154,7 @@
           "argumentCount": 0,
           "fallback": "Not authorized",
           "formatSignature": [],
-          "line": 871,
+          "line": 877,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager.swift",
           "surfaces": [
@@ -75244,7 +75244,7 @@
           "argumentCount": 0,
           "fallback": "Search",
           "formatSignature": [],
-          "line": 6688,
+          "line": 6690,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85792,7 +85792,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10329,
+          "line": 10400,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85806,7 +85806,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10399,
+          "line": 10470,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [

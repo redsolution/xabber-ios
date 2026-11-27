@@ -8077,6 +8077,7 @@ extension ChatViewController {
             ],
             isPostAtomicInitialFrameReceiptResample: true
         ))
+        self.scheduleReadStateAfterPresentationReady()
     }
 
     /// The structural batch terminal is also a stable-presentation receipt for

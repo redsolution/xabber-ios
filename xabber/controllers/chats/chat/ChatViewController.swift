@@ -4426,6 +4426,8 @@ class ChatViewController: MessagesViewController {
     internal var claimedUnreadMentionBadgeNotificationPrimary: String? = nil
     internal var visibleUnreadMentionReconciliationWorkItem: DispatchWorkItem? = nil
     internal var readVisibleStableLayoutRetryWorkItem: DispatchWorkItem? = nil
+    private var pendingVisibleLastReadPrimary: String?
+    private var readVisibleLayoutWakeupGeneration: UInt64?
     internal let readVisiblePresentationCoordinator =
         ChatReadVisiblePresentationCoordinator()
     // Main-owned state for bounded, exact reads of late live rows.
@@ -8075,6 +8077,22 @@ class ChatViewController: MessagesViewController {
             .invalidateUnstartedFlushesForGeometryChange()
         if scheduleStableRetry {
             self.scheduleReadVisibleStableLayoutRetryIfNeeded()
+            let visibleRows = self.scrollResidentMetadata.capture(
+                indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+            ).rows
+            if visibleRows.contains(where: { $0.isRead && !$0.isOutgoing && !$0.isFakeMessage }),
+               self.canAdvanceReadStateFromVisiblePresentation() {
+                let generation = self.readVisiblePresentationCoordinator.generation
+                if self.readVisibleLayoutWakeupGeneration != generation {
+                    self.readVisibleLayoutWakeupGeneration = generation
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.readVisibleLayoutWakeupGeneration == generation else { return }
+                        self.readVisibleLayoutWakeupGeneration = nil
+                        guard self.readVisiblePresentationCoordinator.generation == generation else { return }
+                        self.scheduleReadStateAfterPresentationReady()
+                    }
+                }
+            }
         }
     }
 
@@ -8323,6 +8341,9 @@ class ChatViewController: MessagesViewController {
             self.meaningfullyVisibleRealMessagePrimariesForRead(
                 indexPaths: indexPaths
             )
+        if reconcileVisibleLastMessage(visible.rows, visiblePrimaries: meaningfullyVisiblePrimaries) {
+            return true
+        }
         let request = ChatScrollWorkRequest(
             contentOffsetY: self.messagesCollectionView.contentOffset.y,
             gestureTranslationY: 0,
@@ -8339,6 +8360,56 @@ class ChatViewController: MessagesViewController {
         self.scheduleExactVisibleReads(decision.visibleUnreadForExactRead)
         guard let target = decision.readTarget else { return false }
         return self.advanceReadBoundaryIfStillMeaningfullyVisible(to: target)
+    }
+
+    private func reconcileVisibleLastMessage(
+        _ rows: [ChatScrollVisibleRow], visiblePrimaries: Set<String>
+    ) -> Bool {
+        guard self.canAdvanceReadStateFromVisiblePresentation(),
+              let account = AccountManager.shared.find(for: self.owner),
+              let realm = try? WRealm.safe(),
+              let chat = realm.object(ofType: LastChatsStorageItem.self,
+                  forPrimaryKey: LastChatsStorageItem.genPrimary(
+                    jid: self.jid, owner: self.owner, conversationType: self.conversationType
+                  )),
+              chat.isSynced, chat.unread > 0,
+              let lastPrimary = chat.lastMessage?.primary,
+              self.pendingVisibleLastReadPrimary != lastPrimary else {
+            return false
+        }
+        guard let target = rows.first(where: { row in
+            row.primary == lastPrimary && row.isRead && !row.isOutgoing && !row.isFakeMessage && row.rowKind == .message &&
+                visiblePrimaries.contains(row.primary)
+        }), self.isReadTargetCurrentlyMeaningfullyVisible(target),
+              self.canAdvanceReadStateFromVisiblePresentation() else {
+            return false
+        }
+        let owner = self.owner
+        let jid = self.jid
+        let conversationType = self.conversationType
+        self.pendingVisibleLastReadPrimary = lastPrimary
+        account.action { [weak self] user, stream in
+            defer {
+                DispatchQueue.main.async { [weak self] in
+                    if self?.pendingVisibleLastReadPrimary == lastPrimary {
+                        self?.pendingVisibleLastReadPrimary = nil
+                    }
+                }
+            }
+            guard AccountManager.shared.find(for: owner) === user,
+                  let realm = try? WRealm.safe(),
+                  let current = realm.object(ofType: LastChatsStorageItem.self,
+                    forPrimaryKey: LastChatsStorageItem.genPrimary(
+                        jid: jid, owner: owner, conversationType: conversationType
+                    )),
+                  current.isSynced, current.unread > 0,
+                  current.lastMessage?.primary == lastPrimary else { return }
+            guard user.chatMarkers.displayed(stream, message: lastPrimary,
+                requireConnected: true, acceptUnresolvedForVisibleLast: true) else { return }
+            _ = user.messages.readMessage(lastPrimary, last: true,
+                sendsDisplayed: false, expectedLastMessagePrimary: lastPrimary)
+        }
+        return true
     }
 
     /// Late or membership-unresolved live rows require an exact visible read.
