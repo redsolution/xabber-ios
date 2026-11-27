@@ -207,7 +207,7 @@ final class BotMiniAppMinimizedBar: UIView {
 
     init(title: String) {
         super.init(frame: .zero)
-        backgroundColor = .secondarySystemBackground
+        backgroundColor = .clear
         layer.cornerRadius = 30
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         layer.cornerCurve = .continuous

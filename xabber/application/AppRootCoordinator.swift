@@ -1797,11 +1797,16 @@ final class MinimizedBotAppBarHost {
     private var keyboardFrame: CGRect = .null
     private var appliedInset: CGFloat = 0
     private var lastBottom: CGFloat?
+    private var lastDockedKeyboard: Bool?
     private var isRefreshing = false
 
     init(coordinator: AppRootCoordinator) {
         self.coordinator = coordinator
         fill.backgroundColor = .secondarySystemBackground
+        fill.layer.cornerRadius = 30
+        fill.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        fill.layer.cornerCurve = .continuous
+        fill.clipsToBounds = true
         fill.isUserInteractionEnabled = false
         layoutObserver.isUserInteractionEnabled = false
         layoutObserver.onGeometryChange = { [weak self] in self?.refresh() }
@@ -1953,14 +1958,14 @@ final class MinimizedBotAppBarHost {
         let bottom = dockedKeyboard ? overlap.height : safeBottom
         (target as? MinimizedBotAppRootContainer)?.reserveBottom(
             BotMiniAppMinimizedBar.height + BotMiniAppMinimizedBar.contentSpacing + bottom)
-        fill.isHidden = dockedKeyboard
         separator.isHidden = target is MinimizedBotAppRootContainer
-        guard lastBottom != bottom || constraints.isEmpty else {
+        guard lastBottom != bottom || lastDockedKeyboard != dockedKeyboard || constraints.isEmpty else {
             updateVisibleChat()
             return
         }
         NSLayoutConstraint.deactivate(constraints)
         lastBottom = bottom
+        lastDockedKeyboard = dockedKeyboard
         constraints = [
             bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -1972,8 +1977,8 @@ final class MinimizedBotAppBarHost {
             separator.heightAnchor.constraint(equalToConstant: 34),
             fill.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             fill.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
-            fill.topAnchor.constraint(equalTo: bar.bottomAnchor),
-            fill.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            fill.topAnchor.constraint(equalTo: bar.topAnchor),
+            fill.bottomAnchor.constraint(equalTo: dockedKeyboard ? bar.bottomAnchor : view.bottomAnchor)
         ]
         NSLayoutConstraint.activate(constraints)
         updateVisibleChat()
@@ -1985,6 +1990,7 @@ final class MinimizedBotAppBarHost {
         NSLayoutConstraint.deactivate(layoutObserverConstraints)
         layoutObserverConstraints.removeAll()
         lastBottom = nil
+        lastDockedKeyboard = nil
         bar?.removeFromSuperview()
         fill.removeFromSuperview()
         separator.removeFromSuperview()

@@ -52,6 +52,42 @@ final class BotMiniAppSessionTests: XCTestCase {
         XCTAssertEqual(container.view.backgroundColor, .black)
     }
 
+    @MainActor
+    func testMinimizedPanelBackgroundIsOneRoundedSurfaceIncludingBottomSafeArea() throws {
+        let previousWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let content = UIViewController()
+        let container = MinimizedBotAppRootContainer(content: content)
+        container.additionalSafeAreaInsets.bottom = 34
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let bar = BotMiniAppMinimizedBar(title: "Bot")
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
+        }
+
+        coordinator.installMinimizedBotAppBar(bar)
+        window.layoutIfNeeded()
+        let host = try XCTUnwrap(bar.superview)
+        let surface = try XCTUnwrap(host.subviews.first {
+            $0 !== bar && $0.backgroundColor == .secondarySystemBackground
+        })
+
+        XCTAssertEqual(bar.backgroundColor, .clear)
+        XCTAssertEqual(surface.frame.minY, bar.frame.minY, accuracy: 0.5)
+        XCTAssertEqual(surface.frame.maxY, host.bounds.maxY, accuracy: 0.5)
+        XCTAssertEqual(surface.layer.cornerRadius, 30, accuracy: 0.5)
+        XCTAssertEqual(surface.layer.maskedCorners, [.layerMinXMinYCorner, .layerMaxXMinYCorner])
+        XCTAssertFalse(surface.isHidden)
+        XCTAssertFalse(surface.isUserInteractionEnabled)
+    }
+
     func testMinimizedBarShowsNameAndDispatchesSeparateActions() {
         let bar = BotMiniAppMinimizedBar(title: "Helpful Bot")
         var resumeCount = 0
@@ -327,6 +363,61 @@ final class BotMiniAppSessionTests: XCTestCase {
         let panelFrame = bar.convert(bar.bounds, to: window)
         XCTAssertEqual(panelFrame.maxY, keyboardInWindow.minY, accuracy: 1)
         XCTAssertEqual(chat.xabberInputViewKeyboardTopConstraint?.constant ?? 0, -48, accuracy: 0.5)
+        let host = try XCTUnwrap(bar.superview)
+        let surface = try XCTUnwrap(host.subviews.first {
+            $0 !== bar && $0.backgroundColor == .secondarySystemBackground
+        })
+        XCTAssertFalse(surface.isHidden)
+        XCTAssertEqual(surface.frame.minY, bar.frame.minY, accuracy: 0.5)
+        XCTAssertEqual(surface.frame.maxY, bar.frame.maxY, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testBackgroundChangesExtentWhenKeyboardEqualsBottomSafeArea() throws {
+        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let previousCoordinator = AppRootCoordinator.active
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        navigation.additionalSafeAreaInsets.bottom = 34
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        let coordinator = AppRootCoordinator(window: window, appDelegate: nil)
+        let bar = BotMiniAppMinimizedBar(title: "Bot")
+        defer {
+            coordinator.removeMinimizedBotAppBar(bar)
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            AppRootCoordinator.active = previousCoordinator
+        }
+        window.layoutIfNeeded()
+        coordinator.installMinimizedBotAppBar(bar)
+        window.layoutIfNeeded()
+        let host = try XCTUnwrap(bar.superview)
+        let surface = try XCTUnwrap(host.subviews.first {
+            $0 !== bar && $0.backgroundColor == .secondarySystemBackground
+        })
+        let safeBottom = host.bounds.maxY - bar.frame.maxY
+        XCTAssertGreaterThan(safeBottom, 0)
+        XCTAssertEqual(surface.frame.maxY, host.bounds.maxY, accuracy: 0.5)
+
+        let keyboardInHost = CGRect(x: host.bounds.minX, y: host.bounds.maxY - safeBottom,
+            width: host.bounds.width, height: safeBottom)
+        let keyboardInWindow = host.convert(keyboardInHost, to: window)
+        let keyboardOnScreen = window.convert(keyboardInWindow, to: nil)
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: keyboardOnScreen)]
+        )
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(host.bounds.maxY - bar.frame.maxY, safeBottom, accuracy: 0.5)
+        XCTAssertEqual(surface.frame.minY, bar.frame.minY, accuracy: 0.5)
+        XCTAssertEqual(surface.frame.maxY, bar.frame.maxY, accuracy: 0.5)
+        XCTAssertFalse(surface.isHidden)
     }
 
     @MainActor
