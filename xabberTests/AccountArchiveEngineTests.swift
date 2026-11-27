@@ -110,6 +110,72 @@ final class AccountArchiveEngineTests: XCTestCase {
         XCTAssertEqual(commits.count, 0)
     }
 
+    func testVerifiedUnreadTargetRepairsChangedLatestHeadWithoutReplacingItsPresentation() async throws {
+        let generation: UInt64 = 921
+        let repository = ArchiveEngineRepositorySpy()
+        let revision = UUID()
+        await repository.setFirstPageSyncClaim(.init(revision: revision, awaitsFirstPage: true))
+        let target: ArchiveWindowLocator = .firstUnread(after: ArchiveCursor(rawValue: "10"))
+        let initial = makeSnapshot(sessionGeneration: generation)
+        let targetSnapshot = ArchiveWindowSnapshot(messagePrimaryIDs: initial.messagePrimaryIDs,
+            target: target, verifiedSegment: initial.verifiedSegment,
+            coverageGeneration: initial.coverageGeneration, freshnessToken: initial.freshnessToken)
+        await repository.setSnapshot(targetSnapshot)
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: generation)
+
+        await submit(engine, ArchiveWindowIntent(conversation: conversation, locator: target,
+            contextBefore: 30, contextAfter: 30, priority: .target))
+        await engine.waitUntilIdleForTesting()
+
+        let commits = await repository.committedRequests
+        XCTAssertEqual(commits.count, 1)
+        XCTAssertEqual(commits.first?.locator, .latest)
+        XCTAssertEqual(commits.first?.firstPageSyncClaim?.revision, revision)
+        let state = await engine.currentState(for: conversation)
+        guard case .verified(let presentation) = state else { return XCTFail("Expected the unread target to remain visible") }
+        XCTAssertEqual(presentation.target, target)
+        XCTAssertEqual(presentation.messagePrimaryIDs, targetSnapshot.messagePrimaryIDs)
+    }
+
+    func testSyncUpdateQueuesLatestAfterSupersededWireRequestFinishes() async throws {
+        let repository = ArchiveEngineRepositorySpy()
+        let oldRevision = UUID()
+        let newRevision = UUID()
+        await repository.setFirstPageSyncClaim(.init(revision: oldRevision, awaitsFirstPage: true))
+        let transport = ReplacementArchiveTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        await engine.connectionDidBecomeReady(generation: 922)
+        await submit(engine, latestIntent(priority: .visibleIntegrity))
+        let firstStarted = await transport.waitForRequestCount(1)
+        XCTAssertTrue(firstStarted)
+
+        await repository.setFirstPageSyncClaim(.init(revision: newRevision, awaitsFirstPage: true))
+        await engine.syncHeadDidChange(for: conversation)
+        let beforeTerminalCount = await transport.requestCount
+        XCTAssertEqual(beforeTerminalCount, 1)
+        await transport.resume(locator: .latest, archiveIDs: ["100"], primaryIDs: ["old"], complete: true)
+        let replacementStarted = await transport.waitForRequestCount(2)
+        guard replacementStarted else {
+            let state = await engine.currentState(for: conversation)
+            return XCTFail("No replacement latest transport after the old terminal. State: \(String(describing: state))")
+        }
+        let waiting = await engine.currentState(for: conversation)
+        XCTAssertEqual(waiting, .skeleton(reason: .unverifiedCoverage, target: .latest))
+
+        await transport.resume(locator: .latest, archiveIDs: ["200"], primaryIDs: ["current"], complete: true)
+        await engine.waitUntilIdleForTesting()
+        let commits = await repository.committedRequests
+        XCTAssertEqual(commits.compactMap { $0.firstPageSyncClaim?.revision }, [newRevision])
+        guard case .verified(let snapshot) = await engine.currentState(for: conversation) else {
+            return XCTFail("Expected current latest proof only")
+        }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["current"])
+    }
+
     func testBackgroundLatestRejectsStaleSessionBeforeTransport() async throws {
         let transport = ArchiveEngineTransportSpy()
         let engine = AccountArchiveEngine(owner: conversation.owner, repository: ArchiveEngineRepositorySpy(),
@@ -2969,7 +3035,17 @@ private final class ArchiveActorDiagnosticRecorder: @unchecked Sendable {
 
 private actor ArchiveEngineRepositorySpy: ArchiveCoverageRepository {
     private var snapshot: ArchiveWindowSnapshot?
+    private var syncClaim = ArchiveFirstPageSyncClaim(revision: nil)
     private(set) var committedFreshnessTokens: [ArchiveFreshnessToken] = []
+    private(set) var committedRequests: [ArchiveTransportRequest] = []
+
+    func setFirstPageSyncClaim(_ claim: ArchiveFirstPageSyncClaim) {
+        syncClaim = claim
+    }
+
+    func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim {
+        syncClaim
+    }
 
     func setSnapshot(_ snapshot: ArchiveWindowSnapshot?) {
         self.snapshot = snapshot
@@ -2999,7 +3075,11 @@ private actor ArchiveEngineRepositorySpy: ArchiveCoverageRepository {
         request: ArchiveTransportRequest,
         freshnessToken: ArchiveFreshnessToken
     ) async throws -> ArchiveRepositoryCommit {
+        if let claim = request.firstPageSyncClaim, claim.revision != syncClaim.revision {
+            throw ArchiveCoverageRepositoryError.staleSyncHead
+        }
         committedFreshnessTokens.append(freshnessToken)
+        committedRequests.append(request)
         if page.isAuthoritativeEmpty {
             return .authoritativeEmpty
         }
@@ -3224,11 +3304,14 @@ private actor ReplacementArchiveTransportSpy: ArchiveTransport {
     }
 
     func waitForRequestCount(_ expected: Int) async -> Bool {
-        for _ in 0..<1_000 {
+        let deadline = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+        while DispatchTime.now().uptimeNanoseconds < deadline {
             if requestCount >= expected { return true }
-            await Task.yield()
+            // Yielding alone can repeatedly resume this polling actor before
+            // the engine hands the replacement over to transport.
+            try? await Task.sleep(nanoseconds: 1_000_000)
         }
-        return false
+        return requestCount >= expected
     }
 
     func resume(

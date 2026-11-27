@@ -5719,12 +5719,30 @@ extension ChatViewController {
         )
     }
 
-    /// Commits the exact 30-row engine-native skeleton as one synchronous
-    /// UIKit transaction. Callers may submit archive work only after this
-    /// method returns successfully.
+    internal func removeArchiveOpeningPlaceholderRowsIfNeeded() {
+        guard isViewLoaded, datasource.contains(where: { item in
+            if case .skeleton = item.kind { return true }
+            return !item.isFakeMessage && (item.owner != owner || item.jid != jid)
+        }) else { return }
+        applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
+            suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+    }
+
+    /// Commits the opening skeleton atomically when eligible. A cache or
+    /// empty/pending presentation needs no placeholder commit to submit MAM.
     @discardableResult
     internal func commitArchiveEngineOpeningSkeletonSynchronously() -> Bool {
         assert(Thread.isMainThread, "Opening skeleton commits are main-owned")
+        guard shouldPresentArchiveOpeningSkeleton else {
+            if showSkeletonObserver.value {
+                showSkeletonObserver.accept(false)
+                recordArchiveSkeletonTerminalIfNeeded()
+            }
+            removeArchiveOpeningPlaceholderRowsIfNeeded()
+            _ = restoreArchiveHistoryFailurePresentationIfNeeded()
+            refreshArchiveHistoryRecoveryPresentation()
+            return true
+        }
         if archiveOpeningWaitExpired,
            archiveOpeningWaitDescriptor == archiveWindowIntent?.semanticDescriptor,
            isArchiveHistoryUnavailable,
@@ -7696,6 +7714,7 @@ extension ChatViewController {
                 applyConversationKey == self.chatTimelineConversationKey &&
                 self.datasourceSnapshot.items.map(\.primary) == newSnapshot.items.map(\.primary)
             if didCommitCurrentConversationContent {
+                self.archiveOpeningSkeletonSuppressedForConversation = applyConversationKey
                 self.setShouldShowInitialMessage(false)
             }
             let completionMs = ChatArchiveDebugTrace.milliseconds(since: completionStartedAt)
@@ -8690,7 +8709,10 @@ extension ChatViewController {
     }
 
     /// Captures the first or last visible real row for an atomic engine apply.
-    internal func capturePagingAnchorIfNeeded(direction: ChatHistoryPageDirection) -> ChatHistoryPageAnchor? {
+    internal func capturePagingAnchorIfNeeded(
+        direction: ChatHistoryPageDirection,
+        eligiblePrimaries: Set<String>? = nil
+    ) -> ChatHistoryPageAnchor? {
         let candidateSections = self.messagesCollectionView
             .indexPathsForVisibleItems
             .compactMap(\.section)
@@ -8699,7 +8721,7 @@ extension ChatViewController {
                 guard let item = self.datasourceItem(atSection: $0) else {
                     return false
                 }
-                return !item.isFakeMessage
+                return !item.isFakeMessage && (eligiblePrimaries?.contains(item.primary) ?? true)
             }
 
         let anchorSection: Int?

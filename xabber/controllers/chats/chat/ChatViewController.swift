@@ -2724,6 +2724,9 @@ class ChatViewController: MessagesViewController {
     var archiveOpeningWaitDescriptor: ArchiveIntentDescriptor?
     var archiveOpeningWaitToken: UUID?
     var archiveOpeningWaitExpired = false
+    var archiveOpeningSkeletonSuppressedForConversation: ChatTimelineConversationKey?
+    var archiveExplicitLatestIntentID: UUID?
+    var archiveDeferredLatestViewportApplyGeneration: UInt64?
     var archiveHistoryFailureFallbackRequestID: UUID?
     var archiveHistoryFailureFallbackIsVisible = false
     var savedPositionCachePresentationContext: ChatSavedPositionCachePresentationContext?
@@ -2808,7 +2811,7 @@ class ChatViewController: MessagesViewController {
     var isInSelectionMode: BehaviorRelay<Bool> = BehaviorRelay(value: false)
     
 // skeleton
-    var showSkeletonObserver: BehaviorRelay<Bool> = BehaviorRelay(value: true)
+    var showSkeletonObserver: BehaviorRelay<Bool> = BehaviorRelay(value: false)
     /// True only while UIKit owns an asynchronous structural batch update.
     /// Navigation preparation must never start a nested reload in this interval.
     var isChatDatasourceStructuralTransactionActive: Bool = false
@@ -3203,6 +3206,16 @@ class ChatViewController: MessagesViewController {
 
     internal func setSkeletonVisible(_ isVisible: Bool) {
         self.performOnMain {
+            if isVisible, !self.shouldPresentArchiveOpeningSkeleton {
+                if self.showSkeletonObserver.value {
+                    self.showSkeletonObserver.accept(false)
+                    self.recordArchiveSkeletonTerminalIfNeeded()
+                }
+                self.removeArchiveOpeningPlaceholderRowsIfNeeded()
+                if self.isViewLoaded, self.restoreArchiveHistoryFailurePresentationIfNeeded() { return }
+                self.refreshArchiveHistoryRecoveryPresentation()
+                return
+            }
             if isVisible, self.archiveOpeningWaitExpired,
                self.archiveOpeningWaitDescriptor == self.archiveWindowIntent?.semanticDescriptor,
                self.isArchiveHistoryUnavailable,
@@ -3234,7 +3247,10 @@ class ChatViewController: MessagesViewController {
                ) {
                 return
             }
-            self.showSkeletonObserver.accept(isVisible)
+            if isVisible { self.archiveSkeletonBeganAt = self.archiveSkeletonBeganAt ?? Date() }
+            if self.showSkeletonObserver.value != isVisible {
+                self.showSkeletonObserver.accept(isVisible)
+            }
             if !isVisible {
                 self.archiveHistoryFailureFallbackIsVisible = false
                 self.retainArchiveHistoryVisibleMessages()
@@ -5038,8 +5054,13 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func scrollToLatestTimeline(animated: Bool) {
-        _ = animated
-        _ = self.submitArchiveEngineLatestTarget()
+        if !self.hasDirtyArchiveSyncHead,
+           self.committedTimelineScope() != nil,
+           self.timelineSession?.snapshot.state.isResidentAtLiveTail == true {
+            self.finishLatestBottomScroll(animated: animated, consumePendingForceLatest: true)
+        } else {
+            _ = self.submitArchiveEngineLatestTarget()
+        }
         self.pendingForceLatestOpen = false
         self.pendingForceLatestOpenAnimated = false
     }
@@ -5065,6 +5086,13 @@ class ChatViewController: MessagesViewController {
               self.pendingForceLatestOpen,
               self.isViewLoaded else {
             return
+        }
+        if !self.datasource.contains(where: { !$0.isFakeMessage }) {
+            // Opening a loaded destination still belongs to its initial latest
+            // intent. A second submission would turn it into a runtime jump.
+            if self.archiveWindowStateTask == nil { return }
+            if case .skeleton(_, .latest)? = self.archiveWindowState,
+               self.archiveWindowIntent?.locator == .latest { return }
         }
 
         let animated = self.pendingForceLatestOpenAnimated
@@ -6420,7 +6448,12 @@ class ChatViewController: MessagesViewController {
         self.unreadMentionsState = .empty
         if isConversationReplacement {
             self.loadViewIfNeeded()
-            self.setSkeletonVisible(true)
+            self.archiveOpeningSkeletonSuppressedForConversation = nil
+            self.archiveExplicitLatestIntentID = nil
+            self.showSkeletonObserver.accept(false)
+            self.recordArchiveSkeletonTerminalIfNeeded()
+            self.applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
+                suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
             self.setDatasourceLoadingEnabled(false)
         }
     }
@@ -9761,7 +9794,6 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
             self.configureNavbar()
             self.updateChatCollectionInsets()
             self.setFloatingDateVisible(false)
-            self.setSkeletonVisible(true)
         }
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
         self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()

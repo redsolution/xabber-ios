@@ -1551,6 +1551,8 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let ordinals: [Int]
         if plan.hasKnownGapTopology {
             ordinals = Array(0..<80) + Array(240..<320)
+        } else if plan.scenario == .bootstrapStaleLocalToContent {
+            ordinals = Array(-1..<319)
         } else {
             ordinals = Array(0..<plan.initialLocalMessageCount)
         }
@@ -1628,6 +1630,27 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             chat.conversationType = conversationType
             chat.messageDate = messages.last?.date ?? Date(timeIntervalSince1970: 0)
             chat.lastMessageId = messages.last?.messageId ?? ""
+            // An unverified store alone is insufficient to show a skeleton.
+            // These routes model a sync update reporting a known remote tail.
+            let changedSyncHeadOrdinal: Int?
+            switch plan.scenario {
+            case .bootstrapStaleLocalToContent:
+                changedSyncHeadOrdinal = 319
+            case .bootstrapHeldOverWatchdog, .bootstrapTerminalFailureRetry:
+                changedSyncHeadOrdinal = 79
+            default:
+                changedSyncHeadOrdinal = nil
+            }
+            if let ordinal = changedSyncHeadOrdinal {
+                chat.lastMessageId = openMessageId(ordinal)
+                chat.messageDate = openDate(ordinal)
+                chat.syncSnapshotLastArchiveId = openArchiveId(ordinal)
+                chat.archiveSyncHead = .init(
+                    stanzaID: openArchiveId(ordinal),
+                    messageID: openMessageId(ordinal),
+                    awaitsFirstPage: true
+                )
+            }
             let coverage = ConversationArchiveCoverageStorageItem.ensure(
                 key: ArchiveConversationKey(
                     owner: owner,

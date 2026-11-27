@@ -3,6 +3,43 @@ import RealmSwift
 @testable import xabber
 
 final class ChatArchiveEnginePresentationTests: XCTestCase {
+    func testOnlyKnownDirtyLatestOpeningCanShowFullSkeleton() {
+        let opening = ArchiveWindowState.skeleton(reason: .opening, target: .latest)
+        func shows(_ state: ArchiveWindowState, dirty: Bool = true,
+                   alreadyPresenting: Bool = false, suppressed: Bool = false) -> Bool {
+            ChatArchiveWindowPresentationPolicy.shouldPresentOpeningSkeleton(
+                state: state, hasDirtyLatest: dirty, isAlreadyPresenting: alreadyPresenting,
+                isSuppressed: suppressed
+            )
+        }
+        XCTAssertTrue(shows(opening))
+        XCTAssertFalse(shows(opening, dirty: false))
+        XCTAssertTrue(shows(opening, dirty: false, alreadyPresenting: true))
+        XCTAssertFalse(shows(opening, suppressed: true))
+        XCTAssertFalse(shows(.skeleton(reason: .loadingTarget, target: .latest)))
+        XCTAssertFalse(shows(.skeleton(reason: .offline, target: .latest)))
+        XCTAssertTrue(shows(.skeleton(reason: .offline, target: .latest), alreadyPresenting: true))
+        XCTAssertFalse(shows(.skeleton(reason: .boundaryGap, target: .latest)))
+        let terminal = ArchiveRetryableFailure(message: "terminal", retryCount: 4, canRetry: false)
+        XCTAssertFalse(shows(.retryableFailure(terminal, target: .latest), alreadyPresenting: true))
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: "empty")
+        XCTAssertFalse(shows(.authoritativeEmpty(target: .latest, freshnessToken: token), alreadyPresenting: true))
+    }
+
+    @MainActor
+    func testColdOpenWithoutDirtyTailDoesNotInstallFakeRows() {
+        let controller = ChatViewController()
+        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        controller.archiveWindowState = .skeleton(reason: .opening, target: .latest)
+
+        controller.setSkeletonVisible(true)
+        XCTAssertTrue(controller.commitArchiveEngineOpeningSkeletonSynchronously())
+
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.isEmpty)
+        XCTAssertNil(controller.committedTimelineScope())
+    }
+
     private let conversation = ArchiveConversationKey(
         owner: "romeo@example.org",
         jid: "juliet@example.org",
@@ -326,7 +363,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testOpeningWaitLimitEndsSkeletonWithoutNewArchiveIntentOrAuthority() {
+    func testOpeningWaitLimitKeepsUnknownChatNeutralWithoutNewArchiveIntentOrAuthority() {
         let controller = ChatViewController()
         controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 638, height: 820))
         controller.owner = conversation.owner
@@ -336,7 +373,6 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             contextBefore: 80, contextAfter: 0, priority: .visibleIntegrity)
         controller.archiveWindowIntent = intent
         controller.archiveWindowState = .skeleton(reason: .opening, target: .latest)
-        controller.showSkeletonObserver.accept(true)
         controller.refreshArchiveHistoryRecoveryPresentation()
 
         controller.expireArchiveOpeningWaitForTesting()
@@ -901,7 +937,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testPendingExactTargetLoadingKeepsSkeletonInsteadOfRestoringRetainedWindow() throws {
+    func testPendingExactTargetRetainsExistingTimelineWithoutCompletingTheTarget() throws {
         for reason: ArchiveSkeletonReason in [.opening, .loadingTarget, .staleFingerprint, .unverifiedCoverage, .boundaryGap] {
             let controller = try controllerWithCommittedMessage()
             let cursor = try XCTUnwrap(ArchiveCursor(rawValue: "200"))
@@ -918,12 +954,14 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             controller.archiveWindowState = .skeleton(reason: reason, target: .archiveID(cursor))
             controller.timelineSession?.invalidateVerifiedScope()
             controller.archiveWindowCommittedCoverageGeneration = nil
+            let currentPrimaries = controller.datasource.map(\.primary)
 
             controller.setSkeletonVisible(true)
             _ = controller.commitArchiveEngineOpeningSkeletonSynchronously()
 
-            XCTAssertTrue(controller.showSkeletonObserver.value, "\(reason)")
-            XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage), "\(reason)")
+            XCTAssertFalse(controller.showSkeletonObserver.value, "\(reason)")
+            XCTAssertEqual(controller.datasource.map(\.primary), currentPrimaries, "\(reason)")
+            XCTAssertNil(controller.committedTimelineScope())
             XCTAssertFalse(controller.archiveHistoryFailureFallbackIsVisible)
             XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
             XCTAssertEqual(completed, 0, "Cached content at another row cannot finish this target's navigation")
@@ -931,7 +969,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testPendingExactTargetOpeningDeadlineKeepsSameSkeletonAndPreparation() throws {
+    func testPendingExactTargetOpeningDeadlineKeepsPreparationWithoutSkeleton() throws {
         let controller = ChatViewController()
         controller.owner = conversation.owner
         controller.jid = conversation.jid
@@ -968,8 +1006,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         controller.initialTargetFirstFrameContext = .init(request: request) { completed += 1 }
         controller.setSkeletonVisible(true)
         XCTAssertTrue(controller.commitArchiveEngineOpeningSkeletonSynchronously())
-        let skeletonPrimaries = controller.datasource.map(\.primary)
-        XCTAssertFalse(skeletonPrimaries.isEmpty)
+        XCTAssertTrue(controller.datasource.isEmpty)
         let intentID = controller.archiveWindowIntent?.id
         let preparation = try XCTUnwrap(controller.initialTargetFirstFrameContext)
         controller.refreshArchiveHistoryRecoveryPresentation()
@@ -981,10 +1018,8 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertTrue(controller.commitArchiveEngineOpeningSkeletonSynchronously())
 
         XCTAssertTrue(controller.archiveOpeningWaitExpired)
-        XCTAssertTrue(controller.showSkeletonObserver.value)
-        XCTAssertEqual(controller.datasource.map(\.primary), skeletonPrimaries)
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
-        XCTAssertTrue(controller.archiveHistoryPendingLabel.isHidden)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.isEmpty)
         XCTAssertEqual(controller.pendingOpenMessageRequest, request)
         XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
         XCTAssertTrue(controller.initialTargetFirstFrameContext === preparation)
@@ -1221,7 +1256,8 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
 
         controller.setSkeletonVisible(true)
 
-        XCTAssertTrue(controller.showSkeletonObserver.value,
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.isEmpty,
             "Keeping messages on error must not leak the previous conversation's presentation")
     }
 
@@ -1390,7 +1426,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testNewArchiveAttemptHidesOfflineStatusWhileKeepingSkeleton() throws {
+    func testNewArchiveAttemptHidesOfflineStatusWithoutShowingSkeleton() throws {
         let controller = ChatViewController()
         let rootView = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         controller.view = rootView
@@ -1402,7 +1438,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         controller.setSkeletonVisible(true)
 
         XCTAssertTrue(statusView.isHidden)
-        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
     }
 
     @MainActor
@@ -1802,7 +1838,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         controller.setSkeletonVisible(true)
 
         XCTAssertFalse(controller.isViewLoaded)
-        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
     }
 
     func testReplacementTargetRejectsLateStateFromPreviousDescriptor() throws {
@@ -3274,7 +3310,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testCancelledAuthoritativeEmptyMappingKeepsSkeletonWithoutRetryAffordance() {
+    func testCancelledAuthoritativeEmptyMappingNeverShowsSkeleton() {
         let controller = ChatViewController()
         controller.loadViewIfNeeded()
         controller.showSkeletonObserver.accept(true)
@@ -3302,7 +3338,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
 
         XCTAssertNil(controller.archiveWindowAuthoritativeEmptyApplyGeneration)
         XCTAssertNil(controller.archiveWindowAuthoritativeEmptyMappingGeneration)
-        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
         XCTAssertEqual(
             controller.archiveWindowState,
             .authoritativeEmpty(
@@ -3404,12 +3440,32 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testStackedPreparationSynchronouslyCommitsThirtyEngineNativeSkeletonRowsBeforeCompletion() {
+    func testDirtyLatestStackedPreparationCommitsSkeletonBeforeCompletionAndDoesNotExpire() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        let previousAccounts = AccountManager.shared.users
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "DirtyOpeningSkeleton-\(UUID())")
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "DirtyOpeningSkeleton"))
+        AccountManager.shared.users = [account]
+        defer {
+            account.queue.sync {}
+            AccountManager.shared.users = previousAccounts
+            Realm.Configuration.defaultConfiguration = previous
+        }
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.primary = LastChatsStorageItem.genPrimary(jid: conversation.jid, owner: conversation.owner,
+            conversationType: conversation.conversationType)
+        chat.owner = conversation.owner
+        chat.jid = conversation.jid
+        chat.conversationType = conversation.conversationType
+        chat.archiveSyncHead = .init(stanzaID: "synced-head", messageID: nil, awaitsFirstPage: true)
+        try realm.write { realm.add(chat) }
         let controller = ChatViewController()
         controller.owner = conversation.owner
         controller.jid = conversation.jid
         controller.conversationType = conversation.conversationType
         controller.loadViewIfNeeded()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
 
         var publishedDatasourceCounts: [Int] = []
         var didPublishCompleteSkeleton = false
@@ -3454,6 +3510,9 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             ChatSkeletonTemplate.descriptors.map(\.primary),
             "The committed opening skeleton must use the stable engine-native row identities"
         )
+        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertNil(controller.archiveOpeningWaitToken)
+        controller.expireArchiveOpeningWaitForTesting()
         XCTAssertTrue(controller.showSkeletonObserver.value)
         XCTAssertFalse(controller.shouldShowInitialMessage.value)
         for item in controller.datasource {

@@ -76,7 +76,8 @@ extension ChatViewController {
               target == archiveWindowIntent?.locator,
               archiveWindowCommittedCoverageGeneration == nil,
               timelineSession?.verifiedScope == nil,
-              showSkeletonObserver.value else { return false }
+              savedPositionCachePresentationContext?.intentID != expectedIntentID,
+              !hasDirtyArchiveSyncHead else { return false }
         return true
     }
 
@@ -101,7 +102,7 @@ extension ChatViewController {
         } else { mask |= 1024 }
         if archiveWindowCommittedCoverageGeneration != nil { mask |= 4096 }
         if timelineSession?.verifiedScope != nil { mask |= 8192 }
-        if !showSkeletonObserver.value { mask |= 16384 }
+        if savedPositionCachePresentationContext?.intentID == expectedIntentID || hasDirtyArchiveSyncHead { mask |= 16384 }
         return mask
     }
 
@@ -293,10 +294,8 @@ extension ChatViewController {
                                 applyGeneration: expectedApplyGeneration,
                                 datasourceGeneration: self.scrollResidentMetadataGeneration)
                             self.recordArchiveSkeletonTerminalIfNeeded()
-                            // Ordinary setSkeletonVisible(false) correctly rejects
-                            // unverified .skeleton. Only this validated rendering
-                            // bypasses it, with read/paging authority still blocked.
-                            self.showSkeletonObserver.accept(false)
+                            // A cached frame does not grant read or paging authority.
+                            if self.showSkeletonObserver.value { self.showSkeletonObserver.accept(false) }
                             self.setDatasourceLoadingEnabled(true)
                             self.refreshArchiveHistoryRecoveryPresentation()
                             self.endArchiveInteractiveCriticalSection()

@@ -21,6 +21,35 @@
 import Foundation
 import RealmSwift
 
+/// The last accepted XEP-SYNC message identity, separate from the mutable
+/// Recents preview and from the outer MAM result IDs used for archive coverage.
+struct ChatArchiveSyncHead: Codable, Equatable, Sendable {
+    let stanzaID: String?
+    let messageID: String?
+    var awaitsFirstPage: Bool
+    let revision: UUID
+
+    init(stanzaID: String?, messageID: String?, awaitsFirstPage: Bool, revision: UUID = UUID()) {
+        self.stanzaID = stanzaID
+        self.messageID = messageID
+        self.awaitsFirstPage = awaitsFirstPage
+        self.revision = revision
+    }
+
+    func matches(_ row: MessageStorageItem) -> Bool {
+        refersToSameMessage(stanzaID: row.archivedId.isEmpty ? nil : row.archivedId,
+                            messageID: row.messageId.isEmpty ? nil : row.messageId)
+    }
+
+    func refersToSameMessage(stanzaID: String?, messageID: String?) -> Bool {
+        if let known = self.stanzaID, let stanzaID {
+            return Data(known.utf8) == Data(stanzaID.utf8)
+        }
+        guard let known = self.messageID, let messageID else { return false }
+        return Data(known.utf8) == Data(messageID.utf8)
+    }
+}
+
 class LastChatsStorageItem: Object {
     
     override static func primaryKey() -> String? {
@@ -66,6 +95,7 @@ class LastChatsStorageItem: Object {
     @objc dynamic var syncUnreadCount: Int = 0
     @objc dynamic var syncUnreadAfterId: String? = nil
     @objc dynamic var syncSnapshotLastArchiveId: String? = nil
+    @objc dynamic var archiveSyncHeadData: Data? = nil
     @objc dynamic var runtimeUnreadCount: Int = 0
 //    @objc dynamic var isMuted: Bool = false
     @objc dynamic var isBlocked: Bool = false // TODO: make deprecated
@@ -102,6 +132,15 @@ class LastChatsStorageItem: Object {
     @objc dynamic var lastVisiblePositionSavedAtLastMessageId: String? = nil
     @objc dynamic var lastVisiblePositionSavedAtSnapshotLastArchiveId: String? = nil
     @objc dynamic var lastVisiblePositionUpdatedAt: Date? = nil
+
+    var archiveSyncHead: ChatArchiveSyncHead? {
+        get {
+            archiveSyncHeadData.flatMap { try? JSONDecoder().decode(ChatArchiveSyncHead.self, from: $0) }
+        }
+        set {
+            archiveSyncHeadData = newValue.flatMap { try? JSONEncoder().encode($0) }
+        }
+    }
     
     var conversationType: ClientSynchronizationManager.ConversationType {
         get {

@@ -211,6 +211,8 @@ actor AccountArchiveEngine {
     private var searchStates: [ArchiveSearchScope: ArchiveSearchState] = [:]
     private var searchContinuations: [ArchiveSearchScope: [UUID: AsyncStream<ArchiveSearchState>.Continuation]] = [:]
     private var presentationDemandIDs: [ArchiveConversationKey: Set<UUID>] = [:]
+    private var pendingLatestSyncRefresh: Set<ArchiveIntentDescriptor> = []
+    private var backgroundFirstPageRepairs: Set<BackgroundReconciliationKey> = []
 
     init(
         owner: String,
@@ -245,6 +247,26 @@ actor AccountArchiveEngine {
 
     func currentState(for conversation: ArchiveConversationKey) -> ArchiveWindowState? {
         states[conversation]
+    }
+
+    func syncHeadDidChange(for conversation: ArchiveConversationKey) {
+        guard conversation.owner == owner, hasPresentationDemand(for: conversation), connection != nil,
+              let intent = latestIntentByConversation[conversation] else { return }
+        switch intent.locator {
+        case .latest, .firstUnread(.none): break
+        case .firstUnread(.some), .older, .newer, .gap, .archiveID, .timestamp:
+            if case .verified = states[conversation] { scheduleBackgroundFirstPageRepair(for: conversation) }
+            return
+        }
+        let descriptor = intent.semanticDescriptor
+        retryBudgets.removeValue(forKey: ArchiveRetryBudgetKey(descriptor))
+        if activeByDescriptor[descriptor] == nil {
+            startOrJoin(intent, skeletonReason: .unverifiedCoverage)
+        } else {
+            // The current wire request still owns this scheduler key. Start
+            // the replacement after it has reached terminal accounting.
+            pendingLatestSyncRefresh.insert(descriptor)
+        }
     }
 
     /// Fetches a bounded latest page for non-presentation reconciliation.
@@ -290,6 +312,55 @@ actor AccountArchiveEngine {
             }
         }
         throw ArchiveTransportError.disconnected
+    }
+
+    /// Loading a precise target does not assert latest-page readiness. Repair
+    /// that page separately so the target and reading position remain intact.
+    private func scheduleBackgroundFirstPageRepair(for conversation: ArchiveConversationKey) {
+        guard let generation = connection?.generation, hasPresentationDemand(for: conversation) else { return }
+        let key = BackgroundReconciliationKey(conversation: conversation, generation: generation)
+        guard backgroundFirstPageRepairs.insert(key).inserted else { return }
+        Task { await executeBackgroundFirstPageRepair(key) }
+    }
+
+    private func executeBackgroundFirstPageRepair(_ key: BackgroundReconciliationKey) async {
+        defer { backgroundFirstPageRepairs.remove(key) }
+        do {
+            let claim = try await repository.firstPageSyncClaim(for: key.conversation)
+            guard claim.awaitsFirstPage, connection?.generation == key.generation,
+                  hasPresentationDemand(for: key.conversation) else { return }
+            _ = try await admissionProvider.admit(key.conversation, connectionGeneration: key.generation)
+            var locator: ArchiveWindowLocator = .latest
+            var visited = Set<ArchiveCursor>()
+            for _ in 0..<8 {
+                guard connection?.generation == key.generation, hasPresentationDemand(for: key.conversation) else { return }
+                switch latestIntentByConversation[key.conversation]?.locator {
+                case .latest?, .firstUnread(.none)?, nil: return
+                default: break
+                }
+                let queryID = "archive.first-page-repair.\(UUID().uuidString)"
+                let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: key.generation, queryID: queryID)
+                let intent = ArchiveWindowIntent(conversation: key.conversation, locator: locator,
+                    contextBefore: 1, contextAfter: 0, priority: .nearEdgePrefetch)
+                var request = makeRequest(intent: intent, queryID: queryID, generation: key.generation,
+                    proofFingerprint: token.fingerprint)
+                request.firstPageSyncClaim = claim
+                let receipt = try await transport.request(request, priority: .nearEdgePrefetch)
+                guard connection?.generation == key.generation else { return }
+                let page = try ArchiveTransportReceiptValidator.validate(receipt, for: request)
+                let commit = try await repository.commit(page, request: request, freshnessToken: token)
+                guard case .verified(let snapshot) = commit,
+                      !snapshot.verifiedSegment.reachesArchiveStart,
+                      snapshot.verifiedSegment.orderedArchiveIDs.count < ArchivePageSizing.initial,
+                      let oldest = page.segment?.oldest,
+                      oldest == snapshot.verifiedSegment.oldest,
+                      visited.insert(oldest).inserted else { return }
+                locator = .older(before: oldest)
+            }
+        } catch {
+            // Keep the dirty revision available for the next owned latest
+            // request. A background failure must not replace target content.
+        }
     }
 
     func resolveStanzaReference(
@@ -1179,6 +1250,7 @@ actor AccountArchiveEngine {
         var visitedGapBoundaries = Set<ArchiveCursor>()
         var consumedOnlyContinuationBoundary: ArchiveCursor?
         var consumedOnlyContinuationBoundaries = Set<ArchiveCursor>()
+        var firstPageClaim: ArchiveFirstPageSyncClaim?
         var transportedPageCount = 0
         while isCurrentPresentation(
             executionID,
@@ -1218,13 +1290,30 @@ actor AccountArchiveEngine {
             } else {
                 requestIntent = intent
             }
-            let request = makeRequest(
+            var request = makeRequest(
                 intent: requestIntent,
                 queryID: queryID,
                 generation: connection.generation,
                 proofFingerprint: proofFingerprint
             )
             do {
+                switch intent.locator {
+                case .latest, .firstUnread(.none):
+                    if firstPageClaim == nil {
+                        firstPageClaim = try await repository.firstPageSyncClaim(for: intent.conversation)
+                    }
+                    // Independent older paging must not gain first-page
+                    // authority. A continuation remains part of this latest
+                    // request and retains the original claim.
+                    request.firstPageSyncClaim = firstPageClaim
+                default:
+                    break
+                }
+                guard isCurrentPresentation(executionID, descriptor: descriptor,
+                    intent: intent, generation: connection.generation) else {
+                    finish(executionID, descriptor: descriptor)
+                    return
+                }
                 // Bound a valid advancing chain with no visible rows. Exhaustion
                 // leaves the boundary unknown; it cannot prove empty history.
                 guard consumedOnlyContinuationBoundary == nil || transportedPageCount < 8 else {
@@ -1295,12 +1384,14 @@ actor AccountArchiveEngine {
                         supportsConsumedOnlyContinuation = false
                     }
                     let continuesConsumedOnly: Bool
-                    if supportsConsumedOnlyContinuation,
-                       intent.priority >= .target,
-                       page.deliveredResultCount > 0,
-                       page.intentionallyConsumedResultCount == page.deliveredResultCount,
-                       page.messagePrimaryIDs.isEmpty,
-                       snapshot.messagePrimaryIDs.isEmpty,
+                    let firstPageStillShort = firstPageClaim?.awaitsFirstPage == true &&
+                        snapshot.verifiedSegment.reachesLiveEdge &&
+                        snapshot.verifiedSegment.orderedArchiveIDs.count < ArchivePageSizing.initial
+                    let consumedOnly = supportsConsumedOnlyContinuation && intent.priority >= .target &&
+                        page.deliveredResultCount > 0 &&
+                        page.intentionallyConsumedResultCount == page.deliveredResultCount &&
+                        page.messagePrimaryIDs.isEmpty && snapshot.messagePrimaryIDs.isEmpty
+                    if (firstPageStillShort || consumedOnly),
                        !page.requestComplete,
                        snapshot.verifiedSegment.isVerified,
                        snapshot.verifiedSegment.fingerprint == proofFingerprint,
@@ -1401,6 +1492,10 @@ actor AccountArchiveEngine {
                 return
             } catch {
                 guard isCurrent(executionID, descriptor: descriptor, generation: connection.generation) else { return }
+                if pendingLatestSyncRefresh.contains(descriptor) {
+                    finish(executionID, descriptor: descriptor)
+                    return
+                }
                 if error is NoProgress {
                     finishNoProgress(intent: intent, descriptor: descriptor,
                         executionID: executionID, generation: connection.generation)
@@ -1995,6 +2090,7 @@ actor AccountArchiveEngine {
             case .persistedMessageIdentityMismatch: return 2
             case .malformedPersistedArchiveID: return 3
             case .storageFailure: return 4
+            case .staleSyncHead: return 5
             }
         }
         if let error = error as? ArchiveTransportValidationError {
@@ -2186,6 +2282,7 @@ actor AccountArchiveEngine {
             generation: generation
         ) &&
             hasPresentationDemand(for: intent.conversation) &&
+            !pendingLatestSyncRefresh.contains(descriptor) &&
             latestIntentByConversation[intent.conversation]?
                 .semanticDescriptor == descriptor
     }
@@ -2243,11 +2340,28 @@ actor AccountArchiveEngine {
         activeByDescriptor.removeValue(forKey: descriptor)
         preKeyCleanup?.finishCatchUp(id: execution.id)
         publishActivity(for: execution.intent.conversation)
+        if pendingLatestSyncRefresh.remove(descriptor) != nil,
+           let intent = latestIntentByConversation[execution.intent.conversation],
+           intent.semanticDescriptor == descriptor,
+           hasPresentationDemand(for: intent.conversation), connection != nil {
+            retryBudgets.removeValue(forKey: ArchiveRetryBudgetKey(descriptor))
+            startOrJoin(intent, skeletonReason: .unverifiedCoverage)
+        }
+        if case .succeeded = result,
+           latestIntentByConversation[execution.intent.conversation]?.semanticDescriptor == descriptor {
+            switch execution.intent.locator {
+            case .firstUnread(.some), .archiveID, .timestamp:
+                scheduleBackgroundFirstPageRepair(for: execution.intent.conversation)
+            default:
+                break
+            }
+        }
     }
 
     private func cancelAllActiveExecutions() -> Set<ArchiveConversationKey> {
         let executions = activeByDescriptor
         activeByDescriptor.removeAll(keepingCapacity: true)
+        pendingLatestSyncRefresh.removeAll(keepingCapacity: true)
         for (descriptor, execution) in executions {
             diagnose(.finished, intent: execution.intent,
                 executionCode: execution.diagnosticCode, resultCode: 2)
@@ -2429,6 +2543,7 @@ actor AccountArchiveEngine {
     func waitUntilIdleForTesting() async {
         for _ in 0..<2_000 {
             if activeByDescriptor.isEmpty,
+               backgroundFirstPageRepairs.isEmpty,
                !searchExecutions.values.contains(where: \.isLoading) {
                 return
             }

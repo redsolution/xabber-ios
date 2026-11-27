@@ -160,6 +160,33 @@ private final class ChatTimelineLiveEdgeCommitReceipt {
 }
 
 enum ChatArchiveWindowPresentationPolicy {
+    static func shouldPresentOpeningSkeleton(
+        state: ArchiveWindowState?,
+        hasDirtyLatest: Bool,
+        isAlreadyPresenting: Bool,
+        isSuppressed: Bool
+    ) -> Bool {
+        guard !isSuppressed else { return false }
+        switch state {
+        case .skeleton(reason: .opening, target: .latest)?,
+             .skeleton(reason: .unverifiedCoverage, target: .latest)?,
+             .skeleton(reason: .staleFingerprint, target: .latest)?:
+            // Persistence can discharge the sync revision before the verified
+            // state reaches UIKit. Preserve the in-flight visual presentation.
+            return hasDirtyLatest || isAlreadyPresenting
+        case .skeleton(reason: .offline, target: .latest)?:
+            return hasDirtyLatest && isAlreadyPresenting
+        case .retryableFailure(let failure, target: .latest)?:
+            return hasDirtyLatest && isAlreadyPresenting && failure.canRetry
+        case .verified(let snapshot)? where snapshot.target == .latest:
+            // A verified result can arrive before its UIKit apply. Keep the
+            // existing placeholders until the real frame wins the transaction.
+            return isAlreadyPresenting
+        default:
+            return false
+        }
+    }
+
     static func authorizesCommittedTimelineScope(
         state: ArchiveWindowState?,
         committedCoverageGeneration: UInt64?,
@@ -699,6 +726,39 @@ enum ChatArchiveVerifiedTimelineStateFactory {
 }
 
 extension ChatViewController {
+    internal var hasDirtyArchiveSyncHead: Bool {
+        guard !owner.isEmpty, !jid.isEmpty, let realm = try? WRealm.safe() else { return false }
+        let primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: conversationType)
+        return realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary)?
+            .archiveSyncHead?.awaitsFirstPage == true
+    }
+
+    internal var shouldPresentArchiveOpeningSkeleton: Bool {
+        let isSuppressed = archiveOpeningSkeletonSuppressedForConversation == chatTimelineConversationKey ||
+            datasource.contains { !$0.isFakeMessage }
+        guard !isSuppressed else { return false }
+        // The only new skeleton is an initial latest-window wait for an
+        // explicit sync change. MAM proof requirements are independent.
+        let hasDirtyLatest: Bool
+        switch archiveWindowState {
+        case .skeleton(_, .latest)?, .retryableFailure(_, .latest)?:
+            hasDirtyLatest = hasDirtyArchiveSyncHead
+        default:
+            hasDirtyLatest = false
+        }
+        return ChatArchiveWindowPresentationPolicy.shouldPresentOpeningSkeleton(
+            state: archiveWindowState,
+            hasDirtyLatest: hasDirtyLatest,
+            isAlreadyPresenting: showSkeletonObserver.value && archiveSkeletonBeganAt != nil,
+            isSuppressed: isSuppressed
+        )
+    }
+
+    internal func preserveArchivePresentationDuringInteraction() {
+        guard !showSkeletonObserver.value else { return }
+        archiveOpeningSkeletonSuppressedForConversation = chatTimelineConversationKey
+    }
+
     /// Offline is a normal unavailable archive state, not an instruction to
     /// erase accepted local content or acknowledge it without current proof.
     internal var isArchiveHistoryUnavailable: Bool {
@@ -1192,6 +1252,7 @@ extension ChatViewController {
     /// timeline window, manufacture coverage, or decrypt a cached stanza here.
     @discardableResult
     internal func restoreArchiveHistoryFailurePresentationIfNeeded() -> Bool {
+        guard !shouldPresentArchiveOpeningSkeleton else { return false }
         guard !requiresArchiveTargetLoadingSkeleton else {
             archiveHistoryFailureFallbackIsVisible = false
             // An already queued cache read no longer owns presentation.
@@ -1205,6 +1266,13 @@ extension ChatViewController {
         let key = chatTimelineConversationKey
         if archiveHistoryFailureVisibleSnapshot?.conversation != key {
             archiveHistoryFailureFallbackIsVisible = false
+        }
+        if case .skeleton(let reason, _)? = archiveWindowState, reason != .offline,
+           datasource.contains(where: { !$0.isFakeMessage }) {
+            // The pending repair must keep the current viewport. Looking up
+            // a latest cache here can replace a historical window before the
+            // verified result has a chance to preserve its visible anchor.
+            return archiveHistoryFailureFallbackIsVisible
         }
         if let retained = archiveHistoryFailureVisibleSnapshot,
            retained.conversation == key, retained.persistedPrimaries.isEmpty {
@@ -1293,6 +1361,7 @@ extension ChatViewController {
                       self.archiveWindowApplyGeneration == generation,
                       self.datasetMappingGeneration == mappingJob.generation,
                       !mappingJob.token.isCancelled, !mapped.wasCancelled,
+                      !self.shouldPresentArchiveOpeningSkeleton,
                       !self.requiresArchiveTargetLoadingSkeleton else { return }
                 let isRetrying: Bool
                 if case .skeleton? = self.archiveWindowState {
@@ -1306,7 +1375,6 @@ extension ChatViewController {
                     if retainedPrimaries?.isEmpty == false {
                         self.archiveHistoryFailureVisibleSnapshot = nil
                         self.archiveHistoryFailureFallbackIsVisible = false
-                        self.showSkeletonObserver.accept(true)
                         self.refreshArchiveHistoryRecoveryPresentation()
                         self.applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
                             suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
@@ -1585,6 +1653,7 @@ extension ChatViewController {
         scrollWorkScheduler.cancel()
         timelineBoundaryRequest = nil
         archiveWindowIntent = intent
+        archiveExplicitLatestIntentID = nil
         archiveWindowTargetOpenRequest = pendingOpenMessageRequest
         archiveWindowBoundaryPresentationAnchor = nil
         archiveWindowCommittedCoverageGeneration = nil
@@ -1599,7 +1668,6 @@ extension ChatViewController {
         } else {
             endArchiveInteractiveCriticalSection()
         }
-        archiveSkeletonBeganAt = archiveSkeletonBeganAt ?? Date()
         archiveWindowState = .skeleton(reason: .opening, target: intent.locator)
         archiveWindowActivity = .idle
         setArchiveLoading(false)
@@ -1835,6 +1903,7 @@ extension ChatViewController {
     @discardableResult
     internal func submitArchiveEngineLatestTarget() -> Bool {
         retainArchiveHistoryVisibleMessages()
+        archiveOpeningSkeletonSuppressedForConversation = chatTimelineConversationKey
         cancelArchiveReferenceResolution()
         archiveWindowTargetOpenRequest = nil
         savedPositionCachePresentationContext = nil
@@ -1847,6 +1916,7 @@ extension ChatViewController {
         archiveWindowApplyGeneration &+= 1
         cancelDatasetMappingJobs()
         archiveWindowIntent = intent
+        archiveExplicitLatestIntentID = intent.id
         archiveWindowBoundaryPresentationAnchor = nil
         archiveWindowCommittedCoverageGeneration = nil
         archiveWindowPendingSnapshot = nil
@@ -1989,6 +2059,7 @@ extension ChatViewController {
     @discardableResult
     private func prepareArchiveEngineTargetIntent(_ intent: ArchiveWindowIntent) -> Bool {
         retainArchiveHistoryVisibleMessages()
+        archiveOpeningSkeletonSuppressedForConversation = chatTimelineConversationKey
         savedPositionCachePresentationContext = nil
         invalidateArchiveEngineVerifiedScope()
         invalidateArchiveWindowAuthoritativeEmptyApply()
@@ -3636,7 +3707,6 @@ extension ChatViewController {
             archiveWindowPendingSnapshot = nil
             archiveWindowPendingLiveEdgeAdmission = nil
             archiveWindowBoundaryLoadingTarget = nil
-            archiveSkeletonBeganAt = archiveSkeletonBeganAt ?? Date()
             cancelDatasetMappingJobs()
             setSkeletonVisible(true)
             setDatasourceLoadingEnabled(false)
@@ -3661,7 +3731,6 @@ extension ChatViewController {
             archiveWindowPendingSnapshot = nil
             archiveWindowPendingLiveEdgeAdmission = nil
             archiveWindowBoundaryLoadingTarget = nil
-            archiveSkeletonBeganAt = archiveSkeletonBeganAt ?? Date()
             cancelDatasetMappingJobs()
             setSkeletonVisible(true)
             setDatasourceLoadingEnabled(false)
@@ -3976,13 +4045,13 @@ extension ChatViewController {
 
     private func updateArchiveOpeningWait(hasContent: Bool) {
         guard !hasContent, case .skeleton? = archiveWindowState,
+              !shouldPresentArchiveOpeningSkeleton,
               let descriptor = archiveWindowIntent?.semanticDescriptor else {
             cancelArchiveOpeningWait()
             return
         }
         if archiveOpeningWaitDescriptor != descriptor { cancelArchiveOpeningWait() }
-        guard !archiveOpeningWaitExpired, archiveOpeningWaitWorkItem == nil,
-              showSkeletonObserver.value else { return }
+        guard !archiveOpeningWaitExpired, archiveOpeningWaitWorkItem == nil else { return }
         let token = UUID()
         archiveOpeningWaitDescriptor = descriptor
         archiveOpeningWaitToken = token
@@ -4018,7 +4087,7 @@ extension ChatViewController {
     /// Unknown/unavailable is distinct from a verified empty archive. A terminal
     /// request cannot leave fake loading rows on screen forever.
     internal func showNeutralArchivePendingStateIfNeeded(allowPendingRequest: Bool = false) {
-        guard isViewLoaded, !requiresArchiveTargetLoadingSkeleton,
+        guard isViewLoaded, !shouldPresentArchiveOpeningSkeleton, !requiresArchiveTargetLoadingSkeleton,
               !datasource.contains(where: { !$0.isFakeMessage }) else { return }
         switch archiveWindowState {
         case .retryableFailure?: break
@@ -4528,7 +4597,12 @@ extension ChatViewController {
                     )
                     return
                 }
-                let forceBottom =
+                let preservesLatestViewport = snapshot.target == .latest &&
+                    self.archiveExplicitLatestIntentID != self.archiveWindowIntent?.id &&
+                    self.pendingOpenMessageRequest == nil && self.archiveWindowTargetOpenRequest == nil &&
+                    !self.showSkeletonObserver.value &&
+                    self.datasource.contains { !$0.isFakeMessage } && !self.isNearBottom()
+                let forceBottom = preservesLatestViewport ? nil :
                     ChatArchiveWindowPresentationPolicy.forceBottomAlignmentTarget(
                         for: snapshot.target,
                         itemCount: candidate.items.count
@@ -4538,6 +4612,16 @@ extension ChatViewController {
                         for: snapshot.target
                     )
                 let mappedPrimaryIDs = Set(mappingResult.datasource.map(\.primary))
+                let latestRefreshAnchor = preservesLatestViewport
+                    ? self.capturePagingAnchorIfNeeded(direction: .older, eligiblePrimaries: mappedPrimaryIDs)
+                    : nil
+                if preservesLatestViewport, latestRefreshAnchor == nil {
+                    // This replacement has no visible row to anchor. Keep the
+                    // user's location until returning to the live tail or a
+                    // new explicit navigation intent takes ownership.
+                    self.archiveDeferredLatestViewportApplyGeneration = applyGeneration
+                    return
+                }
                 let liveAnchorCandidate = boundaryDirection.flatMap {
                     self.captureArchiveEngineBoundaryAnchor(direction: $0)
                 }
@@ -4567,7 +4651,7 @@ extension ChatViewController {
                         for: snapshot.target,
                         live: liveAnchor,
                         retained: retainedAnchor
-                    ) ?? savedCacheAnchor
+                    ) ?? savedCacheAnchor ?? latestRefreshAnchor
                 let currentOwnedPendingRequest =
                     self.pendingOpenMessageRequest.flatMap { request in
                         ChatInitialTargetFirstFramePolicy.owns(
@@ -4770,6 +4854,7 @@ extension ChatViewController {
                             }
                             self.archiveWindowCommittedCoverageGeneration =
                                 snapshot.coverageGeneration
+                            self.archiveExplicitLatestIntentID = nil
                             self.savedPositionCachePresentationContext = nil
                             self.syncCurrentPage(
                                 with: ChatDatasetWindow(
@@ -4852,6 +4937,14 @@ extension ChatViewController {
                 }
             }
         }
+    }
+
+    internal func resumeDeferredLatestViewportApplyIfNeeded() {
+        guard archiveDeferredLatestViewportApplyGeneration == archiveWindowApplyGeneration,
+              let snapshot = archiveWindowPendingSnapshot, snapshot.target == .latest,
+              isNearBottom() else { return }
+        archiveDeferredLatestViewportApplyGeneration = nil
+        applyArchiveEngineVerifiedSnapshot(snapshot, applyGeneration: archiveWindowApplyGeneration)
     }
 
     private func captureArchiveEngineBoundaryAnchor(
@@ -5309,6 +5402,7 @@ extension ChatViewController {
                             self.archiveWindowAtomicApplyRetryCount = 0
                             self.syncCurrentPage(with: .empty)
                             self.archiveWindowCommittedCoverageGeneration = 0
+                            self.archiveOpeningSkeletonSuppressedForConversation = self.chatTimelineConversationKey
                             self.archiveWindowPendingSnapshot = nil
                             self.recordArchiveSkeletonTerminalIfNeeded()
                             ArchiveEngineObservability.event(.uikitApply)
