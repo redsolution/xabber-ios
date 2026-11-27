@@ -8766,6 +8766,13 @@ class ChatViewController: MessagesViewController {
         }
     }
 
+    internal func scheduleReadStateAfterPresentationReady() {
+        guard self.readVisiblePresentationCoordinator.hasPresentationReceipt else { return }
+        self.enqueuePendingReadStateRetry(for: ChatReadVisiblePresentationReceiptHandoff(
+            presentationGeneration: self.readVisiblePresentationCoordinator.generation
+        ))
+    }
+
     private func enqueuePendingNavigationTransitionReadStateRetryIfNeeded() {
         guard let handoff =
                 self.pendingNavigationTransitionReadStateHandoff else {

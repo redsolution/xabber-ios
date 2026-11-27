@@ -13083,7 +13083,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10390,
+          "line": 10397,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -16411,7 +16411,7 @@
           "argumentCount": 0,
           "fallback": "Original message is no longer available",
           "formatSignature": [],
-          "line": 4040,
+          "line": 4042,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/extension/ChatViewController+SearchBar.swift",
           "surfaces": [
@@ -18026,7 +18026,7 @@
           "argumentCount": 0,
           "fallback": "Loading earlier messages",
           "formatSignature": [],
-          "line": 8945,
+          "line": 8952,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -26559,7 +26559,7 @@
           "domain": "chatSearch",
           "fallback": "Search failed",
           "formatSignature": [],
-          "line": 4917,
+          "line": 4920,
           "origin": "typedCallsite",
           "path": "xabber/controllers/chats/chat/extension/ChatViewController+SearchBar.swift",
           "surfaces": [
@@ -85792,7 +85792,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10322,
+          "line": 10329,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85806,7 +85806,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10392,
+          "line": 10399,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [

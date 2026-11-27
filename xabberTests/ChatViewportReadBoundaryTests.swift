@@ -357,6 +357,59 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
     }
 
     @MainActor
+    func testArchiveCommitResamplesVisibleUnreadAfterOpeningRetryWasBlocked() throws {
+        let account = Account(jid: owner, queue: DispatchQueue(label: "read.archive-commit"))
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+        controller.archiveWindowState = .skeleton(reason: .opening, target: .latest)
+        let handoff = controller.recordReadVisiblePresentationReceiptHandoff()
+        controller.enqueuePendingReadStateRetry(for: handoff)
+        drainMainQueue(description: "opening retry blocked")
+        try assertUnreadLastMessageRemainsUnchanged()
+
+        // The committed timeline has become available to the presentation.
+        controller.archiveWindowState = nil
+        controller.isChatDatasourceStructuralTransactionActive = true
+        controller.finishChatDatasourceStructuralTransaction()
+        drainMainQueue(description: "verified archive read retry")
+
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertTrue(try storedMessage(primary: "incoming-last").isRead)
+    }
+
+    @MainActor
+    func testEndingAnchorNavigationResamplesVisibleUnread() throws {
+        let account = Account(jid: owner, queue: DispatchQueue(label: "read.anchor-terminal"))
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+        controller.pendingOpenMessageRequest = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "100")
+        let handoff = controller.recordReadVisiblePresentationReceiptHandoff()
+        controller.enqueuePendingReadStateRetry(for: handoff)
+        drainMainQueue(description: "anchor retry blocked")
+        try assertUnreadLastMessageRemainsUnchanged()
+
+        controller.clearSuppressedOpenMessageRequestState()
+        drainMainQueue(description: "anchor terminal read retry")
+
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertTrue(try storedMessage(primary: "incoming-last").isRead)
+    }
+
+    @MainActor
     func testNavigationTransitionCompletionResamplesVisibleOrdinaryRowAfterReceipt()
         throws {
         let account = Account(

@@ -3473,6 +3473,7 @@ extension ChatViewController {
         self.setArchiveLoading(false)
         self.setDatasourceLoadingEnabled(true)
         self.timelineInteractionState.unlock()
+        self.scheduleReadStateAfterPresentationReady()
     }
 
     internal func syncAnchorExecutionFlags() {
@@ -3995,6 +3996,7 @@ extension ChatViewController {
         self.setSearchResultsPanelContextLoading(false)
         self.scheduleReadVisibleStableLayoutRetryIfNeeded()
         onPositioned?()
+        self.scheduleReadStateAfterPresentationReady()
     }
 
     private func failActiveAnchorExecution(
@@ -4104,6 +4106,7 @@ extension ChatViewController {
         self.setDatasourceLoadingEnabled(true)
         self.setSearchResultsPanelContextLoading(false)
         self.scheduleReadVisibleStableLayoutRetryIfNeeded()
+        self.scheduleReadStateAfterPresentationReady()
     }
 
     private func unreadBoundaryCandidate(for message: MessageStorageItem) -> ChatUnreadBoundaryTargetPolicy.Candidate {

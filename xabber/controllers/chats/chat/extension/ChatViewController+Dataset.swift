@@ -8088,6 +8088,7 @@ extension ChatViewController {
         }
         self.drainTimelinePresentationLanesAfterAnchorTerminal()
         self.scheduleReadVisibleStableLayoutRetryIfNeeded()
+        self.scheduleReadStateAfterPresentationReady()
     }
 
     @discardableResult
