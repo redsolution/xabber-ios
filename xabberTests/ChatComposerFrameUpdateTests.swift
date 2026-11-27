@@ -36,9 +36,9 @@ final class ChatComposerFrameUpdateTests: XCTestCase {
                        chat.chatComposerVisualHeight + 250 + expanded, accuracy: 1)
         chat.currentChatKeyboardVisibleHeight = 0
 
-        composer.botReplyPanel.toggleButton.sendActions(for: .touchUpInside)
+        composer.botReplyPanel.toggleExpanded()
         let collapsed = composer.botReplyObstruction
-        XCTAssertGreaterThan(collapsed, 0)
+        XCTAssertEqual(collapsed, 0)
         XCTAssertLessThan(collapsed, expanded)
         chat.reconcileChatCollectionInsetsWithVisibleComposer()
         XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,

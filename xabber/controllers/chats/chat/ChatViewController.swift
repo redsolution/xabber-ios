@@ -10078,6 +10078,9 @@ extension ChatViewController {
             xabberInputView?.botStartEnabled = false
             xabberInputView?.botStartAction = nil
             xabberInputView?.botReplyPanelEnabled = false
+            xabberInputView?.botReplyKeyboardAvailable = false
+            xabberInputView?.botReplyKeyboardAction = nil
+            xabberInputView?.botReplyPanel.resetExpansion()
             xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
         }
     }
@@ -10223,10 +10226,12 @@ extension ChatViewController {
             let allowed = self.botCommandSnapshot?.isBot == true &&
                 realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
             let snapshot = allowed ? BotReplyChatProjection.current(in: realm, owner: owner, peer: bare) : nil
+            self.xabberInputView?.botReplyKeyboardAvailable = snapshot != nil
             guard snapshot != self.botReplySnapshot || self.xabberInputView?.botReplyPanelEnabled != (snapshot != nil) else { return }
             self.botReplySnapshot = snapshot
             guard let snapshot else {
                 self.xabberInputView?.botReplyPanelEnabled = false
+                self.xabberInputView?.botReplyPanel.resetExpansion()
                 self.xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
                 return
             }
@@ -10258,6 +10263,21 @@ extension ChatViewController {
                 }
             }
             self.xabberInputView?.botReplyPanelEnabled = true
+        }
+        xabberInputView?.botReplyKeyboardAction = { [weak self, weak account] forceShow in
+            guard let self, let account, self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let scene = self.viewIfLoaded?.window?.windowScene,
+                  scene.activationState == .foregroundActive else { return }
+            // Re-read the authoritative reply before toggling. It may have
+            // expired, been retracted, or become blocked before observation.
+            refreshReply()
+            guard self.xabberInputView?.botReplyPanelEnabled == true else { return }
+            if !forceShow || self.xabberInputView?.botReplyPanel.isExpanded == false {
+                self.xabberInputView?.botReplyPanel.toggleExpanded()
+            }
         }
         botReplyMessageToken = BotReplyChatProjection.candidates(in: realm, owner: owner, peer: bare)
             .observe { _ in refreshReply() }

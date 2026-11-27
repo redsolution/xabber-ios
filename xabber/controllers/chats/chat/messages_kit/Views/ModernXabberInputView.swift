@@ -256,6 +256,29 @@ class ModernXabberInputView: UIView {
         )
     }
 
+    private static func applyBotShortcutStyle(to button: UIButton, title: String, font: UIFont? = nil, horizontalInset: CGFloat = 12) {
+        let font = font ?? UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: button.traitCollection)
+        button.setTitle(title, for: .normal)
+        button.titleLabel?.font = font
+        button.titleLabel?.adjustsFontForContentSizeCategory = false
+        button.contentEdgeInsets = UIEdgeInsets(top: 0, left: horizontalInset, bottom: 0, right: horizontalInset)
+        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        applyDetachedGlassButtonStyle(to: button)
+        if var configuration = button.configuration {
+            configuration.title = title
+            configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: horizontalInset, bottom: 0, trailing: horizontalInset)
+            configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var updated = attributes
+                updated.font = font
+                return updated
+            }
+            button.configuration = configuration
+        }
+        // A configuration update may replace the internal title label.
+        button.titleLabel?.font = font
+        button.titleLabel?.adjustsFontForContentSizeCategory = false
+    }
+
     private static func setDetachedGlassButtonChromeHidden(_ hidden: Bool, on button: UIButton) {
         NativeGlassBarStyle.setDetachedIconButtonChromeHidden(hidden, on: button)
     }
@@ -2289,18 +2312,21 @@ class ModernXabberInputView: UIView {
     private var mainInputHeightConstraint: NSLayoutConstraint?
     private var mainInputLeadingToRootConstraint: NSLayoutConstraint?
     private var mainInputLeadingToAttachConstraint: NSLayoutConstraint?
+    private var attachLeadingToRootConstraint: NSLayoutConstraint?
+    private var attachLeadingToMenuConstraint: NSLayoutConstraint?
+    private var attachLeadingToMiniAppConstraint: NSLayoutConstraint?
+    private var botMiniAppWidthConstraint: NSLayoutConstraint?
+    private var botCommandWidthConstraint: NSLayoutConstraint?
     private var mainInputTrailingToRootConstraint: NSLayoutConstraint?
     private var mainInputTrailingToTimerConstraint: NSLayoutConstraint?
     private var mainInputTrailingToRecordConstraint: NSLayoutConstraint?
-    private var mainInputTrailingToBotMiniAppConstraint: NSLayoutConstraint?
-    private var botMiniAppTrailingToRecordConstraint: NSLayoutConstraint?
-    private var botMiniAppTrailingToRootConstraint: NSLayoutConstraint?
+    private var mainInputTrailingToBotKeyboardConstraint: NSLayoutConstraint?
+    private var botKeyboardTrailingToRecordConstraint: NSLayoutConstraint?
+    private var botKeyboardTrailingToRootConstraint: NSLayoutConstraint?
     private var timerTrailingToRecordConstraint: NSLayoutConstraint?
-    private var timerTrailingToBotMiniAppConstraint: NSLayoutConstraint?
+    private var timerTrailingToBotKeyboardConstraint: NSLayoutConstraint?
     private var contentViewTopToGlassConstraint: NSLayoutConstraint?
     private var contentViewTopToContextPreviewConstraint: NSLayoutConstraint?
-    private var textFieldLeadingToContentConstraint: NSLayoutConstraint?
-    private var textFieldLeadingToBotCommandConstraint: NSLayoutConstraint?
     private var textFieldTrailingToContentConstraint: NSLayoutConstraint?
     private var textFieldTrailingToScheduledButtonConstraint: NSLayoutConstraint?
     private var textFieldTrailingToSendButtonConstraint: NSLayoutConstraint?
@@ -2745,7 +2771,7 @@ class ModernXabberInputView: UIView {
         button.tintColor = .secondaryLabel
         button.isEnabled = true
         ModernXabberInputView.applyDetachedGlassButtonStyle(to: button)
-//        button.isHidden = true
+        button.isHidden = true
         
         return button
     }()
@@ -2903,6 +2929,10 @@ class ModernXabberInputView: UIView {
     }
     var botCommandScope: ComposerBotCommandScope? {
         didSet {
+            if botCommandScope?.owner != oldValue?.owner || botCommandScope?.jid != oldValue?.jid {
+                botStartDismissedForCommand = false
+                updateBotStartControl()
+            }
             if botCommandScope != oldValue { hideBotCommands() }
             refreshBotCommandSuggestions()
         }
@@ -2942,23 +2972,41 @@ class ModernXabberInputView: UIView {
         return button
     }()
     private var botCommandMenuForced = false
+    private var botShortcutStyleCache: [ObjectIdentifier: String] = [:]
+    private var botStartDismissedForCommand = false
     private var presentedBotCommandScope: ComposerBotCommandScope?
     var botMiniAppAction: (() -> Void)? { didSet { updateBotMiniAppAvailability() } }
     var botMiniAppAvailable = false { didSet { updateBotMiniAppAvailability() } }
     let botMiniAppButton: UIButton = {
         let button = UIButton(type: .system)
-        let configuration = UIImage.SymbolConfiguration(pointSize: NativeGlassBarStyle.iconSize, weight: .regular)
-        button.setImage(UIImage(systemName: "newspaper", withConfiguration: configuration), for: .normal)
+        button.setTitle(L10n.text("common__action__open", fallback: "Open"), for: .normal)
         button.tintColor = .secondaryLabel
         button.isAccessibilityElement = true
         button.accessibilityIdentifier = "chat.composer.bot_mini_app"
         button.accessibilityLabel = L10n.text("mini_app_open", fallback: "Open mini app")
         button.isHidden = true
+        ModernXabberInputView.applyBotShortcutStyle(to: button, title: L10n.text("common__action__open", fallback: "Open"))
+        return button
+    }()
+    var botReplyKeyboardAvailable = false { didSet { updateBotMiniAppAvailability() } }
+    var botReplyKeyboardAction: ((Bool) -> Void)? { didSet { updateBotMiniAppAvailability() } }
+    let botReplyKeyboardButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(named: "custom.rectangle.grid.2x2.square"), for: .normal)
+        button.tintColor = .secondaryLabel
+        button.accessibilityIdentifier = "chat-bot-keyboard"
+        button.isHidden = true
         ModernXabberInputView.applyDetachedGlassButtonStyle(to: button)
         return button
     }()
     var botStartAction: (() -> Void)? { didSet { updateBotStartControl(); refreshBotCommandSuggestions() } }
-    var botStartVisible = false { didSet { updateBotStartControl(); refreshBotCommandSuggestions() } }
+    var botStartVisible = false {
+        didSet {
+            if !botStartVisible { botStartDismissedForCommand = false }
+            updateBotStartControl()
+            refreshBotCommandSuggestions()
+        }
+    }
     var botStartEnabled = false { didSet { updateBotStartControl() } }
     let botStartButton: UIButton = {
         let button = UIButton(type: .system)
@@ -3248,24 +3296,73 @@ class ModernXabberInputView: UIView {
         if self.botMiniAppButton.isEnabled != shouldShowBotMiniApp {
             self.botMiniAppButton.isEnabled = shouldShowBotMiniApp
         }
+        let showMenu = !shouldShowBotMiniApp && self.botCommandsAllowed && self.botCommandScope != nil
+            && self.state == .normal && !self.isSelectionPanelShowed && self.textField.isEditable
+        self.botCommandButton.isHidden = !showMenu
+        let showKeyboard = self.botReplyKeyboardAvailable && self.botReplyKeyboardAction != nil
+            && self.state == .normal && !self.isSelectionPanelShowed
+        self.botReplyKeyboardButton.isHidden = !showKeyboard
+        self.botReplyKeyboardButton.isEnabled = showKeyboard
         let shouldTrailToTimer = !self.timerButton.isHidden && shouldLayoutRecord
-        let shouldTrailToMiniApp = !shouldTrailToTimer && shouldShowBotMiniApp
-        let shouldTrailToRecord = !shouldTrailToTimer && !shouldShowBotMiniApp && shouldLayoutRecord
-        let miniAppBeforeRecord = shouldShowBotMiniApp && shouldLayoutRecord
+        let preferredFont = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: self.traitCollection)
+        // Keep the editor usable at accessibility sizes without sacrificing the
+        // 44-point actions. Only the shortcut title shrinks when space runs out.
+        let trailingCount = (shouldLayoutRecord ? 1 : 0) + (showKeyboard ? 1 : 0) + (shouldTrailToTimer ? 1 : 0)
+        let showSticker = self.stickerOwner != nil && self.textField.isEditable && (self.textField.text ?? "").isEmpty
+        let showSend = self.currentComposerActionMode == .textSend
+        let showScheduled = !showSend && !self.scheduledMessagesButton.isHidden
+        let editorControls = (showSticker ? 1 : 0) + (showSend ? 1 : 0) + (showScheduled ? 1 : 0)
+        let minimumEditorWidth = 2 * LiquidGlassMetrics.textHorizontalInset + CGFloat(editorControls) * LiquidGlassMetrics.buttonSize + 48
+        let fixedWidth = CGFloat((shouldLeadToAttach ? 1 : 0) + trailingCount) * LiquidGlassMetrics.buttonSize
+            + CGFloat((shouldLeadToAttach ? 2 : 0) + trailingCount) * LiquidGlassMetrics.buttonSpacing
+        let budget = self.bounds.width > 0 ? max(LiquidGlassMetrics.buttonSize, self.bounds.width - fixedWidth - minimumEditorWidth) : .greatestFiniteMagnitude
+        func updateShortcut(_ button: UIButton, title: String, constraint: NSLayoutConstraint?) {
+            let fullTextWidth = (title as NSString).size(withAttributes: [.font: preferredFont]).width
+            let fullWidth = max(LiquidGlassMetrics.buttonSize, ceil(fullTextWidth) + 24)
+            let constrained = fullWidth > budget
+            let inset: CGFloat = constrained ? 4 : 12
+            let width = min(fullWidth, budget)
+            let availableTextWidth = max(1, width - 2 * inset - (constrained ? 1 : 0))
+            let scale = fullTextWidth > 0 ? min(1, availableTextWidth / fullTextWidth) : 1
+            let font = preferredFont.withSize(max(10, floor(preferredFont.pointSize * scale * 10) / 10))
+            let key = "\(title)|\(font.fontName)|\(font.pointSize)|\(inset)"
+            let id = ObjectIdentifier(button)
+            if self.botShortcutStyleCache[id] != key {
+                self.botShortcutStyleCache[id] = key
+                Self.applyBotShortcutStyle(to: button, title: title, font: font, horizontalInset: inset)
+            }
+            self.setConstraint(constraint, constant: width)
+        }
+        updateShortcut(self.botMiniAppButton, title: L10n.text("common__action__open", fallback: "Open"), constraint: self.botMiniAppWidthConstraint)
+        updateShortcut(self.botCommandButton, title: L10n.text("bot_command_menu", fallback: "Menu"), constraint: self.botCommandWidthConstraint)
+        let shouldTrailToKeyboard = !shouldTrailToTimer && showKeyboard
+        let shouldTrailToRecord = !shouldTrailToTimer && !showKeyboard && shouldLayoutRecord
 
-        self.setConstraint(self.mainInputLeadingToAttachConstraint, active: shouldLeadToAttach)
-        self.setConstraint(self.mainInputLeadingToRootConstraint, active: !shouldLeadToAttach)
-        self.setConstraint(self.mainInputTrailingToTimerConstraint, active: shouldTrailToTimer)
-        self.setConstraint(self.mainInputTrailingToBotMiniAppConstraint, active: shouldTrailToMiniApp)
-        self.setConstraint(self.mainInputTrailingToRecordConstraint, active: shouldTrailToRecord)
-        self.setConstraint(
-            self.mainInputTrailingToRootConstraint,
-            active: !shouldTrailToTimer && !shouldTrailToMiniApp && !shouldTrailToRecord
-        )
-        self.setConstraint(self.botMiniAppTrailingToRecordConstraint, active: miniAppBeforeRecord)
-        self.setConstraint(self.botMiniAppTrailingToRootConstraint, active: !miniAppBeforeRecord)
-        self.setConstraint(self.timerTrailingToBotMiniAppConstraint, active: miniAppBeforeRecord)
-        self.setConstraint(self.timerTrailingToRecordConstraint, active: !miniAppBeforeRecord)
+        // Deactivate the old anchors before enabling replacements: a transient
+        // conflict between required constraints can make Auto Layout break one.
+        self.selectConstraint([
+            (self.attachLeadingToRootConstraint, !showMenu && !shouldShowBotMiniApp),
+            (self.attachLeadingToMenuConstraint, showMenu),
+            (self.attachLeadingToMiniAppConstraint, shouldShowBotMiniApp)
+        ])
+        self.selectConstraint([
+            (self.mainInputLeadingToAttachConstraint, shouldLeadToAttach),
+            (self.mainInputLeadingToRootConstraint, !shouldLeadToAttach)
+        ])
+        self.selectConstraint([
+            (self.mainInputTrailingToTimerConstraint, shouldTrailToTimer),
+            (self.mainInputTrailingToBotKeyboardConstraint, shouldTrailToKeyboard),
+            (self.mainInputTrailingToRecordConstraint, shouldTrailToRecord),
+            (self.mainInputTrailingToRootConstraint, !shouldTrailToTimer && !shouldTrailToKeyboard && !shouldTrailToRecord)
+        ])
+        self.selectConstraint([
+            (self.botKeyboardTrailingToRecordConstraint, showKeyboard && shouldLayoutRecord),
+            (self.botKeyboardTrailingToRootConstraint, !(showKeyboard && shouldLayoutRecord))
+        ])
+        self.selectConstraint([
+            (self.timerTrailingToBotKeyboardConstraint, showKeyboard),
+            (self.timerTrailingToRecordConstraint, !showKeyboard)
+        ])
 
         self.updateTextFieldTrailingConstraint()
         self.setConstraint(
@@ -3287,6 +3384,14 @@ class ModernXabberInputView: UIView {
         self.botMiniAppAction?()
     }
 
+    @objc private func onBotReplyKeyboardButtonTouchUp() {
+        guard botReplyKeyboardAvailable, state == .normal, !isSelectionPanelShowed,
+              !botReplyKeyboardButton.isHidden else { return }
+        let forceShow = !botCommandPanel.isHidden
+        botReplyKeyboardAction?(forceShow)
+        if forceShow { dismissBotCommandMenu() }
+    }
+
     private func updateTextFieldTrailingConstraint() {
         let shouldTrailToSend = self.state == .normal && self.currentComposerActionMode == .textSend
         let shouldTrailToScheduled = !shouldTrailToSend && !self.scheduledMessagesButton.isHidden
@@ -3297,13 +3402,17 @@ class ModernXabberInputView: UIView {
             self.stickerButton.isHidden = !showStickerButton
         }
 
-        self.setConstraint(self.stickerTrailingToSendConstraint, active: shouldTrailToSend)
-        self.setConstraint(self.stickerTrailingToScheduledConstraint, active: shouldTrailToScheduled)
-        self.setConstraint(self.stickerTrailingToContentConstraint, active: !shouldTrailToSend && !shouldTrailToScheduled)
-        self.setConstraint(self.textFieldTrailingToSendButtonConstraint, active: !showStickerButton && shouldTrailToSend)
-        self.setConstraint(self.textFieldTrailingToScheduledButtonConstraint, active: !showStickerButton && shouldTrailToScheduled)
-        self.setConstraint(self.textFieldTrailingToContentConstraint, active: !showStickerButton && !shouldTrailToSend && !shouldTrailToScheduled)
-        self.setConstraint(self.textFieldTrailingToStickerButtonConstraint, active: showStickerButton)
+        self.selectConstraint([
+            (self.stickerTrailingToSendConstraint, shouldTrailToSend),
+            (self.stickerTrailingToScheduledConstraint, shouldTrailToScheduled),
+            (self.stickerTrailingToContentConstraint, !shouldTrailToSend && !shouldTrailToScheduled)
+        ])
+        self.selectConstraint([
+            (self.textFieldTrailingToSendButtonConstraint, !showStickerButton && shouldTrailToSend),
+            (self.textFieldTrailingToScheduledButtonConstraint, !showStickerButton && shouldTrailToScheduled),
+            (self.textFieldTrailingToContentConstraint, !showStickerButton && !shouldTrailToSend && !shouldTrailToScheduled),
+            (self.textFieldTrailingToStickerButtonConstraint, showStickerButton)
+        ])
     }
 
     private func updateStickerButtonForText() {
@@ -3354,6 +3463,15 @@ class ModernXabberInputView: UIView {
         }
     }
 
+    private func selectConstraint(_ choices: [(NSLayoutConstraint?, Bool)]) {
+        for (constraint, selected) in choices where !selected {
+            self.setConstraint(constraint, active: false)
+        }
+        for (constraint, selected) in choices where selected {
+            self.setConstraint(constraint, active: true)
+        }
+    }
+
     private func setConstraint(_ constraint: NSLayoutConstraint?, active: Bool) {
         guard let constraint, constraint.isActive != active else { return }
         constraint.isActive = active
@@ -3394,6 +3512,8 @@ class ModernXabberInputView: UIView {
         self.addSubview(self.timerButton)
         self.addSubview(self.recordButton)
         self.addSubview(self.botMiniAppButton)
+        self.addSubview(self.botCommandButton)
+        self.addSubview(self.botReplyKeyboardButton)
         self.addSubview(self.recordLockButton)
         self.mainInputShadowView.clipsToBounds = false
         self.contentView.backgroundColor = .clear
@@ -3411,6 +3531,8 @@ class ModernXabberInputView: UIView {
             self.sendButton,
             self.recordButton,
             self.botMiniAppButton,
+            self.botCommandButton,
+            self.botReplyKeyboardButton,
             self.recordLockButton
         ].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
         self.scheduledMessagesButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -3422,7 +3544,6 @@ class ModernXabberInputView: UIView {
         self.botStartButton.translatesAutoresizingMaskIntoConstraints = false
         self.mainInputGlassView.contentView.addSubview(self.botStartButton)
         self.contentView.addSubview(self.textField)
-        self.contentView.addSubview(self.botCommandButton)
         self.contentView.addSubview(self.stickerButton)
         self.contentView.addSubview(self.scheduledMessagesButton)
         self.contentView.addSubview(self.sendButton)
@@ -3435,6 +3556,8 @@ class ModernXabberInputView: UIView {
         self.bringSubviewToFront(self.timerButton)
         self.bringSubviewToFront(self.recordButton)
         self.bringSubviewToFront(self.botMiniAppButton)
+        self.bringSubviewToFront(self.botCommandButton)
+        self.bringSubviewToFront(self.botReplyKeyboardButton)
         self.bringSubviewToFront(self.recordLockButton)
         
         [
@@ -3467,12 +3590,13 @@ class ModernXabberInputView: UIView {
         self.timerButton.addTarget(self,  action: #selector(self.onTimerButtonTouchUp), for: .touchUpInside)
         self.recordButton.addTarget(self, action: #selector(self.onRecordButtonTouchUp), for: .touchUpInside)
         self.botMiniAppButton.addTarget(self, action: #selector(self.onBotMiniAppButtonTouchUp), for: .touchUpInside)
+        self.botReplyKeyboardButton.addTarget(self, action: #selector(self.onBotReplyKeyboardButtonTouchUp), for: .touchUpInside)
         self.sendButton.addTarget(self, action: #selector(self.onTextSendButtonTouchUp), for: .touchUpInside)
         self.scheduledMessagesButton.addTarget(self, action: #selector(self.onScheduledMessagesButtonTouchUp), for: .touchUpInside)
         self.botCommandButton.tintColor = self.attachButton.tintColor
-        ModernXabberInputView.removeChrome(from: self.botCommandButton)
+        ModernXabberInputView.applyBotShortcutStyle(to: self.botCommandButton,
+            title: L10n.text("bot_command_menu", fallback: "Menu"))
         self.botCommandButton.translatesAutoresizingMaskIntoConstraints = false
-        self.botCommandButton.setTitle("/", for: .normal)
         self.botCommandButton.accessibilityLabel = L10n.text("bot_commands", fallback: "Bot commands")
         self.botCommandButton.accessibilityIdentifier = "chat-bot-commands"
         self.botCommandButton.addTarget(self, action: #selector(self.openBotCommandMenu), for: .touchUpInside)
@@ -3964,21 +4088,28 @@ class ModernXabberInputView: UIView {
             equalTo: self.recordButton.leadingAnchor,
             constant: -LiquidGlassMetrics.buttonSpacing
         )
-        let mainTrailingToBotMiniApp = self.mainInputShadowView.trailingAnchor.constraint(
-            equalTo: self.botMiniAppButton.leadingAnchor,
+        let mainTrailingToBotKeyboard = self.mainInputShadowView.trailingAnchor.constraint(
+            equalTo: self.botReplyKeyboardButton.leadingAnchor,
             constant: -LiquidGlassMetrics.buttonSpacing
         )
-        let botMiniAppTrailingToRecord = self.botMiniAppButton.trailingAnchor.constraint(
+        let botKeyboardTrailingToRecord = self.botReplyKeyboardButton.trailingAnchor.constraint(
             equalTo: self.recordButton.leadingAnchor,
             constant: -LiquidGlassMetrics.buttonSpacing
         )
-        let botMiniAppTrailingToRoot = self.botMiniAppButton.trailingAnchor.constraint(equalTo: self.trailingAnchor)
+        let botKeyboardTrailingToRoot = self.botReplyKeyboardButton.trailingAnchor.constraint(equalTo: self.trailingAnchor)
+        let attachLeadingToRoot = self.attachButton.leadingAnchor.constraint(equalTo: self.leadingAnchor)
+        let attachLeadingToMenu = self.attachButton.leadingAnchor.constraint(
+            equalTo: self.botCommandButton.trailingAnchor, constant: LiquidGlassMetrics.buttonSpacing)
+        let attachLeadingToMiniApp = self.attachButton.leadingAnchor.constraint(
+            equalTo: self.botMiniAppButton.trailingAnchor, constant: LiquidGlassMetrics.buttonSpacing)
+        let botMiniAppWidth = self.botMiniAppButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize)
+        let botCommandWidth = self.botCommandButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize)
         let timerTrailingToRecord = self.timerButton.trailingAnchor.constraint(
             equalTo: self.recordButton.leadingAnchor,
             constant: -LiquidGlassMetrics.buttonSpacing
         )
-        let timerTrailingToBotMiniApp = self.timerButton.trailingAnchor.constraint(
-            equalTo: self.botMiniAppButton.leadingAnchor,
+        let timerTrailingToBotKeyboard = self.timerButton.trailingAnchor.constraint(
+            equalTo: self.botReplyKeyboardButton.leadingAnchor,
             constant: -LiquidGlassMetrics.buttonSpacing
         )
         let contentTopToGlass = self.contentView.topAnchor.constraint(equalTo: self.mainInputGlassView.contentView.topAnchor)
@@ -3987,10 +4118,6 @@ class ModernXabberInputView: UIView {
             constant: LiquidGlassMetrics.contextPreviewComposerGap
         )
         let textFieldLeadingToContent = self.textField.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor)
-        let textFieldLeadingToBotCommand = self.textField.leadingAnchor.constraint(
-            equalTo: self.botCommandButton.trailingAnchor,
-            constant: LiquidGlassMetrics.buttonSpacing
-        )
         let textFieldTrailingToContent = self.textField.trailingAnchor.constraint(equalTo: self.contentView.trailingAnchor)
         let textFieldTrailingToScheduledButton = self.textField.trailingAnchor.constraint(
             equalTo: self.scheduledMessagesButton.leadingAnchor,
@@ -4006,29 +4133,31 @@ class ModernXabberInputView: UIView {
         self.mainInputHeightConstraint = mainInputHeight
         self.mainInputLeadingToRootConstraint = mainLeadingToRoot
         self.mainInputLeadingToAttachConstraint = mainLeadingToAttach
+        self.attachLeadingToRootConstraint = attachLeadingToRoot
+        self.attachLeadingToMenuConstraint = attachLeadingToMenu
+        self.attachLeadingToMiniAppConstraint = attachLeadingToMiniApp
+        self.botMiniAppWidthConstraint = botMiniAppWidth
+        self.botCommandWidthConstraint = botCommandWidth
         self.mainInputTrailingToRootConstraint = mainTrailingToRoot
         self.mainInputTrailingToTimerConstraint = mainTrailingToTimer
         self.mainInputTrailingToRecordConstraint = mainTrailingToRecord
-        self.mainInputTrailingToBotMiniAppConstraint = mainTrailingToBotMiniApp
-        self.botMiniAppTrailingToRecordConstraint = botMiniAppTrailingToRecord
-        self.botMiniAppTrailingToRootConstraint = botMiniAppTrailingToRoot
+        self.mainInputTrailingToBotKeyboardConstraint = mainTrailingToBotKeyboard
+        self.botKeyboardTrailingToRecordConstraint = botKeyboardTrailingToRecord
+        self.botKeyboardTrailingToRootConstraint = botKeyboardTrailingToRoot
         self.timerTrailingToRecordConstraint = timerTrailingToRecord
-        self.timerTrailingToBotMiniAppConstraint = timerTrailingToBotMiniApp
+        self.timerTrailingToBotKeyboardConstraint = timerTrailingToBotKeyboard
         self.contentViewTopToGlassConstraint = contentTopToGlass
         self.contentViewTopToContextPreviewConstraint = contentTopToContextPreview
-        self.textFieldLeadingToContentConstraint = textFieldLeadingToContent
-        self.textFieldLeadingToBotCommandConstraint = textFieldLeadingToBotCommand
         self.textFieldTrailingToContentConstraint = textFieldTrailingToContent
         self.textFieldTrailingToScheduledButtonConstraint = textFieldTrailingToScheduledButton
         self.textFieldTrailingToSendButtonConstraint = textFieldTrailingToSendButton
         mainLeadingToRoot.isActive = false
         mainTrailingToRoot.isActive = false
         mainTrailingToTimer.isActive = false
-        mainTrailingToBotMiniApp.isActive = false
-        botMiniAppTrailingToRecord.isActive = false
-        timerTrailingToBotMiniApp.isActive = false
+        mainTrailingToBotKeyboard.isActive = false
+        botKeyboardTrailingToRecord.isActive = false
+        timerTrailingToBotKeyboard.isActive = false
         contentTopToContextPreview.isActive = false
-        textFieldLeadingToBotCommand.isActive = false
         textFieldTrailingToScheduledButton.isActive = false
         textFieldTrailingToSendButton.isActive = false
 
@@ -4048,7 +4177,7 @@ class ModernXabberInputView: UIView {
             self.botStartButton.topAnchor.constraint(equalTo: self.mainInputGlassView.contentView.topAnchor),
             self.botStartButton.bottomAnchor.constraint(equalTo: self.mainInputGlassView.contentView.bottomAnchor),
 
-            self.attachButton.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            attachLeadingToRoot,
             self.attachButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
             self.attachButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
             self.attachButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
@@ -4058,10 +4187,15 @@ class ModernXabberInputView: UIView {
             self.timerButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
             self.timerButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
 
-            botMiniAppTrailingToRoot,
+            self.botMiniAppButton.leadingAnchor.constraint(equalTo: self.leadingAnchor),
             self.botMiniAppButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
-            self.botMiniAppButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+            botMiniAppWidth,
             self.botMiniAppButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+
+            botKeyboardTrailingToRoot,
+            self.botReplyKeyboardButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
+            self.botReplyKeyboardButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+            self.botReplyKeyboardButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
 
             self.recordButton.trailingAnchor.constraint(equalTo: self.trailingAnchor),
             self.recordButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
@@ -4097,9 +4231,9 @@ class ModernXabberInputView: UIView {
             self.textField.topAnchor.constraint(equalTo: self.contentView.topAnchor, constant: LiquidGlassMetrics.textVerticalInset),
             self.textField.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor, constant: -LiquidGlassMetrics.textVerticalInset),
 
-            self.botCommandButton.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor),
-            self.botCommandButton.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor),
-            self.botCommandButton.widthAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
+            self.botCommandButton.leadingAnchor.constraint(equalTo: self.leadingAnchor),
+            self.botCommandButton.bottomAnchor.constraint(equalTo: self.mainInputShadowView.bottomAnchor),
+            botCommandWidth,
             self.botCommandButton.heightAnchor.constraint(equalToConstant: LiquidGlassMetrics.buttonSize),
 
             self.stickerButton.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor),
@@ -4126,6 +4260,11 @@ class ModernXabberInputView: UIView {
             previousWidth: self.lastWidthForRecordingButtonReset,
             nextWidth: self.bounds.width
         )
+        // Update the adaptive horizontal constraints before Auto Layout positions
+        // the controls, including when a compact composer changes width.
+        if self.didActivateComposerConstraints {
+            self.updateComposerControlLayout()
+        }
         super.layoutSubviews()
         self.synchronizeSearchPanelInteractivity()
         self.layoutLiquidGlassAppearance()
@@ -4143,6 +4282,11 @@ class ModernXabberInputView: UIView {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            self.refreshDetachedComposerButtonChrome()
+            self.updateBotMiniAppAvailability()
+            self.invalidateIntrinsicContentSize()
+        }
         self.updateLiquidGlassColors()
     }
 
@@ -4242,10 +4386,11 @@ class ModernXabberInputView: UIView {
     }
 
     private func refreshDetachedComposerButtonChrome(forceConfigurationUpdate: Bool = false) {
+        self.botShortcutStyleCache.removeAll()
         [
             self.attachButton,
             self.timerButton,
-            self.botMiniAppButton,
+            self.botReplyKeyboardButton,
             self.recordLockButton
         ].forEach {
             ModernXabberInputView.applyDetachedGlassButtonStyle(
@@ -4253,6 +4398,10 @@ class ModernXabberInputView: UIView {
                 forceConfigurationUpdate: forceConfigurationUpdate
             )
         }
+        ModernXabberInputView.applyBotShortcutStyle(to: self.botMiniAppButton,
+            title: L10n.text("common__action__open", fallback: "Open"))
+        ModernXabberInputView.applyBotShortcutStyle(to: self.botCommandButton,
+            title: L10n.text("bot_command_menu", fallback: "Menu"))
         if !self.isRecordButtonDetachedChromeHidden {
             ModernXabberInputView.applyDetachedGlassButtonStyle(
                 to: self.recordButton,
@@ -4260,13 +4409,17 @@ class ModernXabberInputView: UIView {
             )
         }
         self.applyRecordButtonDetachedChromeVisibility()
+        // Reapply any width-constrained shortcut styling after rebuilding chrome.
+        if self.didActivateComposerConstraints {
+            self.updateComposerControlLayout()
+        }
     }
 
     private func ensureDetachedComposerButtonChrome() {
         let alwaysVisibleChromeButtons = [
             self.attachButton,
             self.timerButton,
-            self.botMiniAppButton,
+            self.botReplyKeyboardButton,
             self.recordLockButton
         ]
         alwaysVisibleChromeButtons.forEach { button in
@@ -4341,6 +4494,7 @@ class ModernXabberInputView: UIView {
     
     @objc
     final func textViewDidChange(force: Bool = false) {
+        botCommandMenuForced = false
         if !self.isApplyingComposerMutation {
             self.normalizeTypingAttributesAtCursor()
         }
@@ -4348,6 +4502,10 @@ class ModernXabberInputView: UIView {
             ChatUIResponsivenessGate.shared.activate(reason: .typing)
         }
         let rawText = textField.text ?? ""
+        if rawText.isEmpty && botStartDismissedForCommand {
+            botStartDismissedForCommand = false
+            updateBotStartControl()
+        }
         let trimmedText = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         let previousVisualState = self.currentComposerTypingVisualState()
         self.updateStickerButtonForText()
@@ -4451,6 +4609,7 @@ class ModernXabberInputView: UIView {
     }
 
     private func applyComposerAttributedText(_ attributedText: NSAttributedString, selectedRange: NSRange? = nil) {
+        botCommandMenuForced = false
         self.isApplyingComposerMutation = true
         self.textField.attributedText = attributedText
         self.textField.typingAttributes = self.baseComposerAttributes()
@@ -4458,9 +4617,19 @@ class ModernXabberInputView: UIView {
             self.textField.selectedRange = selectedRange
         }
         self.isApplyingComposerMutation = false
+        if attributedText.length == 0 && botStartDismissedForCommand {
+            botStartDismissedForCommand = false
+            updateBotStartControl()
+        }
         self.textField.placeholderLabel.isHidden = !self.textField.text.isEmpty
         self.updateStickerButtonForText()
         self.updateScheduledMessagesButtonVisibility()
+        // Both controls affect the editor width and therefore line wrapping.
+        // Measure only after their final constraints have been laid out, even
+        // when the sticker button did not change visibility.
+        self.setNeedsLayout()
+        self.layoutIfNeeded()
+        self.invalidateIntrinsicContentSize()
         self.refreshBotCommandSuggestions()
     }
 
@@ -4576,9 +4745,12 @@ class ModernXabberInputView: UIView {
     }
 
     private func layoutBotReplyPanel() {
-        guard botReplyPanelEnabled, !botReplyPanel.grid.buttons.isEmpty,
+        botReplyKeyboardButton.accessibilityLabel = botReplyPanel.isExpanded
+            ? L10n.text("bot_reply_keyboard_collapse", fallback: "Hide keyboard")
+            : L10n.text("bot_reply_keyboard_expand", fallback: "Show keyboard")
+        guard botReplyPanelEnabled, botReplyPanel.isExpanded, !botReplyPanel.grid.buttons.isEmpty,
               state == .normal, !isSelectionPanelShowed, !isContextPreviewShowed,
-              botCommandPanel.isHidden, botStartButton.isHidden,
+              botCommandPanel.isHidden,
               let host = botOverlayHost else {
             botReplyPanel.isHidden = true
             setBotReplyPresentation(visible: false, obstruction: 0)
@@ -4587,8 +4759,6 @@ class ModernXabberInputView: UIView {
         if botReplyPanel.superview !== host { host.addSubview(botReplyPanel) }
         let composerFrame = convert(bounds, to: host)
         let safe = host.bounds.inset(by: host.safeAreaInsets)
-        // The command button is inside the composer, so it does not occupy
-        // any of the overlay area above the input.
         let leadingInset: CGFloat = 8
         let width = min(max(0, composerFrame.width - leadingInset - 8), safe.width)
         let availableHeight = min(180, max(0, composerFrame.minY - safe.minY - 8))
@@ -4648,13 +4818,11 @@ class ModernXabberInputView: UIView {
 
     func refreshBotCommandSuggestions() {
         guard botCommandsAllowed, let scope = botCommandScope, state == .normal, !isSelectionPanelShowed,
-              textField.isEditable, !(botStartVisible && botStartAction != nil) else {
+              textField.isEditable else {
             hideBotCommands()
             return
         }
-        let isEmpty = (textField.text ?? "").isEmpty
-        setBotCommandButtonVisible(isEmpty)
-        if !isEmpty { botCommandMenuForced = false }
+        updateBotMiniAppAvailability()
         guard textField.markedTextRange == nil, let text = textField.attributedText,
               let host = botOverlayHost else {
             dismissBotCommandMenu()
@@ -4667,10 +4835,10 @@ class ModernXabberInputView: UIView {
         }
         let matches: [ComposerBotCommandSuggestion]
         let commands = botCommandSuggestionsProvider?() ?? []
-        if let query, query != dismissedBotCommandQuery {
-            matches = commands.filter { query.prefix.isEmpty || $0.node.range(of: query.prefix, options: [.anchored, .caseInsensitive]) != nil }
-        } else if botCommandMenuForced {
+        if botCommandMenuForced {
             matches = commands
+        } else if let query, query != dismissedBotCommandQuery {
+            matches = commands.filter { query.prefix.isEmpty || $0.node.range(of: query.prefix, options: [.anchored, .caseInsensitive]) != nil }
         } else {
             matches = []
         }
@@ -4704,33 +4872,12 @@ class ModernXabberInputView: UIView {
         }
     }
 
-    private func setBotCommandButtonVisible(_ visible: Bool) {
-        let changed = botCommandButton.isHidden == visible
-        let previousHeight = changed ? requiredInputTextViewHeight : 0
-        botCommandButton.isHidden = !visible
-        if visible {
-            setConstraint(textFieldLeadingToContentConstraint, active: false)
-            setConstraint(textFieldLeadingToBotCommandConstraint, active: true)
-        } else {
-            setConstraint(textFieldLeadingToBotCommandConstraint, active: false)
-            setConstraint(textFieldLeadingToContentConstraint, active: true)
-        }
-        guard changed else { return }
-        // Width affects text wrapping, so measure the new layout before
-        // recalculating the composer's intrinsic height.
-        setNeedsLayout()
-        layoutIfNeeded()
-        if abs(requiredInputTextViewHeight - previousHeight) > 0.5 {
-            invalidateIntrinsicContentSize()
-        }
-    }
-
     private func hideBotCommands() {
         botCommandMenuForced = false
         dismissedBotCommandQuery = nil
         botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
         presentedBotCommandScope = nil
-        setBotCommandButtonVisible(false)
+        updateBotMiniAppAvailability()
         botCommandPanel.update([])
         updateBotStartControl()
         layoutBotReplyPanel()
@@ -4740,19 +4887,22 @@ class ModernXabberInputView: UIView {
     }
 
     private func updateBotStartControl() {
-        let visible = botStartVisible && botStartAction != nil && state == .normal
+        let visible = botStartVisible && botStartAction != nil && state == .normal && !botStartDismissedForCommand
+        let becomingVisible = visible && botStartButton.isHidden
         botStartButton.isHidden = !visible
         botStartButton.isEnabled = visible && botStartEnabled
         contentView.isHidden = visible
         if visible {
-            // The start action replaces the editor; dismiss any transient UI
-            // anchored to an editor that is no longer visible.
-            botCommandMenuForced = false
-            dismissedBotCommandQuery = nil
-            presentedBotCommandScope = nil
-            botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
-            setBotCommandButtonVisible(false)
-            botCommandPanel.update([])
+            // Dismiss editor-bound suggestions only on the transition to Start;
+            // a command menu opened alongside Start must remain interactive.
+            if becomingVisible {
+                botCommandMenuForced = false
+                dismissedBotCommandQuery = nil
+                presentedBotCommandScope = nil
+                botCommandDismissGesture.view?.removeGestureRecognizer(botCommandDismissGesture)
+                botCommandPanel.update([])
+            }
+            updateBotMiniAppAvailability()
             hideMentionSuggestions()
             hideStickerSuggestions()
             if textField.isFirstResponder { textField.resignFirstResponder() }
@@ -4764,7 +4914,7 @@ class ModernXabberInputView: UIView {
     }
 
     @objc private func onBotStart() {
-        guard botStartVisible, botStartEnabled, state == .normal, botCommandPanel.isHidden else { return }
+        guard botStartVisible, !botStartButton.isHidden, botStartEnabled, state == .normal, botCommandPanel.isHidden else { return }
         botStartAction?()
     }
 
@@ -4814,6 +4964,10 @@ class ModernXabberInputView: UIView {
             result = ComposerTextMutation(attributedText: updated, selectedRange: NSRange(location: (prefix as NSString).length, length: 0))
         } else {
             return
+        }
+        if !botStartButton.isHidden {
+            botStartDismissedForCommand = true
+            updateBotStartControl()
         }
         applyComposerAttributedText(result.attributedText, selectedRange: result.selectedRange)
         hideBotCommands()

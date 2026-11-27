@@ -22,6 +22,55 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testReplyKeyboardToggleRevalidatesAnExpiredSnapshot() throws {
+        try withBotStartFixture { controller, realm in
+            guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive }) else {
+                throw XCTSkip("A foreground window scene is required")
+            }
+            let previousWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            window.rootViewController = controller
+            controller.view.addSubview(controller.xabberInputView)
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previousWindow?.makeKey()
+            }
+
+            let source = message(primary: "reply-expiry-source", archiveID: "1")
+            source.outgoing = false
+            source.date = Date()
+            source.botKeyboardRevision = 1
+            source.autoDeleteExpiresAt = Date().addingTimeInterval(60).timeIntervalSince1970
+            let reference = MessageReferenceStorageItem()
+            reference.kind = .keyboard
+            let button = BotKeyboard.Button(id: nil, label: "Choice", action: .send("Choice"), documentIndex: 0)
+            try reference.setBotKeyboard(.init(kind: .reply, begin: 0, end: 1,
+                language: nil, oneTime: false, placeholder: nil,
+                rows: [[button]], hasRejectedButtons: false))
+            BotKeyboardReferenceAdmission.markValidated(reference)
+            source.references.append(reference)
+            try realm.write { realm.add(source) }
+            pumpBotStartNotifications()
+            XCTAssertTrue(controller.xabberInputView.botReplyKeyboardAvailable)
+            XCTAssertTrue(controller.xabberInputView.botReplyPanel.isExpanded)
+
+            controller.xabberInputView.botReplyKeyboardAction?(false)
+            XCTAssertFalse(controller.xabberInputView.botReplyPanel.isExpanded)
+            try realm.write { source.autoDeleteExpiresAt = Date().addingTimeInterval(-1).timeIntervalSince1970 }
+            // Do not pump notifications: the tap must revalidate on its own.
+            controller.xabberInputView.botReplyKeyboardAction?(false)
+            XCTAssertFalse(controller.xabberInputView.botReplyPanelEnabled)
+            XCTAssertFalse(controller.xabberInputView.botReplyKeyboardAvailable)
+            XCTAssertTrue(controller.xabberInputView.botReplyPanel.isHidden)
+        }
+    }
+
+    @MainActor
     func testMiniAppComposerAvailabilityFollowsPublishedCatalogAndBlocking() throws {
         try withBotStartFixture { controller, realm in
             XCTAssertFalse(controller.xabberInputView.botMiniAppAvailable)

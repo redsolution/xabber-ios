@@ -303,6 +303,7 @@ block_group,Block group,Заблокировать группу,Bloquer le group
 block_list,Block list,Черный список,Liste de blocage,Bloqueados,قائمة الحظر,屏蔽列表
 blocked_contact_message,Contact blocked,Контакт заблокирован,Contact bloqué,Contacto bloqueado,تم حظر جهة الاتصال,联系人已屏蔽
 blocked_contacts,Blocked contacts,Чёрный список,Contacts bloqués,Contactos bloqueados,جهات الاتصال المحظورة,屏蔽的联系人
+bot_command_menu,Menu,Меню,Menu,Menú,القائمة,菜单
 bot_commands,Bot commands,Команды бота,Commandes du bot,Comandos del bot,أوامر الروبوت,机器人命令
 bot_reply_keyboard_collapse,Hide keyboard,Скрыть клавиатуру,Masquer le clavier,Ocultar teclado,إخفاء لوحة المفاتيح,隐藏键盘
 bot_reply_keyboard_expand,Show keyboard,Показать клавиатуру,Afficher le clavier,Mostrar teclado,إظهار لوحة المفاتيح,显示键盘
