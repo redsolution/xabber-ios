@@ -386,6 +386,8 @@ enum ArchiveRepositoryAdmission: Hashable, Sendable {
 }
 
 protocol ArchiveCoverageRepository: Sendable {
+    func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
+        connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken?
     func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim
     func firstIncomingAnchor(
         conversation: ArchiveConversationKey,
@@ -422,6 +424,10 @@ protocol ArchiveCoverageRepository: Sendable {
 }
 
 extension ArchiveCoverageRepository {
+    func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
+        connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken? {
+        nil
+    }
     func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim {
         ArchiveFirstPageSyncClaim(revision: nil)
     }

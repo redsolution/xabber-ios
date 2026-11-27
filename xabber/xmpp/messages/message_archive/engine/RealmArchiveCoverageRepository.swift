@@ -41,6 +41,31 @@ final class RealmArchiveCoverageRepository:
         }
     }
 
+    func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
+        connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken? {
+        switch intent.locator {
+        case .latest, .firstUnread:
+            break
+        default:
+            return nil
+        }
+        return try await perform { realm in
+            guard let chat = Self.syncChat(intent.conversation, in: realm),
+                  chat.isSynced, chat.isInitialArchiveLoaded,
+                  let head = chat.archiveSyncHead, !head.awaitsFirstPage,
+                  Self.hasProvenFirstPage(for: intent.conversation, matching: head, in: realm),
+                  let storage = realm.object(ofType: ConversationArchiveCoverageStorageItem.self,
+                    forPrimaryKey: ConversationArchiveCoverageStorageItem.genPrimary(
+                        owner: intent.conversation.owner, jid: intent.conversation.jid,
+                        conversationType: intent.conversation.conversationType)),
+                  let fingerprint = storage.archiveFreshnessFingerprint else {
+                return nil
+            }
+            return .synchronizedHead(connectionGeneration: connectionGeneration,
+                revision: head.revision, fingerprint: fingerprint)
+        }
+    }
+
     init(
         realmProvider: @escaping RealmProvider,
         materializationBatchObserver: @escaping @Sendable (Int, Int) -> Void
@@ -54,6 +79,21 @@ final class RealmArchiveCoverageRepository:
         freshnessToken: ArchiveFreshnessToken
     ) async throws -> ArchiveRepositoryAdmission? {
         try await perform { realm in
+            if case .synchronizedHead(_, let revision, _) = freshnessToken {
+                switch intent.locator {
+                case .latest, .firstUnread:
+                    break
+                default:
+                    return nil
+                }
+                guard let chat = Self.syncChat(intent.conversation, in: realm),
+                      chat.isSynced, chat.isInitialArchiveLoaded,
+                      let head = chat.archiveSyncHead, !head.awaitsFirstPage,
+                      head.revision == revision,
+                      Self.hasProvenFirstPage(for: intent.conversation, matching: head, in: realm),
+                      !Self.hasCurrentLiveTailWithoutMAMIdentity(
+                        conversation: intent.conversation, in: realm) else { return nil }
+            }
             guard let storage = realm.object(
                 ofType: ConversationArchiveCoverageStorageItem.self,
                 forPrimaryKey: ConversationArchiveCoverageStorageItem.genPrimary(
@@ -77,7 +117,9 @@ final class RealmArchiveCoverageRepository:
                 break
             }
             let verified = storage.segments.filter {
-                $0.isVerified && $0.fingerprint == freshnessToken.fingerprint
+                guard $0.isVerified && $0.fingerprint == freshnessToken.fingerprint else { return false }
+                if case .synchronizedHead = freshnessToken { return $0.reachesLiveEdge }
+                return true
             }
             if verified.isEmpty, storage.segments.isEmpty,
                storage.coverageGeneration > 0,

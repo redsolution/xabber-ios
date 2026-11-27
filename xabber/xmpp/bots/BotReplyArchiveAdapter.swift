@@ -9,8 +9,7 @@ enum BotReplyArchiveAdapter {
                         committedCoverageGeneration: UInt64, in realm: Realm) -> BotReplyKeyboardResolver.Result {
         guard proofIntent.conversation == conversation, proofIntent.locator == .latest,
               case .verified(let snapshot) = state,
-              case .sessionMAM(let generation, _) = snapshot.freshnessToken,
-              generation == currentGeneration, generation > 0,
+              snapshot.freshnessToken.connectionGeneration == currentGeneration, currentGeneration > 0,
               snapshot.target == .latest, snapshot.coverageGeneration == committedCoverageGeneration,
               let storedGeneration = Int64(exactly: committedCoverageGeneration), storedGeneration > 0,
               let coverage = realm.object(ofType: ConversationArchiveCoverageStorageItem.self,
@@ -23,6 +22,17 @@ enum BotReplyArchiveAdapter {
               coverage.segments.contains(snapshot.verifiedSegment),
               BotCatalogStore(owner: conversation.owner).snapshot(jid: conversation.jid, realm: realm)?.isBot == true
         else { return .unknown }
+
+        if case .synchronizedHead(_, let revision, _) = snapshot.freshnessToken {
+            let primary = LastChatsStorageItem.genPrimary(jid: conversation.jid,
+                owner: conversation.owner, conversationType: conversation.conversationType)
+            guard let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary),
+                  chat.isSynced, chat.isInitialArchiveLoaded,
+                  let head = chat.archiveSyncHead, !head.awaitsFirstPage,
+                  head.revision == revision,
+                  RealmArchiveCoverageRepository.hasProvenFirstPage(
+                    for: conversation, matching: head, in: realm) else { return .unknown }
+        }
 
         // The persisted boundary currently has no authoritative MAM position.
         // Never infer its ordering from a timestamp or a local primary key.

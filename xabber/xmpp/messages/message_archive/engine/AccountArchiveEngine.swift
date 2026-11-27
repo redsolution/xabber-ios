@@ -1233,10 +1233,34 @@ actor AccountArchiveEngine {
             queryID: "archive.engine.admission.\(connection.generation)"
         )
         do {
-            if let admission = try await repository.verifiedAdmission(
+            let currentAdmission = try await repository.verifiedAdmission(
                 for: intent,
                 freshnessToken: admissionToken
-            ), isCurrentPresentation(
+            )
+            let synchronizedToken: ArchiveFreshnessToken?
+            if currentAdmission == nil {
+                synchronizedToken = try await repository.synchronizedHeadFreshness(
+                    for: intent, connectionGeneration: connection.generation
+                )
+            } else {
+                synchronizedToken = nil
+            }
+            let admission: ArchiveRepositoryAdmission?
+            if let currentAdmission {
+                admission = currentAdmission
+            } else if let synchronizedToken {
+                admission = try await repository.verifiedAdmission(for: intent, freshnessToken: synchronizedToken)
+            } else {
+                admission = nil
+            }
+            let synchronizedHeadIsCurrent: Bool
+            if case .synchronizedHead(_, let revision, _) = synchronizedToken {
+                let claim = try await repository.firstPageSyncClaim(for: intent.conversation)
+                synchronizedHeadIsCurrent = claim.revision == revision && !claim.awaitsFirstPage
+            } else {
+                synchronizedHeadIsCurrent = true
+            }
+            if let admission, synchronizedHeadIsCurrent, isCurrentPresentation(
                 executionID,
                 descriptor: descriptor,
                 intent: intent,

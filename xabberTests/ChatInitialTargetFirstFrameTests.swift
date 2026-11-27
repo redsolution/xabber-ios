@@ -455,6 +455,53 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
     }
 
     @MainActor
+    func testLateAtomicCommitRearmsFirstFrameReceiptAfterEarlyOuterReceipt() throws {
+        let controller = ChatViewController()
+        controller.owner = owner
+        controller.jid = jid
+        controller.conversationType = conversationType
+        controller.ownerSender = Sender(id: owner, displayName: owner)
+        controller.opponentSender = Sender(id: jid, displayName: jid)
+        controller.loadViewIfNeeded()
+        controller.cancelStackedNavigationPresentationPreparation()
+        controller.isStackedNavigationPresentationPreparationCancelled = false
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.datasource = [makeDatasource()]
+        controller.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: controller.datasource)
+        controller.showSkeletonObserver.accept(false)
+        controller.loadDatasourceObserver.accept(true)
+        controller.messagesCollectionView.reloadData()
+        controller.view.layoutIfNeeded()
+        let request = makeRequest(archivedID: "200")
+        var preparationCount = 0
+        controller.pendingOpenMessageRequest = request
+        controller.initialTargetFirstFrameContext = ChatInitialTargetFirstFrameContext(request: request) {
+            preparationCount += 1
+        }
+        controller.isPreparingStackedNavigationPresentation = true
+        let generation = controller.archiveWindowApplyGeneration
+
+        // The outer presentation completion arrives before the async
+        // collection transaction has published its aligned viewport.
+        controller.completeInitialTargetFirstFrameIfNeeded(request: request, applyGeneration: generation)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        controller.initialTargetFirstFrameContext?.markAlignedFrameCommitted(
+            request: request, positionedPrimary: "target-primary",
+            applyGeneration: generation, datasourceGeneration: controller.scrollResidentMetadataGeneration)
+        var receipt: (() -> Void)?
+        controller.scheduleCommittedInitialTargetFirstFrameReceipt(request: request, applyGeneration: generation) {
+            receipt = $0
+        }
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+
+        try XCTUnwrap(receipt)()
+        XCTAssertNil(controller.pendingOpenMessageRequest)
+        XCTAssertEqual(preparationCount, 1)
+        receipt?()
+        XCTAssertEqual(preparationCount, 1)
+    }
+
+    @MainActor
     func testAlignedSearchFirstFramePreservesPersistentTargetSelection() {
         let controller = ChatViewController()
         controller.owner = owner

@@ -33,8 +33,8 @@ enum BotReplyVerifiedLedgerProjection {
               conversation.owner != conversation.jid,
               conversation.conversationTypeRaw == ClientSynchronizationManager.ConversationType.regular.rawValue,
               conversation == proofConversation, snapshot.target == .latest,
-              case .sessionMAM(let generation, _) = snapshot.freshnessToken,
-              currentConnectionGeneration > 0, generation == currentConnectionGeneration,
+              currentConnectionGeneration > 0,
+              snapshot.freshnessToken.connectionGeneration == currentConnectionGeneration,
               committedCoverageGeneration > 0,
               snapshot.coverageGeneration == committedCoverageGeneration else { return .unknown }
         let segment = snapshot.verifiedSegment

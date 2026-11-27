@@ -659,6 +659,40 @@ final class AccountArchiveEngineTests: XCTestCase {
         XCTAssertEqual(finalCount, initialCount)
     }
 
+    func testSynchronizedUnreadOpeningAdmitsStoredCoverageWithoutArchiveRequest() async throws {
+        let repository = ArchiveEngineRepositorySpy()
+        let old = makeSnapshot(sessionGeneration: 1)
+        let boundary = try XCTUnwrap(ArchiveCursor(rawValue: "10"))
+        let target = ArchiveWindowLocator.firstUnread(after: boundary)
+        let snapshot = ArchiveWindowSnapshot(messagePrimaryIDs: old.messagePrimaryIDs,
+            target: target, verifiedSegment: old.verifiedSegment,
+            coverageGeneration: old.coverageGeneration, freshnessToken: old.freshnessToken)
+        let revision = UUID()
+        await repository.setSnapshot(snapshot)
+        await repository.setFirstPageSyncClaim(.init(revision: revision, awaitsFirstPage: false))
+        await repository.setSynchronizedHead(revision: revision, fingerprint: old.freshnessToken.fingerprint)
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: repository, transport: transport, retryClock: .immediate)
+        let intent = ArchiveWindowIntent(conversation: conversation, locator: target,
+            contextBefore: 30, contextAfter: 30, priority: .target)
+        await engine.connectionDidBecomeReady(generation: 2)
+        await submit(engine, intent)
+        await engine.waitUntilIdleForTesting()
+
+        guard case .verified(let result) = await engine.currentState(for: conversation) else {
+            return XCTFail("Synchronized local coverage should be ready immediately")
+        }
+        XCTAssertEqual(result.target, target)
+        guard case .synchronizedHead(let generation, let actualRevision, _) = result.freshnessToken else {
+            return XCTFail("Local sync proof must retain its distinct authority")
+        }
+        XCTAssertEqual(generation, 2)
+        XCTAssertEqual(actualRevision, revision)
+        let requestCount = await transport.requestCount
+        XCTAssertEqual(requestCount, 0)
+    }
+
     @MainActor
     func testUnreadTargetReusesCompleteBoundaryWindowForFirstIncoming() async throws {
         let result = try await unreadContinuationFixture(firstIncomingID: "101", archiveUpperBound: 102)
@@ -3178,11 +3212,23 @@ private final class ArchiveActorDiagnosticRecorder: @unchecked Sendable {
 private actor ArchiveEngineRepositorySpy: ArchiveCoverageRepository {
     private var snapshot: ArchiveWindowSnapshot?
     private var syncClaim = ArchiveFirstPageSyncClaim(revision: nil)
+    private var synchronizedHead: (revision: UUID, fingerprint: String)?
     private(set) var committedFreshnessTokens: [ArchiveFreshnessToken] = []
     private(set) var committedRequests: [ArchiveTransportRequest] = []
 
     func setFirstPageSyncClaim(_ claim: ArchiveFirstPageSyncClaim) {
         syncClaim = claim
+    }
+
+    func setSynchronizedHead(revision: UUID, fingerprint: String) {
+        synchronizedHead = (revision, fingerprint)
+    }
+
+    func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
+        connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken? {
+        guard let synchronizedHead else { return nil }
+        return .synchronizedHead(connectionGeneration: connectionGeneration,
+            revision: synchronizedHead.revision, fingerprint: synchronizedHead.fingerprint)
     }
 
     func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim {

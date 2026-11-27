@@ -229,10 +229,7 @@ enum ChatArchiveWindowPresentationPolicy {
 
         switch state {
         case .verified(let snapshot):
-            guard case .sessionMAM(let connectionGeneration, _) =
-                    snapshot.freshnessToken else {
-                return false
-            }
+            let connectionGeneration = snapshot.freshnessToken.connectionGeneration
             return snapshot.verifiedSegment.isVerified &&
                 snapshot.verifiedSegment.fingerprint ==
                     snapshot.freshnessToken.fingerprint &&
@@ -5013,6 +5010,11 @@ extension ChatViewController {
                             if !boundaryCompletionOwnedByTypedTerminal {
                                 self.drainTimelinePresentationLanesAfterAnchorTerminal()
                             }
+                            if commitReceipt.didCommitInitialTargetFirstFrame,
+                               let request = commitReceipt.initialTargetFirstFrameRequest {
+                                self.scheduleCommittedInitialTargetFirstFrameReceipt(
+                                    request: request, applyGeneration: applyGeneration)
+                            }
                         }
                     )
                 }
@@ -5563,6 +5565,21 @@ extension ChatViewController {
             state: state,
             applyGeneration: applyGeneration
         )
+    }
+
+    internal func scheduleCommittedInitialTargetFirstFrameReceipt(
+        request: ChatOpenMessageRequest,
+        applyGeneration: UInt64,
+        schedule: (@escaping () -> Void) -> Void = { completion in
+            CATransaction.begin()
+            CATransaction.setCompletionBlock(completion)
+            CATransaction.commit()
+        }
+    ) {
+        schedule { [weak self] in
+            self?.completeInitialTargetFirstFrameIfNeeded(
+                request: request, applyGeneration: applyGeneration)
+        }
     }
 
     internal func performArchiveEngineInitialPresentationTransactionIfNeeded(

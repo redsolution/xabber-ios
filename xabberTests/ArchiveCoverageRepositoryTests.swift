@@ -1001,6 +1001,123 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
         XCTAssertFalse(RealmArchiveCoverageRepository.hasProvenFirstPage(for: conversation, matching: unknown, in: retainedRealm))
     }
 
+    func testSynchronizedUnreadAdmissionReusesProvenFirstPageAcrossConnections() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "10")!))
+
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+
+        guard case .verified(let snapshot) = admission else { return XCTFail("Expected synchronized local coverage") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20"])
+        XCTAssertEqual(snapshot.target, intent.locator)
+        XCTAssertEqual(snapshot.freshnessToken.connectionGeneration, 42)
+    }
+
+    func testSynchronizedLatestAdmissionReusesProvenFirstPageAcrossConnections() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.latest)
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+        guard case .verified(let snapshot) = admission else { return XCTFail("Expected synchronized local latest") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20"])
+        XCTAssertEqual(snapshot.target, .latest)
+    }
+
+    func testProductionUnreadOpenUsesSynchronizedRealmCoverageWithoutTransport() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = configuration
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "archive-local-open-test"))
+        AccountManager.shared.users.append(account)
+        defer {
+            AccountManager.shared.users.removeAll { $0 === account }
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let transport = SynchronizedOpeningTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: account.canonicalGroupOpenAdmissionCoordinator)
+        account.archiveEngine = engine
+        await engine.connectionDidBecomeReady(generation: 42)
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.pendingOpenMessageRequest = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "10")
+        XCTAssertFalse(controller.isViewLoaded, "The early route requires an unloaded controller")
+        XCTAssertEqual(controller.localUnreadBoundaryArchiveCursor(boundaryId: "10"),
+            ArchiveCursor(rawValue: "10"), "The stored boundary must resolve before archive admission")
+
+        controller.prepareArchiveEngineRequestBeforeLoadingViewIfNeeded()
+        XCTAssertNotNil(controller.archiveEnginePresentationDemandTask,
+            "The production early-open route must create presentation demand")
+        await controller.archiveEnginePresentationDemandTask?.value
+        var result = await engine.currentState(for: conversation)
+        for _ in 0..<400 {
+            if case .verified = result { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+            result = await engine.currentState(for: conversation)
+        }
+        guard case .verified(let snapshot) = result else {
+            return XCTFail("The real unread opening route must admit the synchronized local window, got \(String(describing: result))")
+        }
+        XCTAssertEqual(snapshot.target, .firstUnread(after: ArchiveCursor(rawValue: "10")!))
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20"])
+        let requestCount = await transport.requestCount
+        let referenceCount = await transport.referenceCount
+        XCTAssertEqual(requestCount, 0)
+        XCTAssertEqual(referenceCount, 0)
+        controller.stopArchiveEnginePresentationSubscription()
+    }
+
+    func testChangedSyncHeadRejectsPreviouslyIssuedLocalFreshness() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "10")!))
+        let candidate = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let token = try XCTUnwrap(candidate)
+        try setUnsynchronizedHead(rawArchiveID: "new-head")
+
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: token)
+        XCTAssertNil(admission)
+    }
+
+    func testSynchronizedUnreadAdmissionRejectsBoundaryOutsideProvenFirstPage() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "missing-boundary")!))
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+        XCTAssertNil(admission)
+    }
+
+    func testSynchronizedUnreadAdmissionRejectsNoIncomingAfterBoundary() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "20")!))
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+        XCTAssertNil(admission)
+    }
+
+    private func markTailSynchronized() throws {
+        let chat = try syncHeadChat()
+        try retainedRealm.write {
+            chat.archiveSyncHead = ChatArchiveSyncHead(stanzaID: "20", messageID: "m20", awaitsFirstPage: false)
+            chat.isSynced = true
+            chat.isInitialArchiveLoaded = true
+        }
+    }
+
     func testChangedSyncHeadRejectsOldEmptyAndDoesNotBecomeReadyOnOlderPaging() async throws {
         let repository = makeRepository()
         let token = try await seedCurrentTailCoverage(repository)
@@ -1566,6 +1683,31 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             message.date = Date(timeIntervalSince1970: TimeInterval(archivedID) ?? 0)
             realm.add(message, update: .modified)
         }
+    }
+}
+
+private actor SynchronizedOpeningTransportSpy: ArchiveTransport {
+    private(set) var requestCount = 0
+    private(set) var referenceCount = 0
+
+    func resolveStanzaReference(_ request: ArchiveStanzaReferenceResolutionRequest,
+        priority: ArchiveIntentPriority) async throws -> ArchiveCursor? {
+        referenceCount += 1
+        throw ArchiveTransportError.protocolViolation
+    }
+
+    func request(_ request: ArchiveTransportRequest,
+        priority: ArchiveIntentPriority) async throws -> ArchiveTransportReceipt {
+        requestCount += 1
+        throw ArchiveTransportError.protocolViolation
+    }
+
+    func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64,
+        to priority: ArchiveIntentPriority) async {}
+
+    func searchPage(_ request: ArchiveSearchTransportRequest,
+        priority: ArchiveIntentPriority) async throws -> ArchiveSearchTransportReceipt {
+        throw ArchiveTransportError.protocolViolation
     }
 }
 
