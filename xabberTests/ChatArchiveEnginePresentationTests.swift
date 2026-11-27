@@ -3440,6 +3440,143 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testCleanLatestStackedPreparationCommitsBoundedLocalFrameBeforeBackgroundMapping() async throws {
+        try await assertLatestStackedPreparationCommitsBoundedLocalFrame(hasSyncHead: true)
+    }
+
+    @MainActor
+    func testPreviouslyLoadedLatestWithoutSyncHeadCommitsBoundedLocalFrame() async throws {
+        try await assertLatestStackedPreparationCommitsBoundedLocalFrame(hasSyncHead: false)
+    }
+
+    @MainActor
+    private func assertLatestStackedPreparationCommitsBoundedLocalFrame(hasSyncHead: Bool) async throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "InitialCachedFrame-\(UUID())")
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let rows = (0..<320).map { index in
+            let row = message(primary: "opening-cached-\(index)", archiveID: "\(1000 + index)")
+            row.messageId = "opening-cached-id-\(index)"
+            row.body = "Cached message \(index): the first visible screen must already include the newest message."
+            row.legacyBody = row.body
+            row.sentDate = row.date
+            row.historyPositionOrdinal = Int64(index + 1)
+            return row
+        }
+        let newest = try XCTUnwrap(rows.last)
+        let chat = LastChatsStorageItem()
+        chat.primary = LastChatsStorageItem.genPrimary(jid: conversation.jid, owner: conversation.owner,
+            conversationType: conversation.conversationType)
+        chat.owner = conversation.owner
+        chat.jid = conversation.jid
+        chat.conversationType = conversation.conversationType
+        chat.lastMessage = newest
+        chat.messageDate = newest.date
+        chat.lastMessageId = newest.messageId
+        chat.isInitialArchiveLoaded = true
+        if hasSyncHead {
+            chat.archiveSyncHead = .init(stanzaID: newest.archivedId, messageID: newest.messageId, awaitsFirstPage: false)
+        }
+        try realm.write {
+            realm.add(rows)
+            realm.add(chat)
+        }
+
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+
+        let barrierEntered = expectation(description: "the local mapping queue is held before preparation")
+        let releaseMapping = DispatchSemaphore(value: 0)
+        controller.datasetMappingQueue.async(flags: .barrier) {
+            barrierEntered.fulfill()
+            _ = releaseMapping.wait(timeout: .now() + 5)
+        }
+        defer { releaseMapping.signal() }
+        await fulfillment(of: [barrierEntered], timeout: 3)
+
+        let prepared = expectation(description: "navigation receives a committed first frame")
+        var completionCount = 0
+        controller.prepareForStackedNavigationPresentation(
+            targetBounds: CGRect(x: 0, y: 0, width: 390, height: 844)
+        ) {
+            completionCount += 1
+            defer { prepared.fulfill() }
+            let collection = controller.messagesCollectionView
+            XCTAssertEqual(controller.datasource.last(where: { !$0.isFakeMessage })?.primary, newest.primary)
+            XCTAssertEqual(controller.datasourceSnapshot.items.last(where: { !$0.isFakeMessage })?.primary, newest.primary)
+            XCTAssertLessThan(controller.datasource.filter { !$0.isFakeMessage }.count, ArchivePageSizing.initial)
+            XCTAssertEqual(collection.numberOfSections, controller.datasource.count)
+            XCTAssertFalse(controller.showSkeletonObserver.value)
+            XCTAssertGreaterThan(collection.contentSize.height, collection.bounds.height)
+            let bottom = max(-collection.adjustedContentInset.top,
+                collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
+            XCTAssertEqual(collection.contentOffset.y, bottom, accuracy: 0.5)
+            XCTAssertNil(controller.committedTimelineScope())
+            XCTAssertFalse(controller.canAdvanceReadStateFromVisiblePresentation())
+        }
+
+        XCTAssertEqual(completionCount, 1, "A locally available first frame must not wait for background mapping")
+        XCTAssertFalse(controller.datasource.isEmpty)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        releaseMapping.signal()
+
+        await fulfillment(of: [prepared], timeout: 5)
+        XCTAssertEqual(completionCount, 1)
+    }
+
+    @MainActor
+    func testCancelledOrdinaryStackedPreparationCannotFinishWhenDelayedCacheReturns() async throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "CancelledCachedFrame-\(UUID())")
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let row = message(primary: "cancelled-opening-cached", archiveID: "1000")
+        row.messageId = "cancelled-opening-id"
+        row.body = "Cached message from the cancelled chat opening."
+        row.legacyBody = row.body
+        row.sentDate = row.date
+        row.historyPositionOrdinal = 1
+        try realm.write { realm.add(row) }
+
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+
+        let barrierEntered = expectation(description: "cache work cannot finish during navigation preparation")
+        let releaseMapping = DispatchSemaphore(value: 0)
+        controller.datasetMappingQueue.async(flags: .barrier) {
+            barrierEntered.fulfill()
+            _ = releaseMapping.wait(timeout: .now() + 5)
+        }
+        defer { releaseMapping.signal() }
+        await fulfillment(of: [barrierEntered], timeout: 3)
+
+        var completionCount = 0
+        controller.prepareForStackedNavigationPresentation(
+            targetBounds: CGRect(x: 0, y: 0, width: 390, height: 844)
+        ) { completionCount += 1 }
+        XCTAssertTrue(controller.isPreparingStackedNavigationPresentation)
+        XCTAssertEqual(completionCount, 0)
+        controller.cancelStackedNavigationPresentationPreparation()
+
+        let drained = expectation(description: "the cancelled map and its main queue callback have drained")
+        controller.datasetMappingQueue.async(flags: .barrier) {
+            DispatchQueue.main.async { drained.fulfill() }
+        }
+        releaseMapping.signal()
+        await fulfillment(of: [drained], timeout: 5)
+
+        XCTAssertFalse(controller.isPreparingStackedNavigationPresentation)
+        XCTAssertEqual(completionCount, 0, "Late cached rows cannot push a cancelled destination")
+    }
+
+    @MainActor
     func testDirtyLatestStackedPreparationCommitsSkeletonBeforeCompletionAndDoesNotExpire() throws {
         let previous = Realm.Configuration.defaultConfiguration
         let previousAccounts = AccountManager.shared.users

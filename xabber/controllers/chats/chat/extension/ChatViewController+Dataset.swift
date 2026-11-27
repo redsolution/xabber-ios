@@ -2786,6 +2786,15 @@ final class ChatLocalHistoryPageProvider: ChatTimelinePageProviding {
             ArchivePageSizing.initial
         )
         guard boundedLimit > 0 else { return [] }
+        if let candidates = linkedCandidates(
+            startingAt: linkedIndexState()?.newestMessagePrimary,
+            direction: .previous,
+            requestedLimit: boundedLimit,
+            traversalLimit: boundedLimit
+        ) {
+            diagnostics?.record(operation: "latestWindow", candidateCount: candidates.count)
+            return Self.deduplicatedChronologicalItems(candidates)
+        }
         return ChatPerformanceSignposts.measure(.localHistoryQuery) {
             guard !isCancelled() else { return [] }
             let candidates = Array(
@@ -3184,12 +3193,13 @@ final class ChatLocalHistoryPageProvider: ChatTimelinePageProviding {
     private func linkedCandidates(
         startingAt initialPrimary: String?,
         direction: LinkedDirection,
-        requestedLimit: Int
+        requestedLimit: Int,
+        traversalLimit: Int? = nil
     ) -> [MessageStorageItem]? {
         guard linkedIndexState() != nil else { return nil }
         return ChatPerformanceSignposts.measure(.localHistoryQuery) { () -> [MessageStorageItem]? in
             guard !isCancelled() else { return [] }
-            let traversalLimit = max(requestedLimit, requestedLimit * Self.candidateMultiplier)
+            let traversalLimit = traversalLimit ?? requestedLimit * Self.candidateMultiplier
             var currentPrimary = initialPrimary
             var visitedPrimaries = Set<String>()
             var candidates: [MessageStorageItem] = []

@@ -781,6 +781,165 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
     }
 
     @MainActor
+    func testUnreadBoundaryStackedPreparationKeepsPendingTargetInsteadOfCachedLatestTail() async throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "UnreadBoundaryCachedTail-\(UUID())")
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let previousUsers = AccountManager.shared.users
+        let accountOwner = "unread-tail-\(UUID().uuidString.lowercased())@example.org"
+        let account = Account(jid: accountOwner, queue: DispatchQueue(label: "UnreadBoundaryCachedTail-account"))
+        AccountManager.shared.users = previousUsers + [account]
+        defer {
+            account.messages.updateSendingMessagesTimer?.invalidate()
+            account.messages.updateSendingMessagesTimer = nil
+            AccountManager.shared.users = previousUsers
+        }
+        let realm = try WRealm.safe()
+        let rows: [MessageStorageItem] = (0..<12).map { index in
+            let row = MessageStorageItem()
+            row.owner = accountOwner
+            row.opponent = jid
+            row.conversationType = conversationType
+            row.messageId = "unread-tail-\(index)"
+            row.primary = MessageStorageItem.genPrimary(messageId: row.messageId, owner: accountOwner)
+            row.archivedId = "stanza-\(index)"
+            row.mamArchiveId = "cursor-\(index)"
+            row.historyPositionOrdinal = Int64(index + 1)
+            row.date = Date(timeIntervalSince1970: 1_700_000_000 + Double(index))
+            row.sentDate = row.date
+            row.outgoing = index != 9 && index != 11
+            row.body = "Cached unread context \(index)"
+            row.legacyBody = row.body
+            row.state = .deliver
+            return row
+        }
+        let boundary = rows[8]
+        let newest = try XCTUnwrap(rows.last)
+        let chat = LastChatsStorageItem()
+        chat.primary = LastChatsStorageItem.genPrimary(jid: jid, owner: accountOwner,
+            conversationType: conversationType)
+        chat.owner = accountOwner
+        chat.jid = jid
+        chat.conversationType = conversationType
+        chat.lastMessage = newest
+        chat.lastMessageId = newest.messageId
+        chat.messageDate = newest.date
+        chat.isInitialArchiveLoaded = true
+        chat.archiveSyncHead = .init(stanzaID: newest.archivedId, messageID: newest.messageId,
+            awaitsFirstPage: false)
+        try realm.write {
+            realm.add(rows)
+            realm.add(chat)
+        }
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+
+        // Control: without a pending request the same clean sync head and local
+        // rows paint the bounded latest tail synchronously during preparation,
+        // so the fixture itself is proven able to produce the end-of-chat frame.
+        let control = ChatViewController()
+        control.owner = accountOwner
+        control.jid = jid
+        control.conversationType = conversationType
+        var controlCompletionCount = 0
+        control.prepareForStackedNavigationPresentation(targetBounds: bounds) {
+            controlCompletionCount += 1
+        }
+        XCTAssertEqual(
+            controlCompletionCount,
+            1,
+            "The clean-head fixture must paint the cached latest frame when no request is pending"
+        )
+        XCTAssertEqual(
+            control.datasource.filter { !$0.isFakeMessage }.map(\.primary),
+            rows.map(\.primary)
+        )
+        XCTAssertEqual(
+            control.datasource.last(where: { !$0.isFakeMessage })?.primary,
+            newest.primary
+        )
+        XCTAssertFalse(control.showSkeletonObserver.value)
+        control.stopArchiveEnginePresentationSubscription()
+
+        // Regression: a real initial-unread-boundary request owns the first
+        // frame. The exact proof stays unavailable (no verified window ever
+        // arrives), so the cached tail must neither paint nor complete.
+        let controller = ChatViewController()
+        controller.owner = accountOwner
+        controller.jid = jid
+        controller.conversationType = conversationType
+        defer { controller.stopArchiveEnginePresentationSubscription() }
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: boundary.archivedId)
+        XCTAssertEqual(request.source, .initialUnreadBoundary)
+        let boundaryCursor = try XCTUnwrap(ArchiveCursor(rawValue: boundary.mamArchiveId))
+        XCTAssertEqual(request.anchor.archiveCursor, boundaryCursor)
+        controller.pendingOpenMessageRequest = request
+
+        let barrierEntered = expectation(description: "the local mapping queue is held before preparation")
+        let releaseMapping = DispatchSemaphore(value: 0)
+        controller.datasetMappingQueue.async(flags: .barrier) {
+            barrierEntered.fulfill()
+            _ = releaseMapping.wait(timeout: .now() + 5)
+        }
+        defer { releaseMapping.signal() }
+        await fulfillment(of: [barrierEntered], timeout: 3)
+
+        var completionCount = 0
+        controller.prepareForStackedNavigationPresentation(targetBounds: bounds) {
+            completionCount += 1
+        }
+
+        XCTAssertEqual(
+            completionCount,
+            0,
+            "Navigation must wait for the verified unread target, not the cached tail"
+        )
+        XCTAssertTrue(controller.isPreparingStackedNavigationPresentation)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
+        XCTAssertTrue(
+            controller.initialTargetFirstFrameContext?.isAwaitingPreparationCompletion ?? false
+        )
+        XCTAssertEqual(controller.archiveWindowIntent?.locator, .firstUnread(after: boundaryCursor))
+        XCTAssertEqual(controller.archiveWindowTargetOpenRequest, request)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.canLoadDatasource)
+        XCTAssertTrue(
+            controller.datasource.isEmpty,
+            "The pending unread target forbids painting the end-of-chat frame"
+        )
+        XCTAssertNil(controller.committedTimelineScope())
+
+        controller.commitCachedLatestOpeningFrameIfAvailable()
+
+        XCTAssertEqual(completionCount, 0)
+        XCTAssertTrue(
+            controller.datasource.isEmpty,
+            "The cached-latest fast path must reject a pending exact request"
+        )
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
+
+        let drained = expectation(description: "the held mapping and its main-queue callbacks have drained")
+        controller.datasetMappingQueue.async(flags: .barrier) {
+            DispatchQueue.main.async { drained.fulfill() }
+        }
+        releaseMapping.signal()
+        await fulfillment(of: [drained], timeout: 5)
+
+        XCTAssertEqual(
+            completionCount,
+            0,
+            "No delayed cache read may complete the unread boundary preparation"
+        )
+        XCTAssertTrue(controller.datasource.isEmpty)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
+        XCTAssertEqual(controller.archiveWindowTargetOpenRequest, request)
+        XCTAssertTrue(controller.isPreparingStackedNavigationPresentation)
+    }
+
+    @MainActor
     func testLateVerifiedOMEMOPageAfterNavigationTimeoutReplacesSkeletonAndFinishesExactLocalTarget() async throws {
         let previous = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "LateVerifiedOMEMOTarget-\(UUID())")

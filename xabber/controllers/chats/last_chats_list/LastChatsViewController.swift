@@ -270,12 +270,11 @@ enum LastChatsSelectionReturnPolicy {
 }
 
 struct LastChatsNavigationSingleFlightCoordinator {
-    /// The destination owns the 450-ms first-frame fallback. This outer guard
-    /// must run later; scheduling both at the same deadline lets the source
-    /// cancel the handle immediately before it commits skeleton and pushes.
+    /// Give the destination time to report a committed frame or cancel its own
+    /// preparation before the source retires the navigation token.
     static let defaultPreparationTimeout: TimeInterval =
         StackedNavigationPresentationTimingPolicy
-            .asynchronousPreparationFallbackDelay + 0.55
+            .committedFirstFramePreparationDeadline + 0.55
 
     struct Target: Equatable {
         let owner: String

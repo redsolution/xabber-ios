@@ -2734,6 +2734,7 @@ class ChatViewController: MessagesViewController {
     var archiveReferenceResolutionTask: Task<Void, Never>?
     var archiveWindowTargetOpenRequest: ChatOpenMessageRequest?
     var archiveUnavailableTargetFirstFrameContext: ChatInitialTargetFirstFrameContext?
+    private var ordinaryStackedFirstFramePreparation: (conversation: ChatTimelineConversationKey, completion: () -> Void)?
     var archiveHistoryRecoveryStatusConstraints: [NSLayoutConstraint] = []
     var archiveHistoryRecoveryBannerHeight: CGFloat = 0
     var archiveHistoryRecoveryCollectionTopConstraint: NSLayoutConstraint?
@@ -9340,6 +9341,7 @@ class ChatViewController: MessagesViewController {
         self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
         self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
+        self.ordinaryStackedFirstFramePreparation = nil
         self.claimedUnreadMentionBadgeNotificationPrimary = nil
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionBadgeOpenResolutionObserverForTests = nil
@@ -9758,6 +9760,8 @@ extension ChatViewController {
 }
 
 extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStackedNavigationPresentationPreparing {
+    var requiresCommittedStackedNavigationFirstFrame: Bool { true }
+
     func prepareForStackedNavigationPresentation(targetBounds: CGRect?) {
         self.prepareForStackedNavigationPresentation(
             targetBounds: targetBounds,
@@ -9799,6 +9803,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
         self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
+        self.ordinaryStackedFirstFramePreparation = nil
         if ChatInitialTargetFirstFramePolicy.owns(
             request: self.pendingOpenMessageRequest,
             owner: self.owner,
@@ -9810,13 +9815,51 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
                     request: request,
                     completion: completion
                 )
+        } else {
+            self.ordinaryStackedFirstFramePreparation = (self.chatTimelineConversationKey, completion)
         }
         self.loadInitialDatasource(performPendingOpenMessageRequest: false)
-        guard self.initialTargetFirstFrameContext == nil else {
-            return
+        if self.ordinaryStackedFirstFramePreparation != nil {
+            self.commitCachedLatestOpeningFrameIfAvailable()
         }
+        self.finishOrdinaryStackedPreparationIfReady()
+    }
+
+    internal func finishOrdinaryStackedPreparationIfReady(allowsUnavailableFrame: Bool = false) {
+        guard self.isPreparingStackedNavigationPresentation,
+              !self.isStackedNavigationPresentationPreparationCancelled,
+              let preparation = self.ordinaryStackedFirstFramePreparation,
+              preparation.conversation == self.chatTimelineConversationKey,
+              self.isViewLoaded,
+              self.messagesCollectionView.numberOfSections == self.datasource.count else { return }
+
+        let hasReadyFrame: Bool
+        if self.showSkeletonObserver.value {
+            hasReadyFrame = self.shouldPresentArchiveOpeningSkeleton &&
+                self.datasource.map(\.primary) == ChatSkeletonTemplate.descriptors.map(\.primary)
+        } else if !self.datasource.isEmpty {
+            hasReadyFrame = self.datasource.contains(where: { !$0.isFakeMessage }) &&
+                self.datasource.allSatisfy { $0.owner == self.owner && $0.jid == self.jid }
+        } else if case .authoritativeEmpty? = self.archiveWindowState,
+                  self.archiveWindowCommittedCoverageGeneration == 0 {
+            hasReadyFrame = true
+        } else if allowsUnavailableFrame {
+            // A terminal network/storage status can explain a chat with no
+            // displayable rows. A loading state without such a status cannot.
+            switch self.archiveWindowState {
+            case .retryableFailure?, .skeleton(reason: .offline, target: _)?:
+                hasReadyFrame = self.archiveHistoryPendingLabel.superview != nil && !self.archiveHistoryPendingLabel.isHidden
+            default:
+                hasReadyFrame = false
+            }
+        } else {
+            hasReadyFrame = false
+        }
+        guard hasReadyFrame else { return }
+
+        self.ordinaryStackedFirstFramePreparation = nil
         self.isPreparingStackedNavigationPresentation = false
-        completion()
+        preparation.completion()
     }
 
     internal func completeInitialTargetFirstFrameIfNeeded(
@@ -9899,6 +9942,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         self.isStackedNavigationPresentationPreparationCancelled = true
         self.isPreparingStackedNavigationPresentation = false
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = false
+        self.ordinaryStackedFirstFramePreparation = nil
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
         self.initialTargetFirstFrameContext = nil
         self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()

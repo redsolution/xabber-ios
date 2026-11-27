@@ -894,6 +894,7 @@ extension ChatViewController {
         guard archiveHistoryFailureFallbackIsVisible, !showSkeletonObserver.value,
               messagesCollectionView.numberOfSections == datasource.count,
               datasource.contains(where: { !$0.isFakeMessage }) else { return }
+        finishOrdinaryStackedPreparationIfReady()
         let context: ChatInitialTargetFirstFrameContext
         let isUnavailableTarget: Bool
         if let initial = initialTargetFirstFrameContext,
@@ -1248,6 +1249,83 @@ extension ChatViewController {
         }
     }
 
+    /// Paint just the local viewport before starting navigation when its
+    /// tail agrees with the stored chat state. Archive verification, paging
+    /// and read markers still belong to the archive engine.
+    internal func commitCachedLatestOpeningFrameIfAvailable() {
+        guard pendingOpenMessageRequest == nil,
+              archiveWindowIntent?.locator == .latest,
+              datasource.isEmpty, !showSkeletonObserver.value,
+              messagesCollectionView.bounds.width > 0,
+              messagesCollectionView.bounds.height > 0,
+              let realm = try? WRealm.safe() else { return }
+        let key = chatTimelineConversationKey
+        let primary = LastChatsStorageItem.genPrimary(jid: key.jid, owner: key.owner, conversationType: conversationType)
+        guard let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary) else { return }
+        let head = chat.archiveSyncHead
+        guard head?.awaitsFirstPage != true,
+              head != nil || chat.isInitialArchiveLoaded else { return }
+        // Keep work on the navigation path proportional to the viewport.
+        let limit = min(40, max(24, Int(ceil(messagesCollectionView.bounds.height / 32))))
+        let now = Date().timeIntervalSince1970
+        let rows = ChatLocalHistoryPageProvider(
+            realm: realm, owner: key.owner, jid: key.jid, conversationType: conversationType
+        ).initialLatestWindow(limit: limit).filter {
+            !$0.isLocallyHiddenByReport && $0.deleteState == .visible &&
+                ($0.effectiveAutoDeleteExpiresAt <= 0 || $0.effectiveAutoDeleteExpiresAt > now)
+        }
+        // A live or pending local message can extend the synchronized head.
+        // For history already loaded before a typed head existed, use the
+        // chat's persisted last message as the reference.
+        guard let referenceIndex = rows.lastIndex(where: { row in
+            head?.matches(row) == true || (head == nil && chat.lastMessage?.primary == row.primary)
+        }) else { return }
+        let suffix = rows.suffix(from: rows.index(after: referenceIndex))
+        guard suffix.isEmpty ||
+              rows.last?.primary == chat.lastMessage?.primary ||
+              suffix.allSatisfy({ $0.outgoing && $0.mamArchiveId.isEmpty }) else { return }
+        let mapped = mapDataset(dataset: rows, context: captureDatasourceMappingContext())
+        guard mapped.datasource.contains(where: { !$0.isFakeMessage }) else { return }
+
+        commitCachedArchiveOpeningRows(
+            rows, mapped: mapped, conversation: key, alignsToBottom: true,
+            commitMode: .atomicInitialFrame
+        )
+    }
+
+    private func commitCachedArchiveOpeningRows(
+        _ rows: [MessageStorageItem],
+        mapped: ChatDatasourceMappingResult,
+        conversation: ChatTimelineConversationKey,
+        alignsToBottom: Bool,
+        commitMode: ChatDatasourcePresentationCommitMode = .standard
+    ) {
+        var didCommit = false
+        performCachedChatOpenPresentationTransaction {
+            applyChatDatasource(
+                mapped.datasource,
+                mode: .fullReload(keepOffset: false),
+                animated: false,
+                preparedLayouts: mapped.layoutSnapshot,
+                suppressDefaultBottomScroll: true,
+                forceBottomAlignmentTarget: alignsToBottom ? .newestRealMessage : nil,
+                presentationOwner: .archiveEngine,
+                presentationCommitMode: commitMode,
+                completion: { didCommit = true }
+            )
+        }
+        guard didCommit else { return }
+        archiveHistoryFailureFallbackRequestID = nil
+        archiveHistoryFailureVisibleSnapshot = ChatArchiveFailureVisibleSnapshot(
+            conversation: conversation, items: mapped.datasource, layouts: mapped.layoutSnapshot,
+            persistedPrimaries: rows.map(\.primary)
+        )
+        archiveHistoryFailureFallbackIsVisible = true
+        showSkeletonObserver.accept(false)
+        refreshArchiveHistoryRecoveryPresentation()
+        finishArchiveFailureVisiblePreparationIfNeeded()
+    }
+
     /// Restore only presentation. In particular, do not commit/install a
     /// timeline window, manufacture coverage, or decrypt a cached stanza here.
     @discardableResult
@@ -1379,6 +1457,7 @@ extension ChatViewController {
                         self.applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
                             suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
                     }
+                    self.finishOrdinaryStackedPreparationIfReady(allowsUnavailableFrame: true)
                     return
                 }
                 let alignsColdLatestToBottom: Bool
@@ -1390,27 +1469,9 @@ extension ChatViewController {
                 default:
                     alignsColdLatestToBottom = false
                 }
-                self.archiveHistoryFailureVisibleSnapshot = ChatArchiveFailureVisibleSnapshot(
-                    conversation: key, items: mapped.datasource, layouts: mapped.layoutSnapshot,
-                    persistedPrimaries: rows.map(\.primary)
+                self.commitCachedArchiveOpeningRows(
+                    rows, mapped: mapped, conversation: key, alignsToBottom: alignsColdLatestToBottom
                 )
-                self.archiveHistoryFailureFallbackIsVisible = true
-                self.showSkeletonObserver.accept(false)
-                self.performCachedChatOpenPresentationTransaction {
-                    self.applyChatDatasource(
-                        mapped.datasource,
-                        mode: .fullReload(keepOffset: false),
-                        animated: false,
-                        preparedLayouts: mapped.layoutSnapshot,
-                        suppressDefaultBottomScroll: true,
-                        // A cold latest window has no reading offset to restore.
-                        // Align it in this apply before its first real frame.
-                        forceBottomAlignmentTarget: alignsColdLatestToBottom ? .newestRealMessage : nil,
-                        presentationOwner: .archiveEngine,
-                        completion: { [weak self] in self?.finishArchiveFailureVisiblePreparationIfNeeded() }
-                    )
-                }
-                self.refreshArchiveHistoryRecoveryPresentation()
             }
         }
         return archiveHistoryFailureFallbackIsVisible &&
@@ -3725,6 +3786,7 @@ extension ChatViewController {
                 endArchiveInteractiveCriticalSection()
                 if reason == .offline { showNeutralArchivePendingStateIfNeeded() }
             }
+            finishOrdinaryStackedPreparationIfReady()
         case .retryableFailure(let failure, _):
             invalidateArchiveEngineVerifiedScope()
             archiveWindowCommittedCoverageGeneration = nil
@@ -4935,6 +4997,7 @@ extension ChatViewController {
                         }
                     )
                 }
+                self.finishOrdinaryStackedPreparationIfReady()
             }
         }
     }
@@ -5438,6 +5501,7 @@ extension ChatViewController {
                         }
                     )
                 }
+                self.finishOrdinaryStackedPreparationIfReady()
             }
         }
     }
