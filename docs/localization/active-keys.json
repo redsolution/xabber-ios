@@ -13083,7 +13083,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10468,
+          "line": 10486,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -18026,7 +18026,7 @@
           "argumentCount": 0,
           "fallback": "Loading earlier messages",
           "formatSignature": [],
-          "line": 9023,
+          "line": 9041,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85792,7 +85792,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10400,
+          "line": 10418,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85806,7 +85806,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10470,
+          "line": 10488,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [

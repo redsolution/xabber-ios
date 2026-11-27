@@ -125,6 +125,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         let wire = ReadMarkerCapturingStream()
         account.xmppStream = wire
         account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
         AccountManager.shared.users.append(account)
         let actionStarted = DispatchSemaphore(value: 0)
         let releaseAction = DispatchSemaphore(value: 0)
@@ -161,6 +163,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         XCTAssertEqual(try storedChat().unread, 1, "Read state waits for displayed to be sent")
         releaseAction.signal()
         queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
+        queue.sync {}
         realm.refresh()
         XCTAssertEqual(try storedChat().syncUnreadCount, 0)
         XCTAssertEqual(try storedChat().unread, 0)
@@ -175,6 +179,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         let wire = ReadMarkerCapturingStream()
         account.xmppStream = wire
         account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
         AccountManager.shared.users.append(account)
         let actionStarted = DispatchSemaphore(value: 0)
         let releaseAction = DispatchSemaphore(value: 0)
@@ -209,6 +215,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         drainMainQueue(description: "post-atomic visible snapshot head")
         releaseAction.signal()
         queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
+        queue.sync {}
         realm.refresh()
         XCTAssertEqual(try storedChat().syncUnreadCount, 0)
         XCTAssertEqual(wire.displayedIDs, ["incoming-last"])
@@ -221,6 +229,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         let wire = ReadMarkerCapturingStream()
         account.xmppStream = wire
         account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
         AccountManager.shared.users.append(account)
         let actionStarted = DispatchSemaphore(value: 0)
         let releaseAction = DispatchSemaphore(value: 0)
@@ -271,6 +281,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         drainMainQueue(description: "layout schedules visible read")
         drainMainQueue(description: "layout reconciles visible snapshot head")
         releaseAction.signal()
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
         queue.sync {}
         realm.refresh()
         XCTAssertEqual(try storedChat().syncUnreadCount, 0)
@@ -330,6 +342,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         }
         account.xmppStream = wire
         account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
         AccountManager.shared.users.append(account)
         try seedUnreadChat()
         let realm = try WRealm.safe()
@@ -358,6 +372,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
             indexPaths: [IndexPath(item: 0, section: 0)]
         ))
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
         wait(for: [sentState], timeout: 2)
         queue.sync {}
         realm.refresh()
@@ -400,8 +416,85 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
             indexPaths: [IndexPath(item: 0, section: 0)]
         ))
         queue.sync {}
+        drainMainQueue(description: "validate disconnected presentation")
+        queue.sync {}
         realm.refresh()
         XCTAssertEqual(try storedChat().unread, 1)
+    }
+
+    @MainActor
+    func testVisibleLastMessageDoesNotSendAfterChatIsCovered() throws {
+        let queue = DispatchQueue(label: "read.covered-last")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            target.isRead = true
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ))
+        queue.sync {}
+        controller.readVisiblePresentationSnapshotProvider = {
+            self.readVisiblePresentationSnapshot(
+                isTopNavigationDestination: true, hasCoveringPresentation: true
+            )
+        }
+        drainMainQueue(description: "covered presentation revokes displayed")
+        queue.sync {}
+        realm.refresh()
+        XCTAssertTrue(wire.displayedIDs.isEmpty)
+        XCTAssertEqual(try storedChat().unread, 1)
+    }
+
+    @MainActor
+    func testDisplayedMarkerStartsAfterburnOnlyForMatchingConversationType() throws {
+        let queue = DispatchQueue(label: "read.afterburn-conversation")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        let realm = try WRealm.safe()
+        let regular = makeMessage(primary: "regular-before", archivedId: "100",
+            date: Date(timeIntervalSince1970: 100))
+        let group = makeMessage(primary: "group-before", archivedId: "101",
+            date: Date(timeIntervalSince1970: 101))
+        group.conversationType = .group
+        let target = makeMessage(primary: "regular-last", archivedId: "200",
+            date: Date(timeIntervalSince1970: 200))
+        regular.afterburnInterval = 60
+        group.afterburnInterval = 60
+        try realm.write { realm.add([regular, group, target], update: .modified) }
+
+        XCTAssertTrue(account.chatMarkers.displayed(wire, message: target.primary,
+            requireConnected: true, acceptUnresolvedForVisibleLast: true))
+
+        XCTAssertGreaterThan(regular.burnDate, 0)
+        XCTAssertLessThan(group.burnDate, 0)
     }
 
     @MainActor
@@ -411,6 +504,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         let wire = ReadMarkerCapturingStream()
         account.xmppStream = wire
         account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
         AccountManager.shared.users.append(account)
         try seedUnreadChat()
         let realm = try WRealm.safe()
@@ -451,6 +546,8 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
             indexPaths: [IndexPath(item: 0, section: 0)]
         ))
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
         queue.sync {}
         realm.refresh()
         XCTAssertEqual(wire.displayedIDs, ["incoming-last"])

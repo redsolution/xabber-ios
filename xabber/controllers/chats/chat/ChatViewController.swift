@@ -8387,27 +8387,45 @@ class ChatViewController: MessagesViewController {
         let owner = self.owner
         let jid = self.jid
         let conversationType = self.conversationType
+        let presentationGeneration = self.readVisiblePresentationCoordinator.generation
         self.pendingVisibleLastReadPrimary = lastPrimary
-        account.action { [weak self] user, stream in
-            defer {
-                DispatchQueue.main.async { [weak self] in
-                    if self?.pendingVisibleLastReadPrimary == lastPrimary {
-                        self?.pendingVisibleLastReadPrimary = nil
+        account.action { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard self.pendingVisibleLastReadPrimary == lastPrimary,
+                      self.readVisiblePresentationCoordinator.generation == presentationGeneration,
+                      self.canAdvanceReadStateFromVisiblePresentation(),
+                      self.isReadTargetCurrentlyMeaningfullyVisible(target),
+                      AccountManager.shared.find(for: owner) === account else {
+                    if self.pendingVisibleLastReadPrimary == lastPrimary {
+                        self.pendingVisibleLastReadPrimary = nil
                     }
+                    return
+                }
+                account.action { [weak self] user, stream in
+                    defer {
+                        DispatchQueue.main.async { [weak self] in
+                            if self?.pendingVisibleLastReadPrimary == lastPrimary {
+                                self?.pendingVisibleLastReadPrimary = nil
+                            }
+                        }
+                    }
+                    guard self?.readVisiblePresentationCoordinator.generation == presentationGeneration,
+                          self?.readVisiblePresentationCoordinator.hasPresentationReceipt == true,
+                          AccountManager.shared.find(for: owner) === user,
+                          let realm = try? WRealm.safe(),
+                          let current = realm.object(ofType: LastChatsStorageItem.self,
+                            forPrimaryKey: LastChatsStorageItem.genPrimary(
+                                jid: jid, owner: owner, conversationType: conversationType
+                            )),
+                          current.isSynced, current.unread > 0,
+                          current.lastMessage?.primary == lastPrimary else { return }
+                    guard user.chatMarkers.displayed(stream, message: lastPrimary,
+                        requireConnected: true, acceptUnresolvedForVisibleLast: true) else { return }
+                    _ = user.messages.readMessage(lastPrimary, last: true,
+                        sendsDisplayed: false, expectedLastMessagePrimary: lastPrimary)
                 }
             }
-            guard AccountManager.shared.find(for: owner) === user,
-                  let realm = try? WRealm.safe(),
-                  let current = realm.object(ofType: LastChatsStorageItem.self,
-                    forPrimaryKey: LastChatsStorageItem.genPrimary(
-                        jid: jid, owner: owner, conversationType: conversationType
-                    )),
-                  current.isSynced, current.unread > 0,
-                  current.lastMessage?.primary == lastPrimary else { return }
-            guard user.chatMarkers.displayed(stream, message: lastPrimary,
-                requireConnected: true, acceptUnresolvedForVisibleLast: true) else { return }
-            _ = user.messages.readMessage(lastPrimary, last: true,
-                sendsDisplayed: false, expectedLastMessagePrimary: lastPrimary)
         }
         return true
     }

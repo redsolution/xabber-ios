@@ -1182,8 +1182,10 @@ class ChatMarkersManager: AbstractXMPPManager {
                 conversation.addAttribute(withName: "jid", stringValue: instance.opponent)
                 response.addChild(conversation)
                 if acceptUnresolvedForVisibleLast {
-                    guard xmppStream.isConnected, xmppStream.isAuthenticated else { return false }
-                    xmppStream.send(response)
+                    guard let account = AccountManager.shared.find(for: self.owner),
+                          account.xmppStream === xmppStream,
+                          xmppStream.isConnected,
+                          case .sent? = account.sendPrimaryDisplayedWithoutQueue(response) else { return false }
                     sent = true
                 } else if conversationType == .regular,
                    let account = AccountManager.shared.find(for: self.owner),
@@ -1216,9 +1218,10 @@ class ChatMarkersManager: AbstractXMPPManager {
                 if requireConnected && !sent { return false }
                 let collection = realm
                     .objects(MessageStorageItem.self)
-                    .filter("owner == %@ AND opponent == %@ AND date < %@ AND burnDate < 0",
+                    .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@ AND date < %@ AND burnDate < 0",
                             self.owner,
                             instance.opponent,
+                            instance.conversationType.rawValue,
                             instance.date)
                 try realm.write {
                     if instance.isInvalidated { return }
