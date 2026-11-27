@@ -358,7 +358,6 @@ chat__empty_conversation__encrypted_message_placeholder,Write your encrypted mes
 chat__error_message__unable_to_send_file,Unable to send file.,Не удалось отправить файл.,Impossible d’envoyer le fichier.,No se pudo enviar el archivo.,تعذر إرسال الملف.,无法发送文件。
 chat__file_transfer__transfer_failed,Transfer failed,Ошибка передачи,Échec du transfert,Error de transferencia,فشل النقل,传输失败
 chat__forward__open_card,Show information,Показать информацию,Afficher les informations,Mostrar información,عرض المعلومات,显示信息
-chat__history__load_failed,Messages couldn’t be loaded.,Не удалось загрузить сообщения.,Impossible de charger les messages.,No se pudieron cargar los mensajes.,تعذّر تحميل الرسائل.,无法加载消息。
 chat__history__not_loaded_yet,Messages aren’t loaded yet,Сообщения ещё не загружены,Les messages ne sont pas encore chargés,Los mensajes aún no se han cargado,لم تُحمَّل الرسائل بعد,消息尚未加载
 chat__initial_message__learn_more,Learn more,Подробнее,En savoir plus,Más información,معرفة المزيد,了解更多
 chat__input__burn_message_after,Burn message after,Удалить сообщение через,Supprimer le message après,Eliminar mensaje después de,حذف الرسالة بعد,消息销毁时间

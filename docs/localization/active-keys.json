@@ -13083,7 +13083,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10406,
+          "line": 10390,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -15183,7 +15183,7 @@
           "argumentCount": 0,
           "fallback": "Server",
           "formatSignature": [],
-          "line": 5536,
+          "line": 5516,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -15473,45 +15473,9 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Messages couldn’t be loaded.",
-          "formatSignature": [],
-          "line": 3975,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/chats/chat/extension/ChatViewController+ArchiveEngine.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "refreshArchiveHistoryRecoveryPresentation",
-          "typeSafety": "typed"
-        }
-      ],
-      "english": {
-        "fallbackStatus": "consistent",
-        "value": "Messages couldn’t be loaded."
-      },
-      "fallbacks": [
-        "Messages couldn’t be loaded."
-      ],
-      "formatSignature": [],
-      "key": "chat__history__load_failed",
-      "origins": [
-        "sourceLiteral"
-      ],
-      "surfaces": [
-        "app"
-      ]
-    },
-    {
-      "apis": [
-        "text"
-      ],
-      "callsites": [
-        {
-          "api": "text",
-          "argumentCount": 0,
           "fallback": "Messages aren’t loaded yet",
           "formatSignature": [],
-          "line": 4368,
+          "line": 4370,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -18062,7 +18026,7 @@
           "argumentCount": 0,
           "fallback": "Loading earlier messages",
           "formatSignature": [],
-          "line": 8964,
+          "line": 8945,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31149,7 +31113,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 5358,
+          "line": 5338,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31913,7 +31877,7 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 6594,
+          "line": 6573,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -32275,7 +32239,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 4306,
+          "line": 4308,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -33466,20 +33430,6 @@
             "app"
           ],
           "symbol": "didTapErrorButton",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Retry",
-          "formatSignature": [],
-          "line": 3990,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/chats/chat/extension/ChatViewController+ArchiveEngine.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "refreshArchiveHistoryRecoveryPresentation",
           "typeSafety": "typed"
         },
         {
@@ -58455,7 +58405,7 @@
           "argumentCount": 0,
           "fallback": "last seen recently",
           "formatSignature": [],
-          "line": 4135,
+          "line": 4137,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -75294,7 +75244,7 @@
           "argumentCount": 0,
           "fallback": "Search",
           "formatSignature": [],
-          "line": 6709,
+          "line": 6688,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -75508,7 +75458,7 @@
           "argumentCount": 0,
           "fallback": "Search this chat",
           "formatSignature": [],
-          "line": 4362,
+          "line": 4364,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85842,7 +85792,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10338,
+          "line": 10322,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -85856,7 +85806,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10408,
+          "line": 10392,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -91999,6 +91949,10 @@
     {
       "classification": "reviewCandidate",
       "key": "chat__error_message__unable_to_send_file_value"
+    },
+    {
+      "classification": "reviewCandidate",
+      "key": "chat__history__load_failed"
     },
     {
       "classification": "reviewCandidate",
@@ -99619,10 +99573,10 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1931,
+    "activeKeys": 1930,
     "activeWithoutEnglish": 0,
     "catalogKeys": 3468,
-    "catalogOnlyKeys": 1537,
+    "catalogOnlyKeys": 1538,
     "computedFallbacks": 12,
     "directLookups": 0,
     "domainReservedKeys": 9,

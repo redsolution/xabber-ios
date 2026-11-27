@@ -389,83 +389,122 @@ final class AccountArchiveEngineTests: XCTestCase {
         XCTAssertNotEqual(events.first?.executionCode, 0)
     }
 
-    func testExplicitUserRetryRearmsCurrentTerminalIntentOnce() async throws {
+    func testAutomaticRecoveryRejectsPermanentFailureOnSameConnection() async {
         let transport = FailingArchiveEngineTransport(error: .protocolViolation)
         let engine = AccountArchiveEngine(owner: conversation.owner,
             repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
-        await engine.connectionDidBecomeReady(generation: 931)
+        let generation: UInt64 = 931
+        let demandID = UUID()
         let intent = latestIntent(priority: .visibleIntegrity)
-        await submit(engine, intent)
+        await engine.connectionDidBecomeReady(generation: generation)
+        await engine.attachPresentationDemand(for: conversation, demandID: demandID)
+        await engine.submit(intent)
         await engine.waitUntilIdleForTesting()
         let initialCount = await transport.requestCount
         XCTAssertEqual(initialCount, 1)
 
-        let accepted = await engine.retryAfterUserRequest(intent)
-        await engine.waitUntilIdleForTesting()
+        let accepted = await engine.retryAfterTerminalFailure(intent,
+            expectedGeneration: generation, demandID: demandID)
 
-        XCTAssertTrue(accepted)
-        let retriedCount = await transport.requestCount
-        XCTAssertEqual(retriedCount, 2,
-            "An explicit Retry may make one fresh attempt after a real terminal, unlike ordinary reopening/pulls")
+        XCTAssertFalse(accepted)
         await engine.submit(intent)
         await engine.waitUntilIdleForTesting()
         let afterOrdinarySubmit = await transport.requestCount
-        XCTAssertEqual(afterOrdinarySubmit, 2,
-            "The failed explicit attempt must retain a new terminal budget rather than permit automatic loops")
+        XCTAssertEqual(afterOrdinarySubmit, initialCount)
     }
 
-    func testExplicitUserRetryRejectsStaleDescriptorAndPreservesOtherTerminalBudgets() async throws {
-        let transport = FailingArchiveEngineTransport(error: .protocolViolation)
+    func testAutomaticRecoveryRearmsExhaustedTimeoutOnlyForCurrentGenerationAndDemand() async {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
         let engine = AccountArchiveEngine(owner: conversation.owner,
             repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
-        await engine.connectionDidBecomeReady(generation: 932)
-        let latest = latestIntent(priority: .visibleIntegrity)
-        await submit(engine, latest)
+        let generation: UInt64 = 932
+        let demandID = UUID()
+        let intent = latestIntent(priority: .visibleIntegrity)
+        await engine.connectionDidBecomeReady(generation: generation)
+        await engine.attachPresentationDemand(for: intent.conversation, demandID: demandID)
+        await engine.submit(intent)
         await engine.waitUntilIdleForTesting()
+
+        guard case .retryableFailure(let failure, .latest) = await engine.currentState(for: conversation) else {
+            return XCTFail("Expected the short retry budget to exhaust with a timeout")
+        }
+        XCTAssertTrue(failure.canRetry)
+        let firstCount = await transport.requestCount
+        let stale = await engine.retryAfterTerminalFailure(intent,
+            expectedGeneration: generation - 1, demandID: demandID)
+        let unrelated = await engine.retryAfterTerminalFailure(intent,
+            expectedGeneration: generation, demandID: UUID())
+        let accepted = await engine.retryAfterTerminalFailure(intent,
+            expectedGeneration: generation, demandID: demandID)
+        await engine.waitUntilIdleForTesting()
+
+        XCTAssertFalse(stale)
+        XCTAssertFalse(unrelated)
+        XCTAssertTrue(accepted)
+        let secondCount = await transport.requestCount
+        XCTAssertEqual(secondCount, firstCount + 1)
+    }
+
+    func testAutomaticRecoveryRejectsSupersededIntentAndPreservesOtherTerminalBudgets() async throws {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
+        let generation: UInt64 = 932
+        let demandID = UUID()
+        let latest = latestIntent(priority: .visibleIntegrity)
+        await engine.connectionDidBecomeReady(generation: generation)
+        await engine.attachPresentationDemand(for: conversation, demandID: demandID)
+        await engine.submit(latest)
+        await engine.waitUntilIdleForTesting()
+        let requestBudget = await transport.requestCount
         let older = ArchiveWindowIntent(conversation: conversation,
             locator: .older(before: try XCTUnwrap(ArchiveCursor(rawValue: "boundary"))),
             contextBefore: 100, contextAfter: 80, priority: .visibleIntegrity)
         await engine.submit(older)
         await engine.waitUntilIdleForTesting()
 
-        let staleAccepted = await engine.retryAfterUserRequest(latest)
+        let staleAccepted = await engine.retryAfterTerminalFailure(latest,
+            expectedGeneration: generation, demandID: demandID)
         XCTAssertFalse(staleAccepted)
-        let currentAccepted = await engine.retryAfterUserRequest(older)
+        let currentAccepted = await engine.retryAfterTerminalFailure(older,
+            expectedGeneration: generation, demandID: demandID)
         await engine.waitUntilIdleForTesting()
         XCTAssertTrue(currentAccepted)
         let afterRetry = await transport.requestCount
-        XCTAssertEqual(afterRetry, 3)
+        XCTAssertEqual(afterRetry, requestBudget * 2 + 1)
 
         await engine.submit(latest)
         await engine.waitUntilIdleForTesting()
         let afterUnrelatedReopen = await transport.requestCount
-        XCTAssertEqual(afterUnrelatedReopen, 3,
+        XCTAssertEqual(afterUnrelatedReopen, afterRetry,
             "Retrying one current boundary must not replenish another descriptor's retained terminal budget")
     }
 
-    func testExplicitUserRetryCannotInterruptPendingTransport() async throws {
+    func testAutomaticRecoveryCannotInterruptPendingTransport() async {
         let transport = ArchiveEngineTransportSpy()
         await transport.suspendRequests()
         let engine = AccountArchiveEngine(owner: conversation.owner,
             repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
-        await engine.connectionDidBecomeReady(generation: 933)
+        let generation: UInt64 = 933
+        let demandID = UUID()
         let intent = latestIntent(priority: .visibleIntegrity)
-        await submit(engine, intent)
-        for _ in 0..<2_000 {
-            if await transport.requestCount == 1 { break }
-            await Task.yield()
-        }
+        await engine.connectionDidBecomeReady(generation: generation)
+        await engine.attachPresentationDemand(for: conversation, demandID: demandID)
+        await engine.submit(intent)
+        let started = await waitForRequests(1, transport: transport)
+        XCTAssertTrue(started)
 
-        let accepted = await engine.retryAfterUserRequest(intent)
+        let accepted = await engine.retryAfterTerminalFailure(intent,
+            expectedGeneration: generation, demandID: demandID)
 
-        XCTAssertFalse(accepted, "A presentation deadline cannot turn active transport into a user retry")
+        XCTAssertFalse(accepted)
         let count = await transport.requestCount
         XCTAssertEqual(count, 1)
-        await transport.resumeRequests(with: .emptyLatest(generation: 933))
+        await transport.resumeRequests(with: .emptyLatest(generation: generation))
         await engine.waitUntilIdleForTesting()
     }
 
-    func testExplicitUserRetryCannotReusePreviousConnectionTerminalBudget() async throws {
+    func testReconnectRestartsCurrentIntentAndRejectsRecoveryFromPreviousConnection() async {
         let transport = FailingArchiveEngineTransport(error: .protocolViolation)
         let engine = AccountArchiveEngine(owner: conversation.owner,
             repository: ArchiveEngineRepositorySpy(), transport: transport, retryClock: .immediate)
@@ -475,15 +514,16 @@ final class AccountArchiveEngineTests: XCTestCase {
         await engine.attachPresentationDemand(for: conversation, demandID: demandID)
         await engine.submit(intent)
         await engine.waitUntilIdleForTesting()
-        await engine.detachPresentationDemand(for: conversation, demandID: demandID)
         await engine.connectionDidDisconnect()
         await engine.connectionDidBecomeReady(generation: 935)
 
-        let accepted = await engine.retryAfterUserRequest(intent)
+        let accepted = await engine.retryAfterTerminalFailure(intent,
+            expectedGeneration: 934, demandID: demandID)
+        await engine.waitUntilIdleForTesting()
 
         XCTAssertFalse(accepted)
         let count = await transport.requestCount
-        XCTAssertEqual(count, 1)
+        XCTAssertEqual(count, 2, "Only the genuine reconnect should restart the archive request")
     }
 
     func testExhaustedRetryBudgetSurvivesPresentationReopen() async throws {
@@ -580,6 +620,43 @@ final class AccountArchiveEngineTests: XCTestCase {
             return XCTFail("Independent current-session proof must remain locally admissible after a wire failure")
         }
         XCTAssertEqual(current.messagePrimaryIDs, snapshot.messagePrimaryIDs)
+    }
+
+    func testDelayedAutomaticRecoveryDoesNotRearmAfterLocalProofWins() async {
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let repository = ArchiveEngineRepositorySpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner,
+            repository: repository, transport: transport, retryClock: .immediate)
+        let generation: UInt64 = 905
+        let demandID = UUID()
+        let intent = latestIntent(priority: .visibleIntegrity)
+        await engine.connectionDidBecomeReady(generation: generation)
+        await engine.attachPresentationDemand(for: conversation, demandID: demandID)
+        await engine.submit(intent)
+        await engine.waitUntilIdleForTesting()
+        let initialCount = await transport.requestCount
+        guard case .retryableFailure(let failure, .latest) = await engine.currentState(for: conversation) else {
+            return XCTFail("The stale recovery must belong to an actual exhausted timeout")
+        }
+        XCTAssertTrue(failure.canRetry)
+
+        let snapshot = makeSnapshot(sessionGeneration: generation)
+        await repository.setSnapshot(snapshot)
+        await engine.submit(intent)
+        await engine.waitUntilIdleForTesting()
+        guard case .verified(let admitted) = await engine.currentState(for: conversation) else {
+            return XCTFail("Expected independent local proof to win before delayed recovery")
+        }
+
+        let accepted = await engine.retryAfterTerminalFailure(intent,
+            expectedGeneration: generation, demandID: demandID)
+        await engine.waitUntilIdleForTesting()
+
+        XCTAssertFalse(accepted)
+        let current = await engine.currentState(for: conversation)
+        let finalCount = await transport.requestCount
+        XCTAssertEqual(current, .verified(admitted))
+        XCTAssertEqual(finalCount, initialCount)
     }
 
     @MainActor
@@ -821,6 +898,40 @@ final class AccountArchiveEngineTests: XCTestCase {
                        [Array(composed.utf8), Array(decomposed.utf8)])
         let state = await engine.currentState(for: conversation)
         XCTAssertNil(state)
+    }
+
+    func testFailedUnreadReferenceCanBeRetriedOnSameConnection() async throws {
+        let group = ArchiveConversationKey(
+            owner: conversation.owner,
+            jid: conversation.jid,
+            conversationType: .group
+        )
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(
+            owner: group.owner, repository: ArchiveEngineRepositorySpy(),
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(),
+            retryClock: .immediate
+        )
+        let generation: UInt64 = 812
+        await engine.connectionDidBecomeReady(generation: generation)
+        await transport.setReferenceError(.timeout)
+
+        do {
+            _ = try await engine.resolveStanzaReference("7002", conversation: group)
+            XCTFail("The first reference resolution should exhaust its retry budget")
+        } catch {
+            XCTAssertEqual(error as? ArchiveTransportError, .timeout)
+        }
+        let failedRequests = await transport.referenceRequests
+        XCTAssertFalse(failedRequests.isEmpty)
+
+        await transport.setReferenceError(nil)
+        let resolved = try await engine.resolveStanzaReference("7002", conversation: group)
+
+        XCTAssertEqual(resolved?.rawValue, "2002")
+        let requests = await transport.referenceRequests
+        XCTAssertEqual(requests.count, failedRequests.count + 1)
+        XCTAssertEqual(requests.last?.connectionGeneration, generation)
     }
 
     func testLiveIncomingAdmissionsReplayWhenCommittedBeforeSubscription() async {
@@ -1974,11 +2085,11 @@ final class AccountArchiveEngineTests: XCTestCase {
             return XCTFail("Expected retryable failure after bounded retries")
         }
         XCTAssertEqual(failure.retryCount, 8)
-        XCTAssertFalse(failure.canRetry)
+        XCTAssertTrue(failure.canRetry)
         XCTAssertEqual(
             failure.recoveryAction,
             .retry,
-            "The actor budget is exhausted; a presentation timer cannot start another cycle"
+            "The exhausted transient budget is eligible for delayed recovery"
         )
         let retryDiagnostics = traceLines.filter {
             $0.contains("event=archiveEngineRequestRejected")
@@ -2282,7 +2393,7 @@ final class AccountArchiveEngineTests: XCTestCase {
             return XCTFail("Expected a typed boundary failure terminal")
         }
         XCTAssertEqual(failure.retryCount, 8)
-        XCTAssertFalse(failure.canRetry)
+        XCTAssertTrue(failure.canRetry)
         XCTAssertEqual(terminalState, .verified(admitted))
         XCTAssertEqual(terminalActivity, .idle)
         XCTAssertEqual(terminalRequestCount, 8)
@@ -3202,13 +3313,19 @@ private actor ArchiveEngineTransportSpy: ArchiveTransport {
     private var isSuspended = false
     private var continuation: CheckedContinuation<ArchiveTransportReceipt, Error>?
     private var immediateReceipt: ArchiveTransportReceipt?
+    private var referenceError: ArchiveTransportError?
 
     func resolveStanzaReference(
         _ request: ArchiveStanzaReferenceResolutionRequest,
         priority: ArchiveIntentPriority
     ) async throws -> ArchiveCursor? {
         referenceRequests.append(request)
+        if let referenceError { throw referenceError }
         return ArchiveCursor(rawValue: "2002")
+    }
+
+    func setReferenceError(_ error: ArchiveTransportError?) {
+        referenceError = error
     }
 
     func suspendRequests() {

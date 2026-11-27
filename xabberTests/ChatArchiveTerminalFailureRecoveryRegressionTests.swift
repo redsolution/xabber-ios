@@ -7,32 +7,31 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
         jid: "peer@example.org", conversationType: .regular)
 
     @MainActor
-    func testTerminalAdmissionFailureOffersRetryInsteadOfNeutralPending() throws {
+    func testTerminalAdmissionFailureKeepsEmptyViewportNeutralWithoutRecoveryOverlay() throws {
         let controller = makeController()
-        let intent = ArchiveWindowIntent(conversation: conversation, locator: .latest,
+        controller.conversationType = .group
+        let intent = ArchiveWindowIntent(conversation: controller.archiveEngineConversationKey, locator: .latest,
             contextBefore: 80, contextAfter: 0, priority: .target)
         controller.archiveWindowIntent = intent
         controller.archiveWindowStateTask = Task { }
         defer { controller.archiveWindowStateTask?.cancel() }
 
-        controller.receiveArchiveWindowState(.retryableFailure(
+        let failure = ArchiveWindowState.retryableFailure(
             .init(message: "group admission failed", retryCount: 8, canRetry: false),
-            target: .latest))
+            target: .latest)
+        controller.receiveArchiveWindowState(failure)
 
         XCTAssertFalse(controller.showSkeletonObserver.value)
-        XCTAssertFalse(controller.archiveHistoryRecoveryStatusView.isHidden,
-            "An actual terminal failure must be actionable, rather than look like an indefinitely pending archive")
-        XCTAssertTrue(controller.archiveHistoryPendingLabel.isHidden)
-        let retry = try XCTUnwrap(retryButton(controller))
-        XCTAssertTrue(retry.isEnabled)
-        XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isUserInteractionEnabled)
+        assertNoChatArchiveFailureOverlay(controller)
+        XCTAssertFalse(controller.archiveHistoryPendingLabel.isHidden)
         XCTAssertTrue(controller.datasource.isEmpty)
         XCTAssertNil(controller.committedTimelineScope())
         XCTAssertEqual(controller.archiveWindowIntent?.id, intent.id)
+        XCTAssertEqual(controller.archiveWindowState, failure)
     }
 
     @MainActor
-    func testPendingSavedTargetCannotOfferRetryWhenOnlyPresentationDeadlineExpires() throws {
+    func testPendingSavedTargetKeepsItsRequestWhenOnlyPresentationDeadlineExpires() throws {
         let controller = makeController()
         let cursor = try XCTUnwrap(ArchiveCursor(rawValue: "saved-cursor"))
         controller.archiveWindowIntent = ArchiveWindowIntent(conversation: conversation,
@@ -52,14 +51,13 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
         controller.refreshArchiveHistoryRecoveryPresentation()
 
         XCTAssertTrue(controller.showSkeletonObserver.value)
-        XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNil(retryButton(controller))
+        assertNoChatArchiveFailureOverlay(controller)
         XCTAssertNotNil(controller.pendingOpenMessageRequest)
         controller.stopArchiveEnginePresentationSubscription()
     }
 
     @MainActor
-    func testOlderTerminalFailureOffersRetryWithoutReplacingCommittedRowsOrAuthority() throws {
+    func testOlderTerminalFailureKeepsCommittedRowsViewportAndAuthorityWithoutOverlay() throws {
         let controller = makeController()
         let fixture = try prepareBoundary(on: controller)
         let primaries = controller.datasource.map(\.primary)
@@ -77,13 +75,11 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
         XCTAssertFalse(controller.showSkeletonObserver.value)
         XCTAssertEqual(controller.messagesCollectionView.contentOffset, offset)
         XCTAssertNil(controller.timelineBoundaryRequest)
-        XCTAssertFalse(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNotNil(retryButton(controller),
-            "A retained actor budget must not silently make every later older pull inert")
+        assertNoChatArchiveFailureOverlay(controller)
     }
 
     @MainActor
-    func testStaleBoundaryFailureCannotExposeRetryForCurrentRequest() throws {
+    func testStaleBoundaryFailureLeavesCurrentRequestActiveWithoutOverlay() throws {
         let controller = makeController()
         let fixture = try prepareBoundary(on: controller)
 
@@ -92,8 +88,7 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
             result: .failed(.init(message: "stale failure", retryCount: 1, canRetry: false))))
 
         XCTAssertEqual(controller.timelineBoundaryRequest?.remoteIntentID, fixture.intent.id)
-        XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNil(retryButton(controller))
+        assertNoChatArchiveFailureOverlay(controller)
     }
 
     @MainActor
@@ -109,15 +104,14 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
             descriptor: fixture.intent.semanticDescriptor,
             result: .failed(.init(message: "prefetch failed", retryCount: 1, canRetry: false))))
 
-        XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNil(retryButton(controller))
+        assertNoChatArchiveFailureOverlay(controller)
         XCTAssertNil(controller.timelineBoundaryRequest)
         XCTAssertEqual(controller.datasource.map(\.primary), primaries)
         XCTAssertEqual(controller.archiveWindowCommittedCoverageGeneration, 1)
     }
 
     @MainActor
-    func testTerminalReferenceResolutionOffersRetryForSameExactPendingRequest() throws {
+    func testTerminalReferenceResolutionKeepsExactPendingRequestWithoutOverlay() throws {
         let controller = makeController()
         let request = ChatOpenMessageRequest(chatJid: conversation.jid,
             owner: conversation.owner, conversationType: .regular,
@@ -136,16 +130,19 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
             resolutionID: resolutionID, expectedIntentID: intent.id)
 
         XCTAssertTrue(accepted)
-        XCTAssertEqual(controller.archiveReferenceFailureRetryRequest(), request,
-            "This terminal has no window retry budget: only its exact owned reference-resolution request may restart")
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.archiveWindowIntent?.id, intent.id)
+        guard case .retryableFailure(let failure, .latest)? = controller.archiveWindowState else {
+            return XCTFail("The owned reference failure must stay recorded internally")
+        }
+        XCTAssertTrue(failure.canRetry)
         XCTAssertFalse(controller.showSkeletonObserver.value)
-        XCTAssertFalse(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNotNil(retryButton(controller))
+        assertNoChatArchiveFailureOverlay(controller)
         controller.stopArchiveEnginePresentationSubscription()
     }
 
     @MainActor
-    func testPendingReferenceAndUnrelatedWindowFailureCannotSelectReferenceRetry() throws {
+    func testStaleReferenceFailureCannotReplaceCurrentArchiveState() throws {
         let controller = makeController()
         let request = ChatOpenMessageRequest(chatJid: conversation.jid,
             owner: conversation.owner, conversationType: .regular,
@@ -153,17 +150,29 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
                 authorId: nil, bodyFingerprint: nil, sourceDate: nil),
             highlight: false, markReadOnVisible: false, source: .savedVisiblePosition)
         controller.pendingOpenMessageRequest = request
-        controller.archiveWindowIntent = ArchiveWindowIntent(conversation: conversation,
+        let intent = ArchiveWindowIntent(conversation: conversation,
             locator: .latest, contextBefore: 80, contextAfter: 0, priority: .target)
-        controller.archiveReferenceResolutionID = UUID()
-        controller.archiveWindowState = .skeleton(reason: .loadingTarget, target: .latest)
-        XCTAssertNil(controller.archiveReferenceFailureRetryRequest())
+        controller.archiveWindowIntent = intent
+        let currentResolution = UUID()
+        let staleResolution = UUID()
+        controller.archiveReferenceResolutionID = currentResolution
+        let opening = ArchiveWindowState.skeleton(reason: .loadingTarget, target: .latest)
+        controller.archiveWindowState = opening
+
+        XCTAssertFalse(controller.failArchiveReferenceResolution(.timeout,
+            request: request, resolutionID: staleResolution, expectedIntentID: intent.id))
+        XCTAssertEqual(controller.archiveWindowState, opening)
+        XCTAssertEqual(controller.archiveReferenceResolutionID, currentResolution)
 
         controller.archiveReferenceResolutionID = nil
-        controller.archiveWindowState = .retryableFailure(.init(message: "window failed",
+        let windowFailure = ArchiveWindowState.retryableFailure(.init(message: "window failed",
             retryCount: 1, canRetry: false), target: .latest)
-        XCTAssertNil(controller.archiveReferenceFailureRetryRequest(),
-            "A rejected actor retry cannot be converted into a new reference-resolution loop")
+        controller.archiveWindowState = windowFailure
+        XCTAssertFalse(controller.failArchiveReferenceResolution(.timeout,
+            request: request, resolutionID: currentResolution, expectedIntentID: intent.id))
+        XCTAssertEqual(controller.archiveWindowState, windowFailure)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        assertNoChatArchiveFailureOverlay(controller)
     }
 
     @MainActor
@@ -214,12 +223,26 @@ final class ChatArchiveTerminalFailureRecoveryRegressionTests: XCTestCase {
             isVisible: true, phase: .waitingRemote, remoteIntentID: intent.id)
         return (intent, scope)
     }
+}
 
-    @MainActor
-    private func retryButton(_ controller: ChatViewController) -> UIButton? {
-        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(descendants) }
-        return descendants(controller.archiveHistoryRecoveryStatusView)
-            .compactMap { $0 as? UIButton }
-            .first { $0.accessibilityIdentifier == "chat.archiveHistory.retry" }
+@MainActor
+func assertNoChatArchiveFailureOverlay(
+    _ controller: ChatViewController,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    guard let root = controller.viewIfLoaded else {
+        XCTFail("Inspect the chat view after it has loaded", file: file, line: line)
+        return
     }
+    let title = L10n.text("chat__history__load_failed", fallback: "Messages couldn’t be loaded.")
+    func hasFailureOverlay(_ view: UIView) -> Bool {
+        view.accessibilityIdentifier == "chat.archiveHistory.recoveryStatus"
+            || view.accessibilityIdentifier == "chat.archiveHistory.retry"
+            || (view as? UILabel)?.text == title
+            || view.subviews.contains(where: hasFailureOverlay)
+    }
+    XCTAssertFalse(hasFailureOverlay(root),
+        "Archive failures must leave the chat free of the generic error and Retry overlay",
+        file: file, line: line)
 }

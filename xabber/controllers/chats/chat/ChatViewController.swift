@@ -2732,13 +2732,15 @@ class ChatViewController: MessagesViewController {
     var savedPositionCachePresentationContext: ChatSavedPositionCachePresentationContext?
     var archiveReferenceResolutionID: UUID?
     var archiveReferenceResolutionTask: Task<Void, Never>?
+    var archiveReferenceFailureGeneration: UInt64?
+    var archiveAutomaticallyRetriedReferenceID: UUID?
+    var archiveReferenceRecoveryInteractionID: UUID?
+    var archiveAutomaticRecoveryTask: (id: UUID, intentID: UUID, task: Task<Void, Never>)?
+    var archiveAutomaticRecoveryTarget: (demandID: UUID, target: ChatArchiveAutomaticRecoveryTarget)?
+    var archiveAutomaticRecoveryAttempt = 0
     var archiveWindowTargetOpenRequest: ChatOpenMessageRequest?
     var archiveUnavailableTargetFirstFrameContext: ChatInitialTargetFirstFrameContext?
     private var ordinaryStackedFirstFramePreparation: (conversation: ChatTimelineConversationKey, completion: () -> Void)?
-    var archiveHistoryRecoveryStatusConstraints: [NSLayoutConstraint] = []
-    var archiveHistoryRecoveryBannerHeight: CGFloat = 0
-    var archiveHistoryRecoveryCollectionTopConstraint: NSLayoutConstraint?
-    var isApplyingArchiveHistoryRecoveryViewport = false
     var archiveSkeletonBeganAt: Date?
     var archiveInteractiveGate: AccountInteractiveChatOpenGate?
     var archiveInteractiveGateToken: AccountInteractiveChatOpenGate.Token?
@@ -4377,28 +4379,6 @@ class ChatViewController: MessagesViewController {
         return label
     }()
 
-    internal lazy var archiveHistoryRecoveryStatusView: UIStackView = {
-        let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        label.textColor = .secondaryLabel
-        label.isAccessibilityElement = true
-
-        let stack = UIStackView(arrangedSubviews: [label])
-        stack.axis = .vertical
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        stack.backgroundColor = .secondarySystemBackground
-        stack.layer.cornerRadius = 12
-        stack.isUserInteractionEnabled = false
-        stack.isHidden = true
-        stack.accessibilityIdentifier = "chat.archiveHistory.recoveryStatus"
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        return stack
-    }()
-
     internal let chatViewLoadingOverlay: UIView = {
         let view = UIView()
         
@@ -5668,7 +5648,6 @@ class ChatViewController: MessagesViewController {
         updateFloatingControlsFrames(animated: false, ensureComposerLayout: false)
         updateInitialMessageOverlayFrame()
         updateFloatingBubblesVisibility(animated: false)
-        reconcileArchiveHistoryRecoveryViewport()
         recordChatOpenTimingFirstMessagesVisibleIfPossible(
             reason: "viewDidLayoutSubviews",
             modeDescription: "layout"
@@ -6952,7 +6931,7 @@ class ChatViewController: MessagesViewController {
         let viewportTop = messagesCollectionView.superview === view
             ? messagesCollectionView.frame.minY - view.bounds.minY : 0
         let navigationHeight = max(0,
-            currentNavigationVisualHeight() + archiveHistoryRecoveryBannerHeight - viewportTop)
+            currentNavigationVisualHeight() - viewportTop)
         let indicatorInsets = ChatFloatingHeaderLayoutPolicy.scrollIndicatorInsets(
             composerHeight: composerHeight,
             navigationVisualHeight: navigationHeight,
@@ -8726,6 +8705,7 @@ class ChatViewController: MessagesViewController {
             guard let self else {
                 return
             }
+            self.scheduleArchiveAutomaticRecoveryIfNeeded()
             _ = self.readVisiblePresentationCoordinator
                 .resumeAfterApplicationForeground(
                     snapshot: self.readVisiblePresentationSnapshot()
@@ -8825,6 +8805,7 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func handleApplicationDidEnterBackground() {
+        self.pauseArchiveAutomaticRecovery()
         self.sendCanonicalGroupChatPresence(.inactive)
         self.composerFirstFocusRecoveryState.noteEditingEnded()
         self.composerFirstFocusRecoveryWorkItem?.cancel()
@@ -9147,6 +9128,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        self.scheduleArchiveAutomaticRecoveryIfNeeded()
         ChatComposerFirstFocusDiagnostics.shared.noteChatViewDidAppear()
         if self.isHandlingCancelledInteractiveReappearance {
             self.isHandlingCancelledInteractiveReappearance = false
@@ -9229,6 +9211,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        self.pauseArchiveAutomaticRecovery()
         self.didCancelNavigationDisappearanceTransition = false
         self.beginNavigationTransitionDeferralIfNeeded(
             forceActiveWithoutCoordinator: animated
@@ -9936,6 +9919,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
     }
 
     func cancelStackedNavigationPresentationPreparation() {
+        self.pauseArchiveAutomaticRecovery()
         if self.archivePreparedOpenIntent != nil {
             self.detachArchiveEnginePresentationDemand()
         }

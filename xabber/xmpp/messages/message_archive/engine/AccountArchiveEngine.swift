@@ -139,6 +139,7 @@ actor AccountArchiveEngine {
         let connectionGeneration: UInt64
         var failureCount: Int = 0
         var terminalFailure: ArchiveRetryableFailure?
+        var satisfiedByLocalProof = false
         var diagnosticFailureDomainCode = 0
         var diagnosticFailureReasonCode = 0
     }
@@ -147,6 +148,11 @@ actor AccountArchiveEngine {
         let conversation: ArchiveConversationKey
         let reference: ArchiveCursor
         let generation: UInt64
+    }
+
+    private struct ReferenceResolution {
+        let id: UUID
+        let task: Task<ArchiveCursor?, Error>
     }
 
     private struct SearchExecution {
@@ -189,7 +195,7 @@ actor AccountArchiveEngine {
     private var activities: [ArchiveConversationKey: ArchiveWindowActivity] = [:]
     private var activeByDescriptor: [ArchiveIntentDescriptor: ActiveExecution] = [:]
     private var retryBudgets: [ArchiveRetryBudgetKey: RetryBudget] = [:]
-    private var referenceResolutionTasks: [ReferenceResolutionKey: Task<ArchiveCursor?, Error>] = [:]
+    private var referenceResolutionTasks: [ReferenceResolutionKey: ReferenceResolution] = [:]
     private var continuations: [ArchiveConversationKey: [UUID: AsyncStream<ArchiveWindowState>.Continuation]] = [:]
     private var liveEdgeContinuations:
         [ArchiveConversationKey: [UUID: AsyncStream<ArchiveLiveEdgeAdmission>.Continuation]] = [:]
@@ -378,9 +384,21 @@ actor AccountArchiveEngine {
             throw ArchiveTransportError.disconnected
         }
         let key = ReferenceResolutionKey(conversation: conversation, reference: referenceCursor, generation: generation)
-        if let pending = referenceResolutionTasks[key] { return try await pending.value }
-        let task = Task { try await executeReferenceResolution(key, priority: priority) }
-        referenceResolutionTasks[key] = task
+        if let existing = referenceResolutionTasks[key] { return try await existing.task.value }
+        let id = UUID()
+        let task = Task {
+            do {
+                return try await executeReferenceResolution(key, priority: priority)
+            } catch {
+                // Release a failed resolution before any waiter can retry it.
+                // A late failure must not clear an entry from a new execution.
+                if referenceResolutionTasks[key]?.id == id {
+                    referenceResolutionTasks.removeValue(forKey: key)
+                }
+                throw error
+            }
+        }
+        referenceResolutionTasks[key] = ReferenceResolution(id: id, task: task)
         return try await task.value
     }
 
@@ -891,30 +909,36 @@ actor AccountArchiveEngine {
     }
 
     func retry(conversation: ArchiveConversationKey) {
-        // Compatibility entry point for old callbacks. Only execute() owns
-        // automatic retry; a UI timer cannot restart an exhausted execution.
+        // Compatibility entry point for old callbacks. Delayed recovery
+        // requires the current terminal, connection and presentation demand.
         _ = conversation
     }
 
-    func retryAfterUserRequest(_ intent: ArchiveWindowIntent) -> Bool {
+    func readyConnectionGeneration() -> UInt64? {
+        connection?.generation
+    }
+
+    func retryAfterTerminalFailure(_ intent: ArchiveWindowIntent,
+        expectedGeneration: UInt64, demandID: UUID) -> Bool {
         let descriptor = intent.semanticDescriptor
         let budgetKey = ArchiveRetryBudgetKey(descriptor)
-        guard intent.conversation.owner == owner,
-              let connection,
-              hasPresentationDemand(for: intent.conversation),
+        guard !Task.isCancelled,
+              intent.conversation.owner == owner,
+              connection?.generation == expectedGeneration,
+              presentationDemandIDs[intent.conversation]?.contains(demandID) == true,
               let current = latestIntentByConversation[intent.conversation],
               current.id == intent.id,
               current.semanticDescriptor == descriptor,
               activeByDescriptor[descriptor] == nil,
               let budget = retryBudgets[budgetKey],
-              budget.connectionGeneration == connection.generation,
-              budget.terminalFailure != nil else {
+              budget.connectionGeneration == expectedGeneration,
+              budget.terminalFailure?.canRetry == true,
+              !budget.satisfiedByLocalProof else {
             return false
         }
-        // This API belongs only to an explicit user action. Reopening, pulls,
-        // presentation deadlines and the legacy retry callback keep their
-        // retained budgets. A new failure receives a new bounded actor budget.
-        retryBudgets.removeValue(forKey: budgetKey)
+        // Delayed recovery allows one additional attempt on the same stream.
+        retryBudgets[budgetKey] = RetryBudget(connectionGeneration: expectedGeneration,
+            failureCount: min(budget.failureCount, retryDelays.count))
         submit(current)
         return true
     }
@@ -1071,8 +1095,9 @@ actor AccountArchiveEngine {
             return
         }
         let intent = execution.intent
+        let retryBudgetKey = ArchiveRetryBudgetKey(descriptor)
         diagnose(.executionStarted, intent: intent, executionCode: execution.diagnosticCode)
-        if let budget = retryBudgets[ArchiveRetryBudgetKey(descriptor)],
+        if let budget = retryBudgets[retryBudgetKey],
            budget.connectionGeneration == connection.generation,
            let failure = budget.terminalFailure {
             diagnose(.retainedTerminalBudget, intent: intent,
@@ -1085,6 +1110,7 @@ actor AccountArchiveEngine {
                 queryID: "archive.engine.admission.\(connection.generation)")
             if let admission = try? await repository.verifiedAdmission(for: intent, freshnessToken: token),
                isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation) {
+                retryBudgets[retryBudgetKey]?.satisfiedByLocalProof = true
                 switch admission {
                 case .verified(let snapshot):
                     diagnose(.localVerified, intent: intent, executionCode: execution.diagnosticCode)
@@ -1097,14 +1123,16 @@ actor AccountArchiveEngine {
                 return
             }
             diagnose(.localAdmissionMiss, intent: intent, executionCode: execution.diagnosticCode)
-            if isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation),
-               !preservesVerifiedPresentation(for: intent) {
-                publish(.retryableFailure(failure, target: intent.locator), for: intent.conversation)
+            if isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation) {
+                retryBudgets[retryBudgetKey]?.satisfiedByLocalProof = false
+                if !preservesVerifiedPresentation(for: intent) {
+                    publish(.retryableFailure(failure, target: intent.locator), for: intent.conversation)
+                }
             }
             finish(executionID, descriptor: descriptor, result: .failed(failure))
             return
         }
-        var admissionFailureCount = retryBudgets[ArchiveRetryBudgetKey(descriptor)]?.failureCount ?? 0
+        var admissionFailureCount = retryBudgets[retryBudgetKey]?.failureCount ?? 0
         while isCurrent(
             executionID,
             descriptor: descriptor,
@@ -1140,7 +1168,7 @@ actor AccountArchiveEngine {
                         failedExecutionID: executionID, connectionGeneration: connection.generation,
                         diagnosticError: error,
                         failure: ArchiveRetryableFailure(message: String(describing: error),
-                            retryCount: admissionFailureCount, canRetry: false, recoveryAction: recoveryAction(for: error)))
+                            retryCount: admissionFailureCount, canRetry: retryable, recoveryAction: recoveryAction(for: error)))
                 }
                 ArchiveEngineObservability.event(
                     .retry,
@@ -1158,7 +1186,7 @@ actor AccountArchiveEngine {
                         let terminalFailure = ArchiveRetryableFailure(
                             message: String(describing: error),
                             retryCount: admissionFailureCount,
-                            canRetry: false,
+                            canRetry: retryable,
                             recoveryAction: recoveryAction(for: error)
                         )
                         retainTerminalFailure(
@@ -1508,7 +1536,7 @@ actor AccountArchiveEngine {
                         failedExecutionID: executionID, connectionGeneration: connection.generation,
                         diagnosticError: error,
                         failure: ArchiveRetryableFailure(message: String(describing: error),
-                            retryCount: failureCount, canRetry: false, recoveryAction: recoveryAction(for: error)))
+                            retryCount: failureCount, canRetry: retryable, recoveryAction: recoveryAction(for: error)))
                 }
                 ChatArchiveDebugTrace.logDiagnostic(
                     "archiveEngineRequestRejected",
@@ -1543,7 +1571,7 @@ actor AccountArchiveEngine {
                         let terminalFailure = ArchiveRetryableFailure(
                             message: String(describing: error),
                             retryCount: failureCount,
-                            canRetry: false,
+                            canRetry: retryable,
                             recoveryAction: recoveryAction(for: error)
                         )
                         retainTerminalFailure(

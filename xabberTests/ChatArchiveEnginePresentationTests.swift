@@ -210,7 +210,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testCachedMessagesStayVisibleWithTerminalRecoveryAndWithoutOfflineBanner() throws {
+    func testCachedMessagesStayVisibleWithoutFailureOverlayWhenArchiveIsUnavailable() throws {
         for state: ArchiveWindowState in [
             .skeleton(reason: .offline, target: .latest),
             .retryableFailure(.init(message: "invalid remote page", retryCount: 1, canRetry: false), target: .latest)
@@ -226,12 +226,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
 
             XCTAssertFalse(controller.showSkeletonObserver.value)
             XCTAssertEqual(controller.datasource.map(\.primary), primaries)
-            if case .retryableFailure = state {
-                XCTAssertFalse(controller.archiveHistoryRecoveryStatusView.isHidden)
-            } else {
-                XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-            }
-            XCTAssertEqual(controller.archiveHistoryRecoveryBannerHeight, 0)
+            assertNoChatArchiveFailureOverlay(controller)
             XCTAssertFalse(controller.canAdvanceReadStateFromVisiblePresentation())
         }
     }
@@ -317,11 +312,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
                 controller.messagesCollectionView.layoutIfNeeded()
                 XCTAssertEqual(controller.datasource.map(\.primary), two.map(\.primary))
                 XCTAssertFalse(controller.showSkeletonObserver.value)
-                if case .retryableFailure = state {
-                    XCTAssertFalse(controller.archiveHistoryRecoveryStatusView.isHidden)
-                } else {
-                    XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-                }
+                assertNoChatArchiveFailureOverlay(controller)
                 XCTAssertFalse(controller.canAdvanceReadStateFromVisiblePresentation())
                 XCTAssertEqual(Set(self.recoveryVisibleCellRects(controller, window: window).map(\.primary)), Set(two.map(\.primary)))
                 for path in controller.messagesCollectionView.indexPathsForVisibleItems {
@@ -407,7 +398,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testTerminalRetryOverlayPreservesRealCellFramesOnPhoneAndPad() throws {
+    func testTerminalFailurePreservesRealCellFramesWithoutOverlayOnPhoneAndPad() throws {
         for size in [CGSize(width: 390, height: 844), CGSize(width: 638, height: 820)] {
             try withRecoveryBannerGeometryFixture(size: size) { controller, window in
                 scrollRecoveryGeometryFixture(controller, fraction: 0.55)
@@ -426,8 +417,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
                 window.layoutIfNeeded()
                 controller.messagesCollectionView.layoutIfNeeded()
 
-                XCTAssertFalse(controller.archiveHistoryRecoveryStatusView.isHidden)
-                XCTAssertEqual(controller.archiveHistoryRecoveryBannerHeight, 0)
+                assertNoChatArchiveFailureOverlay(controller)
                 XCTAssertEqual(controller.messagesCollectionView.frame, collectionFrame)
                 XCTAssertEqual(controller.messagesCollectionView.contentOffset, offset)
                 XCTAssertEqual(controller.datasource.map(\.primary), primaries)
@@ -440,7 +430,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
                 controller.archiveWindowState = nil
                 controller.refreshArchiveHistoryRecoveryPresentation()
                 window.layoutIfNeeded()
-                XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
+                assertNoChatArchiveFailureOverlay(controller)
                 XCTAssertEqual(controller.messagesCollectionView.contentOffset, offset)
             }
         }
@@ -466,8 +456,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             window.layoutIfNeeded()
             let afterRecovery = try XCTUnwrap(recoveryVisibleCellRects(controller, window: window).first { $0.primary == anchor.primary })
             XCTAssertEqual(afterRecovery.rect.minY, anchor.rect.minY, accuracy: 1)
-            XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-            XCTAssertEqual(controller.archiveHistoryRecoveryBannerHeight, 0)
+            assertNoChatArchiveFailureOverlay(controller)
             XCTAssertEqual(controller.datasource.map(\.primary), primaries)
         }
     }
@@ -526,7 +515,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             controller.archiveWindowState = nil
             controller.refreshArchiveHistoryRecoveryPresentation()
             window.layoutIfNeeded()
-            XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
+            assertNoChatArchiveFailureOverlay(controller)
             let recovered = try XCTUnwrap(recoveryVisibleCellRects(controller, window: window).first { $0.primary == recoveryAnchor.primary })
             XCTAssertEqual(recovered.rect.minY, recoveryAnchor.rect.minY, accuracy: 1)
         }
@@ -618,10 +607,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         controller.view.layoutIfNeeded()
         XCTAssertTrue(controller.messagesCollectionView.clipsToBounds,
             "Viewport intersection is valid only when actual cell drawing is clipped", file: file, line: line)
-        let status = controller.archiveHistoryRecoveryStatusView
-        XCTAssertTrue(status.isHidden, file: file, line: line)
-        XCTAssertNil(status.superview, file: file, line: line)
-        XCTAssertEqual(controller.archiveHistoryRecoveryBannerHeight, 0, file: file, line: line)
+        assertNoChatArchiveFailureOverlay(controller, file: file, line: line)
         XCTAssertFalse(recoveryVisibleCellRects(controller, window: window).isEmpty,
             "Accepted messages must remain visible without a history-status overlay", file: file, line: line)
     }
@@ -632,8 +618,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         controller.archiveWindowState = .skeleton(reason: .offline, target: .latest)
         controller.refreshArchiveHistoryRecoveryPresentation()
-        XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNil(controller.archiveHistoryRecoveryStatusView.superview)
+        assertNoChatArchiveFailureOverlay(controller)
         XCTAssertFalse(controller.canAdvanceReadStateFromVisiblePresentation())
     }
 
@@ -653,10 +638,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertTrue(controller.archiveHistoryFailureFallbackIsVisible)
         XCTAssertNil(controller.committedTimelineScope())
         XCTAssertFalse(controller.canRequestTimelineBoundary(direction: .older))
-        let status = controller.archiveHistoryRecoveryStatusView
-        XCTAssertTrue(status.isHidden)
-        XCTAssertNil(status.superview)
-        XCTAssertEqual(controller.archiveHistoryRecoveryBannerHeight, 0)
+        assertNoChatArchiveFailureOverlay(controller)
     }
 
     @MainActor
@@ -887,14 +869,13 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testArchiveFailureShowsLocalizedStatusWithoutRawTransportError() throws {
+    func testArchiveFailureShowsNeutralPendingStatusWithoutGenericFailureOverlay() throws {
         let controller = ChatViewController()
         controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         controller.archiveWindowState = .retryableFailure(
             .init(message: "private diagnostic", retryCount: 8, canRetry: false), target: .latest)
         controller.showNeutralArchivePendingStateIfNeeded()
-        XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNil(controller.archiveHistoryRecoveryStatusView.superview)
+        assertNoChatArchiveFailureOverlay(controller)
         XCTAssertFalse(controller.showSkeletonObserver.value)
         XCTAssertFalse(controller.archiveHistoryPendingLabel.isHidden)
         XCTAssertEqual(controller.archiveHistoryPendingLabel.text,
@@ -921,7 +902,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testArchiveFailureShowsNoninteractiveStatusAlongsideRetainedMessages() throws {
+    func testArchiveFailureLeavesRetainedMessagesAndCollectionInsetsUndisturbed() throws {
         let controller = try controllerWithCommittedMessage()
         controller.updateChatCollectionInsets()
         let originalTopInset = controller.messagesCollectionView.contentInset.top
@@ -930,9 +911,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         controller.refreshArchiveHistoryRecoveryPresentation()
         XCTAssertFalse(controller.showSkeletonObserver.value)
         XCTAssertFalse(controller.datasource.isEmpty)
-        XCTAssertTrue(controller.archiveHistoryRecoveryStatusView.isHidden)
-        XCTAssertNil(controller.archiveHistoryRecoveryStatusView.superview)
-        XCTAssertEqual(controller.archiveHistoryRecoveryBannerHeight, 0)
+        assertNoChatArchiveFailureOverlay(controller)
         XCTAssertEqual(controller.messagesCollectionView.contentInset.top, originalTopInset)
     }
 
@@ -1431,13 +1410,14 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         let rootView = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         controller.view = rootView
         controller.archiveWindowState = .skeleton(reason: .offline, target: .latest)
-        controller.setSkeletonVisible(true)
-        let statusView = controller.archiveHistoryRecoveryStatusView
+        controller.showNeutralArchivePendingStateIfNeeded()
+        XCTAssertFalse(controller.archiveHistoryPendingLabel.isHidden)
 
         controller.archiveWindowState = .skeleton(reason: .loadingTarget, target: .latest)
         controller.setSkeletonVisible(true)
 
-        XCTAssertTrue(statusView.isHidden)
+        assertNoChatArchiveFailureOverlay(controller)
+        XCTAssertTrue(controller.archiveHistoryPendingLabel.isHidden)
         XCTAssertFalse(controller.showSkeletonObserver.value)
     }
 
@@ -1677,6 +1657,82 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             return XCTFail("A transient resolver failure must leave a retryable visible state")
         }
         XCTAssertTrue(failure.canRetry)
+    }
+
+    @MainActor
+    func testInvalidInitialUnreadReferenceFallsBackToVerifiedLatest() throws {
+        let controller = try controllerWithCommittedMessage()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "7002")
+        let (resolution, intent) = prepareReferenceResolution(controller, request: request)
+        controller.isPreparingStackedNavigationPresentation = true
+        controller.initialTargetFirstFrameContext = ChatInitialTargetFirstFrameContext(request: request) {
+            XCTFail("The unresolved reference cannot finish navigation")
+        }
+
+        let latest = controller.recoverInitialUnreadFromInvalidArchiveReference(
+            .protocolViolation, request: request, resolutionID: resolution, expectedIntentID: intent
+        )
+
+        XCTAssertEqual(latest?.locator, .latest)
+        XCTAssertNil(controller.pendingOpenMessageRequest)
+        XCTAssertNil(controller.archiveReferenceResolutionID)
+        XCTAssertTrue(controller.archiveUnavailableTargetFirstFrameContext?.isAwaitingPreparationCompletion == true)
+        XCTAssertNil(controller.committedTimelineScope())
+        XCTAssertNil(controller.recoverInitialUnreadFromInvalidArchiveReference(
+            .protocolViolation, request: request, resolutionID: resolution, expectedIntentID: intent
+        ))
+    }
+
+    @MainActor
+    func testInvalidUnreadReferenceAfterOpeningPreservesReadingPosition() throws {
+        let controller = try controllerWithCommittedMessage()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "7002")
+        let (resolution, intent) = prepareReferenceResolution(controller, request: request)
+        let visiblePrimaries = controller.datasource.map(\.primary)
+
+        XCTAssertNil(controller.recoverInitialUnreadFromInvalidArchiveReference(
+            .protocolViolation, request: request, resolutionID: resolution, expectedIntentID: intent
+        ))
+
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.archiveWindowIntent?.id, intent)
+        XCTAssertEqual(controller.datasource.map(\.primary), visiblePrimaries)
+    }
+
+    @MainActor
+    func testAutomaticUnreadReferenceArrivalAfterInteractionDoesNotRecenter() throws {
+        let controller = try controllerWithCommittedMessage()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "7002")
+        let (resolution, intent) = prepareReferenceResolution(controller, request: request)
+        controller.setSkeletonVisible(false)
+        controller.archiveAutomaticallyRetriedReferenceID = resolution
+        let visiblePrimaries = controller.datasource.map(\.primary)
+        controller.preserveArchivePresentationDuringInteraction()
+
+        let result = controller.completeArchiveReferenceResolution(
+            try XCTUnwrap(ArchiveCursor(rawValue: "2002")), request: request,
+            resolutionID: resolution, expectedIntentID: intent
+        )
+
+        XCTAssertEqual(result?.locator, .latest)
+        XCTAssertNil(controller.pendingOpenMessageRequest)
+        XCTAssertEqual(controller.datasource.map(\.primary), visiblePrimaries)
+        XCTAssertNil(controller.committedTimelineScope())
+    }
+
+    func testAutomaticArchiveRecoveryBacksOffAndWaitsForNewConnectionOnPermanentReferenceFailure() {
+        XCTAssertEqual((0...8).map(ChatArchiveAutomaticRecoveryPolicy.delay),
+            [1, 2, 4, 8, 16, 32, 60, 60, 60])
+        XCTAssertFalse(ChatArchiveAutomaticRecoveryPolicy.mayAttempt(
+            canRetry: true, isReference: false, failedGeneration: 10, readyGeneration: nil))
+        XCTAssertTrue(ChatArchiveAutomaticRecoveryPolicy.mayAttempt(
+            canRetry: true, isReference: false, failedGeneration: 10, readyGeneration: 10))
+        XCTAssertFalse(ChatArchiveAutomaticRecoveryPolicy.mayAttempt(
+            canRetry: false, isReference: true, failedGeneration: 10, readyGeneration: 10))
+        XCTAssertTrue(ChatArchiveAutomaticRecoveryPolicy.mayAttempt(
+            canRetry: false, isReference: true, failedGeneration: 10, readyGeneration: 11))
+        XCTAssertFalse(ChatArchiveAutomaticRecoveryPolicy.mayAttempt(
+            canRetry: false, isReference: false, failedGeneration: 10, readyGeneration: 11))
     }
 
     @MainActor
@@ -4268,7 +4324,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertTrue(handler.contains("endArchiveInteractiveCriticalSection()"))
     }
 
-    func testFailurePathsCannotStartAutomaticRetriesOrPresentLegacyRetryViews() throws {
+    func testFailurePathsDoNotPresentLegacyRetryViews() throws {
         let source = try archiveEngineSource()
         let methods = [
             try sourceMethod(
@@ -4371,16 +4427,21 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertTrue(completion.contains("timelineBoundaryRequest = nil"))
     }
 
-    func testControllerCannotReplenishActorOwnedArchiveRetryBudget() throws {
-        let source = try archiveEngineSource()
-        let controller = try chatViewControllerSource()
-        XCTAssertFalse(source.contains("scheduleArchiveHistoryAutomaticRetry("))
-        XCTAssertFalse(source.contains("archiveEngine.retry(conversation:"))
-        XCTAssertFalse(source.contains("archiveHistoryAutomaticRetryWorkItem"))
-        XCTAssertFalse(controller.contains("archiveHistoryAutomaticRetryWorkItem"))
-        let handler = try sourceMethod(named: "internal func receiveArchiveWindowState(", in: source)
-        XCTAssertTrue(handler.contains("case .retry:\n                break"),
-            "An exhausted request stays terminal until the account actor admits a new intent or generation")
+    @MainActor
+    func testDetachedChatDoesNotStartAutomaticArchiveRecovery() throws {
+        let controller = try controllerWithCommittedMessage()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "7002")
+        let (resolution, intent) = prepareReferenceResolution(controller, request: request)
+        controller.detachArchiveEnginePresentationDemand()
+
+        XCTAssertTrue(controller.failArchiveReferenceResolution(
+            .timeout, request: request, resolutionID: resolution, expectedIntentID: intent
+        ))
+        controller.scheduleArchiveAutomaticRecoveryIfNeeded()
+
+        XCTAssertNil(controller.archiveAutomaticRecoveryTask)
+        XCTAssertEqual(controller.archiveAutomaticRecoveryAttempt, 0)
+        XCTAssertTrue(controller.datasource.contains { $0.primary == "p10" })
     }
 
     func testFailureStateRetainsCachedDisplayBeforeRevokingArchiveAuthority() throws {
@@ -4393,11 +4454,6 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertLessThan(retain.lowerBound, revoke.lowerBound)
         XCTAssertTrue(handler.contains("archiveWindowCommittedCoverageGeneration = nil"))
         XCTAssertTrue(handler.contains("showNeutralArchivePendingStateIfNeeded()"))
-        let recovery = try sourceMethod(named: "internal func refreshArchiveHistoryRecoveryPresentation()", in: source)
-        XCTAssertTrue(recovery.contains("archiveHistoryRecoveryStatusView.isHidden = true"))
-        XCTAssertTrue(recovery.contains("archiveHistoryRecoveryStatusView.removeFromSuperview()"))
-        XCTAssertTrue(recovery.contains("let hasContent = datasource.contains { !$0.isFakeMessage }"))
-        XCTAssertFalse(recovery.contains("addSubview(archiveHistoryRecoveryStatusView)"))
     }
 
     func testOpeningWaitExpiresOnlyCurrentPresentationWithoutStartingArchiveWork() throws {

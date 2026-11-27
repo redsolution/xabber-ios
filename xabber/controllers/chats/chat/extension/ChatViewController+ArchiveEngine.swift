@@ -159,6 +159,25 @@ private final class ChatTimelineLiveEdgeCommitReceipt {
     var rollbackSnapshot: ChatTimelineSessionSnapshot?
 }
 
+enum ChatArchiveAutomaticRecoveryPolicy {
+    static func delay(_ attempt: Int) -> TimeInterval {
+        min(60, Double(1 << min(6, max(0, attempt))))
+    }
+
+    static func mayAttempt(canRetry: Bool, isReference: Bool,
+        failedGeneration: UInt64?, readyGeneration: UInt64?) -> Bool {
+        guard let readyGeneration else { return false }
+        if canRetry { return true }
+        guard isReference, let failedGeneration else { return false }
+        return failedGeneration != readyGeneration
+    }
+}
+
+enum ChatArchiveAutomaticRecoveryTarget: Equatable {
+    case reference(ChatOpenMessageRequest)
+    case window(ArchiveIntentDescriptor)
+}
+
 enum ChatArchiveWindowPresentationPolicy {
     static func shouldPresentOpeningSkeleton(
         state: ArchiveWindowState?,
@@ -757,6 +776,10 @@ extension ChatViewController {
     internal func preserveArchivePresentationDuringInteraction() {
         guard !showSkeletonObserver.value else { return }
         archiveOpeningSkeletonSuppressedForConversation = chatTimelineConversationKey
+        if let resolutionID = archiveReferenceResolutionID,
+           archiveAutomaticallyRetriedReferenceID == resolutionID || archiveReferenceFailureRetryRequest() != nil {
+            archiveReferenceRecoveryInteractionID = resolutionID
+        }
     }
 
     /// Offline is a normal unavailable archive state, not an instruction to
@@ -808,10 +831,14 @@ extension ChatViewController {
     ) -> ArchiveWindowIntent? {
         guard ownsArchiveReferenceResolution(request: request, resolutionID: resolutionID,
             expectedIntentID: expectedIntentID) else { return nil }
+        let canPositionReference = !hasInterruptedAutomaticArchiveReference(resolutionID)
         archiveReferenceResolutionID = nil
         archiveReferenceResolutionTask = nil
+        archiveReferenceFailureGeneration = nil
+        archiveAutomaticallyRetriedReferenceID = nil
+        archiveReferenceRecoveryInteractionID = nil
         let locator: ArchiveWindowLocator
-        if let cursor {
+        if let cursor, canPositionReference {
             switch request.targetResolution {
             case .firstIncomingAfterBoundary:
                 // The lookup resolves the boundary, not the first unread row.
@@ -834,13 +861,29 @@ extension ChatViewController {
         return intent
     }
 
+    internal func recoverInitialUnreadFromInvalidArchiveReference(
+        _ error: ArchiveTransportError, request: ChatOpenMessageRequest,
+        resolutionID: UUID, expectedIntentID: UUID
+    ) -> ArchiveWindowIntent? {
+        guard error == .protocolViolation || error == .malformedCursor,
+              request.source == .initialUnreadBoundary,
+              case .firstIncomingAfterBoundary = request.targetResolution,
+              isPreparingStackedNavigationPresentation,
+              !isStackedNavigationPresentationPreparationCancelled,
+              let context = initialTargetFirstFrameContext, context.request == request,
+              context.isAwaitingPreparationCompletion else { return nil }
+        return completeArchiveReferenceResolution(nil, request: request,
+            resolutionID: resolutionID, expectedIntentID: expectedIntentID)
+    }
+
     @discardableResult
     internal func failArchiveReferenceResolution(
         _ error: ArchiveTransportError, request: ChatOpenMessageRequest,
-        resolutionID: UUID, expectedIntentID: UUID
+        resolutionID: UUID, expectedIntentID: UUID, failedGeneration: UInt64? = nil
     ) -> Bool {
         guard ownsArchiveReferenceResolution(request: request, resolutionID: resolutionID,
             expectedIntentID: expectedIntentID) else { return false }
+        archiveReferenceFailureGeneration = failedGeneration
         invalidateArchiveEngineVerifiedScope()
         archiveWindowCommittedCoverageGeneration = nil
         archiveWindowPendingSnapshot = nil
@@ -856,6 +899,7 @@ extension ChatViewController {
         endArchiveInteractiveCriticalSection()
         showNeutralArchivePendingStateIfNeeded()
         refreshArchiveHistoryRecoveryPresentation()
+        scheduleArchiveAutomaticRecoveryIfNeeded()
         return true
     }
 
@@ -931,6 +975,14 @@ extension ChatViewController {
         archiveReferenceResolutionID = nil
         archiveReferenceResolutionTask?.cancel()
         archiveReferenceResolutionTask = nil
+        archiveReferenceFailureGeneration = nil
+        archiveAutomaticallyRetriedReferenceID = nil
+        archiveReferenceRecoveryInteractionID = nil
+    }
+
+    private func hasInterruptedAutomaticArchiveReference(_ resolutionID: UUID) -> Bool {
+        archiveAutomaticallyRetriedReferenceID == resolutionID &&
+            archiveReferenceRecoveryInteractionID == resolutionID
     }
 
     @MainActor
@@ -951,6 +1003,9 @@ extension ChatViewController {
             return
         }
         guard let reference = anchor.archivedId else { return }
+        let generation = await engine.readyConnectionGeneration()
+        guard !Task.isCancelled, ownsArchiveReferenceResolution(request: request,
+            resolutionID: resolutionID, expectedIntentID: expectedIntentID) else { return }
         do {
             let cursor = try await engine.resolveStanzaReference(reference,
                 conversation: archiveEngineConversationKey, priority: .target)
@@ -961,16 +1016,25 @@ extension ChatViewController {
             }
         } catch {
             guard !Task.isCancelled else { return }
-            let failure = (error as? ArchiveTransportError) ?? .serverError
-            if failure == .targetNotFound {
+            let referenceWasRejected = error is ArchiveTransportValidationError ||
+                ArchiveAdmissionRetryPolicy.retryDecision(for: error) == false
+            let failure = (error as? ArchiveTransportError) ??
+                (referenceWasRejected ? .protocolViolation : .serverError)
+            if failure == .targetNotFound || hasInterruptedAutomaticArchiveReference(resolutionID) {
                 if let intent = completeArchiveReferenceResolution(nil, request: request,
                     resolutionID: resolutionID, expectedIntentID: expectedIntentID) {
                     await engine.submit(intent)
                 }
                 return
             }
+            if let intent = recoverInitialUnreadFromInvalidArchiveReference(failure, request: request,
+                resolutionID: resolutionID, expectedIntentID: expectedIntentID) {
+                await engine.submit(intent)
+                return
+            }
             guard failArchiveReferenceResolution(failure, request: request,
-                resolutionID: resolutionID, expectedIntentID: expectedIntentID) else { return }
+                resolutionID: resolutionID, expectedIntentID: expectedIntentID,
+                failedGeneration: generation) else { return }
             if failure == .authentication {
                 CredentialsExpiredPresenter(jid: owner).present(animated: true)
             }
@@ -1912,6 +1976,9 @@ extension ChatViewController {
     }
 
     internal func stopArchiveEnginePresentationSubscription() {
+        pauseArchiveAutomaticRecovery()
+        archiveAutomaticRecoveryTarget = nil
+        archiveAutomaticRecoveryAttempt = 0
         cancelArchiveOpeningWait()
         cancelArchiveReferenceResolution()
         archiveWindowTargetOpenRequest = nil
@@ -1919,9 +1986,6 @@ extension ChatViewController {
         archiveTerminalBoundaryFailure = nil
         archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
         archiveUnavailableTargetFirstFrameContext = nil
-        if isViewLoaded {
-            archiveHistoryRecoveryStatusView.isHidden = true
-        }
         detachArchiveEnginePresentationDemand()
         invalidateArchiveEngineVerifiedScope()
         invalidateArchiveWindowAuthoritativeEmptyApply()
@@ -2016,7 +2080,7 @@ extension ChatViewController {
     }
 
     @discardableResult
-    internal func submitArchiveEngineTarget(_ request: ChatOpenMessageRequest) -> Bool {
+    internal func submitArchiveEngineTarget(_ request: ChatOpenMessageRequest, retryingReference: Bool = false) -> Bool {
         guard request.owner == owner,
               request.chatJid == jid,
               request.conversationType == conversationType,
@@ -2024,7 +2088,7 @@ extension ChatViewController {
             return false
         }
         cancelArchiveReferenceResolution()
-        let locator = resolvedArchiveLocator(for: request)
+        let locator = retryingReference ? nil : resolvedArchiveLocator(for: request)
         if locator == nil {
             if isPrimaryOnlyCurrentAuthenticatedLiveTail(request) {
                 // Expanded navigation reuses a stable controller, so it has no
@@ -2057,6 +2121,7 @@ extension ChatViewController {
             }
             let resolutionID = UUID()
             archiveReferenceResolutionID = resolutionID
+            archiveAutomaticallyRetriedReferenceID = retryingReference ? resolutionID : nil
             archiveReferenceResolutionTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.resolveArchiveReference(request, resolutionID: resolutionID,
@@ -3748,8 +3813,8 @@ extension ChatViewController {
         archiveWindowAuthoritativeEmptyMappingGeneration = nil
         archiveWindowState = state
         if case .retryableFailure = state {
-            // The terminal presentation remains until a new owned operation
-            // or verified result replaces it, or the user explicitly retries.
+            // Keep the request-specific boundary failure available to the
+            // recovery task until a new operation or verified result replaces it.
         } else {
             archiveTerminalBoundaryFailure = nil
         }
@@ -3809,11 +3874,14 @@ extension ChatViewController {
             case .showLatest:
                 _ = showLatestAfterUnavailableUnreadTarget()
             case .retry:
-                break
+                scheduleArchiveAutomaticRecoveryIfNeeded()
             case .recoverAccount:
                 CredentialsExpiredPresenter(jid: owner).present(animated: true)
             }
         case .verified(let snapshot):
+            pauseArchiveAutomaticRecovery()
+            archiveAutomaticRecoveryTarget = nil
+            archiveAutomaticRecoveryAttempt = 0
             let isVisibleBoundaryIntent = archiveWindowIntent.map {
                 $0.locator == snapshot.target && $0.priority >= .target
             } ?? false
@@ -3835,6 +3903,9 @@ extension ChatViewController {
                 applyGeneration: applyGeneration
             )
         case .authoritativeEmpty:
+            pauseArchiveAutomaticRecovery()
+            archiveAutomaticRecoveryTarget = nil
+            archiveAutomaticRecoveryAttempt = 0
             invalidateArchiveEngineVerifiedScope()
             archiveWindowCommittedCoverageGeneration = nil
             archiveWindowPendingSnapshot = nil
@@ -3880,6 +3951,7 @@ extension ChatViewController {
                 completeArchiveBoundaryLoadingIndicator(for: request.locator)
                 archiveTerminalBoundaryFailure = request.isVisible ? outcome : nil
                 refreshArchiveHistoryRecoveryPresentation()
+                scheduleArchiveAutomaticRecoveryIfNeeded()
             case .recoverAccount:
                 timelineBoundaryRequest = nil
                 archiveWindowBoundaryPresentationAnchor = nil
@@ -3958,62 +4030,16 @@ extension ChatViewController {
         refreshArchiveBoundaryLoadingIndicator()
     }
 
-    /// Pending/offline availability is represented by native account chrome.
-    /// A real terminal failure has its own explicit, user-owned recovery action.
     internal func refreshArchiveHistoryRecoveryPresentation() {
         guard isViewLoaded else { return }
-        archiveHistoryRecoveryStatusView.isHidden = true
-        archiveHistoryRecoveryStatusView.removeFromSuperview()
-        NSLayoutConstraint.deactivate(archiveHistoryRecoveryStatusConstraints)
-        archiveHistoryRecoveryStatusConstraints.removeAll()
         let hasContent = datasource.contains { !$0.isFakeMessage }
         updateArchiveOpeningWait(hasContent: hasContent)
-        let recovery = currentArchiveTerminalRecovery()
-        if let recovery, !showSkeletonObserver.value {
-            let status = archiveHistoryRecoveryStatusView
-            let label = status.arrangedSubviews.compactMap { $0 as? UILabel }.first
-            label?.text = L10n.text("chat__history__load_failed", fallback: "Messages couldn’t be loaded.")
-            status.spacing = 8
-            status.isUserInteractionEnabled = true
-            let retry: UIButton
-            if let existing = status.arrangedSubviews.compactMap({ $0 as? UIButton }).first {
-                retry = existing
-            } else {
-                retry = UIButton(type: .system)
-                retry.accessibilityIdentifier = "chat.archiveHistory.retry"
-                retry.titleLabel?.font = .preferredFont(forTextStyle: .body)
-                retry.titleLabel?.adjustsFontForContentSizeCategory = true
-                retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-                retry.addTarget(self, action: #selector(retryArchiveTerminalFailureAfterUserRequest), for: .touchUpInside)
-                status.addArrangedSubview(retry)
-            }
-            retry.setTitle(L10n.text("common__action__retry", fallback: "Retry"), for: .normal)
-            retry.isHidden = recovery.failure.recoveryAction != .retry
-            retry.isEnabled = true
-            view.addSubview(status)
-            archiveHistoryRecoveryStatusConstraints = [
-                status.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-                status.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-                status.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
-                status.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
-            ]
-            if hasContent {
-                archiveHistoryRecoveryStatusConstraints.append(status.topAnchor.constraint(
-                    equalTo: view.safeAreaLayoutGuide.topAnchor, constant: floatingBubblesHeight + 8))
-            } else {
-                archiveHistoryRecoveryStatusConstraints.append(status.centerYAnchor.constraint(
-                    equalTo: view.safeAreaLayoutGuide.centerYAnchor))
-            }
-            NSLayoutConstraint.activate(archiveHistoryRecoveryStatusConstraints)
-            status.isHidden = false
-        }
-        reconcileArchiveHistoryRecoveryViewport()
         let isTerminal: Bool
         switch archiveWindowState {
         case .retryableFailure?, .skeleton(reason: .offline, target: _)?: isTerminal = true
         default: isTerminal = false
         }
-        archiveHistoryPendingLabel.isHidden = recovery != nil || hasContent ||
+        archiveHistoryPendingLabel.isHidden = hasContent ||
             !(isTerminal || archiveOpeningWaitExpired) || showSkeletonObserver.value
     }
 
@@ -4048,21 +4074,92 @@ extension ChatViewController {
         return nil
     }
 
-    @objc private func retryArchiveTerminalFailureAfterUserRequest() {
-        guard let recovery = currentArchiveTerminalRecovery(),
+    internal func pauseArchiveAutomaticRecovery() {
+        archiveAutomaticRecoveryTask?.task.cancel()
+        archiveAutomaticRecoveryTask = nil
+    }
+
+    private var canRunArchiveAutomaticRecovery: Bool {
+        guard UIApplication.shared.applicationState == .active,
+              !isStackedNavigationPresentationPreparationCancelled,
+              archiveWindowStateTask != nil else { return false }
+        return isPreparingStackedNavigationPresentation ||
+            (viewIfLoaded?.window != nil &&
+             (navigationController == nil || navigationController?.topViewController === self))
+    }
+
+    internal func scheduleArchiveAutomaticRecoveryIfNeeded() {
+        guard canRunArchiveAutomaticRecovery,
+              let recovery = currentArchiveTerminalRecovery(),
               recovery.failure.recoveryAction == .retry,
-              let account = AccountManager.shared.find(for: owner) else { return }
-        if let referenceRequest = archiveReferenceFailureRetryRequest(),
-           let resolutionID = archiveReferenceResolutionID,
-           ownsArchiveReferenceResolution(request: referenceRequest, resolutionID: resolutionID,
-               expectedIntentID: recovery.intent.id) {
-            // This failure precedes window submission and therefore owns no
-            // actor retry budget. Restart only the exact failed reference;
-            // an unrelated rejected actor retry never takes this route.
-            cancelArchiveReferenceResolution()
-            _ = submitArchiveEngineTarget(referenceRequest)
-            return
+              let demandID = archiveEnginePresentationDemandID else { return }
+        let reference = archiveReferenceFailureRetryRequest()
+        guard recovery.failure.canRetry || (reference != nil && archiveReferenceFailureGeneration != nil) else { return }
+        let resolutionID = reference == nil ? nil : archiveReferenceResolutionID
+        let intent = recovery.intent
+        let target = reference.map(ChatArchiveAutomaticRecoveryTarget.reference) ?? .window(intent.semanticDescriptor)
+        if archiveAutomaticRecoveryTask?.intentID == intent.id { return }
+        pauseArchiveAutomaticRecovery()
+        if archiveAutomaticRecoveryTarget?.demandID != demandID || archiveAutomaticRecoveryTarget?.target != target {
+            archiveAutomaticRecoveryTarget = (demandID, target)
+            archiveAutomaticRecoveryAttempt = 0
         }
+        let id = UUID()
+        let firstAttempt = archiveAutomaticRecoveryAttempt
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if self?.archiveAutomaticRecoveryTask?.id == id {
+                    self?.archiveAutomaticRecoveryTask = nil
+                }
+            }
+            var attempt = firstAttempt
+            while !Task.isCancelled {
+                let delay = ChatArchiveAutomaticRecoveryPolicy.delay(attempt)
+                do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+                catch { return }
+                attempt = min(attempt + 1, 6)
+                guard let self, self.canRunArchiveAutomaticRecovery,
+                      self.archiveEnginePresentationDemandID == demandID,
+                      self.currentArchiveTerminalRecovery()?.intent.id == intent.id else { return }
+                if let resolutionID, self.archiveReferenceRecoveryInteractionID == resolutionID {
+                    return
+                }
+                guard let account = AccountManager.shared.find(for: intent.conversation.owner),
+                      account.sendReadiness.snapshot.canFlushApplicationStanzas else { continue }
+                let generation = await account.archiveEngine.readyConnectionGeneration()
+                guard !Task.isCancelled, self.canRunArchiveAutomaticRecovery,
+                      self.archiveEnginePresentationDemandID == demandID,
+                      AccountManager.shared.find(for: intent.conversation.owner) === account,
+                      let current = self.currentArchiveTerminalRecovery(),
+                      current.intent.id == intent.id else { return }
+                if let resolutionID, self.archiveReferenceRecoveryInteractionID == resolutionID {
+                    return
+                }
+                guard let generation, ChatArchiveAutomaticRecoveryPolicy.mayAttempt(
+                    canRetry: current.failure.canRetry, isReference: reference != nil,
+                    failedGeneration: self.archiveReferenceFailureGeneration, readyGeneration: generation
+                ) else { continue }
+                self.archiveAutomaticRecoveryAttempt = attempt
+                if let reference, self.archiveReferenceFailureRetryRequest() == reference {
+                    _ = self.submitArchiveEngineTarget(reference, retryingReference: true)
+                } else if reference == nil {
+                    await self.retryArchiveTerminalWindow(current, account: account,
+                        generation: generation, demandID: demandID)
+                }
+                if self.archiveAutomaticRecoveryTask?.id == id {
+                    self.archiveAutomaticRecoveryTask = nil
+                    self.scheduleArchiveAutomaticRecoveryIfNeeded()
+                }
+                return
+            }
+        }
+        archiveAutomaticRecoveryTask = (id, intent.id, task)
+    }
+
+    private func retryArchiveTerminalWindow(
+        _ recovery: (failure: ArchiveRetryableFailure, intent: ArchiveWindowIntent, boundary: ArchiveBoundaryTerminalOutcome?),
+        account: Account, generation: UInt64, demandID: UUID
+    ) async {
         if recovery.boundary != nil {
             guard let session = timelineSession,
                   let scope = committedTimelineScope(),
@@ -4083,26 +4180,20 @@ extension ChatViewController {
             beginArchiveBoundaryLoadingIndicator(for: recovery.intent.locator)
             beginArchiveInteractiveCriticalSection()
             refreshArchiveHistoryRecoveryPresentation()
-        } else {
-            archiveHistoryRecoveryStatusView.arrangedSubviews.compactMap { $0 as? UIButton }
-                .forEach { $0.isEnabled = false }
         }
-        Task { @MainActor [weak self, weak account] in
-            guard let account else { return }
-            let accepted = await account.archiveEngine.retryAfterUserRequest(recovery.intent)
-            guard let self, !accepted,
-                  self.archiveWindowIntent?.id == recovery.intent.id,
-                  self.archiveWindowIntent?.semanticDescriptor == recovery.intent.semanticDescriptor else { return }
-            if let boundary = recovery.boundary,
-               self.timelineBoundaryRequest?.remoteIntentID == recovery.intent.id {
-                self.timelineBoundaryRequest = nil
-                self.archiveWindowBoundaryPresentationAnchor = nil
-                self.archiveTerminalBoundaryFailure = boundary
-                self.completeArchiveBoundaryLoadingIndicator(for: recovery.intent.locator)
-                self.endArchiveInteractiveCriticalSection()
-            }
-            self.refreshArchiveHistoryRecoveryPresentation()
+        let accepted = await account.archiveEngine.retryAfterTerminalFailure(recovery.intent,
+            expectedGeneration: generation, demandID: demandID)
+        guard !accepted, archiveEnginePresentationDemandID == demandID,
+              archiveWindowIntent?.id == recovery.intent.id else { return }
+        if let boundary = recovery.boundary,
+           timelineBoundaryRequest?.remoteIntentID == recovery.intent.id {
+            timelineBoundaryRequest = nil
+            archiveWindowBoundaryPresentationAnchor = nil
+            archiveTerminalBoundaryFailure = boundary
+            completeArchiveBoundaryLoadingIndicator(for: recovery.intent.locator)
+            endArchiveInteractiveCriticalSection()
         }
+        refreshArchiveHistoryRecoveryPresentation()
     }
 
     private func updateArchiveOpeningWait(hasContent: Bool) {
@@ -4173,78 +4264,6 @@ extension ChatViewController {
         }
         archiveHistoryPendingLabel.isHidden = false
         refreshArchiveHistoryRecoveryPresentation()
-    }
-
-    /// Insets alone do not clip a scrolled cell. Give status its own band above
-    /// the collection, preserving each visible message's position in the view.
-    internal func reconcileArchiveHistoryRecoveryViewport() {
-        guard isViewLoaded, !isApplyingArchiveHistoryRecoveryViewport,
-              archiveHistoryRecoveryBannerHeight > 0 ||
-                archiveHistoryRecoveryCollectionTopConstraint != nil ||
-                isArchiveHistoryUnavailable else { return }
-        let status = archiveHistoryRecoveryStatusView
-        // Terminal recovery overlays the current window. It must not move a
-        // committed message or change the viewport merely to offer Retry.
-        let reservesBand = !status.isHidden && !showSkeletonObserver.value &&
-            currentArchiveTerminalRecovery() == nil
-        let statusTop = archiveHistoryRecoveryStatusConstraints.first {
-            ($0.firstItem as? UIView) === status && $0.firstAttribute == .top
-        }
-        let statusTopConstant = floatingBubblesHeight + 8
-        let statusTopChanged = reservesBand &&
-            (statusTop.map { abs($0.constant - statusTopConstant) > 0.5 } ?? false)
-        let statusHeight: CGFloat
-        if reservesBand {
-            statusHeight = status.systemLayoutSizeFitting(
-                CGSize(width: max(1, min(420, view.bounds.width - 48)), height: UIView.layoutFittingCompressedSize.height),
-                withHorizontalFittingPriority: .required,
-                verticalFittingPriority: .fittingSizeLevel
-            ).height
-        } else {
-            statusHeight = 0
-        }
-        let bannerHeight = reservesBand ? statusHeight + 16 : 0
-        let collection = messagesCollectionView
-        if archiveHistoryRecoveryCollectionTopConstraint?.isActive != true,
-           collection.superview === view {
-            archiveHistoryRecoveryCollectionTopConstraint = view.constraints.first {
-                ($0.firstItem as? UIView) === collection && $0.firstAttribute == .top &&
-                    ($0.secondItem as? UIView) === view && $0.secondAttribute == .top
-            }
-        }
-        guard let top = archiveHistoryRecoveryCollectionTopConstraint else {
-            if statusTopChanged { statusTop?.constant = statusTopConstant }
-            archiveHistoryRecoveryBannerHeight = bannerHeight
-            updateChatCollectionInsets()
-            return
-        }
-        let reservedTop = reservesBand
-            ? max(0, view.safeAreaLayoutGuide.layoutFrame.minY - view.bounds.minY +
-                floatingBubblesHeight + statusHeight + 16) : 0
-        guard abs(top.constant - reservedTop) > 0.5 ||
-                abs(archiveHistoryRecoveryBannerHeight - bannerHeight) > 0.5 ||
-                statusTopChanged else { return }
-        isApplyingArchiveHistoryRecoveryViewport = true
-        defer { isApplyingArchiveHistoryRecoveryViewport = false }
-        let oldOffset = collection.contentOffset
-        let oldOriginY = collection.frame.minY
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        UIView.performWithoutAnimation {
-            if statusTopChanged { statusTop?.constant = statusTopConstant }
-            archiveHistoryRecoveryBannerHeight = bannerHeight
-            top.constant = reservedTop
-            view.layoutIfNeeded()
-            updateChatCollectionInsets()
-            collection.layoutIfNeeded()
-            let minimum = -collection.adjustedContentInset.top
-            let maximum = max(minimum, collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
-            let targetY = min(maximum, max(minimum, oldOffset.y + collection.frame.minY - oldOriginY))
-            if abs(collection.contentOffset.y - targetY) > 0.5 {
-                collection.setContentOffset(CGPoint(x: oldOffset.x, y: targetY), animated: false)
-            }
-        }
-        CATransaction.commit()
     }
 
     internal func refreshArchiveBoundaryLoadingIndicator() {
