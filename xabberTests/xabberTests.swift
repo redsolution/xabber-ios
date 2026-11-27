@@ -4975,6 +4975,38 @@ final class ComposerBotCommandTests: XCTestCase {
         XCTAssertLessThanOrEqual(open.frame.maxX, composer.attachButton.frame.minX)
     }
 
+    func testBotOpenGlassIsNotRebuiltWhenTypingOrUpdatingReadiness() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        composer.accountPalette = MDCPalette.red
+        composer.layoutIfNeeded()
+        let initialUpdateCount = composer.botMiniAppAccentUpdateCount
+
+        composer.textField.text = "a"
+        composer.textViewDidChange()
+        composer.layoutIfNeeded()
+        composer.textField.text = "ab"
+        composer.textViewDidChange()
+        composer.updateComposerActionReadiness()
+        composer.layoutIfNeeded()
+        XCTAssertEqual(composer.botMiniAppAccentUpdateCount, initialUpdateCount)
+
+        composer.accountPalette = MDCPalette.indigo
+        XCTAssertGreaterThan(composer.botMiniAppAccentUpdateCount, initialUpdateCount)
+        if #available(iOS 26.0, *) {
+            XCTAssertTrue(composer.botMiniAppButton.configuration?.baseBackgroundColor?.isEqual(MDCPalette.indigo.tint700) == true)
+        }
+    }
+
     func testBotOpenButtonUsesAccountColorWithWhiteTitleAndLeavesMenuNeutral() throws {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

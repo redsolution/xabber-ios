@@ -2978,6 +2978,9 @@ class ModernXabberInputView: UIView {
     private var presentedBotCommandScope: ComposerBotCommandScope?
     var botMiniAppAction: (() -> Void)? { didSet { updateBotMiniAppAvailability() } }
     var botMiniAppAvailable = false { didSet { updateBotMiniAppAvailability() } }
+    #if DEBUG
+    private(set) var botMiniAppAccentUpdateCount = 0
+    #endif
     let botMiniAppButton: UIButton = {
         let button = UIButton(type: .system)
         button.setTitle(L10n.text("common__action__open", fallback: "Open"), for: .normal)
@@ -4391,6 +4394,9 @@ class ModernXabberInputView: UIView {
     }
 
     private func applyBotMiniAppAccentStyle() {
+        #if DEBUG
+        self.botMiniAppAccentUpdateCount += 1
+        #endif
         let accentColor = self.accountPalette.tint700
         let button = self.botMiniAppButton
         if #available(iOS 26.0, *) {
@@ -4412,8 +4418,13 @@ class ModernXabberInputView: UIView {
         }
     }
 
-    private func refreshDetachedComposerButtonChrome(forceConfigurationUpdate: Bool = false) {
-        self.botShortcutStyleCache.removeAll()
+    private func refreshDetachedComposerButtonChrome(
+        forceConfigurationUpdate: Bool = false,
+        refreshShortcuts: Bool = true
+    ) {
+        if refreshShortcuts {
+            self.botShortcutStyleCache.removeAll()
+        }
         [
             self.attachButton,
             self.timerButton,
@@ -4425,11 +4436,13 @@ class ModernXabberInputView: UIView {
                 forceConfigurationUpdate: forceConfigurationUpdate
             )
         }
-        ModernXabberInputView.applyBotShortcutStyle(to: self.botMiniAppButton,
-            title: L10n.text("common__action__open", fallback: "Open"))
-        ModernXabberInputView.applyBotShortcutStyle(to: self.botCommandButton,
-            title: L10n.text("bot_command_menu", fallback: "Menu"))
-        self.applyBotMiniAppAccentStyle()
+        if refreshShortcuts {
+            ModernXabberInputView.applyBotShortcutStyle(to: self.botMiniAppButton,
+                title: L10n.text("common__action__open", fallback: "Open"))
+            ModernXabberInputView.applyBotShortcutStyle(to: self.botCommandButton,
+                title: L10n.text("bot_command_menu", fallback: "Menu"))
+            self.applyBotMiniAppAccentStyle()
+        }
         if !self.isRecordButtonDetachedChromeHidden {
             ModernXabberInputView.applyDetachedGlassButtonStyle(
                 to: self.recordButton,
@@ -5311,7 +5324,7 @@ class ModernXabberInputView: UIView {
             self.sendButton.setImage(Self.composerActionButtonImage(for: .textSend), for: .normal)
         }
         self.sendButton.imageView?.contentMode = .scaleAspectFit
-        self.refreshDetachedComposerButtonChrome()
+        self.refreshDetachedComposerButtonChrome(refreshShortcuts: false)
     }
     
     final public func updateComposerActionReadiness() {

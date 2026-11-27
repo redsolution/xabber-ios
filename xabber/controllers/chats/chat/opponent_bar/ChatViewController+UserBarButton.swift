@@ -432,19 +432,8 @@ enum ChatNavigationAvatarItemFactory {
         return item
     }
 
-    static func updateBotBadge(_ isBot: Bool, on item: UIBarButtonItem?) {
+    static func updateBotAccessibility(_ isBot: Bool, on item: UIBarButtonItem?) {
         guard let button = item?.customView as? RoundedAvatarButton else { return }
-        let tag = 756_119
-        if isBot {
-            let badge = (button.viewWithTag(tag) as? RoundedStatusView) ?? RoundedStatusView()
-            badge.tag = tag
-            badge.isUserInteractionEnabled = false
-            badge.setStatus(status: .offline, entity: .bot)
-            badge.frame = CGRect(x: controlSize / 2, y: controlSize / 2, width: 14, height: 14)
-            if badge.superview == nil { button.addSubview(badge) }
-        } else {
-            button.viewWithTag(tag)?.removeFromSuperview()
-        }
         let label = "Chat info".localizeString(id: "chat_info", arguments: [])
         let bot = "Bot".localizeString(id: "chat_resource_bot", arguments: [])
         button.accessibilityLabel = isBot ? "\(label), \(bot)" : label
@@ -668,8 +657,8 @@ extension ChatViewController {
                         guard let self,
                               self.owner == observedOwner, self.jid == observedJID,
                               self.conversationType == .regular else { return }
-                        ChatNavigationAvatarItemFactory.updateBotBadge(results.first?.isBot == true,
-                                                                        on: self.navigationAvatarItem)
+                        ChatNavigationAvatarItemFactory.updateBotAccessibility(results.first?.isBot == true,
+                                                                                on: self.navigationAvatarItem)
                     })
                     .disposed(by: navigationAvatarBag)
             }
