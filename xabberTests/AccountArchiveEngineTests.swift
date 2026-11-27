@@ -660,6 +660,37 @@ final class AccountArchiveEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testUnreadTargetReusesCompleteBoundaryWindowForFirstIncoming() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: "101", archiveUpperBound: 102)
+        guard case .verified(let snapshot) = result.state else {
+            return XCTFail("Expected a verified window around the first incoming message")
+        }
+
+        XCTAssertEqual(snapshot.target, .firstUnread(after: ArchiveCursor(rawValue: "100")))
+        XCTAssertEqual(snapshot.messagePrimaryIDs, [
+            "unread-primary-100", "unread-primary-101", "unread-primary-102"
+        ])
+        XCTAssertTrue(snapshot.verifiedSegment.contains(ArchiveCursor(rawValue: "100")!))
+        XCTAssertTrue(snapshot.verifiedSegment.contains(ArchiveCursor(rawValue: "101")!))
+        XCTAssertEqual(result.requests.count, 3,
+            "The validated boundary window already covers the centered context")
+    }
+
+    @MainActor
+    func testUnreadTargetFetchesMissingContextAfterFirstIncoming() async throws {
+        let result = try await unreadContinuationFixture(firstIncomingID: "101")
+        guard case .verified(let snapshot) = result.state else {
+            return XCTFail("Expected a verified window around the first incoming message")
+        }
+
+        XCTAssertEqual(snapshot.messagePrimaryIDs, [
+            "unread-primary-100", "unread-primary-101", "unread-primary-102", "unread-primary-103"
+        ])
+        XCTAssertGreaterThan(result.requests.count, 3,
+            "An incomplete boundary window must fetch the missing centered context")
+    }
+
+    @MainActor
     func testUnreadTargetContinuesFullOutgoingPagesAndCentersFirstProvenIncoming() async throws {
         let result = try await unreadContinuationFixture(firstIncomingID: "105")
         guard case .verified(let snapshot) = result.state else {

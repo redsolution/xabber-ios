@@ -1754,11 +1754,29 @@ actor AccountArchiveEngine {
                         contextAfter: intent.contextAfter,
                         priority: intent.priority
                     )
-                    _ = try await verifyMaterializedTargetWindow(
-                        intent: centered, exactPage: page, connection: connection,
-                        proofFingerprint: proofFingerprint, freshnessToken: freshnessToken,
-                        executionID: executionID, descriptor: descriptor
+                    let existingAdmission = try await repository.verifiedAdmission(
+                        for: centered, freshnessToken: freshnessToken
                     )
+                    let canReuseWindow: Bool
+                    if case .verified(let candidate)? = existingAdmission,
+                       candidate.verifiedSegment.contains(boundary),
+                       candidate.verifiedSegment.contains(incoming.cursor),
+                       let incomingIndex = candidate.messagePrimaryIDs.firstIndex(of: incoming.primaryID) {
+                        let beforeCount = incomingIndex
+                        let afterCount = candidate.messagePrimaryIDs.count - incomingIndex - 1
+                        canReuseWindow =
+                            (beforeCount >= centered.contextBefore || candidate.verifiedSegment.reachesArchiveStart) &&
+                            (afterCount >= centered.contextAfter || candidate.verifiedSegment.reachesLiveEdge)
+                    } else {
+                        canReuseWindow = false
+                    }
+                    if !canReuseWindow {
+                        _ = try await verifyMaterializedTargetWindow(
+                            intent: centered, exactPage: page, connection: connection,
+                            proofFingerprint: proofFingerprint, freshnessToken: freshnessToken,
+                            executionID: executionID, descriptor: descriptor
+                        )
+                    }
                     guard let admission = try await repository.verifiedAdmission(
                         for: centered, freshnessToken: freshnessToken
                     ), case .verified(let snapshot) = admission,
