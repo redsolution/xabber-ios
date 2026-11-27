@@ -2217,6 +2217,7 @@ class ModernXabberInputView: UIView {
             self.recordPanel.update()
             self.recordAndPlayPanel.update()
             self.updateComposerActionColors()
+            self.applyBotMiniAppAccentStyle()
             self.recordButton.setIndicatorColors(
                 core: accountPalette.tint600,
                 halo: accountPalette.tint500
@@ -3330,6 +3331,9 @@ class ModernXabberInputView: UIView {
             if self.botShortcutStyleCache[id] != key {
                 self.botShortcutStyleCache[id] = key
                 Self.applyBotShortcutStyle(to: button, title: title, font: font, horizontalInset: inset)
+                if button === self.botMiniAppButton {
+                    self.applyBotMiniAppAccentStyle()
+                }
             }
             self.setConstraint(constraint, constant: width)
         }
@@ -3596,6 +3600,7 @@ class ModernXabberInputView: UIView {
         self.botCommandButton.tintColor = self.attachButton.tintColor
         ModernXabberInputView.applyBotShortcutStyle(to: self.botCommandButton,
             title: L10n.text("bot_command_menu", fallback: "Menu"))
+        self.applyBotMiniAppAccentStyle()
         self.botCommandButton.translatesAutoresizingMaskIntoConstraints = false
         self.botCommandButton.accessibilityLabel = L10n.text("bot_commands", fallback: "Bot commands")
         self.botCommandButton.accessibilityIdentifier = "chat-bot-commands"
@@ -4385,6 +4390,28 @@ class ModernXabberInputView: UIView {
         )
     }
 
+    private func applyBotMiniAppAccentStyle() {
+        let accentColor = self.accountPalette.tint700
+        let button = self.botMiniAppButton
+        if #available(iOS 26.0, *) {
+            guard let current = button.configuration else { return }
+            var configuration = UIButton.Configuration.prominentGlass()
+            configuration.title = current.title
+            configuration.contentInsets = current.contentInsets
+            configuration.titleTextAttributesTransformer = current.titleTextAttributesTransformer
+            configuration.baseBackgroundColor = accentColor
+            configuration.baseForegroundColor = .white
+            button.configuration = configuration
+        } else {
+            button.setTitleColor(.white, for: .normal)
+            let tintColor = accentColor.withAlphaComponent(0.75)
+            if let effectView = button.subviews.compactMap({ $0 as? UIVisualEffectView }).first,
+               effectView.contentView.backgroundColor?.isEqual(tintColor) != true {
+                effectView.contentView.backgroundColor = tintColor
+            }
+        }
+    }
+
     private func refreshDetachedComposerButtonChrome(forceConfigurationUpdate: Bool = false) {
         self.botShortcutStyleCache.removeAll()
         [
@@ -4402,6 +4429,7 @@ class ModernXabberInputView: UIView {
             title: L10n.text("common__action__open", fallback: "Open"))
         ModernXabberInputView.applyBotShortcutStyle(to: self.botCommandButton,
             title: L10n.text("bot_command_menu", fallback: "Menu"))
+        self.applyBotMiniAppAccentStyle()
         if !self.isRecordButtonDetachedChromeHidden {
             ModernXabberInputView.applyDetachedGlassButtonStyle(
                 to: self.recordButton,

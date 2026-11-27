@@ -4975,6 +4975,74 @@ final class ComposerBotCommandTests: XCTestCase {
         XCTAssertLessThanOrEqual(open.frame.maxX, composer.attachButton.frame.minX)
     }
 
+    func testBotOpenButtonUsesAccountColorWithWhiteTitleAndLeavesMenuNeutral() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        composer.layoutIfNeeded()
+
+        let open = composer.botMiniAppButton
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(open.isHidden)
+        XCTAssertTrue(menu.isHidden)
+
+        func assertOpenAccent(_ palette: MDCPalette, file: StaticString = #filePath, line: UInt = #line) {
+            if #available(iOS 26.0, *) {
+                let configuration = open.configuration
+                XCTAssertNotNil(configuration, file: file, line: line)
+                XCTAssertTrue(configuration?.baseBackgroundColor?.isEqual(palette.tint700) == true, file: file, line: line)
+                XCTAssertTrue(configuration?.baseForegroundColor?.isEqual(UIColor.white) == true, file: file, line: line)
+                XCTAssertEqual(configuration?.title, L10n.text("common__action__open", fallback: "Open"), file: file, line: line)
+                XCTAssertNotNil(configuration?.titleTextAttributesTransformer, file: file, line: line)
+            } else {
+                let effectView = open.subviews.compactMap { $0 as? UIVisualEffectView }.first
+                XCTAssertTrue(effectView?.contentView.backgroundColor?.isEqual(palette.tint700.withAlphaComponent(0.75)) == true, file: file, line: line)
+                XCTAssertTrue(open.titleColor(for: .normal)?.isEqual(UIColor.white) == true, file: file, line: line)
+            }
+        }
+
+        func assertMenuNeutral(file: StaticString = #filePath, line: UInt = #line) {
+            if #available(iOS 26.0, *) {
+                XCTAssertNotNil(menu.configuration, file: file, line: line)
+                XCTAssertNil(menu.configuration?.baseBackgroundColor, file: file, line: line)
+            } else {
+                let effectView = menu.subviews.compactMap { $0 as? UIVisualEffectView }.first
+                XCTAssertTrue(effectView?.contentView.backgroundColor?.isEqual(UIColor.clear) ?? true, file: file, line: line)
+                XCTAssertFalse(menu.titleColor(for: .normal)?.isEqual(UIColor.white) == true, file: file, line: line)
+            }
+        }
+
+        composer.accountPalette = MDCPalette.red
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.red)
+        assertMenuNeutral()
+
+        composer.frame = CGRect(x: 0, y: 600, width: 320, height: 64)
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.red)
+
+        composer.refreshComposerChrome()
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.red)
+        assertMenuNeutral()
+
+        composer.accountPalette = MDCPalette.indigo
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.indigo)
+        assertMenuNeutral()
+    }
+
     func testBotMenuPrecedesAttachmentAndKeyboardPrecedesMicrophone() throws {
         let host = UIViewController()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
