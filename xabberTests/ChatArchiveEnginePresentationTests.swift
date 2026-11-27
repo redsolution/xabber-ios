@@ -40,6 +40,71 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertNil(controller.committedTimelineScope())
     }
 
+    @MainActor
+    func testStaleSynchronizedUnreadProofCannotReplaceVisibleHistory() throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(
+            inMemoryIdentifier: "stale-unread-ui-\(UUID().uuidString)")
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let controller = try controllerWithCommittedMessage()
+        let oldRevision = UUID()
+        let head = ChatArchiveSyncHead(stanzaID: "10", messageID: "retained-message",
+            awaitsFirstPage: false, revision: oldRevision)
+        let chat = LastChatsStorageItem()
+        chat.owner = conversation.owner
+        chat.jid = conversation.jid
+        chat.conversationType = conversation.conversationType
+        chat.primary = LastChatsStorageItem.genPrimary(jid: conversation.jid,
+            owner: conversation.owner, conversationType: conversation.conversationType)
+        chat.archiveSyncHead = head
+        chat.isSynced = true
+        chat.isInitialArchiveLoaded = true
+        try realm.write { realm.add(chat) }
+        let old = try makeSnapshot(generation: 7)
+        let target = ArchiveWindowLocator.firstUnread(after: ArchiveCursor(rawValue: "10")!)
+        let stale = ArchiveWindowSnapshot(messagePrimaryIDs: old.messagePrimaryIDs, target: target,
+            verifiedSegment: old.verifiedSegment, coverageGeneration: old.coverageGeneration,
+            freshnessToken: .synchronizedHead(connectionGeneration: 1, revision: oldRevision,
+                fingerprint: old.freshnessToken.fingerprint))
+        XCTAssertTrue(controller.isSynchronizedArchiveSnapshotCurrent(stale))
+        try realm.write {
+            chat.archiveSyncHead = ChatArchiveSyncHead(stanzaID: "20", messageID: "new",
+                awaitsFirstPage: true)
+            chat.isSynced = false
+        }
+        XCTAssertFalse(controller.isSynchronizedArchiveSnapshotCurrent(stale))
+        let visibleBefore = controller.datasource.map(\.primary)
+        let previousState = controller.archiveWindowState
+        controller.archiveWindowIntent = ArchiveWindowIntent(conversation: conversation, locator: target,
+            contextBefore: 30, contextAfter: 30, priority: .target)
+        controller.archiveWindowStateTask = Task {}
+
+        controller.receiveArchiveWindowState(.verified(stale))
+
+        XCTAssertEqual(controller.datasource.map(\.primary), visibleBefore)
+        XCTAssertEqual(controller.archiveWindowState, previousState)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertNotNil(controller.timelineSession?.verifiedScope,
+            "A stale incoming result must not revoke a different committed window")
+
+        controller.archiveWindowState = .verified(stale)
+        controller.archiveWindowCommittedCoverageGeneration = stale.coverageGeneration
+        let offsetBefore = controller.messagesCollectionView.contentOffset
+        controller.receiveArchiveWindowState(.verified(stale))
+
+        XCTAssertEqual(controller.datasource.map(\.primary), visibleBefore)
+        XCTAssertEqual(controller.messagesCollectionView.contentOffset, offsetBefore)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertEqual(controller.archiveWindowState,
+            .skeleton(reason: .staleFingerprint, target: target))
+        XCTAssertNil(controller.archiveWindowCommittedCoverageGeneration)
+        XCTAssertNil(controller.timelineSession?.verifiedScope)
+        XCTAssertFalse(controller.canAdvanceReadStateFromVisiblePresentation())
+        controller.archiveWindowStateTask?.cancel()
+        controller.archiveWindowStateTask = nil
+    }
+
     private let conversation = ArchiveConversationKey(
         owner: "romeo@example.org",
         jid: "juliet@example.org",

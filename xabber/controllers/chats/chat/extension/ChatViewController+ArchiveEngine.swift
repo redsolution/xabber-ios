@@ -3742,6 +3742,41 @@ extension ChatViewController {
         drainTimelinePresentationLanesAfterAnchorTerminal()
     }
 
+    internal func isSynchronizedArchiveSnapshotCurrent(_ snapshot: ArchiveWindowSnapshot) -> Bool {
+        guard case .synchronizedHead(_, let revision, _) = snapshot.freshnessToken else { return true }
+        guard let realm = try? WRealm.safe(),
+              let chat = realm.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(
+                    jid: jid, owner: owner, conversationType: conversationType)),
+              chat.owner == owner, chat.jid == jid, chat.conversationType == conversationType,
+              chat.isSynced, chat.isInitialArchiveLoaded,
+              let head = chat.archiveSyncHead, !head.awaitsFirstPage else { return false }
+        return head.revision == revision
+    }
+
+    private func refreshStaleSynchronizedArchiveSnapshot(_ snapshot: ArchiveWindowSnapshot) {
+        if case .verified(let current) = archiveWindowState,
+           current != snapshot, isSynchronizedArchiveSnapshotCurrent(current) {
+            return
+        }
+        if case .verified(let current) = archiveWindowState,
+           case .synchronizedHead = current.freshnessToken,
+           !isSynchronizedArchiveSnapshotCurrent(current) {
+            // Retain the already presented rows, but revoke the stale proof
+            // synchronously before any read or further UIKit commit can use it.
+            retainArchiveHistoryVisibleMessages()
+            archiveWindowApplyGeneration &+= 1
+            cancelDatasetMappingJobs()
+            invalidateArchiveEngineVerifiedScope()
+            archiveWindowPendingSnapshot = nil
+            archiveWindowCommittedCoverageGeneration = nil
+            archiveWindowState = .skeleton(reason: .staleFingerprint, target: current.target)
+        }
+        guard let account = AccountManager.shared.find(for: owner) else { return }
+        let conversation = archiveEngineConversationKey
+        Task { await account.archiveEngine.syncHeadDidChange(for: conversation) }
+    }
+
     internal func receiveArchiveWindowState(_ state: ArchiveWindowState) {
         assert(Thread.isMainThread)
         guard archiveWindowStateTask != nil,
@@ -3750,6 +3785,11 @@ extension ChatViewController {
                 state: state,
                 for: archiveWindowIntent
               ) else {
+            return
+        }
+        if case .verified(let snapshot) = state,
+           !isSynchronizedArchiveSnapshotCurrent(snapshot) {
+            refreshStaleSynchronizedArchiveSnapshot(snapshot)
             return
         }
         if case .verified(let incoming) = state,
@@ -4879,6 +4919,10 @@ extension ChatViewController {
                                   current == snapshot else {
                                 return false
                             }
+                            guard self.isSynchronizedArchiveSnapshotCurrent(snapshot) else {
+                                self.refreshStaleSynchronizedArchiveSnapshot(snapshot)
+                                return false
+                            }
                             if let committed = commitReceipt.snapshot {
                                 return session.snapshot.generation == committed.generation
                             }
@@ -4928,6 +4972,10 @@ extension ChatViewController {
                                     applyGeneration: applyGeneration,
                                     session: session
                                 )
+                                return
+                            }
+                            guard self.isSynchronizedArchiveSnapshotCurrent(snapshot) else {
+                                self.refreshStaleSynchronizedArchiveSnapshot(snapshot)
                                 return
                             }
                             self.archiveWindowCommittedCoverageGeneration =

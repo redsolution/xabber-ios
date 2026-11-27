@@ -693,6 +693,41 @@ final class AccountArchiveEngineTests: XCTestCase {
         XCTAssertEqual(requestCount, 0)
     }
 
+    func testChangedSyncHeadRevalidatesPreviouslyAdmittedUnreadWindow() async throws {
+        let repository = ArchiveEngineRepositorySpy()
+        let old = makeSnapshot(sessionGeneration: 1)
+        let target = ArchiveWindowLocator.firstUnread(after: try XCTUnwrap(ArchiveCursor(rawValue: "10")))
+        let snapshot = ArchiveWindowSnapshot(messagePrimaryIDs: old.messagePrimaryIDs,
+            target: target, verifiedSegment: old.verifiedSegment,
+            coverageGeneration: old.coverageGeneration, freshnessToken: old.freshnessToken)
+        let revision = UUID()
+        await repository.setSnapshot(snapshot)
+        await repository.setFirstPageSyncClaim(.init(revision: revision, awaitsFirstPage: false))
+        await repository.setSynchronizedHead(revision: revision, fingerprint: old.freshnessToken.fingerprint)
+        let transport = FailingArchiveEngineTransport(error: .timeout)
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, retryClock: .immediate)
+        let intent = ArchiveWindowIntent(conversation: conversation, locator: target,
+            contextBefore: 30, contextAfter: 30, priority: .target)
+        await engine.connectionDidBecomeReady(generation: 2)
+        await submit(engine, intent)
+        await engine.waitUntilIdleForTesting()
+        guard case .verified(let initial) = await engine.currentState(for: conversation),
+              case .synchronizedHead = initial.freshnessToken else {
+            return XCTFail("Expected locally verified unread window")
+        }
+
+        await repository.setFirstPageSyncClaim(.init(revision: UUID(), awaitsFirstPage: true))
+        await engine.syncHeadDidChange(for: conversation)
+        await engine.waitUntilIdleForTesting()
+
+        let count = await transport.requestCount
+        XCTAssertGreaterThan(count, 0, "A changed head must not keep an old sync proof as current")
+        if case .verified(let current) = await engine.currentState(for: conversation) {
+            XCTAssertNotEqual(current.freshnessToken, initial.freshnessToken)
+        }
+    }
+
     @MainActor
     func testUnreadTargetReusesCompleteBoundaryWindowForFirstIncoming() async throws {
         let result = try await unreadContinuationFixture(firstIncomingID: "101", archiveUpperBound: 102)

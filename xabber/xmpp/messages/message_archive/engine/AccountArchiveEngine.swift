@@ -260,7 +260,15 @@ actor AccountArchiveEngine {
               let intent = latestIntentByConversation[conversation] else { return }
         switch intent.locator {
         case .latest, .firstUnread(.none): break
-        case .firstUnread(.some), .older, .newer, .gap, .archiveID, .timestamp:
+        case .firstUnread(.some):
+            if case .verified(let snapshot) = states[conversation],
+               case .synchronizedHead = snapshot.freshnessToken {
+                scheduleBackgroundFirstPageRepair(for: conversation)
+                break
+            }
+            if case .verified = states[conversation] { scheduleBackgroundFirstPageRepair(for: conversation) }
+            return
+        case .older, .newer, .gap, .archiveID, .timestamp:
             if case .verified = states[conversation] { scheduleBackgroundFirstPageRepair(for: conversation) }
             return
         }
