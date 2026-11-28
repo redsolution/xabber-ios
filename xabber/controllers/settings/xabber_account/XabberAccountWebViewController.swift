@@ -191,6 +191,22 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     value = ["status": "reset"]
                 #endif
                 case "catalog": value = try Self.json(await service.catalog(jid: jid))
+                case "previewSubscriptionOffers":
+                    guard let self, await service.authorize(jid: jid) != nil else { throw ServicesPurchaseService.ServiceError.authorization }
+                    guard !SubscribtionsManager.shared.subscriptionPresentationState(for: jid).isExternallyManaged else {
+                        reply(nil, "This subscription is managed outside the App Store."); return
+                    }
+                    if self.presentedViewController != nil {
+                        value = ["status": "busy", "jid": jid, "purchasesEnabled": false]
+                    } else {
+                        let offers = ServicesSubscriptionOffersViewController(accountJID: jid)
+                        let navigation = UINavigationController(rootViewController: offers)
+                        navigation.modalPresentationStyle = .pageSheet
+                        navigation.sheetPresentationController?.detents = [.medium(), .large()]
+                        navigation.sheetPresentationController?.prefersGrabberVisible = true
+                        self.present(navigation, animated: true)
+                        value = ["status": "presented", "jid": jid, "purchasesEnabled": false]
+                    }
                 case "purchase":
                     guard let id = request["productID"] as? String, !id.isEmpty else { reply(nil, "Choose a supported product."); return }
                     value = try Self.json(await service.purchase(productID: id, jid: jid))
@@ -315,5 +331,135 @@ enum ServicesCabinetPresentation {
     static func title(for breadcrumb: String?) -> String {
         let value = breadcrumb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value.isEmpty || value == "Account" ? "Xabber Account" : value
+    }
+}
+
+struct ServicesSubscriptionOfferCatalog {
+    struct Row: Equatable {
+        let id: String
+        let name: String
+        let period: String
+        let storePrice: String?
+    }
+    let name: String
+    let description: String?
+    let rows: [Row]
+
+    init(product: APIProduct, storePrices: [String: String]) {
+        name = product.displayName
+        description = product.description
+        rows = product.group == "ios" ? product.prices.map { price in
+            let id = SubscribtionsManager.storeKitProductIdentifier(productId: product.productId, priceId: price.priceId)
+            // API amounts are not authoritative App Store quotes.
+            return Row(id: id, name: price.name, period: price.period, storePrice: storePrices[id])
+        } : []
+    }
+}
+
+/// A browse-only fallback while the App Store catalog is unavailable. It has
+/// no purchase or restoration action and never changes account entitlements.
+final class ServicesSubscriptionOffersViewController: UITableViewController {
+    typealias Loader = @MainActor (String) async throws -> ServicesSubscriptionOfferCatalog
+    let accountJID: String
+    private let loader: Loader
+    private var loadTask: Task<Void, Never>?
+    private var catalog: ServicesSubscriptionOfferCatalog?
+    private(set) var selectedOfferID: String?
+
+    init(accountJID: String, loader: Loader? = nil) {
+        self.accountJID = accountJID
+        self.loader = loader ?? Self.liveCatalog
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    deinit { loadTask?.cancel() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Subscription offers"
+        tableView.accessibilityIdentifier = "servicesOffers.table"
+        tableView.backgroundColor = .systemGroupedBackground
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 64
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(closePreview))
+        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "servicesOffers.done"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Reload", style: .plain, target: self, action: #selector(reloadOffers))
+        reloadOffers()
+    }
+
+    @objc private func closePreview() { dismiss(animated: true) }
+
+    @objc private func reloadOffers() {
+        loadTask?.cancel()
+        let indicator = UIActivityIndicatorView(style: .medium)
+        indicator.startAnimating()
+        tableView.backgroundView = indicator
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await loader(accountJID)
+                guard !Task.isCancelled else { return }
+                catalog = result
+                selectedOfferID = result.rows.first?.id
+                tableView.backgroundView = nil
+                tableView.reloadData()
+                if result.rows.isEmpty { showMessage("No subscription offers are configured right now.") }
+            } catch {
+                guard !Task.isCancelled else { return }
+                showMessage("We couldn’t load subscription offers. Please try Reload.")
+            }
+        }
+    }
+
+    private func showMessage(_ text: String) {
+        let label = UILabel()
+        label.text = text
+        label.textAlignment = .center
+        label.textColor = .secondaryLabel
+        label.numberOfLines = 0
+        tableView.backgroundView = label
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 1 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { catalog?.rows.count ?? 0 }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { catalog?.name }
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard let catalog else { return nil }
+        var parts = [catalog.description].compactMap { $0 }
+        if catalog.rows.allSatisfy({ $0.storePrice == nil }) { parts.append("App Store prices are currently unavailable.") }
+        parts.append("Purchases are disabled in this preview.")
+        parts.append(accountJID)
+        return parts.joined(separator: "\n\n")
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        guard let offer = catalog?.rows[indexPath.row] else { return cell }
+        cell.textLabel?.text = offer.name
+        cell.textLabel?.font = .preferredFont(forTextStyle: .body)
+        cell.detailTextLabel?.text = offer.storePrice ?? "App Store price unavailable"
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        cell.accessoryType = selectedOfferID == offer.id ? .checkmark : .none
+        cell.accessibilityIdentifier = "servicesOffers.\(offer.id)"
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard let offer = catalog?.rows[indexPath.row] else { return }
+        selectedOfferID = offer.id
+        tableView.deselectRow(at: indexPath, animated: true)
+        tableView.reloadData()
+    }
+
+    private static func liveCatalog(jid: String) async throws -> ServicesSubscriptionOfferCatalog {
+        guard await ServicesPurchaseService.shared.authorize(jid: jid) != nil else { throw ServicesPurchaseService.ServiceError.authorization }
+        let manager = SubscribtionsManager.shared
+        let result: SubscriptionCatalogFetchResult = await withCheckedContinuation { continuation in
+            manager.fetchProducts(jid: jid) { continuation.resume(returning: $0) }
+        }
+        guard let product = result.product, product.group == "ios" else { throw ServicesPurchaseService.ServiceError.catalog }
+        return ServicesSubscriptionOfferCatalog(product: product, storePrices: Dictionary(manager.products.map { ($0.id, $0.displayPrice) }, uniquingKeysWith: { first, _ in first }))
     }
 }

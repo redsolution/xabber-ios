@@ -7,6 +7,40 @@ import JavaScriptCore
 
 @MainActor
 final class ServicesCabinetIntegrationTests: XCTestCase {
+    func testNativeOfferPreviewKeepsAPIPeriodsWithoutInventingAppStorePrices() {
+        let product = offerPreviewProduct
+        let offers = ServicesSubscriptionOfferCatalog(product: product, storePrices: [:])
+        XCTAssertEqual(offers.rows.map(\.name), ["Monthly", "Yearly"])
+        XCTAssertEqual(offers.rows.map(\.period), ["monthly", "yearly"])
+        XCTAssertTrue(offers.rows.allSatisfy { $0.storePrice == nil })
+        let localized = ServicesSubscriptionOfferCatalog(product: product, storePrices: ["com_xabber_premium_account.monthly": "€4,99"])
+        XCTAssertEqual(localized.rows.first?.storePrice, "€4,99")
+        XCTAssertNil(localized.rows.last?.storePrice)
+    }
+
+    func testNativeOffersPreviewIsAccountBoundAndSelectableWithoutPurchaseControls() async {
+        let loaded = expectation(description: "Read-only catalog loaded")
+        let controller = ServicesSubscriptionOffersViewController(accountJID: "alice@example.com", loader: { jid in
+            XCTAssertEqual(jid, "alice@example.com")
+            loaded.fulfill()
+            return ServicesSubscriptionOfferCatalog(product: self.offerPreviewProduct, storePrices: [:])
+        })
+        controller.loadViewIfNeeded()
+        await fulfillment(of: [loaded], timeout: 2)
+        XCTAssertEqual(controller.tableView.numberOfRows(inSection: 0), 2)
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "servicesOffers.done")
+        XCTAssertNil(controller.toolbarItems)
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        XCTAssertEqual(controller.selectedOfferID, "com_xabber_premium_account.yearly")
+    }
+
+    private var offerPreviewProduct: APIProduct {
+        .init(id: 1, productId: "com_xabber_premium_account", displayName: "Premium", group: "ios", weight: 2,
+              description: "Premium plan", priceDescription: nil, isDefault: false, includes: nil,
+              prices: [.init(name: "Monthly", price: "$5 API value", priceId: "monthly", priceDescription: nil, period: "monthly"),
+                       .init(name: "Yearly", price: "$50 API value", priceId: "yearly", priceDescription: nil, period: "yearly")])
+    }
+
     func testEmbedForwardsTrustedHeaderAppearanceAndReset() throws {
         let context = try cabinetAppearanceContext()
         context.evaluateScript("""

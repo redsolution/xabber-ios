@@ -1,0 +1,11 @@
+# Native subscription offers preview — 2026-11-28
+
+Complete. Andrew accepted the Stripe Subscriptions UI checkpoint (`a6f6fb2`; checkpoint commit `1d1d058` in the cabinet), then requested that free-account Upgrade show subscription offers on iOS without buying anything.
+
+Diagnosis: the link reaches Subscribe, but ServicesPurchaseService.catalog filters against StoreKit's returned products; the current simulator receives zero products. The public iOS API catalog still has Monthly and Yearly under com_xabber_premium_account. Keep these periods visible without treating API/Stripe numbers as App Store quotes.
+
+Owner: native UI, shared with the cabinet. Igor-specific vault paths from AGENTS.md are unavailable here; this note and frontend docs preserve the cross-repository contract. Implemented a native inset-grouped read-only offers chooser bound to the captured cabinet JID, showing API periods and StoreKit prices only when available. No purchase/restore controls. Optional previewSubscriptionOffers bridge action is called once when the cabinet offer has no StoreKit products; older hosts retain an inline API-period fallback. Real StoreKit purchase path remains unchanged when products exist. No simulated purchases or DXS entitlement changes.
+
+Verification: 82 frontend tests passed, including API-period fallback and source guards. The native integration selection built successfully: 28 passed, four local StoreKit fixture tests skipped, no compiler/linker errors. Covered offer mapping, price authority, account binding, selection and no purchase controls. Installed the existing free app with its normal Xabber name and preserved login, deployed cabinet `7e22451` and clicked Upgrade from the free overview to verify the native Monthly/Yearly chooser. The correct test202611281 account appears in the footer, App Store prices remain explicitly unavailable, and the chooser is left open for Andrew. Default build configs were restored after temporary isolated identity changes.
+
+Portable contract and screenshot: xabber-services-ui/docs/ios-offer-preview.md. This is a custom native UIKit browsing sheet, not Apple's payment confirmation sheet and not evidence of sandbox purchase fulfillment.
