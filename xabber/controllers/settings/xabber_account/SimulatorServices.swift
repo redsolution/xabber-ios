@@ -234,7 +234,7 @@ final class SimulatorServices {
     static var apiProduct: APIProduct {
         .init(id: 25, productId: productID, displayName: "Premium (Simulator)", group: "ios", weight: 2,
               description: "Local simulator subscription", priceDescription: nil, isDefault: false,
-              includes: ["3 GB File Storage", "Unlimited Message Storage", "Safe Link Relay", "Premium Support"],
+              includes: ["3 GB File Storage", "Unlimited Message Storage", "Enhanced App Security", "Safe Link Relay", "Privacy proxy", "Premium Support"],
               prices: [.init(name: "Monthly", price: "5", priceId: "monthly", priceDescription: nil, period: "monthly"),
                        .init(name: "Yearly", price: "50", priceId: "yearly", priceDescription: nil, period: "yearly")])
     }
@@ -249,10 +249,10 @@ final class SimulatorServices {
         let state = store.presentation(jid: jid)
         let active = state.hasActiveEntitlement
         let basic: [String: Any] = ["product_id": "basic", "group": "basic", "default": true, "display_name": "Basic", "weight": 0,
-             "prices": [], "services": [["service": "gallery", "attributes": ["storage": SimulatorSubscriptionStore.basicStorageMiB]], ["service": "xabber", "attributes": ["message_retention": 30]]], "includes": ["Safe Link Relay", "Basic Support"]]
+             "prices": [], "services": [["service": "gallery", "attributes": ["storage": SimulatorSubscriptionStore.basicStorageMiB]], ["service": "xabber", "attributes": ["message_retention": 30]]], "includes": ["Safe Link Relay", "Privacy proxy", "Basic Support"]]
         let premium: [String: Any] = ["product_id": Self.productID, "group": "ios", "default": false, "display_name": "Premium", "weight": 2,
              "prices": [["price_id": "monthly", "name": "Monthly", "period": "monthly", "price": 5], ["price_id": "yearly", "name": "Yearly", "period": "yearly", "price": 50]],
-             "services": [["service": "gallery", "attributes": ["storage": 3072]], ["service": "xabber", "attributes": ["message_retention": "Unlimited"]]], "includes": ["3 GB File Storage", "Safe Link Relay", "Premium Support"]]
+             "services": [["service": "gallery", "attributes": ["storage": 3072]], ["service": "xabber", "attributes": ["message_retention": "Unlimited"]]], "includes": Self.apiProduct.includes ?? []]
         func collection(_ values: [[String: Any]]) -> [String: Any] { ["results": values, "next": NSNull()] }
         let data: Any
         switch route {

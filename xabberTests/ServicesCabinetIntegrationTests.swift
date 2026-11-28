@@ -509,6 +509,20 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(attributes["storage"] as? Int, 300)
     }
 
+    func testSimulatorBenefitListsIncludeSecurityAndPrivacyConsistently() throws {
+        let native = try XCTUnwrap(SimulatorServices.apiProduct.includes)
+        XCTAssertTrue(native.contains("Enhanced App Security"))
+        XCTAssertTrue(native.contains("Privacy proxy"))
+        let local = SimulatorServices()
+        for (group, expected) in [("basic", ["Privacy proxy"]), ("ios", ["Enhanced App Security", "Privacy proxy"])] {
+            let reply = try local.api(jid: "benefits@dxs.xabber.com", method: "get", path: "/api/v1/accounts/products/", params: ["group": group])
+            let data = try XCTUnwrap(reply["data"] as? [String: Any])
+            let product = try XCTUnwrap((data["results"] as? [[String: Any]])?.first)
+            let includes = try XCTUnwrap(product["includes"] as? [String])
+            for feature in expected { XCTAssertTrue(includes.contains(feature), "Missing \(feature) in \(group)") }
+        }
+    }
+
     func testSimulatorEntitlementsAreAccountScopedAndResetWithoutRealState() {
         let defaults = UserDefaults(suiteName: "xabber.simulator.services.unit-tests")!
         let store = SimulatorSubscriptionStore(defaults: defaults)
