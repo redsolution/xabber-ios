@@ -96,22 +96,42 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         let cabinet = XabberAccountWebViewController()
         let navigation = UINavigationController(rootViewController: cabinet)
         navigation.navigationBar.tintColor = .white
-        for (background, expected) in [("grouped", UIColor.systemGroupedBackground), ("surface", UIColor.secondarySystemGroupedBackground)] {
-            XCTAssertTrue(cabinet.applyCabinetAppearance(headerBackground: background))
-            XCTAssertEqual(navigation.navigationBar.tintColor, .label)
-            navigation.navigationBar.tintColor = .white
-            cabinet.viewDidAppear(false)
-            XCTAssertEqual(navigation.navigationBar.tintColor, .label)
-            let appearances = [cabinet.navigationItem.standardAppearance, cabinet.navigationItem.scrollEdgeAppearance,
-                               cabinet.navigationItem.compactAppearance, cabinet.navigationItem.compactScrollEdgeAppearance]
-            for appearance in appearances {
-                let actual = try XCTUnwrap(appearance?.backgroundColor)
-                XCTAssertEqual(appearance?.titleTextAttributes[.foregroundColor] as? UIColor, .label)
-                for style in [UIUserInterfaceStyle.light, .dark] {
-                    let traits = UITraitCollection(userInterfaceStyle: style)
-                    XCTAssertEqual(actual.resolvedColor(with: traits), expected.resolvedColor(with: traits))
+        for style in [UIUserInterfaceStyle.light, .dark, .light] {
+            cabinet.overrideUserInterfaceStyle = style
+            for (background, expected) in [("grouped", UIColor.systemGroupedBackground), ("surface", UIColor.secondarySystemGroupedBackground)] {
+                XCTAssertTrue(cabinet.applyCabinetAppearance(headerBackground: background))
+                XCTAssertEqual(navigation.navigationBar.tintColor, .label)
+                navigation.navigationBar.tintColor = .white
+                cabinet.viewDidAppear(false)
+                XCTAssertEqual(navigation.navigationBar.tintColor, .label)
+                let appearances = [cabinet.navigationItem.standardAppearance, cabinet.navigationItem.scrollEdgeAppearance,
+                                   cabinet.navigationItem.compactAppearance, cabinet.navigationItem.compactScrollEdgeAppearance]
+                for appearance in appearances {
+                    let actual = try XCTUnwrap(appearance?.backgroundColor)
+                    XCTAssertEqual(appearance?.titleTextAttributes[.foregroundColor] as? UIColor, .label)
+                    XCTAssertEqual(actual, expected.resolvedColor(with: cabinet.traitCollection))
                 }
             }
+        }
+    }
+
+    func testLightCabinetHeaderStaysWhiteWhenTheBarRendersInAnotherTraitContext() throws {
+        let cabinet = XabberAccountWebViewController()
+        cabinet.overrideUserInterfaceStyle = .light
+        cabinet.loadViewIfNeeded()
+        XCTAssertTrue(cabinet.applyCabinetAppearance(headerBackground: "surface"))
+        let appearance = try XCTUnwrap(cabinet.navigationItem.standardAppearance)
+        let color = try XCTUnwrap(appearance.backgroundColor)
+        // UIKit can render the navigation bar outside the content's trait
+        // context. Its backing color must already represent the light page.
+        UITraitCollection(userInterfaceStyle: .dark).performAsCurrent {
+            let rendered = UIColor(cgColor: color.cgColor)
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            XCTAssertTrue(rendered.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+            XCTAssertEqual(red, 1, accuracy: 0.001)
+            XCTAssertEqual(green, 1, accuracy: 0.001)
+            XCTAssertEqual(blue, 1, accuracy: 0.001)
+            XCTAssertEqual(alpha, 1, accuracy: 0.001)
         }
     }
 

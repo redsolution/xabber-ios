@@ -92,7 +92,10 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         headerBackground = background
         let appearance = UINavigationBarAppearance()
         appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = background.color
+        // The shared navigation bar may render in a different trait context
+        // from the cabinet sheet. Resolve here instead of deferring the color
+        // to that context; lifecycle/trait changes reapply the current style.
+        appearance.backgroundColor = background.color.resolvedColor(with: traitCollection)
         appearance.shadowColor = .clear
         appearance.titleTextAttributes = [.foregroundColor: UIColor.label]
         if let bar = navigationController?.navigationBar {
