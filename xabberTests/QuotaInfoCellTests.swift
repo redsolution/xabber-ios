@@ -2,6 +2,31 @@ import XCTest
 @testable import xabber
 
 final class QuotaInfoCellTests: XCTestCase {
+    func testBinarySizesUsePowerOf1024ThresholdsAndTwoDecimals() {
+        let sizes: [(Int, String)] = [
+            (0, "0 B"), (1, "1.00 B"), (1023, "1023.00 B"),
+            (1024, "1.00 KiB"), (1024 * 1024, "1.00 MiB"),
+            (300 * 1024 * 1024, "300.00 MiB"),
+            (3 * 1024 * 1024 * 1024, "3.00 GiB"),
+            (3_000_000_000, "2.79 GiB"),
+            (1024 * 1024 * 1024 * 1024, "1.00 TiB")
+        ]
+        for (bytes, expected) in sizes {
+            XCTAssertEqual(AccountQuotaStorageItem.beautify(size: bytes), expected, "\(bytes) bytes")
+        }
+    }
+
+    func testCloudStorageQuotaMatchesSettingsForRealThreeGiBAllowance() {
+        let bytes = 3 * 1024 * 1024 * 1024
+        let item = AccountQuotaStorageItem()
+        item.quotaBytes = bytes
+        let settings = SettingsCloudStorageQuotaDisplayState.resolve(hasCachedQuota: true, quotaBytes: bytes,
+            isRefreshing: false, lastRefreshFailed: false, isAvailable: true)
+        XCTAssertEqual(item.quota, "3.00 GiB")
+        XCTAssertEqual(item.quota, settings.detailText)
+        XCTAssertEqual(QuotaInfoCellPresentation.quotaText(used: "0 B", quotaBytes: bytes), "0 B of 3.00 GiB")
+    }
+
     func testQuotaTextUsesUnlimitedLabelForNegativeQuota() {
         var formattedValues: [Int] = []
         let text = QuotaInfoCellPresentation.quotaText(

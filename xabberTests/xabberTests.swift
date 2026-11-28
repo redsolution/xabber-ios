@@ -40354,29 +40354,29 @@ private final class FakeAccountNetworkPathMonitor: AccountNetworkPathMonitoring 
 }
 
 final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
-    func testCachedQuotaShowsOnlyMaximumInDecimalMegabytes() {
+    func testCachedQuotaShowsOnlyMaximumInBinaryMebibytes() {
         let state = SettingsCloudStorageQuotaDisplayState.resolve(
             hasCachedQuota: true,
-            quotaBytes: 300_000_000,
+            quotaBytes: 300 * 1024 * 1024,
             isRefreshing: false,
             lastRefreshFailed: false,
             isAvailable: true
         )
 
-        XCTAssertEqual(state.detailText, "300 MB")
+        XCTAssertEqual(state.detailText, "300.00 MiB")
         XCTAssertEqual(state.iconName, "custom.cloud.square.fill")
     }
 
-    func testCachedQuotaShowsOnlyMaximumInDecimalGigabytes() {
+    func testCachedQuotaShowsOnlyMaximumInBinaryGibibytes() {
         let state = SettingsCloudStorageQuotaDisplayState.resolve(
             hasCachedQuota: true,
-            quotaBytes: 3_000_000_000,
+            quotaBytes: 3 * 1024 * 1024 * 1024,
             isRefreshing: false,
             lastRefreshFailed: false,
             isAvailable: true
         )
 
-        XCTAssertEqual(state.detailText, "3 GB")
+        XCTAssertEqual(state.detailText, "3.00 GiB")
     }
 
     func testRefreshingWithoutCachedQuotaShowsUpdating() {
@@ -40436,7 +40436,7 @@ final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
             isAvailable: true
         )
 
-        XCTAssertEqual(state.detailText, "0 MB")
+        XCTAssertEqual(state.detailText, "0 B")
     }
 
     func testPremiumGalleryUsesBadgeIconWithoutPrefixingQuotaDetail() {
@@ -40449,7 +40449,7 @@ final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
             galleryType: .premium
         )
 
-        XCTAssertEqual(state.detailText, "300 MB")
+        XCTAssertEqual(state.detailText, "286.10 MiB")
         XCTAssertEqual(state.iconName, "custom.cloud.square.fill.badge.checkmark")
     }
 
@@ -40475,7 +40475,7 @@ final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
         XCTAssertEqual(noCacheState.iconName, "custom.cloud.square.fill.badge.checkmark")
         XCTAssertEqual(
             cachedState.detailText,
-            "3 GB"
+            "2.79 GiB"
         )
         XCTAssertEqual(cachedState.iconName, "custom.cloud.square.fill.badge.checkmark")
     }

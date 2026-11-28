@@ -84,16 +84,7 @@ struct SettingsCloudStorageQuotaDisplayState: Equatable {
         guard quotaBytes >= 0 else {
             return L10n.text("simple__text__unlimited", fallback: "Unlimited")
         }
-        guard quotaBytes > 0 else {
-            return L10n.text("settings__cloud_storage__zero_quota", fallback: "0 MB")
-        }
-
-        return L10n.formatters
-            .byteCountFormatter(
-                countStyle: .decimal,
-                allowedUnits: [.useMB, .useGB]
-            )
-            .string(fromByteCount: Int64(quotaBytes))
+        return AccountQuotaStorageItem.beautify(size: quotaBytes)
     }
 }
 
