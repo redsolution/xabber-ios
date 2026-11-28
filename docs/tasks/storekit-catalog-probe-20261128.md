@@ -22,3 +22,13 @@ The diagnostic test built and passed (one test; no compiler/linker errors). It w
 ## Next step
 
 Use the configured identifiers above. Confirm the registered app/product relationship and sandbox readiness in App Store Connect if necessary, then test on a fresh account with an actual sandbox transaction. Do not treat local Xcode StoreKit simulation as proof of DXS/App Store fulfillment, or guess new API mappings based on an empty simulator response.
+
+## Corrected diagnosis after original-app control
+
+Andrew recalled working prices in October. `docs/services-cabinet-integration.md` records the October 27 live cabinet displaying $5.00/month and $50.00/year and reaching Apple's sign-in prompt, before the local StoreKit fixture was added. The actual installed app identity was `xabber.ios`, not the `com.xabber.ios` value in common_config.plist. The probe above therefore did not test the original app identity.
+
+On November 28, launched the existing `xabber.ios` installation explicitly, without rebuilding, replacing its data, enabling simulator services, or making a purchase. Its native Premium screen returned localized $5.00 monthly and $50.00 yearly prices, the calculated yearly saving, and an enabled **Subscribe for $50.00** button. This differs from the isolated `xabber.ios.cabinetfree20261128` installation, whose rows use API fallback amounts and whose button says **Product Unavailable**. Both installed binaries are ad hoc signed; this control does not support blaming signing alone.
+
+The live catalog closure in ServicesPurchaseService is unchanged from October 27 commit `77fa60b2`. The isolated test bundle identity introduced for account/data separation is the actionable difference: it is not the app identity associated with the existing StoreKit products. Do not change API product mappings or treat the cabinet fallback as a fix for app identity. Use the original registered identity for real sandbox catalog/purchase verification while preserving existing app/account data. Apple's matching-bundle requirement is documented in [TN3186](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox).
+
+An earlier attempted original-app check had unintentionally retained the cabinet-free MCP profile and is not valid control evidence. The successful control explicitly created and activated `original-catalog`, verified its bundleId, and checked the launch response reporting `xabber.ios`. Left the original app on its working native Premium offers screen. No Subscribe, restore, Apple sign-in or payment action was taken.
