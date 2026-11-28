@@ -15,9 +15,11 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     private let statusLabel = UILabel()
     private var breadcrumbDepth = 0
     private var authorizationRenewals = 0
+    private var headerBackground = ServicesCabinetPresentation.HeaderBackground.surface
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        applyCabinetAppearance(headerBackground: headerBackground.rawValue)
         #if DEBUG && targetEnvironment(simulator)
         if SimulatorServicesMode.enabled { navigationItem.prompt = "Simulator test · no charges" }
         #endif
@@ -58,6 +60,24 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         // Nested pages use the cabinet's breadcrumb Back. At the root the
         // standard navigation gesture may exit to Settings.
         navigationController?.interactivePopGestureRecognizer?.isEnabled = breadcrumbDepth <= 1
+    }
+
+    /// Appearance belongs to this cabinet item, so it cannot recolor Settings
+    /// or other controllers sharing the same navigation controller.
+    @discardableResult
+    func applyCabinetAppearance(headerBackground value: String?) -> Bool {
+        guard let value, let background = ServicesCabinetPresentation.HeaderBackground(rawValue: value) else { return false }
+        headerBackground = background
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = background.color
+        appearance.shadowColor = .clear
+        navigationItem.standardAppearance = appearance
+        navigationItem.scrollEdgeAppearance = appearance
+        navigationItem.compactAppearance = appearance
+        navigationItem.compactScrollEdgeAppearance = appearance
+        viewIfLoaded?.backgroundColor = background.color
+        return true
     }
 
     @objc private func backButtonTapped() {
@@ -136,6 +156,9 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     self?.updateBackGesture()
                     self?.title = ServicesCabinetPresentation.title(for: breadcrumbs.last?["name"] as? String)
                     value = ["status": "updated"]
+                case "appearance":
+                    let applied = self?.applyCabinetAppearance(headerBackground: request["headerBackground"] as? String) == true
+                    value = ["status": applied ? "updated" : "ignored"]
                 case "embeddedUnauthorized":
                     guard let self, self.authorizationRenewals == 0 else { reply(nil, "Authorization rejected."); return }
                     self.authorizationRenewals += 1
@@ -260,6 +283,8 @@ enum ServicesCabinetEmbed {
                     color: response.color, platform: 'ios'}, cabinetOrigin);
               } else if (data.type === 'BREADCRUMBS') {
                 await send({action: 'breadcrumbs', breadcrumbs: data.breadcrumbs});
+              } else if (data.type === 'CABINET_APPEARANCE') {
+                await send({action: 'appearance', headerBackground: data.headerBackground}).catch(() => {});
               } else if (data.type === 'ACCOUNT_UNAUTHORIZED') {
                 await send({action: 'embeddedUnauthorized'});
                 window.location.reload();
@@ -276,6 +301,17 @@ enum ServicesCabinetEmbed {
 
 /// Document titles are build metadata until the cabinet sends route breadcrumbs.
 enum ServicesCabinetPresentation {
+    enum HeaderBackground: String {
+        case surface, grouped
+
+        var color: UIColor {
+            switch self {
+            case .surface: return .secondarySystemGroupedBackground
+            case .grouped: return .systemGroupedBackground
+            }
+        }
+    }
+
     static func title(for breadcrumb: String?) -> String {
         let value = breadcrumb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return value.isEmpty || value == "Account" ? "Xabber Account" : value

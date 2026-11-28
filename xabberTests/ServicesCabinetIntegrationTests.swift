@@ -2,10 +2,86 @@ import XCTest
 import WebKit
 import UIKit
 import StoreKit
+import JavaScriptCore
 @testable import xabber
 
 @MainActor
 final class ServicesCabinetIntegrationTests: XCTestCase {
+    func testEmbedForwardsTrustedHeaderAppearanceAndReset() throws {
+        let context = try cabinetAppearanceContext()
+        context.evaluateScript("""
+        for (const background of ['grouped', 'surface']) {
+          cabinetListener({source: window, origin: window.location.origin,
+            data: {type: 'CABINET_APPEARANCE', headerBackground: background}});
+        }
+        """)
+        let requests = try XCTUnwrap(context.evaluateScript("cabinetRequests")?.toArray() as? [[String: Any]])
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.compactMap { $0["action"] as? String }, ["appearance", "appearance"])
+        XCTAssertEqual(requests.compactMap { $0["headerBackground"] as? String }, ["grouped", "surface"])
+        XCTAssertNil(context.exception)
+    }
+
+    func testEmbedIgnoresAppearanceFromAnotherOriginOrFrame() throws {
+        let context = try cabinetAppearanceContext()
+        context.evaluateScript("""
+        cabinetListener({source: window, origin: 'https://untrusted.example',
+          data: {type: 'CABINET_APPEARANCE', headerBackground: 'grouped'}});
+        cabinetListener({source: {}, origin: window.location.origin,
+          data: {type: 'CABINET_APPEARANCE', headerBackground: 'grouped'}});
+        """)
+        XCTAssertEqual(context.evaluateScript("cabinetRequests.length")?.toInt32(), 0)
+        XCTAssertNil(context.exception)
+    }
+
+    func testHeaderAppearanceMatchesGroupedAndSurfaceColorsInBothThemes() throws {
+        let cabinet = XabberAccountWebViewController()
+        for (background, expected) in [("grouped", UIColor.systemGroupedBackground), ("surface", UIColor.secondarySystemGroupedBackground)] {
+            XCTAssertTrue(cabinet.applyCabinetAppearance(headerBackground: background))
+            let appearances = [cabinet.navigationItem.standardAppearance, cabinet.navigationItem.scrollEdgeAppearance,
+                               cabinet.navigationItem.compactAppearance, cabinet.navigationItem.compactScrollEdgeAppearance]
+            for appearance in appearances {
+                let actual = try XCTUnwrap(appearance?.backgroundColor)
+                for style in [UIUserInterfaceStyle.light, .dark] {
+                    let traits = UITraitCollection(userInterfaceStyle: style)
+                    XCTAssertEqual(actual.resolvedColor(with: traits), expected.resolvedColor(with: traits))
+                }
+            }
+        }
+    }
+
+    func testUnsupportedHeaderAppearanceDoesNotChangeTheCurrentPage() throws {
+        let cabinet = XabberAccountWebViewController()
+        XCTAssertTrue(cabinet.applyCabinetAppearance(headerBackground: "grouped"))
+        for value in [nil, "", "invalid", "#ffffff"] as [String?] {
+            XCTAssertFalse(cabinet.applyCabinetAppearance(headerBackground: value))
+            let actual = try XCTUnwrap(cabinet.navigationItem.standardAppearance?.backgroundColor)
+            let traits = UITraitCollection(userInterfaceStyle: .light)
+            XCTAssertEqual(actual.resolvedColor(with: traits), UIColor.systemGroupedBackground.resolvedColor(with: traits))
+        }
+    }
+
+    private func cabinetAppearanceContext() throws -> JSContext {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        var cabinetRequests = [];
+        var cabinetListener;
+        var window = {
+          location: {origin: 'https://testrun.xabber.com:8084'},
+          addEventListener: function(type, listener) { if (type === 'message') cabinetListener = listener; },
+          webkit: {messageHandlers: {xabberServices: {
+            postMessage: function(request) { cabinetRequests.push(request); return Promise.resolve({}); }
+          }}}
+        };
+        window.top = window;
+        function XMLHttpRequest() {}
+        XMLHttpRequest.prototype.open = function() {};
+        """)
+        context.evaluateScript(try ServicesCabinetEmbed.script(cabinetURL: URL(string: "https://testrun.xabber.com:8084/")!))
+        XCTAssertNil(context.exception)
+        return context
+    }
+
     func testBridgeRequiresMainFrameAndExactHTTPSOrigin() throws {
         let policy = try XCTUnwrap(ServicesCabinetPolicy(baseURL: URL(string: "https://ui.dxs.xabber.com/cabinet")!))
         XCTAssertTrue(policy.allows(URL(string: "https://ui.dxs.xabber.com/#/billing")!, isMainFrame: true))
