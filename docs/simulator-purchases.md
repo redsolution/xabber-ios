@@ -19,6 +19,8 @@ Both entry points use ServicesPurchaseService with simulator dependencies:
 
 A verified Xcode transaction activates a per-XMPP-account Premium entitlement in the separate `xabber.simulator.services.v1` UserDefaults suite. The native Premium screen reads this state. The cabinet reads local account/catalog/entitlement snapshots over its existing trusted WebKit reply bridge and shows Premium, unlimited history and 3 GB. The cabinet displays **Simulator test · no charges · local account data**.
 
+The fixture models a hosted/first-party account (`managed_host=true`): Basic includes 300 MiB and Premium includes 3072 MiB (3.00 GiB). The local catalog and native test allowance helper share the Basic quota, including reset and Premium expiry. This fixture is not coverage of third-party account policy. Native gallery usage and limits still come from the real server, as described below.
+
 Use **Reset purchases** in the cabinet's test banner to clear local StoreKit transactions and simulated entitlements, then repeat either flow. Reset does not delete real subscriptions, accounts, messages or uploaded files. Optional launch flag `XABBER_SIMULATOR_RESET=1` resets this local test state on startup; the helper script normally preserves it.
 
 ## Isolation

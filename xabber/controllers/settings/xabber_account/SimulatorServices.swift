@@ -18,6 +18,8 @@ import UIKit
 
 /// Isolated test data. Never writes real account/entitlement Realm rows.
 final class SimulatorSubscriptionStore {
+    // The local catalog models a hosted/first-party account (managed_host=true).
+    static let basicStorageMiB = 300
     static let shared = SimulatorSubscriptionStore(defaults: UserDefaults(suiteName: "xabber.simulator.services.v1")!)
     let defaults: UserDefaults
     init(defaults: UserDefaults) { self.defaults = defaults }
@@ -41,7 +43,7 @@ final class SimulatorSubscriptionStore {
         return (id, Date(timeIntervalSince1970: expiry))
     }
     func storageMegabytes(jid: String) -> Int {
-        let included = presentation(jid: jid).hasActiveEntitlement ? 3072 : 30
+        let included = presentation(jid: jid).hasActiveEntitlement ? 3072 : Self.basicStorageMiB
         return included + (storagePlan(jid: jid).flatMap { SimulatorStorageOption.parse($0.id)?.option.gigabytes } ?? 0) * 1024
     }
     func presentation(jid: String?) -> SubscriptionPresentationState {
@@ -218,7 +220,7 @@ final class SimulatorServices {
         let state = store.presentation(jid: jid)
         let active = state.hasActiveEntitlement
         let basic: [String: Any] = ["product_id": "basic", "group": "basic", "default": true, "display_name": "Basic", "weight": 0,
-             "prices": [], "services": [["service": "gallery", "attributes": ["storage": 30]], ["service": "xabber", "attributes": ["message_retention": 30]]], "includes": ["Safe Link Relay", "Basic Support"]]
+             "prices": [], "services": [["service": "gallery", "attributes": ["storage": SimulatorSubscriptionStore.basicStorageMiB]], ["service": "xabber", "attributes": ["message_retention": 30]]], "includes": ["Safe Link Relay", "Basic Support"]]
         let premium: [String: Any] = ["product_id": Self.productID, "group": "ios", "default": false, "display_name": "Premium", "weight": 2,
              "prices": [["price_id": "monthly", "name": "Monthly", "period": "monthly", "price": 5], ["price_id": "yearly", "name": "Yearly", "period": "yearly", "price": 50]],
              "services": [["service": "gallery", "attributes": ["storage": 3072]], ["service": "xabber", "attributes": ["message_retention": "Unlimited"]]], "includes": ["3 GB File Storage", "Safe Link Relay", "Premium Support"]]

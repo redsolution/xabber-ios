@@ -422,6 +422,26 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    func testSimulatorFirstPartyBasicQuotaMatchesNativeAndCabinet() throws {
+        let jid = "quota-regression@dxs.xabber.com"
+        let defaults = UserDefaults(suiteName: "xabber.simulator.first-party-quota.unit-tests")!
+        let store = SimulatorSubscriptionStore(defaults: defaults)
+        store.reset()
+        defer { store.reset() }
+        XCTAssertEqual(store.storageMegabytes(jid: jid), 300)
+
+        let local = SimulatorServices()
+        let account = try local.api(jid: jid, method: "get", path: "/api/v1/accounts/current/", params: [:])
+        let accountData = try XCTUnwrap(account["data"] as? [String: Any])
+        XCTAssertEqual(accountData["managed_host"] as? Bool, true)
+        let reply = try local.api(jid: jid, method: "get", path: "/api/v1/accounts/products/", params: ["group": "basic"])
+        let data = try XCTUnwrap(reply["data"] as? [String: Any])
+        let basic = try XCTUnwrap((data["results"] as? [[String: Any]])?.first)
+        let gallery = try XCTUnwrap((basic["services"] as? [[String: Any]])?.first { $0["service"] as? String == "gallery" })
+        let attributes = try XCTUnwrap(gallery["attributes"] as? [String: Any])
+        XCTAssertEqual(attributes["storage"] as? Int, 300)
+    }
+
     func testSimulatorEntitlementsAreAccountScopedAndResetWithoutRealState() {
         let defaults = UserDefaults(suiteName: "xabber.simulator.services.unit-tests")!
         let store = SimulatorSubscriptionStore(defaults: defaults)
@@ -449,13 +469,13 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         store.set(jid: "alice", productID: "sim.storage.100.yearly", expires: expiry, purchasedAt: instant, transactionID: "20")
         store.set(jid: "alice", productID: "sim.storage.50.yearly", expires: expiry, purchasedAt: instant, transactionID: "10")
         XCTAssertEqual(store.storageMegabytes(jid: "alice"), 103 * 1024, "An older restored transaction cannot replace the latest upgrade")
-        XCTAssertEqual(store.storageMegabytes(jid: "bob"), 30)
+        XCTAssertEqual(store.storageMegabytes(jid: "bob"), 300)
         store.set(jid: "alice", productID: "com_xabber_premium_account.yearly", expires: .distantPast)
-        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 30 + 100 * 1024)
+        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 300 + 100 * 1024)
         XCTAssertNotNil(store.storagePlan(jid: "alice"))
         XCTAssertFalse(store.presentation(jid: "alice").hasActiveEntitlement)
         store.set(jid: "alice", productID: "sim.storage.100.yearly", expires: .distantPast)
-        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 30)
+        XCTAssertEqual(store.storageMegabytes(jid: "alice"), 300)
     }
 
     func testSimulatorStorageEntryRendersAnActionableCell() throws {
@@ -513,7 +533,7 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         let wrongPeriod = await service.purchase(productID: "sim.storage.100.yearly", jid: jid)
         XCTAssertEqual(wrongPeriod.status, .failed)
         local.reset()
-        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 300)
     }
 
     func testLocalStorageSurvivesPremiumExpiryAndRestoresWithoutPremium() async throws {
@@ -537,7 +557,7 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(local.store.storageMegabytes(jid: jid), 53 * 1024)
         try await service.simulatorExpirePremium(jid: jid)
         XCTAssertFalse(local.store.presentation(jid: jid).hasActiveEntitlement)
-        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30 + 50 * 1024)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 300 + 50 * 1024)
         let api = try local.api(jid: jid, method: "get", path: "/api/v1/accounts/account-products/", params: [:])
         let owned = (api["data"] as? [String: Any])?["results"] as? [[String: Any]]
         XCTAssertEqual(owned?.count, 1)
@@ -548,7 +568,7 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         let restored = await service.restore(jid: jid)
         XCTAssertEqual(restored.status, .confirmed)
         XCTAssertFalse(local.store.presentation(jid: jid).hasActiveEntitlement)
-        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30 + 50 * 1024)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 300 + 50 * 1024)
         let checked = await service.refresh(jid: jid, productID: "sim.storage.50.monthly")
         XCTAssertEqual(checked.status, .confirmed)
         let oldIDs = Set(local.session?.allTransactions().map(\.identifier) ?? [])
@@ -565,7 +585,7 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         let renewed = await service.restore(jid: jid)
         XCTAssertEqual(renewed.status, .confirmed)
         XCTAssertFalse(local.store.presentation(jid: jid).hasActiveEntitlement)
-        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 30 + 50 * 1024)
+        XCTAssertEqual(local.store.storageMegabytes(jid: jid), 300 + 50 * 1024)
         let returningPremium = await service.purchase(productID: SimulatorServices.productIDs[1], jid: jid)
         XCTAssertEqual(returningPremium.status, .confirmed, "Premium can return on its own billing cycle")
         XCTAssertEqual(local.store.storagePlan(jid: jid)?.id, "sim.storage.50.monthly")
