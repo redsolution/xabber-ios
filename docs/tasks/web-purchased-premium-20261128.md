@@ -25,7 +25,7 @@ docs/testing/dxs-test20261128-subscription.md control snapshot.
 - Latest develop: c57b38ab (2026-11-26).
 - Isolated worktree/branch: xabber-ios-cabinet-20261128 /
   codex/ios-web-premium-check-20261128.
-- Upstream merge applied without conflicts; verification pending.
+- Upstream merge applied without conflicts and committed as `eb3f8827`.
 - Existing dirty registration/Realm changes in xabber-ios-latest are preserved.
 - Ignored local plists were copied to the isolated checkout; DXS auth/resource
   API and testrun:8084 cabinet hosts were checked without exposing secrets.
@@ -34,5 +34,23 @@ docs/testing/dxs-test20261128-subscription.md control snapshot.
 
 ## Investigation
 
-In progress. Record runtime observations, relevant regressions and verification
-here before completing the task.
+In progress; live sign-in awaits EULA confirmation.
+
+- Normal Debug build and launch succeeded after the merge (153.8 seconds).
+- It loaded the previously saved test20261116a account, so a separate simulator
+  identity was configured in ignored local plists and build arguments:
+  `xabber.ios.cabinetcheck20261128`, with its own App Group/keychain service.
+  The ignored Info.plist keychain-group setting must also match the build's
+  bundle identifier; otherwise the fresh app shows Passcode Lock/Internal error.
+- The final isolated build and launch succeeded (17.6 seconds), with real DXS
+  URLs and `XABBER_SIMULATOR_SERVICES=0`.
+- Tapping Connect existing account displayed the new End User License Agreement
+  and User Conduct Policy. Andrew was asked for explicit confirmation before
+  accepting. The test account has not yet been signed in on this app.
+- Source review found that SubscribtionsManager.accountProductsRequestParameters
+  filters `product__group=ios`, and activeIOSAccountProduct also requires the
+  `ios` group. This can exclude a web-purchased product in the `basic` group
+  from native Premium recognition. Verify the cabinet and native gates live;
+  do not conflate this with StoreKit purchase-confirmation rules.
+- No app behavior fix has been implemented; no XCTest run yet. Successful
+  simulator builds verify compilation of the merged app.
