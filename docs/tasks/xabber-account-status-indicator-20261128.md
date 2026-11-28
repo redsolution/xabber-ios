@@ -82,3 +82,9 @@ Screenshots:
 The latter cabinet observation showed paid through 2029-11-28, after the earlier
 2027 baseline and 2028 observation. No purchase or clock advancement was issued
 by this task; the new invoice/clock coverage remains to be verified separately.
+
+## Web wording follow-up
+
+The account button identifies the Xabber service independently of the client's build/white-label name. English labels are now exactly `Connect Xabber account`, `Free Xabber Account`, `Premium Xabber Account`; the unverified state says `Xabber Account`. Localized format strings and all status/entitlement behavior remain in place. The simulator test bundle can retain its distinct app name without leaking “Cabinet Test” into these service labels.
+
+Verified the shortened Premium label in the rebuilt simulator; refreshed its screenshot. Existing status tests and the temporary wording check passed (10 checks), catalog validation and the final Debug build passed.

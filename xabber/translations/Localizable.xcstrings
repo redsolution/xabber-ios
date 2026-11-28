@@ -108640,7 +108640,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Free %1$@ account"
+            "value": "Free %1$@ Account"
           }
         },
         "es": {
@@ -108682,7 +108682,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Premium %1$@ account"
+            "value": "Premium %1$@ Account"
           }
         },
         "es": {

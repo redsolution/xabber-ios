@@ -595,16 +595,17 @@ enum XabberAccountButtonState: String {
     }
 
     var title: String {
-        let appName = CommonConfigManager.shared.config.app_name
+        // This identifies the linked service account, not the client build.
+        let accountBrand = "Xabber"
         switch self {
         case .disconnected:
-            return L10n.format("settings__xabber_account__connect_format", fallback: "Connect %1$@ account", arguments: [appName])
+            return L10n.format("settings__xabber_account__connect_format", fallback: "Connect %1$@ account", arguments: [accountBrand])
         case .free:
-            return L10n.format("settings__xabber_account__free_format", fallback: "Free %1$@ account", arguments: [appName])
+            return L10n.format("settings__xabber_account__free_format", fallback: "Free %1$@ Account", arguments: [accountBrand])
         case .premium:
-            return L10n.format("settings__xabber_account__premium_format", fallback: "Premium %1$@ account", arguments: [appName])
+            return L10n.format("settings__xabber_account__premium_format", fallback: "Premium %1$@ Account", arguments: [accountBrand])
         case .unknown:
-            return L10n.format("settings__menu_item__xabber_account", fallback: "%1$@ Account", arguments: [appName])
+            return L10n.format("settings__menu_item__xabber_account", fallback: "%1$@ Account", arguments: [accountBrand])
         }
     }
 }
