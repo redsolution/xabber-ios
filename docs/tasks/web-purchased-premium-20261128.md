@@ -34,7 +34,8 @@ docs/testing/dxs-test20261128-subscription.md control snapshot.
 
 ## Investigation
 
-In progress; live sign-in awaits EULA confirmation.
+Completed investigation; native recognition defect reproduced. No entitlement
+behavior fix implemented in this task.
 
 - Normal Debug build and launch succeeded after the merge (153.8 seconds).
 - It loaded the previously saved test20261116a account, so a separate simulator
@@ -44,13 +45,36 @@ In progress; live sign-in awaits EULA confirmation.
   bundle identifier; otherwise the fresh app shows Passcode Lock/Internal error.
 - The final isolated build and launch succeeded (17.6 seconds), with real DXS
   URLs and `XABBER_SIMULATOR_SERVICES=0`.
-- Tapping Connect existing account displayed the new End User License Agreement
-  and User Conduct Policy. Andrew was asked for explicit confirmation before
-  accepting. The test account has not yet been signed in on this app.
+- Andrew explicitly approved the new EULA/User Conduct Policy; it was accepted.
+  Signing in as test20261128 succeeded. DXS advertised its XMPP endpoint through
+  SRV as xabber.dxs.xabber.com:6222; no temporary transport override was needed.
 - Source review found that SubscribtionsManager.accountProductsRequestParameters
   filters `product__group=ios`, and activeIOSAccountProduct also requires the
   `ios` group. This can exclude a web-purchased product in the `basic` group
-  from native Premium recognition. Verify the cabinet and native gates live;
-  do not conflate this with StoreKit purchase-confirmation rules.
-- No app behavior fix has been implemented; no XCTest run yet. Successful
-  simulator builds verify compilation of the merged app.
+  from native Premium recognition. The native storage screen's Increase storage
+  action still presented the Premium paywall for this paid account. Its inline
+  upsell appears only when subscriptionPresentationState.hasActiveEntitlement
+  is false. Do not conflate recognition of account capabilities with the strict
+  owned-iOS rules for confirming a new StoreKit transaction.
+- Cabinet runtime checks passed: annual Premium, 3 GB, filled stars, Unlimited
+  history selected/available, unset recovery email warning, nested/root Back.
+  Native gallery quota is available and settings displayed 3.22 GB. No upload
+  boundary test or purchase through StoreKit was performed.
+- Cabinet inconsistency: overview shows Add storage, but the destination says
+  additional storage is not currently offered through the iOS App Store.
+- Screen Lock was not enabled or changed in this check. The ignored DXS flavor
+  config has required_touch_id_or_password=false, which hides its settings
+  entry through PasscodeLockPolicy. The Security page exposed Privacy proxy.
+  This configuration limitation is separate from web-entitlement recognition.
+- During the session paid-through moved from 2027-11-28 to 2028-11-28. Django
+  AccountProduct 65 confirmed the latter at 2026-11-28 08:34:56 UTC; quantity 1,
+  status active and premium/Yearly price unchanged. No subscription mutation or
+  clock advancement was submitted. Stripe invoice/clock evidence is still needed
+  to assess whether this is a paid simulated renewal or premature extension.
+- Successful simulator builds verify compilation of the merged app. No XCTest
+  run was needed for the read-only runtime investigation. Evidence and the
+  original baseline are saved in the Services UI repository at
+  docs/testing/dxs-test20261128-subscription.md, including both overview images
+  and the native paywall image.
+- Simulator is left signed in on this account's cabinet overview. The previous
+  app's account/storage and the old worktree's dirty files remain intact.
