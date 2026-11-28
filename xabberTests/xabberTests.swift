@@ -42497,12 +42497,12 @@ final class SubscriptionEntitlementCacheTests: XCTestCase {
         XCTAssertEqual(productId, "com_xabber_premium_account")
     }
 
-    func testAccountProductsRequestParametersFilterActiveIOSProductsOnServer() {
+    func testAccountProductsRequestParametersIncludePurchasesFromEveryProvider() {
         let parameters = SubscribtionsManager.accountProductsRequestParameters()
 
         XCTAssertEqual(parameters["status"] as? String, "active")
-        XCTAssertEqual(parameters["product__group"] as? String, "ios")
-        XCTAssertEqual(parameters.count, 2)
+        XCTAssertNil(parameters["product__group"])
+        XCTAssertEqual(parameters.count, 1)
     }
 
     func testPremiumSubscriptionPlanComparisonNormalizesFullAndShortAnnualIds() {

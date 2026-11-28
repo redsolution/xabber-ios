@@ -620,7 +620,8 @@ internal class GradientBorderButton: UIButton {
         var config = configuration ?? .plain()
         config.title = state.title
         config.baseForegroundColor = state == .disconnected || state == .unknown ? .secondaryLabel : .label
-        config.image = state == .premium ? UIImage(systemName: "star.fill") : nil
+        config.image = state == .premium ? UIImage(named: "material.star.fill")?
+            .resize(targetSize: CGSize(width: 18, height: 18)).withRenderingMode(.alwaysTemplate) : nil
         config.imagePadding = 6
         config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         config.imageColorTransformer = UIConfigurationColorTransformer { _ in accentColor }
@@ -692,7 +693,7 @@ internal class GradientBorderButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let borderWidth: CGFloat = accountState == .premium ? 3 : (accountState == .free ? 2 : 1)
+        let borderWidth: CGFloat = 1
         let cornerRadius: CGFloat = 16
         gradientLayer.frame = bounds
         let outer = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius)

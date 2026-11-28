@@ -95,6 +95,14 @@ struct AccountProductEntitlement {
     let expires: Date
 }
 
+/// Native capabilities may be supplied by any payment provider. These IDs are
+/// deliberately separate from the StoreKit proof used to confirm Apple charges.
+private struct NativePremiumEntitlement {
+    let accountProductId: Int
+    let productId: String
+    let expires: Date
+}
+
 enum PremiumPurchasePreflightDecision: Equatable {
     case proceed
     case blockDuplicateActivePlan
@@ -825,6 +833,10 @@ struct SubscriptionPresentationState: Equatable {
     let scheduledProductId: String?
     let scheduledEffectiveDate: Date?
     let hasActiveEntitlement: Bool
+
+    var isExternallyManaged: Bool {
+        hasActiveEntitlement && activeProductId?.hasPrefix("services.") == true
+    }
 }
 
 extension APIProductPrice: Equatable {}
@@ -1078,14 +1090,14 @@ class SubscribtionsManager: NSObject {
         guard let jid, jid.isNotEmpty else {
             return .proceed
         }
-        let activeProductId = subscriptionPresentationState(for: jid).activeProductId
-        return Self.isSamePremiumSubscriptionPlan(targetProductId, activeProductId) ? .blockDuplicateActivePlan : .proceed
+        let state = subscriptionPresentationState(for: jid)
+        return state.isExternallyManaged || Self.isSamePremiumSubscriptionPlan(targetProductId, state.activeProductId)
+            ? .blockDuplicateActivePlan : .proceed
     }
 
     static func accountProductsRequestParameters() -> Parameters {
         [
-            "status": "active",
-            "product__group": "ios"
+            "status": "active"
         ]
     }
 
@@ -1231,7 +1243,8 @@ class SubscribtionsManager: NSObject {
             return array.compactMap { dictionary(from: $0) }
         }
         if let array = value as? NSArray {
-            return array.compactMap { dictionary(from: $0) }
+            let items = array.compactMap { dictionary(from: $0) }
+            return items.count == array.count ? items : nil
         }
         return nil
     }
@@ -1318,10 +1331,9 @@ class SubscribtionsManager: NSObject {
         return ""
     }
 
-    private static func activeIOSAccountProduct(from item: [String: Any], now: Date) -> ActivePremiumAccountProduct? {
+    private static func activeAccountProduct(from item: [String: Any], now: Date) -> ActivePremiumAccountProduct? {
         guard accountProductStatusIsActive(item["status"]),
               let productData = dictionary(from: item["product_data"]),
-              string(from: productData["group"])?.lowercased() == "ios",
               nonEmptyString(from: productData["product_id"]) != nil,
               let expiresString = nonEmptyString(from: item["expires"]),
               let expires = Date.parseXMPPFormattedString(expiresString),
@@ -1332,6 +1344,38 @@ class SubscribtionsManager: NSObject {
             return nil
         }
         return ActivePremiumAccountProduct(item: item, productData: productData, expires: expires)
+    }
+
+    private static func activeIOSAccountProduct(from item: [String: Any], now: Date) -> ActivePremiumAccountProduct? {
+        guard let product = activeAccountProduct(from: item, now: now),
+              string(from: product.productData["group"])?.lowercased() == "ios" else { return nil }
+        return product
+    }
+
+    private static func activeWebPremiumProducts(from items: [[String: Any]], now: Date) -> [ActivePremiumAccountProduct] {
+        let candidates = items.compactMap { activeAccountProduct(from: $0, now: now) }.filter {
+            let group = string(from: $0.productData["group"])?.lowercased()
+            let id = string(from: $0.productData["product_id"])?.lowercased()
+            return ["basic", "third_party"].contains(group ?? "")
+                && ["premium", "tp_premium", "premium_multiple", "tp_premium_multiple"].contains(id ?? "")
+        }
+        // Free products coexist with paid ones. Select the effective paid tier,
+        // not whichever row happens to appear first in the response.
+        let maxWeight = candidates.map { int(from: $0.productData["weight"]) ?? 0 }.max()
+        return candidates.filter { (int(from: $0.productData["weight"]) ?? 0) == maxWeight }
+    }
+
+    private static func nativePremiumEntitlements(from value: Any) -> [NativePremiumEntitlement]? {
+        guard let items = dictionaries(from: value),
+              let apple = activePremiumAccountProducts(from: items) else { return nil }
+        let nativeApple = apple.map {
+            NativePremiumEntitlement(accountProductId: $0.accountProductId, productId: $0.storeKitProductId, expires: $0.expires)
+        }
+        let external = activeWebPremiumProducts(from: items, now: Date()).map {
+            NativePremiumEntitlement(accountProductId: int(from: $0.item["id"]) ?? 0,
+                productId: "services.\(string(from: $0.productData["product_id"]) ?? "premium")", expires: $0.expires)
+        }
+        return nativeApple + external
     }
 
     static func activePremiumAccountProducts(from value: Any, now: Date = Date()) -> [AccountProductEntitlement]? {
@@ -1372,15 +1416,17 @@ class SubscribtionsManager: NSObject {
             return nil
         }
 
-        for item in products {
+        let apple = products.compactMap { item -> ActivePremiumAccountProduct? in
             guard let activeProduct = activeIOSAccountProduct(from: item, now: now),
                   let productId = nonEmptyString(from: activeProduct.productData["product_id"]),
                   productId == premiumProductId,
                   let priceData = dictionary(from: item["price_data"]),
                   nonEmptyString(from: priceData["price_id"]) != nil else {
-                continue
+                return nil
             }
-
+            return activeProduct
+        }
+        for activeProduct in activeWebPremiumProducts(from: products, now: now) + apple {
             if let candidate = topLevelPremiumGalleryCandidate(from: activeProduct)
                 ?? servicePremiumGalleryCandidate(from: activeProduct) {
                 return PremiumGalleryAvailability(
@@ -2625,6 +2671,9 @@ class SubscribtionsManager: NSObject {
     private func preferredActiveSubscriptionRow(in realm: Realm, for jid: String?) -> SubsriptionInfoRealmStorage? {
         Array(activeSubscriptionRows(in: realm, for: jid))
             .sorted { lhs, rhs in
+                if lhs.productId.hasPrefix("services.") != rhs.productId.hasPrefix("services.") {
+                    return lhs.productId.hasPrefix("services.")
+                }
                 let lhsRank = Self.premiumPlanRank(for: lhs.productId)
                 let rhsRank = Self.premiumPlanRank(for: rhs.productId)
                 if lhsRank != rhsRank {
@@ -2751,7 +2800,7 @@ class SubscribtionsManager: NSObject {
                 in: realm,
                 for: resolvedJid
             ).contains { row in
-                Self.isPremiumEntitlementProductId(row.productId)
+                Self.isPremiumEntitlementProductId(row.productId) || row.productId.hasPrefix("services.")
             }
             guard !hasAnotherActivePremiumEntitlement else {
                 return true
@@ -2793,12 +2842,13 @@ class SubscribtionsManager: NSObject {
 
     @discardableResult
     func reconcileAccountProductsRefresh(_ value: Any, for jid: String) -> Bool? {
-        guard let activeProducts = Self.activePremiumAccountProducts(from: value),
+        guard let activeProducts = Self.nativePremiumEntitlements(from: value),
               let galleryAvailability = Self.activePremiumGalleryAvailability(from: value) else {
             return nil
         }
 
         guard activeProducts.isNotEmpty else {
+            removeExternalPremiumMirrors(for: jid)
             // The account-products backend is updated asynchronously after a
             // StoreKit transaction. An empty valid response is therefore a
             // transient state, not an authoritative revocation signal.
@@ -2811,12 +2861,18 @@ class SubscribtionsManager: NSObject {
             metadata: galleryAvailability.metadata
         )
 
-        let reconciled = reconcileAccountProducts(activeProducts, for: jid)
+        let reconciled = reconcileNativePremiumEntitlements(activeProducts, for: jid)
         return reconciled ? true : hasActiveSubsription(for: jid)
     }
 
     @discardableResult
     func reconcileAccountProducts(_ activeProducts: [AccountProductEntitlement], for jid: String) -> Bool {
+        reconcileNativePremiumEntitlements(activeProducts.map {
+            NativePremiumEntitlement(accountProductId: $0.accountProductId, productId: $0.storeKitProductId, expires: $0.expires)
+        }, for: jid)
+    }
+
+    private func reconcileNativePremiumEntitlements(_ activeProducts: [NativePremiumEntitlement], for jid: String) -> Bool {
         do {
             let realm = try WRealm.safe()
             let accountUUID = Self.appAccountToken(for: jid).uuidString
@@ -2830,8 +2886,8 @@ class SubscribtionsManager: NSObject {
 
                 for product in activeProducts {
                     let item = SubsriptionInfoRealmStorage()
-                    item.transactionId = "backend-account-product-\(product.accountProductId)-\(product.storeKitProductId)"
-                    item.productId = product.storeKitProductId
+                    item.transactionId = "backend-account-product-\(product.accountProductId)-\(product.productId)"
+                    item.productId = product.productId
                     item.jid = jid
                     item.accountUUID = accountUUID
                     item.expires = product.expires
@@ -2839,7 +2895,7 @@ class SubscribtionsManager: NSObject {
                     realm.add(item, update: .modified)
 
                     self.accounts.insert(AccountSubscriptions(jid: jid, date: product.expires))
-                    self.subscribtionsList.insert(AppSubscribtions(product_id: product.storeKitProductId, expires: product.expires, uuid: Self.appAccountToken(for: jid)))
+                    self.subscribtionsList.insert(AppSubscribtions(product_id: product.productId, expires: product.expires, uuid: Self.appAccountToken(for: jid)))
                 }
             }
             postPremiumEntitlementDidChange(for: jid)
@@ -2847,6 +2903,31 @@ class SubscribtionsManager: NSObject {
         } catch {
             DDLogDebug("SubscribtionsManager: Failed to reconcile account products: \(error.localizedDescription)")
             return false
+        }
+    }
+
+    /// A successful read can withdraw an external grant. Retain local Apple
+    /// transactions while their asynchronous backend mirror is still arriving.
+    private func removeExternalPremiumMirrors(for jid: String) {
+        do {
+            let realm = try WRealm.safe()
+            let uuid = Self.appAccountToken(for: jid)
+            let rows = realm.objects(SubsriptionInfoRealmStorage.self).filter(
+                "(jid == %@ OR accountUUID == %@) AND productId BEGINSWITH %@", jid, uuid.uuidString, "services.")
+            guard !rows.isEmpty else { return }
+            try realm.write { realm.delete(rows) }
+            accounts = accounts.filter { $0.jid != jid }
+            subscribtionsList = subscribtionsList.filter { $0.uuid != uuid }
+            for row in activeSubscriptionRows(in: realm, for: jid) {
+                accounts.insert(AccountSubscriptions(jid: jid, date: row.expires))
+                subscribtionsList.insert(AppSubscribtions(product_id: row.productId, expires: row.expires, uuid: uuid))
+            }
+            if !hasActiveSubsription(for: jid) {
+                AccountGalleryConfiguration(owner: jid).reconcilePremiumGalleryAvailability(isAvailable: false, storageURL: nil)
+            }
+            postPremiumEntitlementDidChange(for: jid)
+        } catch {
+            DDLogDebug("SubscribtionsManager: Failed to withdraw external Premium: \(error.localizedDescription)")
         }
     }
 

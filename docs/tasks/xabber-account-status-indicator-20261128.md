@@ -1,5 +1,7 @@
 # Xabber Account status indication in iOS — 2026-11-28
 
+Follow-up: the web-Premium recognition gap is fixed by [native cross-provider entitlements](web-premium-native-entitlements-20261128.md). This note retains the earlier investigation and UI checkpoint.
+
 Owner: UIKit; affected areas: account authorization, native entitlement refresh,
 tests. The configured Igor vault paths are unavailable on this Mac; this local
 task note follows the existing cabinet integration documentation convention.

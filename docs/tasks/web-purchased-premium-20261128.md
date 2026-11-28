@@ -1,5 +1,7 @@
 # Verify web-purchased Premium in iOS — 2026-11-28
 
+Follow-up: the web-Premium recognition gap is fixed by [native cross-provider entitlements](web-premium-native-entitlements-20261128.md). This note retains the earlier investigation and UI checkpoint.
+
 Owner: business logic; affected areas: UIKit, cabinet integration, tests.
 
 The Igor-specific knowledge/vault directories referenced by AGENTS.md do not

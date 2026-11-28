@@ -188,12 +188,15 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     }()
 
     private let headerHost = UIView()
+    private let periodSectionHeaderHost = UIView()
     private let periodHost = UIView()
+    private let featuresSectionContainer = UIStackView()
     private let featuresHost = UIView()
     private let manageSectionHeaderHost = UIView()
     private let manageSectionContainer = UIView()
     private let manageSectionHost = UIView()
     private let aboutHost = UIView()
+    private let aboutSectionContainer = UIStackView()
     private let footerHost = UIView()
 
     private let bottomBar = UIView()
@@ -354,19 +357,23 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
         ])
 
         contentStack.addArrangedSubview(headerHost)
-        contentStack.addArrangedSubview(buildSectionHeader(L10n.text("premium_subscribtion__presentation_call__subscription_period", fallback: "SUBSCRIPTION PERIOD")))
+        contentStack.addArrangedSubview(periodSectionHeaderHost)
         contentStack.addArrangedSubview(padHorizontally(periodHost))
-        contentStack.addArrangedSubview(buildSectionHeader(L10n.text("premium_subscribtion__presentation_call__subscription_advantages", fallback: "SUBSCRIPTION ADVANTAGES")))
-        contentStack.addArrangedSubview(padHorizontally(featuresHost))
+        featuresSectionContainer.axis = .vertical
+        featuresSectionContainer.addArrangedSubview(buildSectionHeader(L10n.text("premium_subscribtion__presentation_call__subscription_advantages", fallback: "SUBSCRIPTION ADVANTAGES")))
+        featuresSectionContainer.addArrangedSubview(padHorizontally(featuresHost))
+        contentStack.addArrangedSubview(featuresSectionContainer)
         contentStack.addArrangedSubview(manageSectionHeaderHost)
         contentStack.addArrangedSubview(manageSectionContainer)
         configureManageSectionContainer()
-        contentStack.addArrangedSubview(buildSectionHeader(L10n.format(
+        aboutSectionContainer.axis = .vertical
+        aboutSectionContainer.addArrangedSubview(buildSectionHeader(L10n.format(
             "premium_subscribtion__presentation_call__about_xabber_premium",
             fallback: "ABOUT %1$@ PREMIUM",
             arguments: [CommonConfigManager.shared.config.app_name]
         )))
-        contentStack.addArrangedSubview(padHorizontally(aboutHost))
+        aboutSectionContainer.addArrangedSubview(padHorizontally(aboutHost))
+        contentStack.addArrangedSubview(aboutSectionContainer)
         contentStack.addArrangedSubview(footerHost)
 
         view.addSubview(purchaseLoadingOverlay)
@@ -402,6 +409,18 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     }
 
     private func renderRemoteSections() {
+        featuresSectionContainer.isHidden = presentationState.isExternallyManaged
+        aboutSectionContainer.isHidden = presentationState.isExternallyManaged
+        replaceHostedView(in: periodSectionHeaderHost, with: buildSectionHeader(presentationState.isExternallyManaged
+            ? L10n.text("premium_subscribtion__presentation_call__subscription_management", fallback: "SUBSCRIPTION MANAGEMENT")
+            : L10n.text("premium_subscribtion__presentation_call__subscription_period", fallback: "SUBSCRIPTION PERIOD")))
+        if presentationState.isExternallyManaged {
+            periodItems.removeAll()
+            replaceHostedView(in: periodHost, with: buildInlineMessageCard(message:
+                L10n.text("premium__management__external", fallback: "This subscription is managed outside the App Store. Manage it where you originally subscribed.")))
+            renderCallToAction()
+            return
+        }
         switch remoteSectionsState {
         case .loading:
             currentAPIProduct = nil
@@ -527,6 +546,7 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     }
 
     @objc private func manageSubscriptionTapped() {
+        guard !presentationState.isExternallyManaged else { return }
         #if DEBUG && targetEnvironment(simulator)
         if SimulatorServicesMode.enabled, let scene = view.window?.windowScene {
             Task { try? await AppStore.showManageSubscriptions(in: scene) }
@@ -596,7 +616,7 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
                 }
                 self.entitlementRefreshState = .resolved
                 self.presentationState = SubscribtionsManager.shared.subscriptionPresentationState(for: self.jid)
-                if SubscribtionsManager.isSamePremiumSubscriptionPlan(selectedItem.priceId, self.presentationState.activeProductId) {
+                if SubscribtionsManager.shared.isDuplicateActivePremiumPurchase(targetProductId: selectedItem.priceId, jid: self.jid) {
                     self.renderStaticState()
                     self.renderRemoteSections()
                     completion(false)
@@ -685,6 +705,10 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     }
 
     private func renderCallToAction() {
+        guard !presentationState.isExternallyManaged else {
+            setBottomCTAVisible(false)
+            return
+        }
         let ctaState = Self.ctaState(
             remoteState: remoteSectionsState,
             entitlementState: entitlementRefreshState,
@@ -1574,6 +1598,7 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
             stack.addArrangedSubview(scheduledLabel)
         }
 
+        guard !presentationState.isExternallyManaged else { return container }
         let manageLabel = UILabel()
         manageLabel.text = L10n.text("premium__management__instructions", fallback: "To manage your subscription, go to\nApp Store → Settings → Subscriptions.")
         manageLabel.font = .systemFont(ofSize: 13)
@@ -1643,7 +1668,7 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     }
 
     static func shouldShowManageSubscriptionSection(_ presentationState: SubscriptionPresentationState) -> Bool {
-        presentationState.hasActiveEntitlement
+        presentationState.hasActiveEntitlement && !presentationState.isExternallyManaged
     }
 
     static func usesGreenCheckmarkStyle(for kind: PremiumAdvantageItem.Kind) -> Bool {
