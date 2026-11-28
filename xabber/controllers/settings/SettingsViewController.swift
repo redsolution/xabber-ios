@@ -588,6 +588,58 @@ class SettingsViewController: BaseViewController {
 
     var nickname = ""
 
+    private var xabberAccountButtonState: XabberAccountButtonState = .unknown
+    private var xabberAccountStateOwner = ""
+    private var xabberAccountStatusRequestID = UUID()
+    private var observingXabberAccountStatus = false
+
+    private func applyXabberAccountButtonState(_ state: XabberAccountButtonState) {
+        xabberAccountButtonState = state
+        guard !multiAccounts, CommonConfigManager.shared.config.support_xabber_account else { return }
+        headerView.setupXabberAccountButton(state: state, accentColor: AccountColorManager.shared.palette(for: jid).tint500)
+    }
+
+    private func refreshXabberAccountButtonStatus() {
+        guard !jid.isEmpty, !multiAccounts, CommonConfigManager.shared.config.support_xabber_account else { return }
+        let owner = jid
+        let requestID = UUID()
+        xabberAccountStatusRequestID = requestID
+        let connected = XabberAccountManager.shared.token(for: owner) != nil
+        applyXabberAccountButtonState(.resolve(connected: connected,
+            premium: SubscribtionsManager.shared.hasActiveSubsription(for: owner), checked: false))
+        guard connected else { return }
+        // Display the tier this native client recognizes, rather than silently
+        // substituting the cabinet's tier and concealing recognition defects.
+        SubscribtionsManager.shared.checkXMPPAccountState(jid: owner, verifiedProductsCallback: { [weak self] products in
+            let checked = products != nil
+            DispatchQueue.main.async {
+                guard let self, self.observingXabberAccountStatus,
+                      self.jid == owner, self.xabberAccountStatusRequestID == requestID else { return }
+                self.applyXabberAccountButtonState(.resolve(
+                    connected: XabberAccountManager.shared.token(for: owner) != nil,
+                    premium: SubscribtionsManager.shared.hasActiveSubsription(for: owner), checked: checked))
+            }
+        })
+    }
+
+    @objc private func xabberAccountAuthorizationChanged(_ notification: Notification) {
+        let owner = notification.userInfo?["jid"] as? String
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.observingXabberAccountStatus, owner == self.jid else { return }
+            self.refreshXabberAccountButtonStatus()
+        }
+    }
+
+    @objc private func xabberAccountPremiumChanged(_ notification: Notification) {
+        let owner = notification.userInfo?["jid"] as? String
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.observingXabberAccountStatus, owner == self.jid else { return }
+            self.applyXabberAccountButtonState(.resolve(
+                connected: XabberAccountManager.shared.token(for: self.jid) != nil,
+                premium: SubscribtionsManager.shared.hasActiveSubsription(for: self.jid), checked: true))
+        }
+    }
+
     internal var resources: Results<ResourceStorageItem>? = nil
     internal var sessionsCount: Int = 0
     internal var omemoDeviceActionsRequired: Bool = false
@@ -619,6 +671,11 @@ class SettingsViewController: BaseViewController {
     internal func subscribe() {
 
         bag = DisposeBag()
+        if !observingXabberAccountStatus {
+            observingXabberAccountStatus = true
+            NotificationCenter.default.addObserver(self, selector: #selector(xabberAccountAuthorizationChanged(_:)), name: XabberAccountManager.authorizationDidChange, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(xabberAccountPremiumChanged(_:)), name: .premiumEntitlementDidChange, object: nil)
+        }
 
         do {
             let realm = try Realm()
@@ -803,6 +860,10 @@ class SettingsViewController: BaseViewController {
 
     internal func unsubscribe() {
         bag = DisposeBag()
+        observingXabberAccountStatus = false
+        xabberAccountStatusRequestID = UUID()
+        NotificationCenter.default.removeObserver(self, name: XabberAccountManager.authorizationDidChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .premiumEntitlementDidChange, object: nil)
     }
 
     private func updateCloudStorageQuota(from item: AccountQuotaStorageItem?, reloadRow: Bool) {
@@ -1027,7 +1088,14 @@ class SettingsViewController: BaseViewController {
                         thirdLine: nil
                     )
                     if CommonConfigManager.shared.config.support_xabber_account {
-                        self.headerView.setupXabberAccountButton()
+                        if xabberAccountStateOwner != jid {
+                            xabberAccountStateOwner = jid
+                            xabberAccountButtonState = .resolve(
+                                connected: XabberAccountManager.shared.token(for: jid) != nil,
+                                premium: SubscribtionsManager.shared.hasActiveSubsription(for: jid), checked: false)
+                        }
+                        self.headerView.setupXabberAccountButton(state: xabberAccountButtonState,
+                            accentColor: AccountColorManager.shared.palette(for: jid).tint500)
                     }
                 }
 
@@ -1336,6 +1404,8 @@ class SettingsViewController: BaseViewController {
         NotifyManager.shared.setLastChats(displayed: false)
         headerViewConfig()
         subscribe()
+        refreshXabberAccountButtonStatus()
+        XabberAccountManager.shared.requestTokenIfNeeded(for: jid)
         refreshCloudStorageQuotaForCurrentAccount()
         configureSettingsLeadingNavigationItem(animated: false)
 

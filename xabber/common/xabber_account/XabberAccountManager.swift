@@ -11,6 +11,7 @@ import XMPPFramework
 import CocoaLumberjack
 
 class XabberAccountManager: NSObject {
+    static let authorizationDidChange = Notification.Name("xabberAccountAuthorizationDidChange")
     open class var shared: XabberAccountManager {
         struct XabberAccountManagerSingleton {
             static let instance = XabberAccountManager()
@@ -209,11 +210,13 @@ class XabberAccountManager: NSObject {
     func storeToken(for account: String, token: String, expire: Double) {
         CredentialsManager.shared.setXabberAccountToken(for: account, token: token)
         CredentialsManager.shared.setXabberAccountTokenExpire(for: account, expire: expire)
+        NotificationCenter.default.post(name: Self.authorizationDidChange, object: self, userInfo: ["jid": account])
     }
 
     func clearToken(for account: String) {
         CredentialsManager.shared.removeXabberAccountToken(for: account)
         CredentialsManager.shared.removeXabberAccountTokenExpire(for: account)
+        NotificationCenter.default.post(name: Self.authorizationDidChange, object: self, userInfo: ["jid": account])
     }
     
     @discardableResult

@@ -515,18 +515,25 @@ class InfoScreenHeaderView: UIView {
         return button
     }()
 
-    public final func setupXabberAccountButton() {
+    final func setupXabberAccountButton(state: XabberAccountButtonState = .unknown, accentColor: UIColor = .systemBlue) {
+        xabberAccountButton.setAccountState(state, accentColor: accentColor)
         self.showButtons = true
         supportButtonsWidthConstraint?.isActive = false
         self.buttonsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         self.buttonsStack.addArrangedSubview(xabberAccountButton)
-        NSLayoutConstraint.activate([
-            xabberAccountButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 224),
-            xabberAccountButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-        ])
+        if !xabberAccountButtonSizeInstalled {
+            NSLayoutConstraint.activate([
+                xabberAccountButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 224),
+                xabberAccountButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            ])
+            xabberAccountButtonSizeInstalled = true
+        }
+        xabberAccountButton.removeTarget(self, action: #selector(self.onXabberAccountButtonTouchUpInside), for: .touchUpInside)
         self.xabberAccountButton.addTarget(self, action: #selector(self.onXabberAccountButtonTouchUpInside), for: .touchUpInside)
         refreshAppliedHeaderLayout()
     }
+
+    private var xabberAccountButtonSizeInstalled = false
 
     @objc private func onXabberAccountButtonTouchUpInside(_ sender: UIButton) {
         self.delegate?.onXabberAccount()
@@ -578,26 +585,90 @@ internal enum InfoScreenSectionMetrics {
 
 // MARK: - Gradient Border Button
 
+enum XabberAccountButtonState: String {
+    case disconnected, unknown, free, premium
+
+    static func resolve(connected: Bool, premium: Bool, checked: Bool) -> Self {
+        guard connected else { return .disconnected }
+        if premium { return .premium }
+        return checked ? .free : .unknown
+    }
+
+    var title: String {
+        let appName = CommonConfigManager.shared.config.app_name
+        switch self {
+        case .disconnected:
+            return L10n.format("settings__xabber_account__connect_format", fallback: "Connect %1$@ account", arguments: [appName])
+        case .free:
+            return L10n.format("settings__xabber_account__free_format", fallback: "Free %1$@ account", arguments: [appName])
+        case .premium:
+            return L10n.format("settings__xabber_account__premium_format", fallback: "Premium %1$@ account", arguments: [appName])
+        case .unknown:
+            return L10n.format("settings__menu_item__xabber_account", fallback: "%1$@ Account", arguments: [appName])
+        }
+    }
+}
+
 internal class GradientBorderButton: UIButton {
+
+    private(set) var accountState: XabberAccountButtonState = .unknown
+    private var accountAccentColor: UIColor = .systemBlue
+
+    func setAccountState(_ state: XabberAccountButtonState, accentColor: UIColor) {
+        accountState = state
+        accountAccentColor = accentColor
+        var config = configuration ?? .plain()
+        config.title = state.title
+        config.baseForegroundColor = state == .disconnected || state == .unknown ? .secondaryLabel : .label
+        config.image = state == .premium ? UIImage(systemName: "star.fill") : nil
+        config.imagePadding = 6
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        config.imageColorTransformer = UIConfigurationColorTransformer { _ in accentColor }
+        configuration = config
+        titleLabel?.adjustsFontSizeToFitWidth = true
+        titleLabel?.minimumScaleFactor = 0.75
+        accessibilityIdentifier = "settings.xabberAccount"
+        accessibilityLabel = state.title
+        accessibilityValue = state.rawValue
+        updateBandColors()
+    }
 
     private let gradientLayer: CAGradientLayer = {
         let layer = CAGradientLayer()
-        layer.colors = [
-            UIColor(red: 224/255, green: 32/255, blue: 32/255, alpha: 1).cgColor,
-            UIColor(red: 250/255, green: 100/255, blue: 0, alpha: 1).cgColor,
-            UIColor(red: 247/255, green: 181/255, blue: 0, alpha: 1).cgColor,
-            UIColor(red: 109/255, green: 212/255, blue: 0, alpha: 1).cgColor,
-            UIColor(red: 0, green: 145/255, blue: 1, alpha: 1).cgColor,
-            UIColor(red: 98/255, green: 54/255, blue: 1, alpha: 1).cgColor,
-            UIColor(red: 182/255, green: 32/255, blue: 224/255, alpha: 1).cgColor,
-        ]
-        layer.locations = [0, 0.17, 0.33, 0.50, 0.67, 0.83, 1.0]
         layer.startPoint = CGPoint(x: 0, y: 0)
         layer.endPoint = CGPoint(x: 1, y: 1)
         return layer
     }()
 
     private let borderMask = CAShapeLayer()
+
+    private func updateBandColors() {
+        let palette: [UIColor]
+        if accountState == .premium {
+            palette = [
+                UIColor(red: 224/255, green: 32/255, blue: 32/255, alpha: 1),
+                UIColor(red: 250/255, green: 100/255, blue: 0, alpha: 1),
+                UIColor(red: 247/255, green: 181/255, blue: 0, alpha: 1),
+                UIColor(red: 109/255, green: 212/255, blue: 0, alpha: 1),
+                UIColor(red: 0, green: 145/255, blue: 1, alpha: 1),
+                UIColor(red: 98/255, green: 54/255, blue: 1, alpha: 1),
+                UIColor(red: 182/255, green: 32/255, blue: 224/255, alpha: 1),
+            ]
+        } else {
+            let color = accountState == .free ? accountAccentColor : UIColor.separator
+            palette = [color, color]
+        }
+        gradientLayer.colors = palette.map { $0.resolvedColor(with: traitCollection).cgColor }
+        gradientLayer.locations = accountState == .premium ? [0, 0.17, 0.33, 0.50, 0.67, 0.83, 1.0] : [0, 1]
+        setNeedsLayout()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            updateBandColors()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -616,11 +687,12 @@ internal class GradientBorderButton: UIButton {
         borderMask.fillRule = .evenOdd
         gradientLayer.mask = borderMask
         layer.insertSublayer(gradientLayer, at: 0)
+        updateBandColors()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let borderWidth: CGFloat = 3
+        let borderWidth: CGFloat = accountState == .premium ? 3 : (accountState == .free ? 2 : 1)
         let cornerRadius: CGFloat = 16
         gradientLayer.frame = bounds
         let outer = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius)
@@ -629,5 +701,9 @@ internal class GradientBorderButton: UIButton {
         outer.append(inner)
         outer.usesEvenOddFillRule = true
         borderMask.path = outer.cgPath
+        // UIButton.Configuration can install an opaque background above custom
+        // layers. Keep the ring above that background; its masked centre never
+        // covers the title or icon.
+        layer.addSublayer(gradientLayer)
     }
 }

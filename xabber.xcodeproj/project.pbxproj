@@ -90,6 +90,7 @@
 		DAA100063D04000000ABC001 /* AppearanceWallpaperSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA100053D04000000ABC001 /* AppearanceWallpaperSupport.swift */; };
 		DAA100043D04000000ABC001 /* AppearanceSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA100033D04000000ABC001 /* AppearanceSettings.swift */; };
 		DAA100023D04000000ABC001 /* InterfaceAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA100013D04000000ABC001 /* InterfaceAppearanceTests.swift */; };
+		4E6C11012FF000000ABC0001 /* SettingsXabberAccountStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E6C11022FF000000ABC0001 /* SettingsXabberAccountStatusTests.swift */; };
 		4E5A00023B4000000ABC001 /* SettingsAccountQRCodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5A00013B4000000ABC001 /* SettingsAccountQRCodeTests.swift */; };
 		B8A100023C20000000ABC001 /* SettingsProfileMenuTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A100013C20000000ABC001 /* SettingsProfileMenuTests.swift */; };
 		C1C100023D03000000ABC001 /* RosterCircleManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1C100013D03000000ABC001 /* RosterCircleManagementTests.swift */; };
@@ -1458,6 +1459,7 @@
 		DAA100053D04000000ABC001 /* AppearanceWallpaperSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceWallpaperSupport.swift; sourceTree = "<group>"; };
 		DAA100033D04000000ABC001 /* AppearanceSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettings.swift; sourceTree = "<group>"; };
 		DAA100013D04000000ABC001 /* InterfaceAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceAppearanceTests.swift; sourceTree = "<group>"; };
+		4E6C11022FF000000ABC0001 /* SettingsXabberAccountStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsXabberAccountStatusTests.swift; sourceTree = "<group>"; };
 		4E5A00013B4000000ABC001 /* SettingsAccountQRCodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsAccountQRCodeTests.swift; sourceTree = "<group>"; };
 		B8A100013C20000000ABC001 /* SettingsProfileMenuTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsProfileMenuTests.swift; sourceTree = "<group>"; };
 		C1C100013D03000000ABC001 /* RosterCircleManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RosterCircleManagementTests.swift; sourceTree = "<group>"; };
@@ -4825,6 +4827,7 @@
 				B8A300013C22000000ABC001 /* AccountBlockListPresentationTests.swift */,
 				B8A200013C21000000ABC001 /* AccountEditProfileTests.swift */,
 				B8A100013C20000000ABC001 /* SettingsProfileMenuTests.swift */,
+				4E6C11022FF000000ABC0001 /* SettingsXabberAccountStatusTests.swift */,
 				4E5A00013B4000000ABC001 /* SettingsAccountQRCodeTests.swift */,
 				4E5A00033B4100000ABC001 /* QRCodeScannerPresentationTests.swift */,
 				CE4C44294B28422E9BDC67F4 /* DeviceQADiagnosticsTests.swift */,
@@ -7447,6 +7450,7 @@
 				A6610001260900000000000F /* PasscodeWipeCoordinatorTests.swift in Sources */,
 				B8A100023C20000000ABC001 /* SettingsProfileMenuTests.swift in Sources */,
 				B8A300023C22000000ABC001 /* AccountBlockListPresentationTests.swift in Sources */,
+				4E6C11012FF000000ABC0001 /* SettingsXabberAccountStatusTests.swift in Sources */,
 				4E5A00023B4000000ABC001 /* SettingsAccountQRCodeTests.swift in Sources */,
 				4E5A00043B4100000ABC001 /* QRCodeScannerPresentationTests.swift in Sources */,
 				BBD539AC5FCF44B3B50DE173 /* DeviceQADiagnosticsTests.swift in Sources */,
