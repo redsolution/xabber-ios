@@ -6,7 +6,13 @@ Use the **Simulator Purchases** scheme with an iOS simulator, or run:
 tools/run_simulator_purchases.sh [simulator-udid]
 ```
 
-With one booted simulator, the argument may be omitted. The launcher uses the existing cached build directories. It starts the Debug app with `XABBER_SIMULATOR_SERVICES=1`, interactive dialogs, and Xcode's simulator test-framework path. It does not change the normal Debug/Release schemes. A plain launch without the test runtime fails with a setup error instead of aborting in SKTestSession.
+With one booted simulator, the argument may be omitted. The launcher uses the existing cached build directories. It starts the Debug app with `XABBER_SIMULATOR_SERVICES=1`, interactive dialogs, and Xcode's simulator test-framework path. Use `XABBER_SIMULATOR_DIALOGS=0 tools/run_simulator_purchases.sh [simulator-udid]` for automatic approvals without payment dialogs.
+
+The explicitly selected mode and dialog preference are remembered in this Debug simulator installation, so opening the app from its icon keeps the same local service. New installations default to live services. An explicit launch with `XABBER_SIMULATOR_SERVICES=0` switches the installation back to live mode. Reset purchases clears local entitlements/transactions and keeps the selected mode. Release/device builds always disable the local service.
+
+The launcher configures Xcode's developer-framework search path in this simulator's launchd session so ordinary app-icon launches can initialize SKTestSession too. This lasts until the simulator is rebooted; run the launcher again afterward. It does not change the Mac's host environment. To remove that simulator setting, run `xcrun simctl spawn [simulator-udid] launchctl unsetenv DYLD_FRAMEWORK_PATH`. An executable rpath alone is insufficient because StoreKitTest soft-links an absolute XCTest path. The native guard checks that same path before constructing SKTestSession; unavailable runtimes fail closed instead of falling back to DXS or aborting inside Apple code.
+
+When switching back to real Apple Sandbox testing, also detach the simulator's persisted per-bundle `Octane/xabber.ios` Xcode configuration and restart storekitd, then verify actual Sandbox logs. The application-mode flag alone does not select Apple's environment; see [the environment diagnosis](tasks/native-premium-entry-and-storekit-environment-20261128.md).
 
 The app loads the bundled `XabberSimulator.storekit` through Apple's SKTestSession. It contains the same Premium monthly/yearly identifiers used by the existing native and cabinet purchase flows. A payment sheet marked **Xcode** explicitly states that no charge is made. No Apple Account sign-in is needed.
 
@@ -25,7 +31,7 @@ Use **Reset purchases** in the cabinet's test banner to clear local StoreKit tra
 
 ## Isolation
 
-The service and bridge handlers compile only for DEBUG + simulator and require the explicit launch flag. Native transaction delivery rejects Xcode-signed transactions outside that mode. Simulated state is never stored in the real entitlement Realm. The normal service token is not requested in local mode; cabinet API requests use the native adapter, without HTTP credentials or a network fallback. Only the account/catalog/entitlement reads needed for purchase testing are implemented; unsupported cabinet API operations are rejected.
+The service and bridge handlers compile only for DEBUG + simulator and require an explicitly selected local mode, retained across ordinary relaunches until explicitly disabled. Native transaction delivery rejects Xcode-signed transactions outside that mode. Simulated state is never stored in the real entitlement Realm. The normal service token is not requested in local mode; cabinet API requests use the native adapter, without HTTP credentials or a network fallback. Only the account/catalog/entitlement reads needed for purchase testing are implemented; unsupported cabinet API operations are rejected.
 
 XMPP messaging and native gallery browsing remain connected to the saved account. This mode does not provision an actual Premium gallery or increase server upload limits. Native gallery usage remains real cached/server data. The debug entitlement is for testing purchase and activation UI, not server-side service delivery.
 

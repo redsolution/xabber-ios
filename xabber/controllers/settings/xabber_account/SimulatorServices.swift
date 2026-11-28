@@ -1,9 +1,32 @@
 import Foundation
 
 enum SimulatorServicesMode {
+    #if DEBUG && targetEnvironment(simulator)
+    struct Configuration: Equatable {
+        let enabled: Bool
+        let disableDialogs: Bool
+    }
+
+    // Explicit launch choices belong to this simulator installation. A launch
+    // from the app icon must not mix a live service with persisted Xcode StoreKit.
+    static func configuration(environment: [String: String], defaults: UserDefaults) -> Configuration {
+        let modeKey = "xabber.simulator.purchase-mode.enabled"
+        let dialogsKey = "xabber.simulator.purchase-mode.disable-dialogs"
+        if let value = environment["XABBER_SIMULATOR_SERVICES"] {
+            defaults.set(value == "1", forKey: modeKey)
+        }
+        if let value = environment["XABBER_SIMULATOR_DIALOGS"] {
+            defaults.set(value == "0", forKey: dialogsKey)
+        }
+        return .init(enabled: defaults.bool(forKey: modeKey), disableDialogs: defaults.bool(forKey: dialogsKey))
+    }
+    private static let selected = configuration(environment: ProcessInfo.processInfo.environment, defaults: .standard)
+    static var disableDialogs: Bool { selected.disableDialogs }
+    #endif
+
     static var enabled: Bool {
         #if DEBUG && targetEnvironment(simulator)
-        return ProcessInfo.processInfo.environment["XABBER_SIMULATOR_SERVICES"] == "1"
+        return selected.enabled
         #else
         return false
         #endif
@@ -111,16 +134,22 @@ final class SimulatorServices {
     }
     private var owners: [UUID: String] = [:]
 
+    static func testRuntimeAvailable(load: (String) -> Bool) -> Bool {
+        // Match StoreKitTest's own soft-link. A preloaded class or an @rpath
+        // alias can succeed while this lookup still fails and aborts in Apple.
+        load("/System/Library/Frameworks/XCTest.framework/XCTest")
+    }
+
     func prepare() throws {
         guard session == nil else { return }
-        // SKTestSession loads XCTest lazily. A plain simctl launch without
-        // Xcode's framework path would abort inside Apple code; fail closed.
-        guard NSClassFromString("XCTestConfiguration") != nil || dlopen("XCTest.framework/XCTest", RTLD_NOW) != nil else {
+        // The simulator launcher configures Xcode's framework search path for
+        // subsequent app-icon launches. Missing runtimes fail closed here.
+        guard Self.testRuntimeAvailable(load: { dlopen($0, RTLD_NOW) != nil }) else {
             throw SimulatorError.testRuntimeUnavailable
         }
         customAmounts = Set(store.defaults.array(forKey: "customAmounts") as? [Int] ?? [])
         let value = try configuredSession()
-        value.disableDialogs = ProcessInfo.processInfo.environment["XABBER_SIMULATOR_DIALOGS"] == "0"
+        value.disableDialogs = SimulatorServicesMode.disableDialogs
         session = value
         if ProcessInfo.processInfo.environment["XABBER_SIMULATOR_RESET"] == "1" { reset() }
     }

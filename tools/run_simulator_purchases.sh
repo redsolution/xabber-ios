@@ -12,7 +12,11 @@ fi
 app_path="$XABBER_XCODE_CACHE_ROOT/DerivedData/Build/Products/Debug-iphonesimulator/xabber.app"
 xcrun simctl install "$simulator_id" "$app_path"
 xcrun simctl terminate "$simulator_id" xabber.ios >/dev/null 2>&1 || true
+developer_frameworks="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks"
+# StoreKitTest soft-links XCTest by an absolute system path. This per-simulator,
+# per-boot search path also covers ordinary launches from the app icon.
+xcrun simctl spawn "$simulator_id" launchctl setenv DYLD_FRAMEWORK_PATH "$developer_frameworks"
 SIMCTL_CHILD_XABBER_SIMULATOR_SERVICES=1 \
-SIMCTL_CHILD_XABBER_SIMULATOR_DIALOGS=1 \
-SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks" \
+SIMCTL_CHILD_XABBER_SIMULATOR_DIALOGS="${XABBER_SIMULATOR_DIALOGS:-1}" \
+SIMCTL_CHILD_DYLD_FRAMEWORK_PATH="$developer_frameworks" \
 xcrun simctl launch "$simulator_id" xabber.ios

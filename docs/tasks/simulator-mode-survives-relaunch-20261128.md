@@ -1,0 +1,20 @@
+# Local purchase mode survives ordinary app relaunch — 2026-11-28
+
+Owner: native simulator purchase integration. Complete.
+
+Andrew's Purchase unavailable alert occurred while the actual app process had none of XABBER_SIMULATOR_SERVICES, XABBER_SIMULATOR_DIALOGS or DYLD_FRAMEWORK_PATH. Storekitd explicitly reported XcodeTest for xabber.ios. An ordinary relaunch selected the live service while Apple remained local; handleVerifiedTransaction correctly rejected the Xcode transaction rather than sending it to DXS. The active MCP profile did not describe the running process environment. No local plan/pending/phase records remained for the current account. Resetting test history would not fix this mismatch.
+
+The Debug simulator installation now remembers an explicitly chosen local/live mode and dialog preference in its own standard defaults. New installations default to live; an explicit services=0 switches back. Reset purchases still clears only local transaction/entitlement state. Release/device builds cannot enable the local service. The selection is captured once per process so ordinary app-icon launches keep the chosen service consistently.
+
+StoreKitTest has an additional runtime dependency: it soft-links /System/Library/Frameworks/XCTest.framework/XCTest. An executable rpath/preloaded class was insufficient and the cold-launch test exposed a SIGABRT inside Apple's loader. The ineffective project-setting experiment was removed. The launcher now configures Xcode's developer-framework search path in this simulator's launchd session; app-icon launches inherit that SDK support. It lasts until simulator reboot, after which the launcher must be run again. The Mac host environment is unchanged, and the setting can be removed with simctl spawn <udid> launchctl unsetenv DYLD_FRAMEWORK_PATH. The native guard probes the same absolute path before constructing SKTestSession, failing closed when unavailable. The helper also respects XABBER_SIMULATOR_DIALOGS=0 for automatic approval.
+
+Verification:
+- TDD: new persistence tests first failed for the missing configuration contract. Seven focused regressions passed, covering remembered mode/dialog preference, explicit live override, virgin/invalid defaults, the exact runtime probe, and previous quota/storage/account-reset behavior. Launcher shell syntax and diff checks passed.
+- An additional actual local StoreKit purchase → local entitlement activation → reset test passed in the isolated codex-hosted-tests installation with no skipped tests. The original app/account state was preserved.
+- Final native simulator build succeeded, installed as the existing xabber.ios app. Opted in once, then stopped and launched through the Simulator Home-screen Xabber icon. Actual process inspection confirmed the two XABBER local flags were absent; SDK framework support was inherited from simulator launchd. Cabinet local mode remained selected and initialized successfully.
+- The existing verified Monthly Xcode transaction from the user's failed attempt was recovered without another purchase or history reset: com_xabber_premium_account.monthly, expiry 2026-12-28T16:10:31.873Z. Home showed Premium, 3.00 GiB and paid through 28 Dec 2026. No local pending marker remained. Repeated the app-icon cold launch after the isolated integration test and confirmed the same state.
+- Removed the disposable hosted-test app and task-specific prepared test artifacts; preserved shared Xcode caches and the original installation. Left the cabinet Home open for Andrew.
+
+[Final Home proof after app-icon launch](../testing/artifacts/2026-11-28/local-premium-after-app-icon-relaunch.jpg).
+
+No DXS entitlements, server quota or live receipt handling changed, and no cabinet frontend deployment was required. Returning to real Sandbox still requires explicitly disabling local mode and detaching persisted per-bundle Xcode StoreKit configuration as documented in simulator-purchases.md. Igor-specific vault paths are unavailable here; this task and the local knowledge-base inbox note preserve the investigation.

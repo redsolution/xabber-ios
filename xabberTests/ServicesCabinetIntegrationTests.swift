@@ -422,6 +422,48 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
     }
 
     #if DEBUG && targetEnvironment(simulator)
+    func testSimulatorRuntimeProbeUsesTheSameLibraryPathAsStoreKitTest() {
+        // A loaded XCTestConfiguration class is not sufficient: StoreKitTest
+        // soft-links this absolute path again and aborts if that load fails.
+        var paths: [String] = []
+        XCTAssertFalse(SimulatorServices.testRuntimeAvailable { path in paths.append(path); return false })
+        XCTAssertEqual(paths, ["/System/Library/Frameworks/XCTest.framework/XCTest"])
+        XCTAssertTrue(SimulatorServices.testRuntimeAvailable { _ in true })
+    }
+
+    func testSimulatorPurchaseModeAndAutomaticApprovalSurviveAnOrdinaryRelaunch() {
+        let suite = "xabber.simulator.mode.persistence.unit-tests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = SimulatorServicesMode.configuration(environment: [
+            "XABBER_SIMULATOR_SERVICES": "1", "XABBER_SIMULATOR_DIALOGS": "0"
+        ], defaults: defaults)
+        XCTAssertTrue(first.enabled)
+        XCTAssertTrue(first.disableDialogs)
+        let relaunched = SimulatorServicesMode.configuration(environment: [:], defaults: UserDefaults(suiteName: suite)!)
+        XCTAssertEqual(relaunched, first)
+    }
+
+    func testExplicitLiveLaunchDisablesRememberedLocalPurchaseMode() {
+        let suite = "xabber.simulator.mode.disable.unit-tests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        _ = SimulatorServicesMode.configuration(environment: ["XABBER_SIMULATOR_SERVICES": "1"], defaults: defaults)
+        XCTAssertFalse(SimulatorServicesMode.configuration(environment: ["XABBER_SIMULATOR_SERVICES": "0"], defaults: defaults).enabled)
+        XCTAssertFalse(SimulatorServicesMode.configuration(environment: [:], defaults: defaults).enabled)
+    }
+
+    func testSimulatorPurchaseModeDefaultsToLiveUntilExplicitlyEnabled() {
+        let suite = "xabber.simulator.mode.defaults.unit-tests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(SimulatorServicesMode.configuration(environment: [:], defaults: defaults).enabled)
+        XCTAssertFalse(SimulatorServicesMode.configuration(environment: ["XABBER_SIMULATOR_SERVICES": "invalid"], defaults: defaults).enabled)
+    }
+
     func testSimulatorFirstPartyBasicQuotaMatchesNativeAndCabinet() throws {
         let jid = "quota-regression@dxs.xabber.com"
         let defaults = UserDefaults(suiteName: "xabber.simulator.first-party-quota.unit-tests")!
