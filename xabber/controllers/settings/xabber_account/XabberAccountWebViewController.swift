@@ -279,7 +279,33 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
             guard let self, let script = try? Self.premiumOffersClosedScript(jid: jid) else { return }
             self.webView?.evaluateJavaScript(script, completionHandler: nil)
         }
+        offers.onPurchaseConfirmed = { [weak self, weak offers] in
+            guard let self, let offers else { return false }
+            return self.completePremiumPurchase(offers, jid: jid)
+        }
         navigation.pushViewController(offers, animated: true)
+        return true
+    }
+
+    func completePremiumPurchase(_ offers: PremiumSubscribtionViewController, jid: String) -> Bool {
+        guard !jid.isEmpty, offers.jid.lowercased() == jid.lowercased(),
+              let navigation = navigationController, navigation.topViewController === offers,
+              navigation.viewControllers.contains(where: { $0 === self }) else { return false }
+        offers.onDismiss = nil // Completion replaces Back; never send a second close event.
+        let close = { [weak self, weak offers, weak navigation] in
+            guard let self, let offers, let navigation, navigation.topViewController === offers else { return }
+            navigation.popToViewController(self, animated: true)
+        }
+        guard let webView else { close(); return true }
+        // Wait for the cabinet to commit Home before exposing it under UIKit.
+        webView.callAsyncJavaScript("""
+        if (typeof window.xabberPremiumPurchaseCompleted === 'function') {
+          await window.xabberPremiumPurchaseCompleted(detail);
+        } else {
+          window.dispatchEvent(new CustomEvent('xabber-premium-offers-closed', {detail: {jid: detail.jid}}));
+          window.location.hash = '/';
+        }
+        """, arguments: ["detail": ["jid": jid, "status": "confirmed"]], in: nil, in: .page) { _ in close() }
         return true
     }
 

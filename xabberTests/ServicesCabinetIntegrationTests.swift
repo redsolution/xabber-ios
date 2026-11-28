@@ -7,6 +7,31 @@ import JavaScriptCore
 
 @MainActor
 final class ServicesCabinetIntegrationTests: XCTestCase {
+    func testCabinetConfirmedPurchaseCompletionIsAccountBoundAndConsumedOnce() {
+        let controller = PremiumSubscribtionViewController()
+        controller.jid = "alice@example.com"
+        var completions = 0
+        controller.onPurchaseConfirmed = { completions += 1; return true }
+        for status in [ServicesPurchaseStatus.failed, .pending, .verificationPending, .cancelled] {
+            XCTAssertFalse(controller.finishConfirmedCabinetPurchase(.init(status: status, jid: controller.jid, productID: "premium.monthly")))
+        }
+        XCTAssertFalse(controller.finishConfirmedCabinetPurchase(.init(status: .confirmed, jid: "bob@example.com", productID: "premium.monthly")))
+        XCTAssertEqual(completions, 0)
+        let success = ServicesPurchaseResponse(status: .confirmed, jid: "alice@example.com", productID: "premium.monthly")
+        XCTAssertTrue(controller.finishConfirmedCabinetPurchase(success))
+        XCTAssertTrue(controller.finishConfirmedCabinetPurchase(success))
+        XCTAssertEqual(completions, 1)
+    }
+
+    func testRegularNativePremiumEntryAndUnavailableCabinetKeepTheirExistingConfirmation() {
+        let controller = PremiumSubscribtionViewController()
+        controller.jid = "alice@example.com"
+        let success = ServicesPurchaseResponse(status: .confirmed, jid: controller.jid, productID: "premium.monthly")
+        XCTAssertFalse(controller.finishConfirmedCabinetPurchase(success))
+        controller.onPurchaseConfirmed = { false }
+        XCTAssertFalse(controller.finishConfirmedCabinetPurchase(success))
+    }
+
     func testCabinetPremiumEntryUsesExistingNativeControllerForTheCapturedAccount() throws {
         let controller = try XCTUnwrap(SubscribtionsPresenter.makePremiumController(owner: "alice@example.com"))
         XCTAssertTrue(type(of: controller) == PremiumSubscribtionViewController.self)

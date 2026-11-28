@@ -209,6 +209,8 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     private var isProcessing = false
     private var didBuildStaticLayout = false
     var onDismiss: (() -> Void)?
+    var onPurchaseConfirmed: (() -> Bool)?
+    private var finishedCabinetPurchase = false
 
     // Premium state (re-evaluated on each setupSubviews)
     private var hasXabberAccount = false
@@ -277,6 +279,7 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
         if isBeingDismissed || navigationController?.isBeingDismissed == true || isMovingFromParent {
             onDismiss?()
             onDismiss = nil
+            onPurchaseConfirmed = nil
         }
     }
 
@@ -641,6 +644,7 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
             self.entitlementRefreshState = .resolved
             self.presentationState = SubscribtionsManager.shared.subscriptionPresentationState(for: purchaseJID)
             self.setLoading(false)
+            if self.finishConfirmedCabinetPurchase(result) { return }
             self.renderStaticState()
             self.renderRemoteSections()
             switch result.status {
@@ -662,6 +666,16 @@ class PremiumSubscribtionViewController: SimpleBaseViewController, UIScrollViewD
     }
 
     // MARK: - Subscription Helpers
+
+    @discardableResult
+    func finishConfirmedCabinetPurchase(_ result: ServicesPurchaseResponse) -> Bool {
+        guard result.status == .confirmed, !jid.isEmpty,
+              result.jid.lowercased() == jid.lowercased() else { return false }
+        if finishedCabinetPurchase { return true }
+        guard onPurchaseConfirmed?() == true else { return false }
+        finishedCabinetPurchase = true
+        return true
+    }
 
     private func selectedPeriodItem() -> PeriodItem? {
         guard let selectedPriceId else {
