@@ -572,6 +572,21 @@ final class AccountPrimaryStreamStanzaQueueTests: XCTestCase {
         XCTAssertTrue(manager.queryIds.contains(retriedRequestId))
     }
 
+    func testRosterAuthorityRequiresCorrelatedSuccessAndResetsOnNewRequest() throws {
+        let manager = RosterManager(withOwner: "bot-roster-\(UUID().uuidString)@example.com", initialRosterScheduler: AccountPrimaryStreamTestScheduler())
+        let stream = XMPPStream()
+        manager.request(stream)
+        let firstID = try XCTUnwrap(manager.queryIds.first)
+        manager.isInitialRosterReceived = true // timeout fallback alone is not an IQ result
+        XCTAssertFalse(manager.isInitialRosterAuthoritative)
+        XCTAssertTrue(manager.readResponse(XMPPIQ(iqType: .result, elementID: firstID)))
+        XCTAssertTrue(manager.isInitialRosterAuthoritative)
+        manager.request(stream)
+        XCTAssertFalse(manager.isInitialRosterAuthoritative)
+        XCTAssertFalse(manager.readResponse(XMPPIQ(iqType: .result, elementID: firstID)))
+        XCTAssertFalse(manager.isInitialRosterAuthoritative)
+    }
+
     func testClearingWithoutOutstandingInitialRosterDoesNotRetryAfterSMResume() {
         let scheduler = AccountPrimaryStreamTestScheduler()
         let manager = RosterManager(

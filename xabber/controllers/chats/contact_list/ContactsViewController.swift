@@ -358,6 +358,7 @@ enum ContactsListSupport {
         let ignoredJids: [String]
         let contactRosterItems: [RosterStorageItem]
         let joinedContactRosterItems: [RosterStorageItem]
+        let botPrimaryKeys: Set<String>
         let groupRosterItemsByKey: [String: RosterStorageItem]
         let joinedGroups: [CanonicalGroupListPresentation]
         let invites: [GroupInviteRecord]
@@ -414,6 +415,8 @@ enum ContactsListSupport {
             ignoredJids: ignoredJids,
             contactRosterItems: contactRosterItems,
             joinedContactRosterItems: joinedContactRosterItems,
+            botPrimaryKeys: Set(realm.objects(BotCatalogStorageItem.self)
+                .filter("owner IN %@ AND isBot == true", accountJids).map(\.primary)),
             groupRosterItemsByKey: groupRosterItemsByKey,
             joinedGroups: joinedGroups,
             invites: invites,
@@ -1326,7 +1329,13 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         conversationType: ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular,
                         isSubscribtionRequest: false,
                         status: resource?.status ?? .offline,
-                        entity: resource?.entity ?? .contact
+                        entity: BotBadgeProjection.entity(
+                            resource: resource?.entity,
+                            isBot: context.botPrimaryKeys.contains([contact.jid, contact.owner].prp()),
+                            conversationType: ClientSynchronizationManager.ConversationType(
+                                rawValue: CommonConfigManager.shared.config.locked_conversation_type
+                            ) ?? .regular
+                        )
                     )
                 }))
         }
@@ -1831,6 +1840,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                 Observable.collection(from: accountsCollection).map { _ in () },
                 Observable.collection(from: rosterCollection).map { _ in () },
                 Observable.collection(from: groupsCollection).map { _ in () },
+                Observable.collection(from: realm.objects(BotCatalogStorageItem.self)).map { _ in () },
                 Observable.collection(
                     from: contactResources,
                     keyPaths: ["status_", "statusExt", "timestamp", "priority"]

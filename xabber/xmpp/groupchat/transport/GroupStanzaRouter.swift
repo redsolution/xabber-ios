@@ -90,19 +90,23 @@ struct GroupReducerInput: Equatable, Sendable {
     /// and before `eventsAfterReply` become visible to the domain/UI.
     let requiredReply: GroupPresenceReply?
     let eventsAfterReply: [GroupDomainEvent]
+    /// An available presence can introduce partial metadata without admitting membership.
+    let availablePresence: Bool
 
     init(
         groupJID: String,
         ingress: GroupReducerIngress,
         events: [GroupDomainEvent],
         requiredReply: GroupPresenceReply? = nil,
-        eventsAfterReply: [GroupDomainEvent] = []
+        eventsAfterReply: [GroupDomainEvent] = [],
+        availablePresence: Bool = false
     ) {
         self.groupJID = groupJID
         self.ingress = ingress
         self.events = events
         self.requiredReply = requiredReply
         self.eventsAfterReply = eventsAfterReply
+        self.availablePresence = availablePresence
     }
 }
 
@@ -215,18 +219,33 @@ enum GroupStanzaRouter {
         }
         let rawType = nonEmpty(presence.attributeStringValue(forName: "type"))
         if groups.isEmpty {
-            guard let rawType,
-                  presenceChildren.isEmpty,
-                  ["unsubscribe", "unsubscribed", "unavailable"].contains(rawType),
+            let isStatusPresence = rawType == nil || rawType == "available" || rawType == "unavailable"
+            guard isStatusPresence || rawType == "unsubscribe" || rawType == "unsubscribed",
                   let groupJID = normalizedBareJID(presence.from?.bare),
                   knownGroupJIDs.compactMap(normalizedBareJID).contains(groupJID) else {
+                return nil
+            }
+            if isStatusPresence {
+                // A known group's status may carry arbitrary extensions. None
+                // is interpreted here, but a nested/lookalike group payload
+                // must not be mistaken for a validated canonical patch.
+                var pending = presenceChildren
+                var visited = 0
+                while let node = pending.popLast() {
+                    visited += 1
+                    guard visited <= 4_096, (node.localName ?? node.name) != "group" else {
+                        throw GroupStanzaRouterError.ambiguousEnvelope("status contains nested or invalid group payload")
+                    }
+                    pending.append(contentsOf: directChildren(of: node))
+                }
+            } else if !presenceChildren.isEmpty {
                 return nil
             }
             return .reducer(
                 GroupReducerInput(
                     groupJID: groupJID,
                     ingress: .presence,
-                    events: [.selfSubscription(.none)],
+                    events: isStatusPresence ? [] : [.selfSubscription(.none)],
                     requiredReply: rawType == "unsubscribe" ? .unsubscribed : nil
                 )
             )
@@ -262,7 +281,7 @@ enum GroupStanzaRouter {
             isSnapshot = false
             requiredReply = nil
             eventsAfterReply = []
-        case nil, "unavailable":
+        case nil, "available", "unavailable":
             subscription = nil
             isSnapshot = false
             requiredReply = nil
@@ -291,7 +310,8 @@ enum GroupStanzaRouter {
                 ingress: .presence,
                 events: events,
                 requiredReply: requiredReply,
-                eventsAfterReply: eventsAfterReply
+                eventsAfterReply: eventsAfterReply,
+                availablePresence: rawType == nil || rawType == "available"
             )
         )
     }

@@ -71,6 +71,136 @@ final class ChatPerformanceUITests: XCTestCase {
             .routeBoundValues(matrixRouteCode: "N01-r5"))
     }
 
+    func testOfflineBotCatalogShowsBadgeAndInsertsCommand() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let avatar = app.buttons["chat_navigation_avatar_button"]
+        XCTAssertTrue(avatar.waitForExistence(timeout: 10))
+        XCTAssertTrue(NSPredicate(format: "label CONTAINS[cd] %@", "Bot")
+            .evaluate(with: avatar), "The bot identity is exposed to VoiceOver")
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let commands = app.buttons["chat-bot-commands"]
+        XCTAssertTrue(commands.waitForExistence(timeout: 5))
+        commands.tap()
+        let help = app.cells.containing(.staticText, identifier: "/help — Help").firstMatch
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        commands.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: help)
+        waitForExpectations(timeout: 5)
+        commands.tap()
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        composer.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: help)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        composer.typeText("x")
+        XCTAssertTrue((composer.value as? String ?? "").contains("x"))
+        composer.typeText(XCUIKeyboardKey.delete.rawValue)
+        commands.tap()
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        help.tap()
+        XCTAssertTrue((composer.value as? String ?? "").contains("/help"))
+    }
+
+    func testOfflineBotKeyboardActionsUsePersistedMessagesAndPreserveDraft() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_KEYBOARD_UI_FIXTURE": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("draft to keep")
+
+        let inline = app.buttons["Fixture inline button"]
+        XCTAssertTrue(inline.waitForExistence(timeout: 10))
+        let secondInline = app.buttons["Fixture second inline button"]
+        XCTAssertTrue(secondInline.waitForExistence(timeout: 5))
+        XCTAssertEqual(inline.frame.minY, secondInline.frame.minY, accuracy: 1)
+        XCTAssertFalse(inline.frame.intersects(secondInline.frame))
+        XCTAssertTrue(inline.isHittable)
+        inline.tap()
+
+        let state = app.staticTexts["chat.bot.fixture.persistence"]
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(state, containing: "inline=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+
+        if !secondInline.isHittable {
+            app.collectionViews["chat.performance.timeline"].swipeDown()
+        }
+        XCTAssertTrue(secondInline.isHittable)
+        secondInline.tap()
+        XCTAssertTrue(waitForLabel(state, containing: "second=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+
+        let reply = app.buttons["Fixture one-time reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.isHittable)
+        reply.tap()
+        XCTAssertTrue(waitForLabel(state, containing: "reply=1 receipt=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+        XCTAssertFalse(reply.exists && reply.isHittable)
+    }
+
+    func testMiniAppPresenterOpensSDKPageAndReturnsToChat() throws {
+        let fixtureURL = ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_FIXTURE_URL"] ?? "https://127.0.0.1:18443/app"
+        let health = expectation(description: "HTTPS fixture is available")
+        var fixtureAvailable = false
+        URLSession.shared.dataTask(with: URL(string: "https://127.0.0.1:18443/health")!) { _, response, _ in
+            fixtureAvailable = (response as? HTTPURLResponse)?.statusCode == 200
+            health.fulfill()
+        }.resume()
+        wait(for: [health], timeout: 5)
+        guard fixtureAvailable else {
+            throw XCTSkip("Disposable HTTPS mini-app fixture not available")
+        }
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_FIXTURE_URL": fixtureURL
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+        let open = app.buttons["chat.bot.fixture.open-mini-app"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let close = app.buttons["bot-mini-app-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 15))
+        let menu = app.buttons["bot-mini-app-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let minimize = app.buttons["bot-mini-app-minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 5))
+        minimize.tap()
+        let resume = app.buttons["bot-mini-app-continue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        resume.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 10))
+        close.tap()
+        XCTAssertTrue(app.textViews["chat.composer.text_field"].waitForExistence(timeout: 10))
+    }
+
     func testSmallHistoryOpensWithBoundedFirstFrame() {
         launch(scale: "small")
 

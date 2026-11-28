@@ -907,6 +907,412 @@ final class ChatArchiveVirtualTimelineIntegrationTests: XCTestCase {
         XCTAssertNotNil(committed.snapshot.item(primary: "primary-1001"))
     }
 
+    func testCommittedLiveIncomingBatchAppearsWithoutChangingArchiveScope() throws {
+        let messages = makeMessages(1...1_003)
+        let incoming = Array(messages.suffix(3))
+        incoming.forEach { $0.mamArchiveId = ""; $0.archivedId = "" }
+        let store = BlockingVirtualTimelineSessionStore(messages: messages)
+        let session = makeSession(store: store)
+        let initial = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        ))
+        let scope = session.verifiedScope
+        let admission = ChatTimelineLiveIncomingAdmission(
+            conversation: ArchiveConversationKey(owner: owner, jid: jid, conversationType: .regular),
+            primaryIDs: incoming.map(\.primary), connectionGeneration: 42
+        )
+
+        let admitted = try XCTUnwrap(session.admitLiveIncoming(admission))
+        let replay = try XCTUnwrap(session.admitLiveIncoming(admission))
+
+        XCTAssertEqual(admitted.items.suffix(3).map(\.primary), incoming.map(\.primary))
+        XCTAssertEqual(replay.generation, admitted.generation)
+        XCTAssertEqual(admitted.newest, initial.newest)
+        XCTAssertEqual(session.verifiedScope, scope)
+        XCTAssertEqual(
+            ChatTimelineStoreSnapshotPresentationPolicy.action(
+                for: admitted,
+                currentSessionGeneration: admitted.generation,
+                presentedPrimaryIDs: Set(initial.items.map(\.primary)),
+                hasCommittedArchivePresentation: true,
+                isShowingSkeleton: false,
+                hasPendingArchiveApply: false
+            ),
+            .apply
+        )
+    }
+
+    func testCommittedLiveIncomingDoesNotMoveAnOlderResidentWindow() throws {
+        let messages = makeMessages(1...1_001)
+        let incoming = try XCTUnwrap(messages.last)
+        incoming.mamArchiveId = ""
+        let store = BlockingVirtualTimelineSessionStore(messages: messages)
+        let session = makeSession(store: store)
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        ))
+        for _ in 0..<8 { _ = session.loadVerifiedLocalBoundary(.older) }
+        let older = session.snapshot
+        XCTAssertFalse(older.state.isResidentAtLiveTail)
+
+        let admitted = session.admitLiveIncoming(ChatTimelineLiveIncomingAdmission(
+            conversation: ArchiveConversationKey(owner: owner, jid: jid, conversationType: .regular),
+            primaryIDs: [incoming.primary], connectionGeneration: 42
+        ))
+
+        XCTAssertNil(admitted)
+        XCTAssertEqual(session.snapshot.generation, older.generation)
+        XCTAssertNil(session.snapshot.item(primary: incoming.primary))
+    }
+
+    func testLiveIncomingRejectsWrongConversationAndOutgoingRows() throws {
+        let messages = makeMessages(1...1_001)
+        let incoming = try XCTUnwrap(messages.last)
+        incoming.mamArchiveId = ""
+        incoming.archivedId = ""
+        let session = makeSession(store: BlockingVirtualTimelineSessionStore(messages: messages))
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        ))
+        let base = session.snapshot
+        let wrongScopes = [
+            ArchiveConversationKey(owner: "other@example.com", jid: jid, conversationType: .regular),
+            ArchiveConversationKey(owner: owner, jid: "other@example.com", conversationType: .regular),
+            ArchiveConversationKey(owner: owner, jid: jid, conversationType: .omemo)
+        ]
+        for scope in wrongScopes {
+            XCTAssertNil(session.admitLiveIncoming(.init(conversation: scope, primaryIDs: [incoming.primary], connectionGeneration: 42)))
+        }
+        incoming.outgoing = true
+        _ = session.admitLiveIncoming(.init(
+            conversation: .init(owner: owner, jid: jid, conversationType: .regular),
+            primaryIDs: [incoming.primary], connectionGeneration: 42
+        ))
+        XCTAssertEqual(session.snapshot.generation, base.generation)
+        XCTAssertNil(session.snapshot.item(primary: incoming.primary))
+    }
+
+    func testLiveIncomingRejectsStaleConnectionGeneration() throws {
+        let messages = makeMessages(1...1_001)
+        let incoming = try XCTUnwrap(messages.last)
+        incoming.archivedId = ""
+        incoming.mamArchiveId = ""
+        let session = makeSession(store: BlockingVirtualTimelineSessionStore(messages: messages))
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        ))
+        let scope = ArchiveConversationKey(owner: owner, jid: jid, conversationType: .regular)
+        XCTAssertNil(session.admitLiveIncoming(.init(conversation: scope, primaryIDs: [incoming.primary], connectionGeneration: 41)))
+        XCTAssertNil(session.snapshot.item(primary: incoming.primary))
+        XCTAssertNotNil(session.admitLiveIncoming(.init(conversation: scope, primaryIDs: [incoming.primary], connectionGeneration: 42)))
+    }
+
+    func testProvisionalTieKeepsVerifiedLedgerOrderAndDifferentTimesAtTail() throws {
+        let messages = makeMessages(1...5)
+        let verifiedFirst = messages[0]
+        let verifiedSecond = messages[1]
+        let tiedIncoming = messages[2]
+        let olderIncoming = messages[3]
+        let newerIncoming = messages[4]
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        verifiedFirst.messageId = "z"
+        verifiedSecond.messageId = "a"
+        tiedIncoming.messageId = "m"
+        olderIncoming.messageId = "older"
+        newerIncoming.messageId = "newer"
+        for item in messages {
+            item.date = date
+            item.sentDate = date
+        }
+        olderIncoming.date = date.addingTimeInterval(-1)
+        newerIncoming.date = date.addingTimeInterval(1)
+        for item in [tiedIncoming, olderIncoming, newerIncoming] {
+            item.archivedId = ""
+            item.mamArchiveId = ""
+        }
+        let store = BlockingVirtualTimelineSessionStore(messages: messages)
+        let session = makeSession(store: store)
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            opaqueWindow(messages: [verifiedFirst, verifiedSecond], generation: 1)
+        ))
+
+        let admitted = try XCTUnwrap(session.admitLiveIncoming(.init(
+            conversation: .init(owner: owner, jid: jid, conversationType: .regular),
+            primaryIDs: [tiedIncoming.primary, olderIncoming.primary, newerIncoming.primary],
+            connectionGeneration: 42
+        )))
+
+        XCTAssertEqual(admitted.items.map(\.messageId), ["m", "z", "a", "older", "newer"])
+        XCTAssertEqual(session.verifiedScope?.orderedArchiveIDs.map(\.rawValue), ["1", "2"],
+                       "Presentation ordering must not alter the server ledger")
+    }
+
+    func testEqualTimestampMixedVerifiedAndProvisionalOrderMatchesAcrossOwnersAndYieldsToProof() throws {
+        let alice = "alice@example.org"
+        let bob = "bob@example.org"
+        let aliceID = "same-prefix-14-0"
+        let bobID = "same-prefix-14-3"
+        let sharedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 42, queryID: "mirrored-scope-order")
+
+        func makeRow(id: String, owner: String, peer: String, outgoing: Bool) -> MessageStorageItem {
+            let row = MessageStorageItem()
+            row.owner = owner
+            row.opponent = peer
+            row.conversationType = .regular
+            row.messageId = id
+            row.updatePrimary()
+            row.outgoing = outgoing
+            row.date = sharedDate
+            row.sentDate = sharedDate
+            return row
+        }
+
+        func window(rows: [MessageStorageItem], generation: UInt64) throws -> ArchiveWindowSnapshot {
+            let segment = try XCTUnwrap(ArchiveCoverageSegment(
+                orderedArchiveIDs: rows.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) },
+                reachesArchiveStart: true, reachesLiveEdge: true,
+                fingerprint: token.fingerprint, isVerified: true
+            ))
+            return ArchiveWindowSnapshot(messagePrimaryIDs: rows.map(\.primary), target: .latest,
+                verifiedSegment: segment, coverageGeneration: generation, freshnessToken: token)
+        }
+
+        func run(owner: String, peer: String) throws -> (mixed: [String], verified: [String]) {
+            let aliceRow = makeRow(id: aliceID, owner: owner, peer: peer, outgoing: owner == alice)
+            let bobRow = makeRow(id: bobID, owner: owner, peer: peer, outgoing: owner == bob)
+            let local = owner == alice ? aliceRow : bobRow
+            let incoming = owner == alice ? bobRow : aliceRow
+            local.mamArchiveId = owner == alice ? "opaque-z" : "opaque-a"
+            let store = BlockingVirtualTimelineSessionStore(messages: [aliceRow, bobRow])
+            let key = ChatTimelineConversationKey(owner: owner, jid: peer, conversationType: .regular)
+            let conversation = ArchiveConversationKey(owner: owner, jid: peer, conversationType: .regular)
+            let session = ChatTimelineSession(store: store, pageSize: 100, conversationKey: key,
+                                              observesStoreImmediately: false)
+            _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(window(rows: [local], generation: 1)))
+            _ = try XCTUnwrap(session.admitLiveIncoming(.init(conversation: conversation,
+                primaryIDs: [incoming.primary], connectionGeneration: 42)))
+            let mixed = session.snapshot.items.map(\.messageId)
+            XCTAssertEqual(Set(mixed), Set([aliceID, bobID]))
+            XCTAssertEqual(mixed.count, 2)
+            XCTAssertEqual(session.verifiedScope?.orderedArchiveIDs.map(\.rawValue), [local.mamArchiveId],
+                           "The provisional row must not manufacture archive proof")
+
+            aliceRow.mamArchiveId = "opaque-z"
+            bobRow.mamArchiveId = "opaque-a"
+            store.replaceMessage(aliceRow)
+            store.replaceMessage(bobRow)
+            let verified = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+                window(rows: [bobRow, aliceRow], generation: 2)
+            ))
+            XCTAssertTrue(verified.provisionalPresentationPrimaryIDs.isEmpty)
+            return (mixed, verified.items.map(\.messageId))
+        }
+
+        let onAlice = try run(owner: alice, peer: bob)
+        let onBob = try run(owner: bob, peer: alice)
+
+        XCTAssertEqual(onAlice.mixed, onBob.mixed,
+                       "A provisional row should not move solely because the other device has verified it")
+        XCTAssertEqual(onAlice.verified, [bobID, aliceID])
+        XCTAssertEqual(onBob.verified, [bobID, aliceID], "Verified server order remains authoritative")
+    }
+
+    func testEqualTimestampProvisionalMessagesHaveSameOrderAcrossOwnersAndYieldToServerLedger() throws {
+        let alice = "alice@example.org"
+        let bob = "bob@example.org"
+        let aliceID = "same-prefix-14-0"
+        let bobID = "same-prefix-14-3"
+        let sharedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 42, queryID: "mirrored-order")
+
+        func makeRow(id: String, owner: String, peer: String, outgoing: Bool) -> MessageStorageItem {
+            let row = MessageStorageItem()
+            row.owner = owner
+            row.opponent = peer
+            row.conversationType = .regular
+            row.messageId = id
+            row.updatePrimary()
+            row.outgoing = outgoing
+            row.date = sharedDate
+            row.sentDate = sharedDate
+            return row
+        }
+
+        func run(owner: String, peer: String) throws -> (provisional: [String], verified: [String]) {
+            let aliceRow = makeRow(id: aliceID, owner: owner, peer: peer, outgoing: owner == alice)
+            let bobRow = makeRow(id: bobID, owner: owner, peer: peer, outgoing: owner == bob)
+            let rows = [aliceRow, bobRow]
+            let store = BlockingVirtualTimelineSessionStore(messages: rows)
+            let key = ChatTimelineConversationKey(owner: owner, jid: peer, conversationType: .regular)
+            let conversation = ArchiveConversationKey(owner: owner, jid: peer, conversationType: .regular)
+            let session = ChatTimelineSession(store: store, pageSize: 100, conversationKey: key,
+                                              observesStoreImmediately: false)
+            _ = session.installArchiveEngineAuthoritativeEmpty(freshnessToken: token)
+            let outgoing = try XCTUnwrap(rows.first(where: \.outgoing))
+            let incoming = try XCTUnwrap(rows.first(where: { !$0.outgoing }))
+            _ = try XCTUnwrap(session.admitLocalOutgoing(.init(conversation: conversation, primaryID: outgoing.primary)))
+            _ = try XCTUnwrap(session.admitLiveIncoming(.init(conversation: conversation,
+                primaryIDs: [incoming.primary], connectionGeneration: 42)))
+            let provisional = session.snapshot.items.map(\.messageId)
+            XCTAssertEqual(Set(provisional), Set([aliceID, bobID]))
+            XCTAssertEqual(provisional.count, 2)
+
+            // Opaque archive IDs and order are intentionally unrelated to the provisional tie-break.
+            aliceRow.mamArchiveId = "opaque-z"
+            bobRow.mamArchiveId = "opaque-a"
+            store.replaceMessage(aliceRow)
+            store.replaceMessage(bobRow)
+            let segment = try XCTUnwrap(ArchiveCoverageSegment(
+                orderedArchiveIDs: ["opaque-a", "opaque-z"].compactMap(ArchiveCursor.init(rawValue:)),
+                reachesArchiveStart: true, reachesLiveEdge: true,
+                fingerprint: token.fingerprint, isVerified: true
+            ))
+            let window = ArchiveWindowSnapshot(messagePrimaryIDs: [bobRow.primary, aliceRow.primary],
+                target: .latest, verifiedSegment: segment, coverageGeneration: 1, freshnessToken: token)
+            let verified = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(window))
+            XCTAssertTrue(verified.provisionalPresentationPrimaryIDs.isEmpty)
+            return (provisional, verified.items.map(\.messageId))
+        }
+
+        let onAlice = try run(owner: alice, peer: bob)
+        let onBob = try run(owner: bob, peer: alice)
+
+        XCTAssertEqual(onAlice.provisional, onBob.provisional,
+                       "Equal-time provisional messages must not depend on the local owner")
+        XCTAssertEqual(onAlice.verified, [bobID, aliceID])
+        XCTAssertEqual(onBob.verified, [bobID, aliceID], "Verified server order remains authoritative")
+    }
+
+    func testLiveIncomingPromotesMAMIdentityWithoutDuplicate() throws {
+        let messages = makeMessages(1...1_001)
+        let incoming = try XCTUnwrap(messages.last)
+        incoming.archivedId = ""
+        incoming.mamArchiveId = ""
+        let session = makeSession(store: BlockingVirtualTimelineSessionStore(messages: messages))
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        ))
+        let before = try XCTUnwrap(session.admitLiveIncoming(.init(
+            conversation: .init(owner: owner, jid: jid, conversationType: .regular),
+            primaryIDs: [incoming.primary], connectionGeneration: 42
+        )))
+        XCTAssertTrue(before.provisionalLiveIncomingPrimaryIDs.contains(incoming.primary))
+        incoming.mamArchiveId = "1001"
+        let prepared = try XCTUnwrap(session.prepareArchiveLiveEdgeAdmission(
+            try makeLiveEdgeAdmission(primaryID: incoming.primary, presentationTarget: .latest, generation: 2)
+        ))
+        let promoted = try XCTUnwrap(session.commitPreparedArchiveLiveEdgeAdmission(prepared)).snapshot
+        XCTAssertEqual(promoted.items.filter { $0.primary == incoming.primary }.count, 1)
+        XCTAssertFalse(promoted.provisionalLiveIncomingPrimaryIDs.contains(incoming.primary))
+        XCTAssertEqual(session.verifiedScope?.coverageGeneration, 2)
+    }
+
+    func testDeliveredScheduledMessageAppearsAtLiveTailBeforeMAMAndKeepsOneRowAfterProof() throws {
+        let messages = makeMessages(1...1_001)
+        let delivered = try XCTUnwrap(messages.last)
+        delivered.archivedId = "delivery-stanza"
+        delivered.mamArchiveId = ""
+        delivered.outgoing = true
+        delivered.state = .sended
+        delivered.systemMetadata = [
+            XMPPMessageScheduleManager.metadataKey: [
+                "id": "scheduled-id",
+                "deliverAt": "2033-05-18T03:33:20Z"
+            ]
+        ]
+        let store = BlockingVirtualTimelineSessionStore(messages: messages)
+        let session = makeSession(store: store)
+        let initial = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        ))
+        let scope = try XCTUnwrap(session.verifiedScope)
+        let conversation = ArchiveConversationKey(owner: owner, jid: jid, conversationType: .regular)
+        let admission = ChatTimelineLocalOutgoingAdmission(
+            conversation: conversation,
+            primaryID: delivered.primary,
+            source: .scheduledDelivery(id: "scheduled-id")
+        )
+
+        XCTAssertNil(initial.item(primary: delivered.primary))
+        XCTAssertNil(session.admitLocalOutgoing(.init(
+            conversation: conversation,
+            primaryID: delivered.primary,
+            source: .scheduledDelivery(id: "different-schedule")
+        )))
+
+        let presented = try XCTUnwrap(session.admitLocalOutgoing(admission))
+
+        XCTAssertEqual(presented.items.last?.primary, delivered.primary)
+        XCTAssertEqual(presented.item(primary: delivered.primary)?.state, .sended)
+        XCTAssertEqual(presented.item(primary: delivered.primary)?.mamArchiveId, "")
+        XCTAssertEqual(session.verifiedScope, scope)
+        XCTAssertEqual(presented.state.residentPrimaryKeys, initial.state.residentPrimaryKeys)
+        XCTAssertEqual(
+            ChatTimelineStoreSnapshotPresentationPolicy.action(
+                for: presented,
+                currentSessionGeneration: presented.generation,
+                presentedPrimaryIDs: Set(initial.items.map(\.primary)),
+                hasCommittedArchivePresentation: true,
+                isShowingSkeleton: false,
+                hasPendingArchiveApply: false
+            ),
+            .apply
+        )
+        XCTAssertEqual(session.admitLocalOutgoing(admission)?.generation, presented.generation)
+
+        let archived = makeMessages(1_001...1_001)[0]
+        archived.archivedId = delivered.archivedId
+        archived.outgoing = true
+        archived.state = .sended
+        archived.systemMetadata = delivered.systemMetadata
+        store.replaceMessage(archived)
+        let prepared = try XCTUnwrap(session.prepareArchiveLiveEdgeAdmission(
+            try makeLiveEdgeAdmission(primaryID: delivered.primary, presentationTarget: .latest, generation: 2)
+        ))
+        let proved = try XCTUnwrap(session.commitPreparedArchiveLiveEdgeAdmission(prepared))
+
+        XCTAssertEqual(proved.snapshot.items.filter { $0.primary == delivered.primary }.count, 1)
+        XCTAssertEqual(proved.snapshot.item(primary: delivered.primary)?.mamArchiveId, "1001")
+        XCTAssertEqual(session.verifiedScope?.coverageGeneration, 2)
+    }
+
+    func testDeliveredScheduledMessageWaitsForLiveTailWithoutMovingOlderHistory() throws {
+        let messages = makeMessages(1...1_001)
+        let delivered = try XCTUnwrap(messages.last)
+        delivered.mamArchiveId = ""
+        delivered.outgoing = true
+        delivered.state = .sended
+        delivered.systemMetadata = [
+            XMPPMessageScheduleManager.metadataKey: [
+                "id": "scheduled-id",
+                "deliverAt": "2033-05-18T03:33:20Z"
+            ]
+        ]
+        let session = makeSession(store: BlockingVirtualTimelineSessionStore(messages: messages))
+        let window = try makeWindow(primaryIDs: primaryIDs(922...1_000), target: .latest, generation: 1)
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(window))
+        for _ in 0..<6 {
+            _ = try localSessionSnapshot(session.loadVerifiedLocalBoundary(.older))
+        }
+        let older = session.snapshot
+        XCTAssertFalse(older.state.isResidentAtLiveTail)
+        let admission = ChatTimelineLocalOutgoingAdmission(
+            conversation: ArchiveConversationKey(owner: owner, jid: jid, conversationType: .regular),
+            primaryID: delivered.primary,
+            source: .scheduledDelivery(id: "scheduled-id")
+        )
+
+        XCTAssertNil(session.admitLocalOutgoing(admission))
+        XCTAssertEqual(session.snapshot.generation, older.generation)
+        XCTAssertEqual(session.snapshot.items.map(\.primary), older.items.map(\.primary))
+
+        _ = try localSessionSnapshot(session.loadVerifiedLocalBoundary(.newer))
+        XCTAssertTrue(session.snapshot.state.isResidentAtLiveTail)
+        let presented = try XCTUnwrap(session.admitLocalOutgoing(admission))
+        XCTAssertEqual(presented.items.last?.primary, delivered.primary)
+    }
+
     func testLocalOutgoingAdmissionIsImmediateUnprovedAndReceiptProofDoesNotDuplicate() throws {
         let messages = makeMessages(1...1_003)
         let localOutgoing = messages[1_000]
@@ -1095,7 +1501,7 @@ final class ChatArchiveVirtualTimelineIntegrationTests: XCTestCase {
         XCTAssertEqual(metadata.cause, .command)
         XCTAssertGreaterThan(metadata.generation, local.generation)
         let reprepared = try XCTUnwrap(
-            session.reprepareLocalOutgoingPresentation(local)
+            session.reprepareLivePresentation(local)
         )
         XCTAssertEqual(reprepared.generation, metadata.generation)
         XCTAssertEqual(reprepared.cause, .localOutgoingAdmission)

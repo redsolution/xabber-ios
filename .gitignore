@@ -11,9 +11,9 @@ xabber/subscribtions_secret.plist
 xabber.xcworkspace
 build
 Pods
-Podfile.lock
 !xabber.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 OptimizationProfiles
 
 # Xcode editor and window state is local to each developer.
 *.xcuserstate
+/$CODEX_HOME/automations/auto-reports/

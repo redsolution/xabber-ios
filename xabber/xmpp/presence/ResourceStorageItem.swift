@@ -60,6 +60,9 @@ enum RosterItemEntity: String {
 }
 
 class ResourceStorageItem: Object {
+    /// A group presence received before the group is confirmed by chat or membership.
+    /// This uses an existing field, so no Realm schema migration is needed.
+    static let pendingGroupStatusExt = "groupchat-pending"
     
     override static func primaryKey() -> String? {
         return "primary"

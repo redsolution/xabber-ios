@@ -23,6 +23,7 @@ import CoreLocation
 
 /// A protocol used by `MessageContentCell` subclasses to detect taps in the cell's subviews.
 protocol MessageCellDelegate: MessageLabelDelegate {
+    func didTapBotKeyboard(_ handle: BotKeyboardInlineHandle)
 
     func didTap(in cell: MessageCollectionViewCell)
     
@@ -78,5 +79,6 @@ protocol MessageCellDelegate: MessageLabelDelegate {
 }
 
 extension MessageCellDelegate {
+    func didTapBotKeyboard(_ handle: BotKeyboardInlineHandle) {}
     func didTapOnForwardAuthor(message messagePrimary: String, card: ForwardCardSnapshot) {}
 }

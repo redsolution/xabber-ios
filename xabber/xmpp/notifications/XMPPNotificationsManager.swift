@@ -568,17 +568,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
     }
 
     private static func parseNotificationDate(from message: XMPPMessage, owner: String) -> Date? {
-        guard let dateString = message
-            .elements(forName: "time")
-            .first(where: {
-                $0.xmlns() == "https://xabber.com/protocol/delivery"
-                && $0.attributeStringValue(forName: "by", withDefaultValue: "none") == owner
-            })?
-            .attributeStringValue(forName: "stamp", withDefaultValue: "0") else {
-            return nil
-        }
-
-        return dateString.xmppDate
+        getDeliveryTime(message, owner: owner)
     }
 
     private static func notificationAddressMap(from message: XMPPMessage) -> [String: String] {

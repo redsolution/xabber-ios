@@ -19,6 +19,38 @@ enum ChatThumbnailTraitStyle: String, Hashable {
     }
 }
 
+struct ChatStickerImageProfile: Hashable {
+    static let gridSize: CGFloat = 128
+    static let packCoverSize: CGFloat = 36
+
+    let scale: Double
+    let traitStyle: ChatThumbnailTraitStyle
+
+    init(scale: Double, traitStyle: ChatThumbnailTraitStyle) {
+        self.scale = scale
+        self.traitStyle = traitStyle
+    }
+
+    @MainActor
+    init(view: UIView) {
+        self.init(
+            scale: Double(view.window?.screen.scale ?? UIScreen.main.scale),
+            traitStyle: ChatThumbnailTraitStyle(view.traitCollection.userInterfaceStyle)
+        )
+    }
+
+    func request(url: URL, owner: String, size: CGFloat) -> ChatThumbnailRequest {
+        ChatThumbnailRequest(
+            url: url,
+            displaySize: ChatCollectionPrefetchSize(width: Double(size), height: Double(size)),
+            scale: scale,
+            traitStyle: traitStyle,
+            owner: owner,
+            isSticker: true
+        )
+    }
+}
+
 struct ChatThumbnailRequest: Hashable {
     let url: URL
     let displaySize: ChatCollectionPrefetchSize
@@ -27,6 +59,7 @@ struct ChatThumbnailRequest: Hashable {
     let encryptedAttachment: ChatEncryptedAttachmentDescriptor?
     let owner: String
     let allowsImageConsent: Bool
+    let isSticker: Bool
 
     init(
         url: URL,
@@ -35,7 +68,8 @@ struct ChatThumbnailRequest: Hashable {
         traitStyle: ChatThumbnailTraitStyle = .unspecified,
         encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil,
         owner: String = "",
-        allowsImageConsent: Bool = true
+        allowsImageConsent: Bool = true,
+        isSticker: Bool = false
     ) {
         self.url = url
         self.displaySize = ChatCollectionPrefetchSize(
@@ -47,6 +81,7 @@ struct ChatThumbnailRequest: Hashable {
         self.encryptedAttachment = encryptedAttachment
         self.owner = owner
         self.allowsImageConsent = allowsImageConsent
+        self.isSticker = isSticker
     }
 
     var pixelSize: ChatCollectionPrefetchSize {
@@ -66,6 +101,8 @@ struct ChatThumbnailRequest: Hashable {
         let resource: String
         if let descriptor = encryptedAttachment, descriptor.requiresAuthentication {
             resource = "\(descriptor.state):\(descriptor.cacheIdentity)"
+        } else if isSticker {
+            resource = "sticker:\(owner.utf8.count):\(owner):\(url.absoluteString)"
         } else {
             resource = url.absoluteString
         }
@@ -650,6 +687,7 @@ final class KingfisherChatThumbnailLoader: ChatThumbnailLoading {
             let modifier = PrivacyProxyImageRequestModifier(
                 owner: request.owner,
                 allowsConsent: request.allowsImageConsent,
+                isSticker: request.isSticker,
                 onResolution: token.updateResolution,
                 onDownloadTaskStarted: token.update
             )
@@ -689,17 +727,20 @@ final class KingfisherChatThumbnailLoader: ChatThumbnailLoading {
 final class PrivacyProxyImageRequestModifier: AsyncImageDownloadRequestModifier {
     private let owner: String
     private let allowsConsent: Bool
+    private let isSticker: Bool
     private let onResolution: ((Task<Void, Never>) -> Void)?
     let onDownloadTaskStarted: ((DownloadTask?) -> Void)?
 
     init(
         owner: String,
         allowsConsent: Bool = true,
+        isSticker: Bool = false,
         onResolution: ((Task<Void, Never>) -> Void)? = nil,
         onDownloadTaskStarted: ((DownloadTask?) -> Void)? = nil
     ) {
         self.owner = owner
         self.allowsConsent = allowsConsent
+        self.isSticker = isSticker
         self.onResolution = onResolution
         self.onDownloadTaskStarted = onDownloadTaskStarted
     }
@@ -721,12 +762,17 @@ final class PrivacyProxyImageRequestModifier: AsyncImageDownloadRequestModifier 
 
     func modified(for request: URLRequest, reportModified: @escaping (URLRequest?) -> Void) {
         guard let url = request.url else { reportModified(nil); return }
-        let resolution = Task { [owner, allowsConsent] in
+        let resolution = Task { [owner, allowsConsent, isSticker] in
             do {
                 let router = PrivacyProxyMediaRouter.shared
-                let resolved = try await (allowsConsent
-                    ? router.resolveImage(url, owner: owner)
-                    : router.resolveAutomaticImage(url, owner: owner))
+                let resolved: URL
+                if isSticker {
+                    resolved = try await router.resolveSticker(url, owner: owner)
+                } else if allowsConsent {
+                    resolved = try await router.resolveImage(url, owner: owner)
+                } else {
+                    resolved = try await router.resolveAutomaticImage(url, owner: owner)
+                }
                 try Task.checkCancellation()
                 var routedRequest = request
                 routedRequest.url = resolved

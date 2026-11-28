@@ -77,6 +77,177 @@ final class ChatComposerRecordSendSeparationTests: XCTestCase {
         XCTAssertNil(descendantEffectView(in: inputView.sendButton))
     }
 
+    func testBotMiniAppButtonMovesFromLeftOfRecordToItsPositionWhenTyping() throws {
+        for width: CGFloat in [320, 390, 768] {
+            let inputView = makeInputView()
+            inputView.frame.size.width = width
+            inputView.botMiniAppAction = {}
+            inputView.botMiniAppAvailable = true
+            inputView.layoutIfNeeded()
+
+            let surface = try XCTUnwrap(composerEffectView(containing: inputView.textField))
+            let emptySurface = surface.convert(surface.bounds, to: inputView)
+            let mini = inputView.botMiniAppButton.convert(inputView.botMiniAppButton.bounds, to: inputView)
+            let mic = inputView.recordButton.convert(inputView.recordButton.bounds, to: inputView)
+            XCTAssertFalse(inputView.botMiniAppButton.isHidden)
+            XCTAssertEqual(mini.size, mic.size)
+            XCTAssertEqual(mic.minX - mini.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.01)
+            XCTAssertEqual(mini.minX - emptySurface.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.01)
+            XCTAssertEqual(mini.midY, mic.midY, accuracy: 0.01)
+            let emptyHit = inputView.hitTest(CGPoint(x: mini.midX, y: mini.midY), with: nil)
+            XCTAssertTrue(emptyHit === inputView.botMiniAppButton || emptyHit?.isDescendant(of: inputView.botMiniAppButton) == true)
+
+            inputView.textField.text = "Hello"
+            inputView.textViewDidChange(force: true)
+            inputView.layoutIfNeeded()
+
+            let typedMini = inputView.botMiniAppButton.convert(inputView.botMiniAppButton.bounds, to: inputView)
+            let typedSurface = surface.convert(surface.bounds, to: inputView)
+            let send = inputView.sendButton.convert(inputView.sendButton.bounds, to: inputView)
+            XCTAssertTrue(inputView.recordButton.isHidden)
+            XCTAssertFalse(inputView.sendButton.isHidden)
+            XCTAssertEqual(typedMini.minX, mic.minX, accuracy: 0.01)
+            XCTAssertEqual(typedMini.maxX, mic.maxX, accuracy: 0.01)
+            XCTAssertGreaterThan(typedSurface.width, emptySurface.width)
+            XCTAssertEqual(typedMini.minX - typedSurface.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.01)
+            XCTAssertLessThanOrEqual(send.maxX, typedMini.minX)
+            let typedHit = inputView.hitTest(CGPoint(x: typedMini.midX, y: typedMini.midY), with: nil)
+            XCTAssertTrue(typedHit === inputView.botMiniAppButton || typedHit?.isDescendant(of: inputView.botMiniAppButton) == true)
+        }
+    }
+
+    func testBotMiniAppButtonUsesDetachedGlassAndInvokesAction() throws {
+        let inputView = makeInputView()
+        var calls = 0
+        inputView.botMiniAppAvailable = true
+        inputView.botMiniAppAction = { calls += 1 }
+        inputView.layoutIfNeeded()
+
+        let button = inputView.botMiniAppButton
+        XCTAssertFalse(button.isHidden)
+        XCTAssertEqual(button.accessibilityIdentifier, "chat.composer.bot_mini_app")
+        XCTAssertNotNil(button.accessibilityLabel)
+        XCTAssertNotNil(buttonGlyphImage(button))
+        XCTAssertEqual(button.bounds.size, CGSize(square: NativeGlassBarStyle.buttonSize))
+        if #available(iOS 26.0, *) {
+            XCTAssertNotNil(button.configuration)
+            XCTAssertEqual(button.configuration?.cornerStyle, inputView.attachButton.configuration?.cornerStyle)
+        } else {
+            XCTAssertNotNil(descendantEffectView(in: button))
+        }
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 1)
+        inputView.botMiniAppAvailable = false
+        XCTAssertTrue(button.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testBotMiniAppButtonYieldsToRecordingAndNonComposerStates() {
+        let inputView = makeInputView()
+        inputView.botMiniAppAvailable = true
+        inputView.botMiniAppAction = {}
+        XCTAssertFalse(inputView.botMiniAppButton.isHidden)
+
+        for state: ModernXabberInputView.InputBarState in [.record, .recordAndPlay, .search, .selection, .pendingOptOut] {
+            inputView.changeState(to: state)
+            inputView.layoutIfNeeded()
+            XCTAssertTrue(inputView.botMiniAppButton.isHidden, "Mini app button must not overlap \(state)")
+        }
+        inputView.changeState(to: .normal)
+        XCTAssertFalse(inputView.botMiniAppButton.isHidden)
+    }
+
+    func testBotMiniAppButtonYieldsToSelectionPanelAndReturns() {
+        let inputView = makeInputView()
+        inputView.botMiniAppAvailable = true
+        inputView.botMiniAppAction = {}
+        XCTAssertFalse(inputView.botMiniAppButton.isHidden)
+
+        inputView.showSelectionPanel()
+        XCTAssertTrue(inputView.botMiniAppButton.isHidden)
+        inputView.hideSelectionPanel()
+        inputView.layoutIfNeeded()
+        XCTAssertFalse(inputView.botMiniAppButton.isHidden)
+    }
+
+    func testBotMiniAppButtonStaysAdjacentToMicWhenTimerIsVisible() throws {
+        let inputView = makeInputView()
+        inputView.shouldHideTimer = false
+        inputView.botMiniAppAvailable = true
+        inputView.botMiniAppAction = {}
+        inputView.layoutIfNeeded()
+        let surface = try XCTUnwrap(composerEffectView(containing: inputView.textField))
+        let timer = inputView.timerButton.convert(inputView.timerButton.bounds, to: inputView)
+        let mini = inputView.botMiniAppButton.convert(inputView.botMiniAppButton.bounds, to: inputView)
+        let mic = inputView.recordButton.convert(inputView.recordButton.bounds, to: inputView)
+        let content = surface.convert(surface.bounds, to: inputView)
+        XCTAssertFalse(inputView.timerButton.isHidden)
+        XCTAssertEqual(timer.minX - content.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.01)
+        XCTAssertEqual(mini.minX - timer.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.01)
+        XCTAssertEqual(mic.minX - mini.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.01)
+    }
+
+    func testBotMiniAppRequiresAnActionAndDoesNotOverlapStart() throws {
+        let inputView = makeInputView()
+        var calls = 0
+        inputView.botMiniAppAvailable = true
+        inputView.layoutIfNeeded()
+        XCTAssertTrue(inputView.botMiniAppButton.isHidden)
+        inputView.botMiniAppButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 0)
+
+        inputView.botMiniAppAction = { calls += 1 }
+        inputView.botStartAction = {}
+        inputView.botStartVisible = true
+        inputView.botStartEnabled = true
+        inputView.layoutIfNeeded()
+        let mini = inputView.botMiniAppButton.convert(inputView.botMiniAppButton.bounds, to: inputView)
+        let start = inputView.botStartButton.convert(inputView.botStartButton.bounds, to: inputView)
+        XCTAssertFalse(inputView.botMiniAppButton.isHidden)
+        XCTAssertFalse(inputView.botStartButton.isHidden)
+        XCTAssertLessThanOrEqual(start.maxX, mini.minX - NativeGlassBarStyle.interItemSpacing + 0.01)
+        inputView.botMiniAppButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 1)
+        inputView.botMiniAppAction = nil
+        inputView.botMiniAppButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(inputView.botMiniAppButton.isHidden)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testBotMiniAppKeepsMultilineSendAndReplyKeyboardAccessible() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let inputView = makeInputView()
+        inputView.frame.origin.y = 600
+        host.view.addSubview(inputView)
+        inputView.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        inputView.botMiniAppAvailable = true
+        inputView.botMiniAppAction = {}
+        inputView.configureBotReplyPanel(rows: [[.init(id: "a", label: "A")]], placeholder: nil, onSelect: { _ in })
+        inputView.botReplyPanelEnabled = true
+        inputView.updateBotOverlayLayout()
+        XCTAssertFalse(inputView.botReplyPanel.isHidden)
+        inputView.botReplyPanel.toggleButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(inputView.botReplyPanel.isExpanded)
+
+        inputView.textField.text = Array(repeating: "A long line", count: 20).joined(separator: "\n")
+        inputView.textViewDidChange(force: true)
+        inputView.layoutIfNeeded()
+        inputView.updateBotOverlayLayout()
+        XCTAssertTrue(inputView.textField.isScrollEnabled)
+        XCTAssertFalse(inputView.sendButton.isHidden)
+        XCTAssertFalse(inputView.botMiniAppButton.isHidden)
+        XCTAssertFalse(inputView.botReplyPanel.isHidden)
+        XCTAssertFalse(inputView.botReplyPanel.toggleButton.isHidden)
+        let send = inputView.sendButton.convert(inputView.sendButton.bounds, to: inputView)
+        let mini = inputView.botMiniAppButton.convert(inputView.botMiniAppButton.bounds, to: inputView)
+        XCTAssertLessThanOrEqual(send.maxX, mini.minX)
+    }
+
     func testRapidEmptyBoundaryChangesFinishInLatestActionMode() {
         let inputView = makeInputView()
 

@@ -9,10 +9,40 @@
 import XCTest
 import UIKit
 import Kingfisher
+import RealmSwift
 @testable import xabber
 
 @MainActor
 final class ChatNavigationBarStateTests: XCTestCase {
+    func testContactHeaderIgnoresProvisionalGroupPresence() throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        let configuration = Realm.Configuration(inMemoryIdentifier: "ContactHeaderPendingGroup-\(UUID())")
+        Realm.Configuration.defaultConfiguration = configuration
+        defer { Realm.Configuration.defaultConfiguration = previousConfiguration }
+        let realm = try Realm(configuration: configuration)
+        let owner = "owner@example.test"
+        let jid = "contact@example.test"
+        let contact = ResourceStorageItem()
+        contact.owner = owner; contact.jid = jid; contact.resource = "phone"
+        contact.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: contact.resource)
+        contact.statusMessage = "Contact presence"
+        contact.timestamp = Date(timeIntervalSince1970: 100)
+        let pending = ResourceStorageItem()
+        pending.owner = owner; pending.jid = jid; pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: pending.resource)
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        pending.statusMessage = "Unconfirmed group presence"
+        pending.timestamp = Date(timeIntervalSince1970: 200)
+        try realm.write { realm.add(contact); realm.add(pending) }
+
+        let chat = ChatViewController()
+        chat.owner = owner; chat.jid = jid; chat.conversationType = .regular
+        chat.shouldShowNormalStatus = true
+        chat.applyNormalPresenceStatus(realm: realm)
+
+        XCTAssertEqual(chat.contactStatus, "Contact presence")
+    }
+
     func testAvatarCacheHitDoesNotResolveRemoteURL() async throws {
         let cache = ImageCache(name: "avatar-routing-\(UUID())")
         let originalURL = try XCTUnwrap(URL(string: "https://avatars.example.net/photo.png"))

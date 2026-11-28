@@ -1445,6 +1445,7 @@ extension ChatViewController {
         timelinePresentationLaneDrainObserverForTests?(.liveEdge)
         #endif
         drainPendingArchiveLiveEdgeAdmission()
+        drainPendingLiveIncomingAdmissions()
     }
 
     internal func invalidateCommittedTimelineLocalPresentation() {
@@ -1660,6 +1661,17 @@ extension ChatViewController {
                 }
             }
         }
+        if archiveLiveIncomingAdmissionTask == nil {
+            let conversation = archiveEngineConversationKey
+            archiveLiveIncomingAdmissionTask = Task { @MainActor [weak self, weak account] in
+                guard let account else { return }
+                let admissions = await account.archiveEngine.liveIncomingAdmissions(for: conversation)
+                for await admission in admissions {
+                    guard !Task.isCancelled, let self else { return }
+                    self.receiveLiveIncomingAdmission(admission)
+                }
+            }
+        }
         if archiveWindowActivityTask == nil {
             let conversation = archiveEngineConversationKey
             archiveWindowActivityTask = Task { @MainActor [weak self, weak account] in
@@ -1791,6 +1803,11 @@ extension ChatViewController {
         archiveLocalOutgoingAdmissionTask?.cancel()
         archiveLocalOutgoingAdmissionTask = nil
         archiveLocalOutgoingAdmissionInFlightPrimaryIDs.removeAll()
+        archiveLiveIncomingAdmissionTask?.cancel()
+        archiveLiveIncomingAdmissionTask = nil
+        archivePendingLiveIncomingPrimaryIDs.removeAll()
+        archivePendingLiveIncomingConnectionGeneration = nil
+        archiveLiveIncomingAdmissionInFlightID = nil
         archiveWindowActivityTask?.cancel()
         archiveWindowActivityTask = nil
         archiveBoundaryTerminalTask?.cancel()
@@ -2493,6 +2510,9 @@ extension ChatViewController {
                 if self.pendingOpenMessageRequest != nil {
                     self.performPendingOpenMessageRequestIfNeeded()
                 }
+                if committed.state.isResidentAtLiveTail {
+                    self.drainPendingLocalOutgoingAdmissions()
+                }
                 self.drainTimelinePresentationLanesAfterAnchorTerminal()
             }
         )
@@ -3036,6 +3056,75 @@ extension ChatViewController {
         drainPendingArchiveLiveEdgeAdmission()
     }
 
+    private func receiveLiveIncomingAdmission(_ admission: ChatTimelineLiveIncomingAdmission) {
+        guard archiveLiveIncomingAdmissionTask != nil,
+              admission.conversation == archiveEngineConversationKey,
+              let generation = admission.connectionGeneration else { return }
+        if archivePendingLiveIncomingConnectionGeneration != generation {
+            archivePendingLiveIncomingPrimaryIDs.removeAll()
+            archivePendingLiveIncomingConnectionGeneration = generation
+        }
+        let known = Set(archivePendingLiveIncomingPrimaryIDs)
+        archivePendingLiveIncomingPrimaryIDs = Array((archivePendingLiveIncomingPrimaryIDs +
+            admission.primaryIDs.filter { !known.contains($0) }).suffix(600))
+        drainPendingLiveIncomingAdmissions()
+    }
+
+    internal func drainPendingLiveIncomingAdmissions() {
+        guard archiveLiveIncomingAdmissionTask != nil,
+              !archivePendingLiveIncomingPrimaryIDs.isEmpty,
+              archiveLiveIncomingAdmissionInFlightID == nil,
+              let session = timelineSession,
+              archiveWindowCommittedCoverageGeneration != nil,
+              archiveWindowPendingSnapshot == nil,
+              archiveWindowPendingLiveEdgeAdmission == nil,
+              archiveWindowLiveEdgeApplyGeneration == nil,
+              archiveWindowAuthoritativeEmptyApplyGeneration == nil,
+              archiveWindowAtomicApplyRetryWorkItem == nil,
+              timelineBoundaryRequest == nil,
+              committedTimelineLocalPresentationToken == nil,
+              proofScopedLocalTargetRequest == nil,
+              !anchorTransactionGate.snapshot.positioningStarted,
+              !showSkeletonObserver.value else { return }
+        let base = session.snapshot
+        let sessionGeneration = session.verifiedScope?.connectionGeneration ??
+            base.authoritativeEmptyLiveTailAuthority?.connectionGeneration
+        guard let generation = archivePendingLiveIncomingConnectionGeneration,
+              sessionGeneration == generation else { return }
+        let canAppendWithoutTrimming = base.items.count + archivePendingLiveIncomingPrimaryIDs.count <=
+            base.residentHardLimit
+        guard base.state.isResidentAtLiveTail,
+              canAppendWithoutTrimming || (isViewLoaded && isNearBottom()) else {
+            if !shouldShowScrollDownButton.value { shouldShowScrollDownButton.accept(true) }
+            return
+        }
+        let admission = ChatTimelineLiveIncomingAdmission(
+            conversation: archiveEngineConversationKey,
+            primaryIDs: archivePendingLiveIncomingPrimaryIDs,
+            connectionGeneration: generation
+        )
+        let admissionID = UUID()
+        archiveLiveIncomingAdmissionInFlightID = admissionID
+        archiveLocalOutgoingAdmissionQueue.async { [weak self, weak session] in
+            let admittedSnapshot = session?.admitLiveIncoming(admission)
+            DispatchQueue.main.async { [weak self, weak session] in
+                guard let self, self.archiveLiveIncomingAdmissionInFlightID == admissionID else { return }
+                self.archiveLiveIncomingAdmissionInFlightID = nil
+                guard let session, self.timelineSession === session,
+                      self.archivePendingLiveIncomingConnectionGeneration == generation,
+                      let admittedSnapshot else { return }
+                let materialized = Set(admittedSnapshot.items.map(\.primary))
+                let oldCount = self.archivePendingLiveIncomingPrimaryIDs.count
+                self.archivePendingLiveIncomingPrimaryIDs.removeAll { materialized.contains($0) }
+                // Retry after progress; missing rows remain queued for the next
+                // store change or live-tail scroll, without a zero-progress loop.
+                if self.archivePendingLiveIncomingPrimaryIDs.count < oldCount {
+                    self.drainPendingLiveIncomingAdmissions()
+                }
+            }
+        }
+    }
+
     internal func receiveLocalOutgoingAdmission(
         _ admission: ChatTimelineLocalOutgoingAdmission
     ) {
@@ -3056,10 +3145,15 @@ extension ChatViewController {
                 session.snapshot.authoritativeEmptyLiveTailAuthority != nil else {
             return
         }
-        let pending = archivePendingLocalOutgoingAdmissions.values.filter {
-            !archiveLocalOutgoingAdmissionInFlightPrimaryIDs.contains(
-                $0.primaryID
-            )
+        let isAtLiveTail = session.snapshot.state.isResidentAtLiveTail
+        let pending = archivePendingLocalOutgoingAdmissions.values.filter { admission in
+            guard !archiveLocalOutgoingAdmissionInFlightPrimaryIDs.contains(admission.primaryID) else {
+                return false
+            }
+            if case .scheduledDelivery = admission.source {
+                return isAtLiveTail
+            }
+            return true
         }
         for admission in pending {
             archiveLocalOutgoingAdmissionInFlightPrimaryIDs.insert(
@@ -3068,6 +3162,7 @@ extension ChatViewController {
             archiveLocalOutgoingAdmissionQueue.async {
                 [weak self, weak session] in
                 guard let self, let session else { return }
+                let attemptedGeneration = session.snapshot.generation
                 let admitted = session.admitLocalOutgoing(admission)
                 DispatchQueue.main.async { [weak self, weak session] in
                     guard let self, let session else { return }
@@ -3082,6 +3177,10 @@ extension ChatViewController {
                         self.archivePendingLocalOutgoingAdmissions.removeValue(
                             forKey: admission.primaryID
                         )
+                    } else if case .scheduledDelivery = admission.source,
+                              session.snapshot.generation != attemptedGeneration,
+                              session.snapshot.state.isResidentAtLiveTail {
+                        self.drainPendingLocalOutgoingAdmissions()
                     }
                 }
             }
@@ -4043,10 +4142,17 @@ extension ChatViewController {
         drainPendingCommittedTimelineSensitiveRevealRemap()
     }
 
+    internal func requestBotInlineKeyboardRemap() {
+        assert(Thread.isMainThread)
+        committedTimelineBotInlineRemapPending = true
+        committedTimelineSensitiveRevealRemapRetryCount = 0
+        drainPendingCommittedTimelineSensitiveRevealRemap()
+    }
+
     internal func drainPendingCommittedTimelineSensitiveRevealRemap() {
         assert(Thread.isMainThread)
         guard !anchorTransactionGate.snapshot.positioningStarted,
-              committedTimelineSensitiveRevealRemapPending,
+              committedTimelineSensitiveRevealRemapPending || committedTimelineBotInlineRemapPending,
               committedTimelineLocalPresentationToken == nil,
               timelineBoundaryRequest == nil,
               proofScopedLocalTargetRequest == nil,
@@ -4119,18 +4225,18 @@ extension ChatViewController {
                         )
                     )
                 let expectedPrimaryIDs = Set(base.items.map(\.primary))
-                let mappedPrimaryIDs = Set(
-                    mappingResult.datasource.map(\.primary)
-                )
+                let mappedMessages = mappingResult.datasource.filter { !$0.isFakeMessage }
+                let mappedPrimaryIDs = Set(mappedMessages.map(\.primary))
                 guard remainsCurrent,
                       expectedPrimaryIDs == mappedPrimaryIDs,
-                      base.items.count == mappingResult.datasource.count else {
+                      base.items.count == mappedMessages.count else {
                     if self.committedTimelineLocalPresentationToken == token {
                         let hasNewRevealRequest =
                             self.timelineSession === session &&
-                            mappingContext
-                                .revealedSensitiveMediaPrimaries !=
-                            self.revealedSensitiveMediaPrimaries
+                            (mappingContext.revealedSensitiveMediaPrimaries !=
+                                self.revealedSensitiveMediaPrimaries ||
+                             mappingContext.botInlineAllowed !=
+                                self.captureDatasourceMappingContext().botInlineAllowed)
                         let remainsInCommittedScope =
                             self.timelineSession === session &&
                             self.archiveWindowApplyGeneration ==
@@ -4162,6 +4268,9 @@ extension ChatViewController {
                         }
                         self.committedTimelineSensitiveRevealRemapPending =
                             shouldRetry
+                        if !shouldRetry && remainsInCommittedScope {
+                            self.committedTimelineBotInlineRemapPending = false
+                        }
                         self.finishCommittedTimelineLocalPresentation(
                             id: token.id
                         )
@@ -4221,7 +4330,9 @@ extension ChatViewController {
                         }
                         let hasNewRevealRequest =
                             mappingContext.revealedSensitiveMediaPrimaries !=
-                                self.revealedSensitiveMediaPrimaries
+                                self.revealedSensitiveMediaPrimaries ||
+                            mappingContext.botInlineAllowed !=
+                                self.captureDatasourceMappingContext().botInlineAllowed
                         let remainsInCommittedScope =
                             session.map { currentSession in
                                 self.timelineSession === currentSession &&
@@ -4256,6 +4367,9 @@ extension ChatViewController {
                         }
                         self.committedTimelineSensitiveRevealRemapPending =
                             shouldRequeue
+                        if !shouldRequeue && remainsInCommittedScope {
+                            self.committedTimelineBotInlineRemapPending = false
+                        }
                         self.finishCommittedTimelineLocalPresentation(
                             id: token.id
                         )
@@ -4279,6 +4393,9 @@ extension ChatViewController {
                             return
                         }
                         self.committedTimelineSensitiveRevealRemapPending = false
+                        self.committedTimelineBotInlineRemapPending =
+                            mappingContext.botInlineAllowed !=
+                                self.captureDatasourceMappingContext().botInlineAllowed
                         self.committedTimelineSensitiveRevealRemapRetryCount = 0
                         self.finishCommittedTimelineLocalPresentation(
                             id: token.id
@@ -4304,7 +4421,8 @@ extension ChatViewController {
             inSearchMode: mappingContext.inSearchMode,
             revealedSensitiveMediaPrimaries:
                 mappingContext.revealedSensitiveMediaPrimaries,
-            canPinMessages: mappingContext.canPinMessages
+            canPinMessages: mappingContext.canPinMessages,
+            botInlineAllowed: mappingContext.botInlineAllowed
         )
     }
 

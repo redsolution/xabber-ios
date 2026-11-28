@@ -513,9 +513,8 @@ class MessageManager: AbstractXMPPManager {
     
     internal var senderBag: DisposeBag = DisposeBag()
 
-    /// Injectable presentation handoff used immediately after the sender's
-    /// initial Realm transaction. It is intentionally separate from archive
-    /// proof and from generic Realm observation.
+    /// Presentation handoff after an outgoing row commits, including scheduled
+    /// sent carbons waiting for archive proof.
     internal var localOutgoingAdmissionPublisher:
         (ChatTimelineLocalOutgoingAdmission) -> Void = { admission in
             guard let account = AccountManager.shared.find(
@@ -682,26 +681,33 @@ class MessageManager: AbstractXMPPManager {
                 )
             ) {
                 let boundaryId = target.lastMessageId.isEmpty ? instance.lastMessageId : target.lastMessageId
-                if realm.isInWriteTransaction {
-                    LastChatUnreadCounter.clearAll(
-                        to: instance,
-                        boundaryId: boundaryId,
-                        realm: realm
-                    )
-                } else {
-                    try realm.write {
-                        LastChatUnreadCounter.clearAll(
-                            to: instance,
-                            boundaryId: boundaryId,
-                            realm: realm
-                        )
-                    }
+                guard !realm.isInWriteTransaction else { return }
+                var canSend = false
+                try realm.write {
+                    guard !instance.isInvalidated else { return }
+                    if target.conversationType == .regular,
+                       realm.objects(MessageStorageItem.self).filter(
+                        "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND liveUnreadMembershipUnknown == true",
+                        owner, target.jid, target.conversationType.rawValue
+                       ).first != nil { return }
+                    LastChatUnreadCounter.clearAll(to: instance, boundaryId: boundaryId, realm: realm)
+                    canSend = true
                 }
+                guard canSend else { return }
                 if !boundaryId.isEmpty,
                    SavedMessageStatePolicy.shouldSendDisplayedMarker(conversationType: target.conversationType) {
-                    AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
-                        user.chatMarkers.displayedById(stream, jid: target.jid, messageId: boundaryId)
-                    })
+                    AccountManager.shared.find(for: self.owner)?.action { user, stream in
+                        guard AccountManager.shared.find(for: self.owner) === user,
+                              user.xmppStream === stream,
+                              let currentRealm = try? WRealm.safe() else { return }
+                        if target.conversationType == .regular,
+                           currentRealm.objects(MessageStorageItem.self).filter(
+                            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND liveUnreadMembershipUnknown == true",
+                            self.owner, target.jid, target.conversationType.rawValue
+                           ).first != nil { return }
+                        user.chatMarkers.displayedById(stream, jid: target.jid, messageId: boundaryId,
+                            conversationType: target.conversationType)
+                    }
                 }
             }
         } catch {
@@ -709,107 +715,111 @@ class MessageManager: AbstractXMPPManager {
         }
     }
     
-    func readMessage(_ primary: String, last: Bool) {
+    internal enum RangeReadResult: Equatable {
+        case committed
+        case blockedByUnresolved
+        case notPerformed
+    }
+
+    @discardableResult
+    func readMessage(_ primary: String, last: Bool) -> RangeReadResult {
         do {
-            let realm = try  WRealm.safe()
-            var shouldSendDisplayedMarker = true
-            if let message = realm.object(ofType: MessageStorageItem.self,
-                                           forPrimaryKey: primary) {
-                shouldSendDisplayedMarker = SavedMessageStatePolicy.shouldSendDisplayedMarker(for: message)
-                if let instance = realm.object(ofType: LastChatsStorageItem.self,
-                                               forPrimaryKey: LastChatsStorageItem.genPrimary(
-                                                jid: message.opponent,
-                                                owner: self.owner,
-                                                conversationType: message.conversationType)),
-                   instance.unread > 0 {
-                    if !realm.isInWriteTransaction {
-                        try realm.write {
-                            if instance.isInvalidated { return }
-                            LastChatUnreadCounter.markRead(
-                                through: message,
-                                in: instance,
-                                clearWholeDialog: last,
-                                realm: realm
-                            )
-                        }
-                    }
-                }
-                if message.outgoing {
+            let realm = try WRealm.safe()
+            guard !realm.isInWriteTransaction,
+                  let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+                  message.owner == owner else { return .notPerformed }
+            let peer = message.opponent
+            let type = message.conversationType
+            let stanzaID = message.archivedId
+            let shouldSendDisplayed = SavedMessageStatePolicy.shouldSendDisplayedMarker(for: message)
+            let requiresDurableReadTransition = !message.outgoing && !message.isRead
+#if DEBUG || CHAT_PERFORMANCE_LAB
+            if requiresDurableReadTransition {
+                readMessageDurableMutationObserverForTests?(
+                    ReadMessageDurableMutationEvent(owner: owner, primary: primary, phase: .attempted)
+                )
+            }
+#endif
+            var result: RangeReadResult = .notPerformed
+            try realm.write {
+                guard !message.isInvalidated, message.owner == owner,
+                      message.opponent == peer, message.conversationType == type else { return }
+                if type == .regular,
+                   realm.objects(MessageStorageItem.self).filter(
+                    "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND liveUnreadMembershipUnknown == true",
+                    owner, peer, type.rawValue
+                   ).first != nil {
+                    result = .blockedByUnresolved
                     return
                 }
-                let stanzaId = message.archivedId
-                NotifyManager.shared.clearNotifications(forMessage: [stanzaId])
-                let collection = realm
-                    .objects(MessageStorageItem.self)
-                    .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@ AND date <= %@ AND state_ <= %@",
-                            self.owner,
-                            message.opponent,
-                            message.conversationType_,
-                            message.date,
-                            MessageStorageItem.MessageSendingState.read.rawValue
-                    )
-                if !realm.isInWriteTransaction {
-                    let requiresDurableReadTransition = !message.isRead
-                    #if DEBUG || CHAT_PERFORMANCE_LAB
-                    if requiresDurableReadTransition {
-                        self.readMessageDurableMutationObserverForTests?(
-                            ReadMessageDurableMutationEvent(
-                                owner: self.owner,
-                                primary: message.primary,
-                                phase: .attempted
-                            )
-                        )
-                    }
-                    #endif
-                    try realm.write {
-                        collection.forEach {
-                            $0.isRead = true
-                            $0.state = .read
-                            if $0.readDate <= 1 {
-                                $0.readDate = Date().timeIntervalSince1970
-                            }
-                            if $0.afterburnInterval > 0 && $0.autoDeleteExpiresAt <= 0 {
-                                if $0.burnDate <= 1 {
-                                    $0.burnDate = Date().timeIntervalSince1970 + $0.afterburnInterval
-                                }
-                            }
-                        }
-                        if message.isInvalidated { return }
-                        message.isRead = true
-                        message.state = .read
-                        _ = MentionNotificationSync.reconcileMentionNotifications(
-                            for: self.owner,
-                            chats: [message.opponent],
-                            in: realm
-                        )
-                    }
-                    #if DEBUG || CHAT_PERFORMANCE_LAB
-                    if requiresDurableReadTransition,
-                       !message.isInvalidated,
-                       message.isRead {
-                        self.readMessageDurableMutationObserverForTests?(
-                            ReadMessageDurableMutationEvent(
-                                owner: self.owner,
-                                primary: message.primary,
-                                phase: .committed
-                            )
-                        )
-                    }
-                    #endif
+                if let chat = realm.object(ofType: LastChatsStorageItem.self,
+                    forPrimaryKey: LastChatsStorageItem.genPrimary(jid: peer, owner: owner, conversationType: type)),
+                   chat.unread > 0 {
+                    LastChatUnreadCounter.markRead(through: message, in: chat,
+                        clearWholeDialog: last, realm: realm)
                 }
-                
-                
+                if message.outgoing {
+                    result = .committed
+                    return
+                }
+                let collection = realm.objects(MessageStorageItem.self).filter(
+                    "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND date <= %@ AND state_ <= %@",
+                    owner, peer, type.rawValue, message.date,
+                    MessageStorageItem.MessageSendingState.read.rawValue
+                )
+                collection.forEach {
+                    $0.isRead = true
+                    $0.state = .read
+                    if $0.readDate <= 1 { $0.readDate = Date().timeIntervalSince1970 }
+                    if $0.afterburnInterval > 0 && $0.autoDeleteExpiresAt <= 0 && $0.burnDate <= 1 {
+                        $0.burnDate = Date().timeIntervalSince1970 + $0.afterburnInterval
+                    }
+                }
+                message.isRead = true
+                message.state = .read
+                // Persist an ordinary receipt intent atomically with this local
+                // transition. A later unknown ingress may block transmission;
+                // the normal retry scanner can resume once that gate clears.
+                // This is never a deferred/exact-visible read intent.
+                if requiresDurableReadTransition, shouldSendDisplayed, type == .regular,
+                   message.normalDisplayedStanzaID.isEmpty {
+                    _ = DeferredDisplayedMarkerStore.prepareNormalMarker(primary: primary,
+                        markerTargetID: message.messageId,
+                        stanzaID: "ChatMarkers: \(UUID().uuidString)", owner: owner, in: realm)
+                }
+                _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: [peer], in: realm)
+                result = .committed
             }
-            if shouldSendDisplayedMarker {
-                AccountManager.shared.find(for: self.owner)?.action({ user, stream in
+            guard result == .committed else { return result }
+            if message.outgoing { return .committed }
+#if DEBUG || CHAT_PERFORMANCE_LAB
+            if requiresDurableReadTransition, !message.isInvalidated, message.isRead {
+                readMessageDurableMutationObserverForTests?(
+                    ReadMessageDurableMutationEvent(owner: owner, primary: primary, phase: .committed)
+                )
+            }
+#endif
+            NotifyManager.shared.clearNotifications(forMessage: [stanzaID])
+            if shouldSendDisplayed {
+                AccountManager.shared.find(for: owner)?.action { user, stream in
+                    guard AccountManager.shared.find(for: self.owner) === user,
+                          user.xmppStream === stream,
+                          let currentRealm = try? WRealm.safe() else { return }
+                    if type == .regular,
+                       currentRealm.objects(MessageStorageItem.self).filter(
+                        "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND liveUnreadMembershipUnknown == true",
+                        self.owner, peer, type.rawValue
+                       ).first != nil { return }
                     user.chatMarkers.displayed(stream, message: primary)
-                })
+                }
             }
+            return .committed
         } catch {
             DDLogDebug("MessageManager: \(#function). \(error.localizedDescription)")
+            return .notPerformed
         }
     }
-    
+
     public final func fail(message: XMPPMessage) {
         guard let elementId = message.elementID,
             let opponent = message.to?.bare,

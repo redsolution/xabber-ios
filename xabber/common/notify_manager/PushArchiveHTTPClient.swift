@@ -142,7 +142,7 @@ final class PushArchiveHTTPClient: NSObject, URLSessionDataDelegate {
             return
         }
         request.timeoutInterval = min(requestTimeout, remaining)
-        diagnose("event=request attempt=\(attempt + 1) method=\(request.httpMethod ?? "") url=\(request.url?.absoluteString ?? "") timeout=\(request.timeoutInterval) bodyBytes=\(request.httpBody?.count ?? 0)\n\(Self.headers(request.allHTTPHeaderFields ?? [:]))\n\(Self.body(request.httpBody ?? Data()))")
+        diagnose("event=request attempt=\(attempt + 1) method=\(request.httpMethod ?? "") url=\(request.url?.absoluteString ?? "") timeout=\(request.timeoutInterval) bodyBytes=\(request.httpBody?.count ?? 0)\n\(Self.headers(request.allHTTPHeaderFields ?? [:]))\n\(Self.diagnosticBody(request.httpBody ?? Data()))")
         if session == nil {
             let configuration = (self.configuration.copy() as? URLSessionConfiguration) ?? self.configuration
             configuration.httpShouldSetCookies = false
@@ -283,7 +283,7 @@ final class PushArchiveHTTPClient: NSObject, URLSessionDataDelegate {
         // unbounded queue while parsing/state work is in progress.
         stateQueue.sync { [self] in
             guard accepts(dataTask) else { return }
-            diagnose("event=response_chunk attempt=\(attempt + 1) offset=\(buffer.count) \(Self.body(data))")
+            diagnose(Self.responseChunkDiagnostic(attempt: attempt + 1, offset: buffer.count, data: data))
             guard !isCancellationRequested else { finish(.cancelled); return }
             guard deadline - clock() > 0 else { finish(.failure(.timeout)); return }
             guard data.count <= maximumResponseSize - buffer.count else {
@@ -313,7 +313,7 @@ final class PushArchiveHTTPClient: NSObject, URLSessionDataDelegate {
                 return
             }
             guard let response else { finish(.failure(.invalidResponse)); return }
-            diagnose("event=response_body attempt=\(attempt + 1) \(Self.body(buffer))")
+            diagnose("event=response_body attempt=\(attempt + 1) \(Self.diagnosticBody(buffer))")
             let result = Self.decodeResponse(
                 data: buffer, statusCode: response.statusCode, expectedID: requestID,
                 archiveOwner: requestBy ?? archiveOwner, maximumResponseSize: maximumResponseSize
@@ -347,9 +347,20 @@ final class PushArchiveHTTPClient: NSObject, URLSessionDataDelegate {
         headers.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n")
     }
 
-    private static func body(_ data: Data) -> String {
+    static func responseChunkDiagnostic(attempt: Int, offset: Int, data: Data) -> String {
+        "event=response_chunk attempt=\(attempt) offset=\(offset) bytes=\(data.count)"
+    }
+
+    static func diagnosticBody(_ data: Data) -> String {
         if let text = String(data: data, encoding: .utf8) {
-            return "encoding=utf8 bytes=\(data.count)\n\(text)"
+            return "encoding=utf8 bytes=\(data.count)\n\(PushExtensionDiagnostics.prepareBotControlForLogging(text))"
+        }
+        let candidates = [String(decoding: data, as: UTF8.self),
+                          String(data: data, encoding: .utf16LittleEndian),
+                          String(data: data, encoding: .utf16BigEndian)]
+        if !PushExtensionDiagnostics.unredactedLoggingEnabled(),
+           candidates.compactMap({ $0 }).contains(where: { PushExtensionDiagnostics.redactBotControl($0) != $0 }) {
+            return "encoding=binary bytes=\(data.count) bot_payload_redacted"
         }
         return "encoding=base64 bytes=\(data.count)\n\(data.base64EncodedString())"
     }

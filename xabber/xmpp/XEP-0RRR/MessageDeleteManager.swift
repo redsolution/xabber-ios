@@ -133,6 +133,58 @@ class MessageDeleteManager: AbstractXMPPManager {
                 rawValue: CommonConfigManager.shared.config.locked_conversation_type
             )
     }
+
+    /// Release the START admission only when a trusted full-history retract
+    /// actually removes the acknowledged message to which the receipt refers.
+    /// A missing row or a still-queued send cannot establish that it is safe
+    /// to admit another START.
+    private func reconcileBotStartAfterRetractAll(
+        _ message: XMPPMessage,
+        conversation: String,
+        rawType: String,
+        version: String,
+        messages: Results<MessageStorageItem>,
+        chat: LastChatsStorageItem?,
+        in realm: Realm
+    ) {
+        guard realm.isInWriteTransaction,
+              rawType == "regular" || rawType == ClientSynchronizationManager.ConversationType.regular.rawValue,
+              !version.isEmpty,
+              message.type == "headline",
+              let ownerJID = XMPPJID(string: owner), ownerJID.bare == owner,
+              let from = message.from, let to = message.to,
+              (from.full == ownerJID.bare || from.full == ownerJID.domain),
+              to.bare == ownerJID.bare,
+              XMPPJID(string: conversation)?.bare == conversation,
+              let receipt = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: [conversation, owner].prp()),
+              receipt.owner == owner, receipt.jid == conversation, !receipt.messageID.isEmpty,
+              let start = messages.first(where: {
+                  $0.messageId == receipt.messageID && $0.outgoing && $0.body == BotStartReceipt.commandText &&
+                  $0.references.isEmpty && $0.inlineForwards.isEmpty && $0.displayAs == .text
+              }),
+              !start.archivedId.isEmpty,
+              [.sended, .deliver, .read].contains(start.state),
+              realm.objects(OutgoingMessageQueueItem.self).filter(
+                  "owner == %@ AND conversationJid == %@ AND conversationType_ == %@ AND (originId == %@ OR messagePrimary == %@)",
+                  owner, conversation, ClientSynchronizationManager.ConversationType.regular.rawValue,
+                  receipt.messageID, start.primary
+              ).isEmpty else { return }
+
+        if let chat, !chat.isInvalidated {
+            let lastMessageID = chat.lastMessageId
+            if !lastMessageID.isEmpty && messages.contains(where: {
+                $0.messageId == lastMessageID || $0.archivedId == lastMessageID || $0.mamArchiveId == lastMessageID
+            }) {
+                chat.lastMessageId = ""
+            }
+            if let lastArchiveID = chat.syncSnapshotLastArchiveId, !lastArchiveID.isEmpty,
+               messages.contains(where: { $0.archivedId == lastArchiveID || $0.mamArchiveId == lastArchiveID }) {
+                chat.syncSnapshotLastArchiveId = nil
+            }
+        }
+        // Preserve the durable subscription request and its session.
+        receipt.messageID = ""
+    }
     
     internal func readRetractAllNotify(_ message: XMPPMessage) -> Bool {
         guard let retract = SCEReceivePolicy.children(of: message, named: "retract-all", xmlns: [getPrimaryNamespace(), "notify"].joined(separator: "#")).first,
@@ -168,12 +220,22 @@ class MessageDeleteManager: AbstractXMPPManager {
             let references = realm
                 .objects(MessageReferenceStorageItem.self)
                 .filter(
-                    "jid == %@ AND conversationType_ == %@",
+                    "owner == %@ AND jid == %@ AND conversationType_ == %@",
+                    owner,
                     jid,
                     storedConversationTypeRaw
                 )
             if messages.isEmpty { return false }
             try realm.write {
+                self.reconcileBotStartAfterRetractAll(
+                    message,
+                    conversation: jid,
+                    rawType: conversationTypeRaw,
+                    version: version,
+                    messages: messages,
+                    chat: instance,
+                    in: realm
+                )
                 if !(instance?.isInvalidated ?? true) {
                     if let instance {
                         messages.forEach {
@@ -218,7 +280,7 @@ class MessageDeleteManager: AbstractXMPPManager {
         let storedConversationTypeRaw = conversationType.rawValue
         do {
             let realm = try  WRealm.safe()
-            if let instance = realm
+            let candidates = realm
                 .objects(MessageStorageItem.self)
                 .filter(
                     "owner == %@ AND opponent == %@ AND archivedId == %@ AND conversationType_ == %@",
@@ -227,8 +289,26 @@ class MessageDeleteManager: AbstractXMPPManager {
                     stanzaId,
                     storedConversationTypeRaw
                 )
-                .first {
+            if let instance = candidates.first {
+                let hasKeyboard = candidates.contains { candidate in
+                    candidate.references.contains { $0.kind == .keyboard }
+                }
+                if hasKeyboard {
+                    guard candidates.count == 1, conversationType == .regular,
+                          let ownerJID = XMPPJID(string: owner),
+                          let from = message.from, let to = message.to,
+                          (from.full == ownerJID.bare || from.full == ownerJID.domain),
+                          to.bare == ownerJID.bare,
+                          XMPPJID(string: conversation)?.bare == conversation,
+                          conversationTypeRaw == "regular" || conversationTypeRaw == conversationType.rawValue
+                    else { return true }
+                }
                 try realm.write {
+                    if hasKeyboard {
+                        _ = BotReplyKeyboardBoundaryStore.markUnknown(
+                            scope: .init(owner: owner, peer: conversation), in: realm
+                        )
+                    }
                     if let lastChat = realm.object(
                         ofType: LastChatsStorageItem.self,
                         forPrimaryKey: LastChatsStorageItem.genPrimary(
@@ -284,6 +364,22 @@ class MessageDeleteManager: AbstractXMPPManager {
         let replace = replacements[0]
         let messages = SCEReceivePolicy.rewriteMessages(in: replace)
         guard messages.count == 1 else { return false }
+        // KissXML's detached attribute copy drops the reserved xml prefix.
+        // Capture language on the original tree before copying the message.
+        let originalBodies = (messages[0].children?.compactMap { $0 as? DDXMLElement } ?? [])
+            .filter { $0.localName == "body" &&
+                ($0.uri == SCEReceivePolicy.client || $0.uri == messages[0].uri) }
+        let originalBodyLanguages = originalBodies.map {
+            ($0.attributeStringValue(forName: "xml:lang"),
+             $0.attributeStringValue(forName: "lang"))
+        }
+        let originalReferences = SCEReceivePolicy.children(
+            of: messages[0], named: "reference", xmlns: BotKeyboardParser.referencesNamespace
+        )
+        let originalReferenceLanguages = originalReferences.map {
+            ($0.attributeStringValue(forName: "xml:lang"),
+             $0.attributeStringValue(forName: "lang"))
+        }
         let messageContainer = messages[0].copy() as! DDXMLElement
         // Ciphertext never grants permission to apply its plaintext siblings.
         // Only the receive pipeline can provide evidence for reconstructed edits.
@@ -300,6 +396,9 @@ class MessageDeleteManager: AbstractXMPPManager {
                 let bodies = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: messageContainer.uri ?? "")
                 for body in bodies {
                     let clientBody = DDXMLElement(name: "body", xmlns: SCEReceivePolicy.client)
+                    for attribute in body.attributes ?? [] {
+                        clientBody.addAttribute(attribute.copy() as! DDXMLNode)
+                    }
                     clientBody.stringValue = body.stringValue
                     body.detach()
                     messageContainer.addChild(clientBody)
@@ -321,17 +420,50 @@ class MessageDeleteManager: AbstractXMPPManager {
         }
         do {
             let realm = try  WRealm.safe()
-            if let instance = realm
+            let candidates = realm
                 .objects(MessageStorageItem.self)
-                .filter("owner == %@ AND opponent == %@ AND archivedId == %@", owner, conversation, stanzaId).first {
+                .filter("owner == %@ AND opponent == %@ AND archivedId == %@", owner, conversation, stanzaId)
+            let sourceHasKeyboard = candidates.contains { row in
+                row.references.contains { $0.kind == .keyboard }
+            }
+            let replacementHasKeyboard = SCEReceivePolicy.children(
+                of: messageContainer, named: "reference",
+                xmlns: BotKeyboardParser.referencesNamespace
+            ).contains { reference in
+                !SCEReceivePolicy.children(of: reference, named: "keyboard",
+                                           xmlns: BotKeyboardParser.namespace).isEmpty
+            }
+            let hasKeyboard = sourceHasKeyboard || replacementHasKeyboard
+            var instance = candidates.first
+            if hasKeyboard {
+                // This is an address and target check. The account stream
+                // must independently authenticate the incoming notification.
+                let strictType: ClientSynchronizationManager.ConversationType? = conversationTypeRaw == "regular"
+                    ? .regular : ClientSynchronizationManager.ConversationType(rawValue: conversationTypeRaw)
+                guard let ownerJID = XMPPJID(string: owner),
+                      let from = message.from, let to = message.to,
+                      (from.full == ownerJID.bare || from.full == ownerJID.domain),
+                      to.bare == ownerJID.bare,
+                      XMPPJID(string: conversation)?.bare == conversation,
+                      let strictType, strictType == conversationType
+                else { return true }
+                let matching = candidates.filter("conversationType_ == %@", conversationType.rawValue)
+                guard matching.count == 1, let target = matching.first else { return true }
+                let expectedFrom = target.outgoing ? owner : conversation
+                let expectedTo = target.outgoing ? conversation : owner
+                if let innerFrom = messageContainer.attributeStringValue(forName: "from"),
+                   XMPPJID(string: innerFrom)?.bare != expectedFrom { return true }
+                if let innerTo = messageContainer.attributeStringValue(forName: "to"),
+                   XMPPJID(string: innerTo)?.bare != expectedTo { return true }
+                instance = target
+            }
+            if let instance {
                 try realm.write {
                     if instance.isInvalidated { return }
                     // Keep expanded content QNames explicit while translating
                     // the server codec's message wrapper into a client source.
                     let normalized = DDXMLElement(name: "message", xmlns: SCEReceivePolicy.client)
-                    for namespace in messageContainer.namespaces ?? [] where namespace.name?.isEmpty == false {
-                        normalized.addNamespace(namespace.copy() as! DDXMLNode)
-                    }
+                    SCEReceivePolicy.copyDeclaredNamespaces(from: messageContainer, to: normalized)
                     for attribute in messageContainer.attributes ?? [] {
                         normalized.addAttribute(attribute.copy() as! DDXMLNode)
                     }
@@ -342,8 +474,41 @@ class MessageDeleteManager: AbstractXMPPManager {
                             normalized.addChild(child.copy() as! DDXMLNode)
                         }
                     }
+                    let normalizedBodies = SCEReceivePolicy.children(
+                        of: normalized, named: "body", xmlns: SCEReceivePolicy.client
+                    )
+                    if normalizedBodies.count == originalBodyLanguages.count {
+                        for (body, languages) in zip(normalizedBodies, originalBodyLanguages) {
+                            guard let language = languages.0 else { continue }
+                            body.removeAttribute(forName: "lang")
+                            if let unqualified = languages.1 {
+                                body.addAttribute(withName: "lang", stringValue: unqualified)
+                            }
+                            body.addAttribute(withName: "xml:lang", stringValue: language)
+                        }
+                    }
+                    let normalizedReferences = SCEReceivePolicy.children(
+                        of: normalized, named: "reference", xmlns: BotKeyboardParser.referencesNamespace
+                    )
+                    if normalizedReferences.count == originalReferenceLanguages.count {
+                        for (reference, languages) in zip(normalizedReferences, originalReferenceLanguages) {
+                            guard let language = languages.0 else { continue }
+                            reference.removeAttribute(forName: "lang")
+                            if let unqualified = languages.1 {
+                                reference.addAttribute(withName: "lang", stringValue: unqualified)
+                            }
+                            reference.addAttribute(withName: "xml:lang", stringValue: language)
+                        }
+                    }
                     if normalized.attribute(forName: "to") == nil {
                         normalized.addAttribute(withName: "to", stringValue: instance.outgoing ? instance.opponent : owner)
+                    }
+                    if hasKeyboard && normalized.attribute(forName: "from") == nil {
+                        normalized.addAttribute(withName: "from", stringValue: instance.outgoing ? owner : instance.opponent)
+                    }
+                    if hasKeyboard && conversationType == .regular &&
+                        normalized.attribute(forName: "type") == nil {
+                        normalized.addAttribute(withName: "type", stringValue: "chat")
                     }
                     if normalized.attribute(forName: "id") == nil, instance.messageId.isNotEmpty {
                         normalized.addAttribute(withName: "id", stringValue: instance.messageId)
@@ -352,6 +517,11 @@ class MessageDeleteManager: AbstractXMPPManager {
                         XMPPMessage(from: normalized),
                         editDate: editDate
                     )
+                    if hasKeyboard && conversationType == .regular {
+                        _ = BotReplyKeyboardBoundaryStore.markUnknown(
+                            scope: .init(owner: owner, peer: conversation), in: realm
+                        )
+                    }
                     instance.incomingEncryption = encryption
                     instance.applyIncomingSenderTrust(authenticatedSender, encryption: encryption)
                     instance.storeStanza(in: realm)

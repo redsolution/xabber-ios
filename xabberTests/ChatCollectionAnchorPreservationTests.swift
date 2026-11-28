@@ -300,6 +300,68 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         wait(for: [nextRunLoop], timeout: 1)
     }
 
+    func testScheduledStickerAndStatusStayAboveTheRestingComposerAtTheScrollLimit() throws {
+        let controller = makeController()
+        let collection = controller.messagesCollectionView
+        let composer = try XCTUnwrap(controller.xabberInputView)
+        let composerBottom = try XCTUnwrap(controller.xabberInputViewBottomConstraint)
+        controller.xabberInputViewKeyboardTopConstraint?.isActive = false
+        composerBottom.constant = -34
+        composerBottom.isActive = true
+        controller.view.layoutIfNeeded()
+        XCTAssertFalse(composer.textField.isFirstResponder)
+        XCTAssertEqual(controller.view.safeAreaInsets.bottom, 0, accuracy: 0.5)
+        XCTAssertEqual(controller.view.bounds.maxY - composer.frame.maxY, 34, accuracy: 0.5)
+
+        let initial = (0..<30).map { makeDatasource(primary: "before-scheduled-\($0)") }
+        controller.applyChatDatasource(
+            initial, mode: .fullReload(), animated: false,
+            suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine
+        )
+        controller.scrollToBottom(animated: false)
+
+        var sticker = makeDatasource(primary: "delivered-sticker")
+        sticker.kind = .sticker(ImageAttachment(primary: "sticker-image", size: CGSize(width: 192, height: 192)))
+        sticker.outgoing = true
+        sticker.isOutgoing = true
+        sticker.sender = controller.ownerSender
+        sticker.state = .sended
+        sticker.indicator = .sended
+        sticker.timeMarkerText = NSAttributedString(string: "17:55")
+        let items = initial + [sticker]
+        let mapping = controller.captureDatasourceMappingContext()
+        let layouts = ChatMessageLayoutPrewarmer.prewarm(
+            items: items, context: mapping.layoutContext, reuse: .empty,
+            capacity: mapping.layoutCacheCapacity, operationCounter: mapping.layoutOperationCounter
+        )
+        var result: ChatViewportTransactionResult?
+
+        controller.applyChatDatasource(
+            items, mode: .targetedDiff, animated: false, preparedLayouts: layouts,
+            suppressDefaultBottomScroll: true, forceBottomAlignmentTarget: .newestRealMessage,
+            presentationOwner: .archiveEngine, presentationCommitMode: .atomicInitialFrame,
+            transactionCompletion: { result = $0 }
+        )
+
+        guard case .committed = result else { return XCTFail("Expected scheduled sticker to commit") }
+        let section = try XCTUnwrap(controller.datasourceSnapshot.primaryIndex[sticker.primary])
+        let indexPath = IndexPath(item: 0, section: section)
+        let cell = try XCTUnwrap(collection.cellForItem(at: indexPath) as? StickerMessageCell)
+        XCTAssertFalse(cell.timeMarker.isHidden)
+        let row = try XCTUnwrap(collection.layoutAttributesForItem(at: indexPath)).frame
+        let gap = ChatFloatingHeaderLayoutPolicy.composerMessageSpacing
+        XCTAssertLessThanOrEqual(collection.convert(row, to: controller.view).maxY,
+                                 composer.frame.minY - gap + 0.5)
+        XCTAssertLessThanOrEqual(cell.timeMarker.convert(cell.timeMarker.bounds, to: controller.view).maxY,
+                                 composer.frame.minY - gap + 0.5)
+
+        let maxOffset = collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom
+        collection.setContentOffset(CGPoint(x: 0, y: maxOffset), animated: false)
+        collection.layoutIfNeeded()
+        XCTAssertLessThanOrEqual(cell.timeMarker.convert(cell.timeMarker.bounds, to: controller.view).maxY,
+                                 composer.frame.minY - gap + 0.5)
+    }
+
     func testShortOutgoingWithKeyboardUsesImmediateReloadAndStaysAboveComposer() throws {
         XCTAssertTrue(Thread.isMainThread)
         let collectionView = ChatTailAppendBatchCompletionCollectionView()
@@ -1282,6 +1344,92 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
             XCTAssertEqual(diagnostics.forcedLayoutCount, 1)
             XCTAssertLessThanOrEqual(diagnostics.programmaticOffsetMutationCount, 1)
         }
+    }
+
+    func testComposerFrameRepairsMissingKeyboardInsetAndKeepsLatestMessageVisible() throws {
+        let controller = makeController()
+        let messages = (0..<5).map { makeDatasource(primary: "keyboard-visible-\($0)") }
+        controller.applyChatDatasource(
+            messages,
+            mode: .fullReload(),
+            animated: false,
+            suppressDefaultBottomScroll: true,
+            presentationOwner: .archiveEngine
+        )
+        controller.scrollToBottom(animated: false)
+        controller.messagesCollectionView.layoutIfNeeded()
+        controller.xabberInputViewKeyboardTopConstraint?.isActive = false
+        controller.xabberInputView.frame = CGRect(x: 16, y: 461, width: 358, height: 44)
+        controller.currentChatKeyboardVisibleHeight = 0 // Missing or stale keyboard notification.
+
+        controller.reconcileChatCollectionInsetsWithVisibleComposer()
+
+        XCTAssertGreaterThanOrEqual(
+            controller.messagesCollectionView.contentInset.bottom,
+            controller.view.bounds.maxY - controller.xabberInputView.frame.minY
+        )
+        let newest = IndexPath(item: 0, section: messages.count - 1)
+        let frame = try XCTUnwrap(
+            controller.messagesCollectionView.layoutAttributesForItem(at: newest)?.frame
+        )
+        let visibleMaxY = frame.maxY - controller.messagesCollectionView.contentOffset.y
+        XCTAssertLessThanOrEqual(visibleMaxY, controller.xabberInputView.frame.minY + 1)
+    }
+
+    func testComposerFrameRepairsMissingKeyboardInsetOnIPad() {
+        let controller = makeController()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 765, height: 820)
+        controller.view.layoutIfNeeded()
+        controller.xabberInputViewKeyboardTopConstraint?.isActive = false
+        controller.xabberInputView.frame = CGRect(x: 16, y: 350, width: 733, height: 44)
+        controller.currentChatKeyboardVisibleHeight = 0
+
+        controller.reconcileChatCollectionInsetsWithVisibleComposer()
+
+        XCTAssertGreaterThanOrEqual(
+            controller.messagesCollectionView.contentInset.bottom,
+            controller.view.bounds.maxY - controller.xabberInputView.frame.minY
+        )
+    }
+
+    func testComposerFrameReconciliationPreservesReadingPositionAndRestoresAfterKeyboardCloses() {
+        let controller = makeController()
+        let messages = (0..<40).map { makeDatasource(primary: "keyboard-reading-\($0)") }
+        controller.applyChatDatasource(
+            messages,
+            mode: .fullReload(),
+            animated: false,
+            suppressDefaultBottomScroll: true,
+            presentationOwner: .archiveEngine
+        )
+        controller.xabberInputViewKeyboardTopConstraint?.isActive = false
+        installDetachedComposerGeometry(in: controller)
+        controller.messagesCollectionView.scrollToItem(
+            at: IndexPath(item: 0, section: 10), at: .top, animated: false
+        )
+        let originalFrame = controller.xabberInputView.frame
+        let originalInset = controller.messagesCollectionView.contentInset.bottom
+        let originalOffset = controller.messagesCollectionView.contentOffset.y
+        XCTAssertFalse(controller.isNearBottom())
+
+        controller.xabberInputView.frame.origin.y -= 300
+        controller.reconcileChatComposerLayout(isComposerFirstResponder: true)
+
+        let openedInset = controller.messagesCollectionView.contentInset.bottom
+        XCTAssertEqual(openedInset - originalInset, 300, accuracy: 1)
+        XCTAssertEqual(
+            controller.messagesCollectionView.contentOffset.y - originalOffset,
+            300, accuracy: 1
+        )
+
+        controller.xabberInputView.frame = originalFrame
+        XCTAssertFalse(controller.xabberInputView.textField.isFirstResponder)
+        XCTAssertGreaterThan(controller.currentChatKeyboardVisibleHeight, 0)
+        controller.reconcileChatComposerLayout(isComposerFirstResponder: false)
+
+        XCTAssertEqual(controller.messagesCollectionView.contentInset.bottom, originalInset, accuracy: 1)
+        XCTAssertEqual(controller.messagesCollectionView.contentOffset.y, originalOffset, accuracy: 1)
+        XCTAssertEqual(controller.currentChatKeyboardVisibleHeight, 0, accuracy: 1)
     }
 
     func testControllerKeyboardInsetAndIncomingAppendPreserveAnchorAtomically() throws {

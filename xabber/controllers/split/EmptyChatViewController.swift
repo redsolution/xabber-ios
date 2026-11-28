@@ -11,6 +11,11 @@ import UIKit
 import MaterialComponents.MDCPalettes
 
 class EmptyChatViewController: UIViewController {
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        (view.window?.windowScene?.delegate as? SceneDelegate)?.rootCoordinator?.refreshMinimizedBotAppBar()
+    }
+
     let stack: UIStackView = {
         let stack = UIStackView()
         

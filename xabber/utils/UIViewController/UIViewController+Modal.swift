@@ -443,6 +443,8 @@ final class ModalPresentationContainmentController: NSObject, UIAdaptivePresenta
     func presentationDidComplete() {
         let focusTarget = rootViewController?.viewIfLoaded ?? navigationController?.viewIfLoaded
         UIAccessibility.post(notification: .screenChanged, argument: focusTarget)
+        (navigationController?.view.window?.windowScene?.delegate as? SceneDelegate)?
+            .rootCoordinator?.refreshMinimizedBotAppBar()
     }
 
     func restoreIfNeeded() {
@@ -461,6 +463,8 @@ final class ModalPresentationContainmentController: NSObject, UIAdaptivePresenta
         }
 
         dismissalHandler?()
+        (presentingView?.window?.windowScene?.delegate as? SceneDelegate)?
+            .rootCoordinator?.refreshMinimizedBotAppBarAfterNavigation()
     }
 
     func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {
@@ -904,6 +908,8 @@ private func showStackedImplementation(
                     splitViewController.setViewController(nvc, for: .secondary)
                     splitViewController.show(.secondary)
                     hidePrimaryAfterDetailTransition(splitViewController)
+                    (splitViewController.view.window?.windowScene?.delegate as? SceneDelegate)?
+                        .rootCoordinator?.refreshMinimizedBotAppBarAfterNavigation()
                 }
                 completeStackedNavigationPresentationAfterNativeTransition(
                     didPresent: didPresent,

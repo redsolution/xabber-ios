@@ -38,7 +38,55 @@ enum AppLoggingPolicy {
     ) -> Bool {
         developerSettingEnabled
     }
+
+    /// Explicit, per-launch debugging opt-in. Release builds always retain the
+    /// mini-app privacy formatter, regardless of the launch environment.
+    static func shouldRedactMiniAppWireLogs(isDebugBuild: Bool, environment: [String: String]) -> Bool {
+        !isDebugBuild || environment["XABBER_UNREDACTED_LOGS"] != "1"
+    }
 }
+
+/// The framework owns wire logging. Remove complete mini-app records at each
+/// configured sink so opaque launch data and private-storage values stay out
+/// of both the console and persistent logs.
+final class MiniAppWireLogFormatter: NSObject, DDLogFormatter {
+    private let previous: DDLogFormatter?
+
+    init(previous: DDLogFormatter? = nil) {
+        self.previous = previous
+    }
+
+    static func redact(_ value: String, context: Int) -> String {
+        guard context == 5222 else { return value }
+        let lower = value.lowercased()
+        guard lower.contains("webapp-launch") || lower.contains("webapp-data") ||
+                lower.contains("https://xabber.com/protocol/webapp") ||
+                lower.contains("jabber:iq:private") || lower.contains("urn:xabber:app:") else { return value }
+        return "XMPP mini-app payload redacted"
+    }
+
+    func format(message: DDLogMessage) -> String? {
+        let safe = Self.redact(message.message, context: message.context)
+        if safe != message.message { return safe }
+        if let previous { return previous.format(message: message) }
+        return message.message
+    }
+}
+
+#if DEBUG
+/// An explicitly enabled diagnostic sink that bypasses OSLog's level filtering.
+/// DDAbstractLogger provides its own serial queue; the message is written in full.
+final class UnredactedDiagnosticStdoutLogger: DDAbstractLogger {
+    static func record(message: String, context: Int) -> Data {
+        Data(("[DD context=\(context)] " + message + "\n").utf8)
+    }
+
+    override func log(message logMessage: DDLogMessage) {
+        let data = Self.record(message: logMessage.message, context: logMessage.context)
+        try? FileHandle.standardOutput.write(contentsOf: data)
+    }
+}
+#endif
 
 func getAppVersion() -> String {
     let dictionary = Bundle.main.infoDictionary!
@@ -163,10 +211,26 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let isReleaseBuild = false
         #endif
 
+        #if DEBUG
+        let isDebugBuild = true
+        #else
+        let isDebugBuild = false
+        #endif
+        let redactMiniAppWireLogs = AppLoggingPolicy.shouldRedactMiniAppWireLogs(
+            isDebugBuild: isDebugBuild, environment: ProcessInfo.processInfo.environment
+        )
+        if redactMiniAppWireLogs {
+            DDOSLogger.sharedInstance.logFormatter = MiniAppWireLogFormatter(previous: DDOSLogger.sharedInstance.logFormatter)
+        }
         DDLog.add(
             DDOSLogger.sharedInstance,
             with: AppLoggingPolicy.osLogLevel(isRelease: isReleaseBuild)
         )
+        #if DEBUG
+        if !redactMiniAppWireLogs {
+            DDLog.add(UnredactedDiagnosticStdoutLogger(), with: .all)
+        }
+        #endif
         let shouldEnableFileLogging =
             AppLoggingPolicy.shouldEnablePersistentLogging(
                 developerSettingEnabled: SettingManager.logEnabled
@@ -174,6 +238,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
         if shouldEnableFileLogging {
             let fileLogger = DDFileLogger()
+            if redactMiniAppWireLogs {
+                fileLogger.logFormatter = MiniAppWireLogFormatter(previous: fileLogger.logFormatter)
+            }
             fileLogger.doNotReuseLogFiles = true
             fileLogger.rollingFrequency = 60 * 60 * 24
             fileLogger.logFileManager.maximumNumberOfLogFiles = 12

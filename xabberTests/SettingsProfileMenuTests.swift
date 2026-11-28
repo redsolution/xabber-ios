@@ -5,6 +5,72 @@ import XCTest
 
 final class SettingsProfileMenuTests: XCTestCase {
 
+    func testBackgroundGalleryChangeUpdatesQuotaOnMainWithoutLoadingView() {
+        XCTAssertTrue(Thread.isMainThread)
+        let controller = SettingsViewController()
+        controller.jid = "quota-threading-test@example.invalid"
+        controller.quota = "stale quota"
+        let center = NotificationCenter()
+        center.addObserver(
+            controller,
+            selector: NSSelectorFromString("cloudStorageGalleryDidChange:"),
+            name: .cloudStorageGalleryDidChange,
+            object: nil
+        )
+        defer { center.removeObserver(controller) }
+
+        let posted = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            center.post(name: .cloudStorageGalleryDidChange, object: nil,
+                        userInfo: ["jid": "quota-threading-test@example.invalid"])
+            posted.signal()
+        }
+        XCTAssertEqual(posted.wait(timeout: .now() + 3), .success)
+        // The main queue is still occupied by this test, so a background observer
+        // must not have updated the controller or touched its table view yet.
+        XCTAssertEqual(controller.quota, "stale quota")
+        XCTAssertFalse(controller.isViewLoaded)
+
+        let updated = expectation(description: "gallery change delivered on main")
+        DispatchQueue.main.async {
+            XCTAssertEqual(controller.quota, "")
+            XCTAssertFalse(controller.isViewLoaded)
+            updated.fulfill()
+        }
+        wait(for: [updated], timeout: 3)
+    }
+
+    func testQueuedGalleryChangeDoesNotUpdateAnotherAccount() {
+        XCTAssertTrue(Thread.isMainThread)
+        let controller = SettingsViewController()
+        controller.jid = "original@example.invalid"
+        controller.quota = "current account quota"
+        let center = NotificationCenter()
+        center.addObserver(
+            controller,
+            selector: NSSelectorFromString("cloudStorageGalleryDidChange:"),
+            name: .cloudStorageGalleryDidChange,
+            object: nil
+        )
+        defer { center.removeObserver(controller) }
+
+        let posted = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            center.post(name: .cloudStorageGalleryDidChange, object: nil,
+                        userInfo: ["jid": "original@example.invalid"])
+            posted.signal()
+        }
+        XCTAssertEqual(posted.wait(timeout: .now() + 3), .success)
+        controller.jid = "different@example.invalid"
+
+        let checked = expectation(description: "queued gallery change checked")
+        DispatchQueue.main.async {
+            XCTAssertEqual(controller.quota, "current account quota")
+            checked.fulfill()
+        }
+        wait(for: [checked], timeout: 3)
+    }
+
     func testAccountColorRowsExposeTheirPaletteAsLeadingCircularIndicators() throws {
         let controller = AccountColorViewController()
         controller.update()

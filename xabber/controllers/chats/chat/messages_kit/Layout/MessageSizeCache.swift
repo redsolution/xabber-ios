@@ -74,6 +74,7 @@ struct ChatMessageLayout: Equatable {
     var filesInlineViewSize: CGSize
     var textInlineViewSize: CGSize
     var warningInlineViewSize: CGSize
+    var botKeyboardInlineViewSize: CGSize
     var authorInlineSize: CGSize
     var tail: String
     var cornerRadius: String
@@ -140,6 +141,7 @@ struct ChatMessageLayout: Equatable {
         self.filesInlineViewSize = .zero
         self.textInlineViewSize = .zero
         self.warningInlineViewSize = .zero
+        self.botKeyboardInlineViewSize = .zero
         self.authorInlineSize = .zero
         self.tail = "none"
         self.cornerRadius = "16"
@@ -174,6 +176,7 @@ struct ChatMessageLayout: Equatable {
         self.filesInlineViewSize = attributes.filesInlineViewSize
         self.textInlineViewSize = attributes.textInlineViewSize
         self.warningInlineViewSize = attributes.warningInlineViewSize
+        self.botKeyboardInlineViewSize = attributes.botKeyboardInlineViewSize
         self.authorInlineSize = attributes.authorInlineSize
         self.tail = attributes.tail
         self.cornerRadius = attributes.cornerRadius
@@ -208,6 +211,7 @@ struct ChatMessageLayout: Equatable {
         attributes.filesInlineViewSize = filesInlineViewSize
         attributes.textInlineViewSize = textInlineViewSize
         attributes.warningInlineViewSize = warningInlineViewSize
+        attributes.botKeyboardInlineViewSize = botKeyboardInlineViewSize
         attributes.authorInlineSize = authorInlineSize
         attributes.tail = tail
         attributes.cornerRadius = cornerRadius
@@ -487,6 +491,15 @@ private enum ChatMessageLayoutRevision {
         hasher.combine(message.tailed)
         hasher.combine(String(describing: message.indicator))
         hasher.combine(message.messageWarningText)
+        hasher.combine(message.botKeyboardPreviewEnabled)
+        hasher.combine(message.botKeyboardPreviewTapEnabled)
+        hasher.combine(String(message.botKeyboardRevision))
+        message.botKeyboardReferencePrimaries.forEach { hasher.combine($0) }
+        for keyboard in message.botKeyboards {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            hasher.combine((try? encoder.encode(keyboard))?.base64EncodedString())
+        }
         hasher.combine(message.editDate?.timeIntervalSinceReferenceDate)
         combine(message.kind, into: &hasher)
         combine(message.attributedAuthor, into: &hasher)

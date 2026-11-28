@@ -1,7 +1,326 @@
+import UIKit
 import XCTest
 @testable import xabber
 
 final class ChatComposerFrameUpdateTests: XCTestCase {
+    @MainActor
+    func testReplyPanelObstructsTimelineDuringComposerAndKeyboardReconciliation() {
+        let chat = makeStickerChat()
+        let previousKeyWindow = UIApplication.shared.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = chat
+        window.makeKeyAndVisible()
+        chat.view.layoutIfNeeded()
+        defer {
+            chat.performTerminalChatResourceTeardownForTesting()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        let composer = chat.xabberInputView!
+        composer.configureBotReplyPanel(rows: [[.init(id: "choice", label: "Choice")]], placeholder: nil, onSelect: { _ in })
+        composer.botReplyPanelEnabled = true
+        composer.updateBotOverlayLayout()
+        chat.view.layoutIfNeeded()
+        let expanded = composer.botReplyObstruction
+        XCTAssertGreaterThan(expanded, 0)
+        let composerObstruction = chat.view.bounds.maxY - composer.frame.minY
+        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics(includesRestingComposerFrame: true).collectionObstructionHeight,
+                       composerObstruction + expanded, accuracy: 1)
+        chat.reconcileChatCollectionInsetsWithVisibleComposer()
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,
+                       composerObstruction + expanded + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing, accuracy: 1)
+        XCTAssertEqual(chat.currentChatKeyboardVisibleHeight, 0, accuracy: 1)
+        chat.currentChatKeyboardVisibleHeight = 250
+        XCTAssertEqual(chat.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
+                       chat.chatComposerVisualHeight + 250 + expanded, accuracy: 1)
+        chat.currentChatKeyboardVisibleHeight = 0
+
+        composer.botReplyPanel.toggleButton.sendActions(for: .touchUpInside)
+        let collapsed = composer.botReplyObstruction
+        XCTAssertGreaterThan(collapsed, 0)
+        XCTAssertLessThan(collapsed, expanded)
+        chat.reconcileChatCollectionInsetsWithVisibleComposer()
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,
+                       composerObstruction + collapsed + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing, accuracy: 1)
+
+        composer.botReplyPanelEnabled = false
+        chat.reconcileChatCollectionInsetsWithVisibleComposer()
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom,
+                       composerObstruction + ChatFloatingHeaderLayoutPolicy.composerMessageSpacing, accuracy: 1)
+    }
+
+    func testStickerPanelReplacesComposerAndKeyboardObstruction() {
+        let metrics = ChatComposerKeyboardLayoutMetrics.make(
+            visualHeight: 64,
+            visibleKeyboardHeight: 320,
+            bottomSafeAreaHeight: 34,
+            searchOwnsKeyboard: false,
+            stickerPanelHeight: 300
+        )
+
+        XCTAssertEqual(metrics.visualHeight, 64)
+        XCTAssertEqual(metrics.collectionObstructionHeight, 334)
+    }
+
+    @MainActor
+    func testStickerPanelMatchesTheKeyboardAndExpandedComposer() {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let composerHeight: CGFloat = 72
+        let keyboardHeight: CGFloat = 334
+        let bottomSafeArea = chat.view.safeAreaInsets.bottom
+        chat.xabberInputView.heightConstraint?.constant = composerHeight
+        chat.lastDockedStickerPanelKeyboard = (keyboardHeight, chat.view.bounds.size)
+
+        XCTAssertEqual(
+            chat.inlineStickerPanelContentHeight + bottomSafeArea,
+            keyboardHeight + composerHeight,
+            accuracy: 0.5
+        )
+    }
+
+    @MainActor
+    func testStickerPanelIgnoresTheOldKeyboardAfterRotation() {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.lastDockedStickerPanelKeyboard = (334, chat.view.bounds.size)
+        chat.view.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        let resizedHeight = chat.inlineStickerPanelContentHeight
+        chat.lastDockedStickerPanelKeyboard = nil
+
+        XCTAssertEqual(resizedHeight, chat.inlineStickerPanelContentHeight, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(resizedHeight, 390 * 0.55)
+    }
+
+    func testStickerPanelMatchesAnObservedKeyboardInAShortWindow() {
+        XCTAssertEqual(ChatStickerPanelLayout.contentHeight(
+            viewHeight: 390,
+            topSafeAreaHeight: 44,
+            bottomSafeAreaHeight: 21,
+            dockedKeyboardHeight: 205,
+            composerHeight: 48
+        ), 232)
+    }
+
+    func testFirstStickerPanelIncludesSpaceForTheComposerWithoutAKeyboardMeasurement() {
+        let height = ChatStickerPanelLayout.contentHeight(
+            viewHeight: 844,
+            topSafeAreaHeight: 90,
+            bottomSafeAreaHeight: 34,
+            dockedKeyboardHeight: nil,
+            composerHeight: 48
+        )
+
+        XCTAssertEqual(height, 350.4, accuracy: 0.5)
+    }
+
+    func testStickerPanelDoesNotLearnFloatingOrHardwareKeyboardHeight() {
+        let bounds = CGRect(x: 0, y: 0, width: 770, height: 980)
+        XCTAssertNil(ChatStickerPanelLayout.dockedKeyboardHeight(
+            in: bounds,
+            keyboardFrame: CGRect(x: 180, y: 730, width: 280, height: 250)
+        ))
+        XCTAssertNil(ChatStickerPanelLayout.dockedKeyboardHeight(
+            in: bounds,
+            keyboardFrame: CGRect(x: 0, y: 920, width: 770, height: 60)
+        ))
+        XCTAssertEqual(ChatStickerPanelLayout.dockedKeyboardHeight(
+            in: bounds,
+            keyboardFrame: CGRect(x: 0, y: 670, width: 770, height: 310)
+        ), 310)
+    }
+
+    func testStickerPanelRestoresVisibleHistoryAnchorWithoutReloading() throws {
+        let actions = ChatComposerFrameUpdatePlanner.actions(for: .init(
+            source: .stickerPanel,
+            hasMessages: true,
+            previousInputHeight: 64,
+            inputHeight: 300,
+            anchorRestoration: .visibleAnchor
+        ))
+
+        XCTAssertFalse(actions.contains(.reloadData))
+        XCTAssertFalse(actions.contains(.scrollToBottom))
+        XCTAssertFalse(actions.contains(.preserveViewportForInsetChange))
+        XCTAssertLessThan(
+            try XCTUnwrap(actions.firstIndex(of: .updateInsets(300))),
+            try XCTUnwrap(actions.firstIndex(of: .restoreVisibleAnchor))
+        )
+    }
+
+    @MainActor
+    func testVisibleChatSwitchesBetweenInlineStickersAndKeyboardWithoutLosingDraft() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let chat = makeStickerChat()
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = chat
+        window.makeKeyAndVisible()
+        defer {
+            chat.performTerminalChatResourceTeardownForTesting()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+
+        let panel = ChatStickerPickerViewController(
+            owner: chat.owner, canSchedule: { false }, onSend: { _ in }, onSchedule: { _ in }
+        )
+        let textField = chat.xabberInputView.textField
+        let selection = NSRange(location: 2, length: 0)
+        textField.text = "Draft"
+        textField.selectedRange = selection
+        chat.installInlineStickerPanel(panel)
+        chat.setInlineStickerPanelVisible(true, animated: false)
+
+        XCTAssertTrue(panel.parent === chat)
+        XCTAssertTrue(panel.viewIfLoaded?.superview === chat.view)
+        XCTAssertTrue(chat.xabberInputView.isHidden)
+        XCTAssertEqual(chat.messagesCollectionView.keyboardDismissMode, .interactive)
+
+        chat.setInlineStickerPanelVisible(false, focusComposer: true, animated: false)
+        let composerKeyboardVisible = expectation(for: NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                textField.isFirstResponder && chat.currentChatKeyboardVisibleHeight > 0
+            }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [composerKeyboardVisible], timeout: 3)
+        XCTAssertFalse(chat.xabberInputView.isHidden)
+        XCTAssertEqual(textField.text, "Draft")
+        XCTAssertEqual(textField.selectedRange, selection)
+
+        chat.setInlineStickerPanelVisible(true, animated: false)
+        XCTAssertFalse(textField.isFirstResponder)
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertTrue(chat.xabberInputView.isHidden)
+        XCTAssertTrue(panel.parent === chat)
+        XCTAssertEqual(textField.text, "Draft")
+        XCTAssertEqual(textField.selectedRange, selection)
+
+        chat.setInlineStickerPanelVisible(false, focusComposer: true, animated: false)
+        XCTAssertTrue(textField.isFirstResponder)
+        XCTAssertEqual(textField.text, "Draft")
+        XCTAssertEqual(textField.selectedRange, selection)
+    }
+
+    @MainActor
+    func testFirstStickerPanelInstallSettlesRestingFrameBeforeAnimation() throws {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let panel = ChatStickerPickerViewController(
+            owner: chat.owner, canSchedule: { false }, onSend: { _ in }, onSchedule: { _ in }
+        )
+        let height = chat.inlineStickerPanelContentHeight + chat.view.safeAreaInsets.bottom
+
+        chat.installInlineStickerPanel(panel)
+
+        let panelView = try XCTUnwrap(panel.viewIfLoaded)
+        XCTAssertTrue(panelView.isHidden)
+        XCTAssertEqual(panelView.frame.minX, chat.view.bounds.minX, accuracy: 0.5)
+        XCTAssertEqual(panelView.frame.width, chat.view.bounds.width, accuracy: 0.5)
+        XCTAssertEqual(panelView.frame.height, height, accuracy: 0.5)
+        XCTAssertEqual(panelView.frame.maxY, chat.view.bounds.maxY, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testChatEmbedsStickerPanelAndPreservesDraftAcrossToggle() throws {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        let draft = NSAttributedString(string: "Draft",
+                                       attributes: [.font: UIFont.boldSystemFont(ofSize: 16)])
+        input.textField.attributedText = draft
+        let selection = NSRange(location: 2, length: 0)
+        input.textField.selectedRange = selection
+        let originalInset = chat.messagesCollectionView.contentInset.bottom
+
+        chat.stickerPickerButtonTouchUp()
+
+        let panel = try XCTUnwrap(chat.inlineStickerPanel)
+        XCTAssertTrue(panel.parent === chat)
+        XCTAssertNil(chat.presentedViewController)
+        XCTAssertTrue(input.isHidden)
+        XCTAssertGreaterThan(chat.messagesCollectionView.contentInset.bottom, originalInset)
+
+        chat.setInlineStickerPanelVisible(false, animated: false)
+
+        XCTAssertFalse(input.isHidden)
+        XCTAssertEqual(input.textField.attributedText, draft)
+        XCTAssertEqual(input.textField.selectedRange, selection)
+        XCTAssertEqual(chat.messagesCollectionView.contentInset.bottom, originalInset, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testBeginningToDragChatDoesNotImmediatelyHideStickerPanelOrDraft() throws {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        let input = chat.xabberInputView!
+        input.textField.text = "Draft"
+        let originalInset = chat.messagesCollectionView.contentInset.bottom
+        chat.stickerPickerButtonTouchUp()
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+
+        chat.scrollViewWillBeginDragging(chat.messagesCollectionView)
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertTrue(input.isHidden)
+        XCTAssertEqual(input.textField.text, "Draft")
+        XCTAssertGreaterThan(chat.messagesCollectionView.contentInset.bottom, originalInset)
+    }
+
+    @MainActor
+    func testDraggingAnotherScrollViewDoesNotHideStickerPanel() {
+        let chat = makeStickerChat()
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.stickerPickerButtonTouchUp()
+
+        chat.scrollViewWillBeginDragging(UIScrollView())
+
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+        XCTAssertTrue(chat.xabberInputView.isHidden)
+    }
+
+    @MainActor
+    func testStickerPanelSurvivesSettingsAndDetachesWhenChatChanges() throws {
+        let chat = makeStickerChat()
+        let navigation = UINavigationController(rootViewController: chat)
+        defer { chat.performTerminalChatResourceTeardownForTesting() }
+        chat.stickerPickerButtonTouchUp()
+        let panel = try XCTUnwrap(chat.inlineStickerPanel)
+        let settings = ChatStickerPackSettingsViewController(owner: chat.owner)
+        chat.stickerPackSettingsController = settings
+        navigation.pushViewController(settings, animated: false)
+
+        chat.performTerminalChatResourceTeardownForTesting()
+        navigation.popViewController(animated: false)
+
+        XCTAssertTrue(chat.inlineStickerPanel === panel)
+        XCTAssertTrue(chat.isInlineStickerPanelVisible)
+
+        chat.jid = "other-sticker-chat@example.com"
+
+        XCTAssertNil(chat.inlineStickerPanel)
+        XCTAssertNil(panel.parent)
+        XCTAssertFalse(chat.xabberInputView.isHidden)
+    }
+
+    @MainActor
+    private func makeStickerChat() -> ChatViewController {
+        let chat = ChatViewController()
+        chat.owner = "sticker-owner@example.com"
+        chat.jid = "sticker-contact@example.com"
+        chat.conversationType = .regular
+        chat.ownerSender = Sender(id: chat.owner, displayName: "Owner")
+        chat.opponentSender = Sender(id: chat.jid, displayName: "Contact")
+        chat.showSkeletonObserver.accept(false)
+        chat.loadViewIfNeeded()
+        chat.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        chat.view.layoutIfNeeded()
+        return chat
+    }
+
     func testNormalComposerMetricsSeparateVisualHeightFromKeyboardObstruction() {
         let visualHeight: CGFloat = 64
         let bottomSafeAreaHeight: CGFloat = 34
@@ -9,6 +328,7 @@ final class ChatComposerFrameUpdateTests: XCTestCase {
             (300, 364),
             (164, 228),
             (84, 148),
+            (1, 98),
             (0, 98)
         ]
 

@@ -29,6 +29,25 @@ import UIKit
 import MaterialComponents.MaterialPalettes
 import CocoaLumberjack
 
+/// The authenticated primary-stream epoch is allocated before SM readiness.
+/// Account's connection lock serializes access to this value.
+struct ArchiveLiveIngressGenerationState {
+    private(set) var current: UInt64?
+
+    mutating func authenticated(allocate: () -> UInt64) -> UInt64 {
+        if let current { return current }
+        let generation = allocate()
+        current = generation
+        return generation
+    }
+
+    mutating func ready(allocate: () -> UInt64) -> UInt64 {
+        authenticated(allocate: allocate)
+    }
+
+    mutating func disconnected() { current = nil }
+}
+
 /// An account-local scheduling gate owned by one or more visible archive
 /// presentations. While active it admits only interactive scheduler work;
 /// already-running wire work and XMPP stream processing continue normally.
@@ -2359,6 +2378,13 @@ final class AccountSendCoordinator {
         }
     }
 
+    /// A sender that committed a queue item together with its message can
+    /// wake the normal scheduler after that transaction has succeeded.
+    func persistedRegularMessageAvailable() {
+        notifyPendingOutgoingCount()
+        drainReadyQueue()
+    }
+
     func accountDidBecomeSendReady() {
         AccountSendCoordinator.restoreRecoverableRegularMessages(owner: environment.owner)
         notifyPendingOutgoingCount()
@@ -3521,6 +3547,16 @@ final class Account: NSObject {
     var xTokens: XTokenManager
     var disco: ServerDiscoManager
     var presences: PresenceManager
+    lazy var botCatalog = BotCatalogManager(owner: jid, isCurrent: { [weak self] in
+        self?.presences.canPersistBotCatalog == true
+    }, onDiscoveryNeeded: { [weak self] peer, stream in
+        guard let self, !self.presences.isKnownBot(jid: peer) else { return }
+        self.disco.requestBotIdentity(stream, jid: peer)
+    })
+    let botCallbackSendPermits = BotCallbackSendPermits()
+    let botWebAppSendPermits = BotWebAppSendPermits()
+    let botCallbackAnswers = BotCallbackAnswerCoordinator()
+    let botWebAppLaunches = BotWebAppLaunchCoordinator<BotWebAppLaunch.Descriptor>()
     var messages: MessageManager
     var roster: RosterManager
     var mam: MessageArchiveManager {
@@ -3550,6 +3586,36 @@ final class Account: NSObject {
     // ordered. Capture source order while the same lock owns readiness state.
     private var archiveEngineConnectionTransitionSequence: UInt64 = 0
     private var isArchiveEngineConnectionReady = false
+    private var archiveLiveIngressGeneration = ArchiveLiveIngressGenerationState()
+
+    internal func noteAuthenticatedArchiveIngressStream(_ stream: XMPPStream) {
+        archiveEngineConnectionLock.lock()
+        defer { archiveEngineConnectionLock.unlock() }
+        guard xmppStream === stream else { return }
+        _ = archiveLiveIngressGeneration.authenticated(allocate: ArchiveConnectionGenerationAllocator.take)
+    }
+
+    internal func archiveEngineConnectionGeneration(for stream: XMPPStream) -> UInt64? {
+        let authenticated = stream.isAuthenticated
+        archiveEngineConnectionLock.lock()
+        defer { archiveEngineConnectionLock.unlock() }
+        guard authenticated, xmppStream === stream else { return nil }
+        return archiveLiveIngressGeneration.current
+    }
+
+    internal func noteDisconnectedArchiveIngressStream(_ stream: XMPPStream) {
+        archiveEngineConnectionLock.lock()
+        guard xmppStream === stream else {
+            archiveEngineConnectionLock.unlock()
+            return
+        }
+        let retiredGeneration = archiveLiveIngressGeneration.current
+        archiveLiveIngressGeneration.disconnected()
+        archiveEngineConnectionLock.unlock()
+        if let retiredGeneration {
+            SyncUnknownReadResolutionCoordinator.shared.retire(owner: jid, generation: retiredGeneration)
+        }
+    }
     var carbons: CarbonsManager
     var lastChats: LastChats
     var csi: ClientStateIndicateManager
@@ -3741,6 +3807,13 @@ final class Account: NSObject {
                     self.startStartupSynchronizationIfReady()
                     self.releaseStartupBackgroundIfReady()
                     self.sendStartupPresenceIfReady()
+                    self.refreshScheduledMessagesIfReady()
+                    if AccountManager.shared.find(for: self.jid) === self,
+                       self.archiveEngineConnectionGeneration(for: stream) != nil,
+                       !self.isStartupBackgroundTrafficBlocked {
+                        DeferredDisplayedMarkerCoordinator.shared.kickPending(owner: self.jid)
+                        self.retryAcknowledgedReadResolutions()
+                    }
                 }
                 self.flushPendingPresenceSends()
                 self.sendCoordinator.accountDidBecomeSendReady()
@@ -3770,7 +3843,7 @@ final class Account: NSObject {
             }
             isArchiveEngineConnectionReady = true
             archiveEngineConnectionTransitionSequence &+= 1
-            let generation = ArchiveConnectionGenerationAllocator.take()
+            let generation = archiveLiveIngressGeneration.ready(allocate: ArchiveConnectionGenerationAllocator.take)
             let transitionSequence = archiveEngineConnectionTransitionSequence
             archiveEngineConnectionLock.unlock()
             Task { [archiveEngine] in
@@ -3787,6 +3860,7 @@ final class Account: NSObject {
             return
         }
         isArchiveEngineConnectionReady = false
+        archiveLiveIngressGeneration.disconnected()
         archiveEngineConnectionTransitionSequence &+= 1
         let transitionSequence = archiveEngineConnectionTransitionSequence
         archiveEngineConnectionLock.unlock()
@@ -4028,6 +4102,21 @@ final class Account: NSObject {
         startupWorkLock.lock()
         if startupWorkGeneration == generation { startupBackgroundReleased = true }
         startupWorkLock.unlock()
+        if AccountManager.shared.find(for: jid) === self,
+           archiveEngineConnectionGeneration(for: stream) != nil {
+            DeferredDisplayedMarkerCoordinator.shared.kickPending(owner: jid)
+            retryAcknowledgedReadResolutions()
+        }
+    }
+
+    internal func retryAcknowledgedReadResolutions() {
+        guard AccountManager.shared.find(for: jid) === self,
+              archiveEngineConnectionGeneration(for: xmppStream) != nil,
+              let realm = try? WRealm.safe() else { return }
+        let markers = DeferredDisplayedMarkerStore.acknowledgedMarkersNeedingResolution(owner: jid, in: realm)
+        for marker in markers {
+            SyncUnknownReadResolutionCoordinator.shared.schedule(marker, account: self)
+        }
     }
 
     private func deferStartupStanzaIfNeeded(
@@ -4099,10 +4188,142 @@ final class Account: NSObject {
         return .sent(stanzaId: stanzaId)
     }
 
+    /// Submit an already-proved displayed marker without retaining it in the
+    /// startup queue. The final stream delegate must revalidate its permit.
+    /// A `.sent` result is only local submission, never an acknowledgement.
+    @discardableResult
+    func sendPrimaryDisplayedWithoutQueue(_ stanza: XMPPMessage) -> PrimaryStreamSendResult? {
+        guard stanza.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0") != nil,
+              AccountManager.shared.find(for: jid) === self,
+              xmppStream.isAuthenticated,
+              sendReadiness.snapshot.canFlushApplicationStanzas,
+              !isStartupBackgroundTrafficBlocked else { return nil }
+        guard OMEMO2OptOutPolicy.allowsOutgoing(stanza, owner: jid, storage: omemo.omemo2Storage) else {
+            return .blockedByOptOut(stanzaId: stanza.elementID ?? "")
+        }
+        guard omemo.allowsPreparedOMEMO2Transport(stanza) else {
+            return .blockedByOMEMORecipient(stanzaId: stanza.elementID ?? "")
+        }
+        let stanzaID = PrimaryStreamStanzaIdentifier.ensureID(on: stanza)
+        let policy = primaryStreamReplayPolicy(for: stanza, requestedPolicy: .notReplayable)
+        let result = primaryStreamStanzaTracker.track(stanzaId: stanzaID, kind: .message, replayPolicy: policy)
+        if case .rejected(let violation) = result {
+            logPrimaryStreamTrackingRejected(stanza: stanza, violation: violation)
+            connectionResilience.notePrimaryStreamTrackingLimitRejected(violation)
+            return .rejected(violation)
+        }
+        omemo.queuePreparedOMEMO2Transport(stanza, finalDelegate: false)
+        xmppStream.send(stanza)
+        return .sent(stanzaId: stanzaID)
+    }
+
+    /// Send a launcher tap without creating a message or startup-queue row.
+    /// The stream delegate consumes a one-use permit immediately before send.
+    @discardableResult
+    func sendBotWebAppWithoutQueue(peer: String, node: String, isCurrent: @escaping () -> Bool,
+                                   onFailure: @escaping (Bool) -> Void) -> PrimaryStreamSendResult? {
+        let stream = xmppStream
+        guard AccountManager.shared.find(for: jid) === self,
+              stream.isAuthenticated, sendReadiness.snapshot.canFlushApplicationStanzas,
+              !isStartupBackgroundTrafficBlocked,
+              let generation = archiveEngineConnectionGeneration(for: stream), isCurrent(),
+              let message = BotWebAppTransientCommand.make(peer: peer, node: node, id: stream.generateUUID),
+              let destination = message.to?.bare, destination != jid,
+              OMEMO2OptOutPolicy.allowsOutgoing(message, owner: jid, storage: omemo.omemo2Storage),
+              omemo.allowsPreparedOMEMO2Transport(message) else { return nil }
+        let stillCurrent: () -> Bool = { [weak self, weak stream] in
+            guard let self, let stream, AccountManager.shared.find(for: self.jid) === self,
+                  stream === self.xmppStream, stream.isAuthenticated,
+                  self.archiveEngineConnectionGeneration(for: stream) == generation,
+                  self.sendReadiness.snapshot.canFlushApplicationStanzas,
+                  !self.isStartupBackgroundTrafficBlocked else { return false }
+            return isCurrent()
+        }
+        guard botWebAppSendPermits.reserve(message, generation: generation,
+                                           isCurrent: stillCurrent, onFailure: onFailure) else { return nil }
+        let id = message.elementID ?? ""
+        let result = primaryStreamStanzaTracker.track(stanzaId: id, kind: .message, replayPolicy: .notReplayable)
+        if case .rejected = result {
+            botWebAppSendPermits.finish(id, sent: true)
+            return nil
+        }
+        guard stillCurrent() else {
+            botWebAppSendPermits.finish(id, sent: true)
+            _ = primaryStreamStanzaTracker.noteSendFiltered(id: id)
+            return nil
+        }
+        stream.send(message)
+        return .sent(stanzaId: id)
+    }
+
+    /// A transient callback is never admitted to startup or durable queues.
+    /// isCurrent must check the source revision and the initiating scene.
+    @discardableResult
+    func sendBotCallbackWithoutQueue(peer: String, sourceID: String, buttonID: String?,
+                                     data: String, sceneID: String, isCurrent: @escaping () -> Bool,
+                                     deliver: @escaping (BotCallbackAnswer) -> Void) -> PrimaryStreamSendResult? {
+        let stream = xmppStream
+        guard AccountManager.shared.find(for: jid) === self,
+              stream.isAuthenticated,
+              sendReadiness.snapshot.canFlushApplicationStanzas,
+              !isStartupBackgroundTrafficBlocked,
+              let generation = archiveEngineConnectionGeneration(for: stream),
+              isCurrent(),
+              let payload = BotCallbackProtocol.makeCallback(peer: peer, stanzaID: stream.generateUUID,
+                                                              sourceID: sourceID, buttonID: buttonID, data: data)
+        else { return nil }
+        let message = XMPPMessage(from: payload)
+        guard let destination = message.to?.bare, destination != jid else { return nil }
+        let key = BotCallbackAnswerCoordinator.Key(owner: jid, peer: destination, sourceID: sourceID)
+        let stillCurrent: () -> Bool = { [weak self, weak stream] in
+            guard let self, let stream, AccountManager.shared.find(for: self.jid) === self,
+                  self.archiveEngineConnectionGeneration(for: stream) == generation else { return false }
+            return isCurrent()
+        }
+        let id = message.elementID ?? ""
+        guard botCallbackAnswers.begin(key, generation: generation, sceneID: sceneID, stanzaID: id,
+                                       isCurrent: stillCurrent, deliver: deliver) else { return nil }
+        guard OMEMO2OptOutPolicy.allowsOutgoing(message, owner: jid, storage: omemo.omemo2Storage),
+              omemo.allowsPreparedOMEMO2Transport(message),
+              botCallbackSendPermits.reserve(message, generation: generation, isCurrent: stillCurrent)
+        else {
+            botCallbackAnswers.cancel(key, stanzaID: id)
+            return nil
+        }
+        let result = primaryStreamStanzaTracker.track(stanzaId: id, kind: .message, replayPolicy: .notReplayable)
+        if case .rejected = result {
+            botCallbackSendPermits.cancel(id)
+            botCallbackAnswers.cancel(key, stanzaID: id)
+            return nil
+        }
+        guard stream === xmppStream, archiveEngineConnectionGeneration(for: stream) == generation,
+              sendReadiness.snapshot.canFlushApplicationStanzas, !isStartupBackgroundTrafficBlocked else {
+            botCallbackSendPermits.cancel(id)
+            botCallbackAnswers.cancel(key, stanzaID: id)
+            _ = primaryStreamStanzaTracker.noteSendFiltered(id: id)
+            return nil
+        }
+        stream.send(message)
+        return .sent(stanzaId: id)
+    }
+
+    func cancelBotCallbackAnswer(_ message: XMPPMessage) {
+        guard let id = message.elementID, let peer = message.to?.bare,
+              let callback = SCEReceivePolicy.children(of: message, named: "callback", xmlns: BotCallbackProtocol.namespace).first,
+              let source = callback.attributeStringValue(forName: "message") else { return }
+        let key = BotCallbackAnswerCoordinator.Key(owner: jid, peer: peer, sourceID: source)
+        botCallbackAnswers.cancel(key, stanzaID: id)
+    }
+
+#if DEBUG || CHAT_PERFORMANCE_LAB
+    internal var startupQueuedStanzaCountForTests: Int { startupStanzaQueue.queuedCount }
+#endif
+
     func preparePrimaryStreamStanzaForSend(
         _ stanza: XMPPElement,
         replayPolicy: PrimaryStreamReplayPolicy = .notReplayable,
-        finalDelegate: Bool = false
+        finalDelegate: Bool = false,
+        allowStartupDeferral: Bool = true
     ) -> Bool {
         guard OMEMO2OptOutPolicy.allowsOutgoing(stanza, owner: jid, storage: omemo.omemo2Storage) else {
             outgoingStanzaWasBlocked(stanza, queuedAttempt: finalDelegate)
@@ -4112,9 +4333,20 @@ final class Account: NSObject {
             outgoingStanzaWasBlocked(stanza, reason: .recipientChanged, queuedAttempt: finalDelegate)
             return false
         }
+        if finalDelegate, let iq = stanza as? XMPPIQ,
+           XMPPMessageScheduleManager.isRequest(iq), !messageSchedule.canTransmit(iq) {
+            _ = primaryStreamStanzaTracker.noteSendFiltered(id: iq.elementID)
+            return false
+        }
         let effectiveReplayPolicy = primaryStreamStanzaTracker.trackedStanza(stanzaId: stanza.elementID)?.replayPolicy
             ?? primaryStreamReplayPolicy(for: stanza, requestedPolicy: replayPolicy)
-        if case .queued = deferStartupStanzaIfNeeded(stanza, replayPolicy: effectiveReplayPolicy) {
+        if allowStartupDeferral {
+            if case .queued = deferStartupStanzaIfNeeded(stanza, replayPolicy: effectiveReplayPolicy) {
+                return false
+            }
+        } else if isStartupBackgroundTrafficBlocked || !xmppStream.isAuthenticated ||
+                    !sendReadiness.snapshot.canFlushApplicationStanzas {
+            _ = primaryStreamStanzaTracker.noteSendFiltered(id: stanza.elementID)
             return false
         }
         guard shouldTrackPrimaryStreamStanza else { return true }
@@ -4135,7 +4367,8 @@ final class Account: NSObject {
     }
 
     func notePrimaryStreamStanzaDidSend(_ stanza: XMPPElement, fromPrimaryStream: Bool = true) {
-        if fromPrimaryStream { omemo.preparedOMEMO2TransportDidSend(stanza, canResume: sm.canResumeStream()) }
+        guard fromPrimaryStream else { return }
+        omemo.preparedOMEMO2TransportDidSend(stanza, canResume: sm.canResumeStream())
         primaryStreamStanzaTracker.noteDidSend(id: stanza.elementID)
         if let message = stanza as? XMPPMessage {
             sendCoordinator.localSendDidTransmit(message: message)
@@ -4426,6 +4659,12 @@ final class Account: NSObject {
     }
     
     func resetStream() {
+        self.botWebAppSendPermits.clear()
+        self.botCallbackSendPermits.clear()
+        self.botCallbackAnswers.clear()
+        self.botWebAppLaunches.clear(owner: jid)
+        self.botCatalog.reset()
+        self.disco.clearBotDiscoveryRequests()
         PrivacyProxyClient.shared.streamDidDisconnect(self.xmppStream, owner: self.jid)
         self.cancelStartupTrafficOrdering()
         self.cancelPendingGracefulDisconnect()
@@ -4473,6 +4712,9 @@ final class Account: NSObject {
     }
     
     func registerModules() {
+        self.disco.registerClientFeature(BotCatalogManager.notificationFeature)
+        self.disco.registerClientFeature(BotKeyboardParser.namespace)
+        self.disco.registerBotWebAppFeature(enabled: BotWebAppLaunch.runtimeEnabled)
         self.disco.register(mam)
         self.disco.register(csi)
         self.disco.register(push)
@@ -5244,6 +5486,9 @@ final class Account: NSObject {
  *    if @hard is true, session close without sending unavailable presence to server
  **/
     func disconnect(hard: Bool = false, cause: AccountDisconnectCause? = nil) {
+        // Callers may remove the stream delegate before disconnecting, so
+        // cancellation cannot depend on a later stream callback.
+        self.botWebAppLaunches.clear(owner: jid)
         let gracefulRequestID = self.cancelPendingGracefulDisconnect()
         let wasDisconnected = self.xmppStream.isDisconnected
         let resolvedCause = cause ?? .intentionalShutdown
@@ -5592,6 +5837,7 @@ final class Account: NSObject {
         self.notifications.invalidateNotificationSyncSession()
         self.disco.cancelCloudDiscoveryForDisconnect()
         self.push.clearSession()
+        self.messageSchedule.clearSession()
         let mam = self.mam
         let scheduler = self.xmppTaskScheduler
         let archiveRequestGeneration = mam.archiveRequestGenerationSnapshot()

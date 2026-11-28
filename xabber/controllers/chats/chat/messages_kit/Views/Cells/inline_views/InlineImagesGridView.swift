@@ -46,16 +46,21 @@ class InlineImagesGridView: InlineAttachmentView {
         /// Full source retained for gallery/open/download callbacks.
         var sourceURL: URL?
         var encryptedAttachment: ChatEncryptedAttachmentDescriptor?
+        var localUploadPreviewURL: URL?
         var representedRequest: InlineAttachmentRepresentedRequest
         var representedThumbnailRequest: ChatThumbnailRequest?
         var representedThumbnailConsumer: ChatThumbnailConsumer?
         var thumbnailSubscription: ChatThumbnailSubscription?
         let visibleConsumerID = UUID()
+        private(set) var thumbnailBindingGeneration = 0
         private(set) var thumbnailPresentationState: ThumbnailPresentationState = .loading
         private(set) var consentURL: URL?
         private(set) var lastThumbnailError: ChatThumbnailPipelineError?
         var onRequestConsent: (() -> Void)?
         private var didAttemptFullSourceFallback = false
+        private var retainedPreviewExtent: Double?
+
+        var keepsThumbnailDuringFallback: Bool { retainedPreviewExtent != nil }
         var isSensitive: Bool {
             didSet {
                 updateSensitiveAppearance()
@@ -118,6 +123,7 @@ class InlineImagesGridView: InlineAttachmentView {
         }
 
         func showLoadingPlaceholder() {
+            retainedPreviewExtent = nil
             clearConsent()
             lastThumbnailError = nil
             thumbnailPresentationState = .loading
@@ -128,16 +134,21 @@ class InlineImagesGridView: InlineAttachmentView {
             updateSensitiveAppearance()
         }
 
-        func showThumbnail(_ image: UIImage) {
+        func showThumbnail(_ delivery: ChatThumbnailDelivery) {
+            if let retainedPreviewExtent {
+                guard max(delivery.pixelSize.width, delivery.pixelSize.height) > retainedPreviewExtent else { return }
+                self.retainedPreviewExtent = nil
+            }
             clearConsent()
             thumbnailPresentationState = .ready
             contentMode = .scaleAspectFill
             backgroundColor = .clear
-            self.image = image
+            image = delivery.image
             updateSensitiveAppearance()
         }
 
         func showUnavailablePlaceholder(error: ChatThumbnailPipelineError? = nil) {
+            retainedPreviewExtent = nil
             clearConsent()
             lastThumbnailError = error
             thumbnailPresentationState = .unavailable
@@ -200,6 +211,7 @@ class InlineImagesGridView: InlineAttachmentView {
         }
 
         func cancelThumbnailBinding() {
+            thumbnailBindingGeneration &+= 1
             thumbnailSubscription?.cancel()
             thumbnailSubscription = nil
             representedThumbnailRequest = nil
@@ -210,26 +222,58 @@ class InlineImagesGridView: InlineAttachmentView {
             preferredURL: URL?,
             sourceURL: URL?
         ) {
-            guard preferredThumbnailURL != preferredURL ||
-                    self.sourceURL != sourceURL else {
+            let preferredChanged = preferredThumbnailURL != preferredURL
+            let sourceChanged = self.sourceURL != sourceURL
+            self.sourceURL = sourceURL
+            // A completed upload changes the tap target, not the local preview.
+            if !preferredChanged, sourceChanged,
+               preferredURL == localUploadPreviewURL, localUploadPreviewURL != nil,
+               !didAttemptFullSourceFallback, thumbnailPresentationState != .unavailable {
+                if consentURL != nil {
+                    clearConsent()
+                    thumbnailPresentationState = .ready
+                }
                 return
             }
+            guard preferredChanged || sourceChanged else { return }
             cancelThumbnailBinding()
             preferredThumbnailURL = preferredURL
-            self.sourceURL = sourceURL
             url = preferredURL
             didAttemptFullSourceFallback = false
             showLoadingPlaceholder()
         }
 
+        func beginEmbeddedThumbnailUpgrade(
+            for request: ChatThumbnailRequest,
+            deliveredSize: ChatCollectionPrefetchSize
+        ) -> Bool {
+            let targetExtent = max(request.pixelSize.width, request.pixelSize.height)
+            let previewExtent = max(deliveredSize.width, deliveredSize.height)
+            guard request.url.scheme?.lowercased() == "data",
+                  previewExtent + 1 < targetExtent,
+                  beginFullSourceFallback() else { return false }
+            retainedPreviewExtent = previewExtent
+            return true
+        }
+
         func beginFullSourceFallback() -> Bool {
             guard !didAttemptFullSourceFallback,
                   let preferredThumbnailURL,
-                  let scheme = preferredThumbnailURL.scheme?.lowercased(),
-                  ["http", "https"].contains(scheme),
                   let sourceURL,
-                  sourceURL != preferredThumbnailURL else {
-                return false
+                  sourceURL != preferredThumbnailURL else { return false }
+
+            switch preferredThumbnailURL.scheme?.lowercased() {
+            case "data":
+                let scheme = sourceURL.scheme?.lowercased() ?? ""
+                let isWebSource = ["http", "https"].contains(scheme)
+                    && sourceURL.host?.isEmpty == false && sourceURL.user == nil && sourceURL.password == nil
+                let isProtectedSource = encryptedAttachment?.requiresAuthentication == true
+                    && encryptedAttachment?.sourceURL == sourceURL
+                guard isWebSource || isProtectedSource else { return false }
+            case "http", "https":
+                break
+            default:
+                guard preferredThumbnailURL == localUploadPreviewURL else { return false }
             }
             didAttemptFullSourceFallback = true
             url = sourceURL
@@ -400,6 +444,7 @@ class InlineImagesGridView: InlineAttachmentView {
                 representedRequest: request
             )
             view.encryptedAttachment = item.encryptedAttachment
+            view.localUploadPreviewURL = item.previewUrl.flatMap { $0.isFileURL ? $0 : nil }
             self.contentViews.append(view)
             self.addSubview(view)
             self.views.append(view)
@@ -418,7 +463,8 @@ class InlineImagesGridView: InlineAttachmentView {
         }
 
         mediaOwner = owner
-        guard self.views.map(\.primary) == attachments.map(\.primary),
+        guard self.views.first?.representedRequest.containerPrimary == containerPrimary,
+              self.views.map(\.primary) == attachments.map(\.primary),
               self.views.count == attachments.count else {
             configure(attachments, representedBy: containerPrimary, owner: owner)
             return
@@ -436,6 +482,7 @@ class InlineImagesGridView: InlineAttachmentView {
             view.frame = rect
             view.primary = item.primary
             view.encryptedAttachment = item.encryptedAttachment
+            view.localUploadPreviewURL = item.previewUrl.flatMap { $0.isFileURL ? $0 : nil }
             view.isSensitive = item.isSensitive && !item.isSensitiveRevealed
             view.representedRequest = request
             view.updateThumbnailResources(
@@ -466,7 +513,8 @@ class InlineImagesGridView: InlineAttachmentView {
                 ),
                 scale: scale,
                 traitStyle: style,
-                encryptedAttachment: url == view.sourceURL ? view.encryptedAttachment : nil,
+                encryptedAttachment: url == view.sourceURL && url != view.localUploadPreviewURL
+                    ? view.encryptedAttachment : nil,
                 owner: mediaOwner
             )
             let consumer = ChatThumbnailConsumer(
@@ -483,22 +531,31 @@ class InlineImagesGridView: InlineAttachmentView {
             }
 
             view.cancelThumbnailBinding()
-            view.showLoadingPlaceholder()
+            if !view.keepsThumbnailDuringFallback {
+                view.showLoadingPlaceholder()
+            }
             view.representedThumbnailRequest = request
             view.representedThumbnailConsumer = consumer
+            let generation = view.thumbnailBindingGeneration
             let subscription = thumbnailPipeline.acquire(
                 request,
                 consumer: consumer
             ) { [weak self, weak view] result in
                 guard let self, let view,
+                      view.thumbnailBindingGeneration == generation,
                       view.representedThumbnailRequest == request,
                       view.representedThumbnailConsumer == consumer else {
                     return
                 }
                 switch result {
                 case .success(let delivery):
-                    view.showThumbnail(delivery.image)
-                    if let sourceURL = view.sourceURL, sourceURL != url,
+                    view.showThumbnail(delivery)
+                    if view.beginEmbeddedThumbnailUpgrade(for: request, deliveredSize: delivery.pixelSize) {
+                        self.refreshThumbnailBindings()
+                        return
+                    }
+                    if url != view.localUploadPreviewURL,
+                       let sourceURL = view.sourceURL, sourceURL != url,
                        PrivacyProxyMediaRouter.shared.imageRequiresConsent(sourceURL, owner: request.owner) {
                         self.showConsentPlaceholder(in: view, for: sourceURL)
                     }
@@ -510,12 +567,13 @@ class InlineImagesGridView: InlineAttachmentView {
                     } else if error == .loadFailed,
                               PrivacyProxyMediaRouter.shared.canRequestDirectImage(url, owner: request.owner) {
                         self.showConsentPlaceholder(in: view, for: url)
-                    } else {
+                    } else if !view.keepsThumbnailDuringFallback {
                         view.showUnavailablePlaceholder(error: error)
                     }
                 }
             }
-            if view.representedThumbnailRequest == request,
+            if view.thumbnailBindingGeneration == generation,
+               view.representedThumbnailRequest == request,
                view.representedThumbnailConsumer == consumer {
                 view.thumbnailSubscription = subscription
             } else {

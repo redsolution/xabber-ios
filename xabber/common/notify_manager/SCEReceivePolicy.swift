@@ -26,6 +26,7 @@ enum SCEReceivePolicy {
     static let omemo = "urn:xmpp:omemo:2"
     static let sce = "urn:xmpp:sce:1"
     static let client = "jabber:client"
+    static let schedule = "https://xabber.com/protocol/schedule"
     static let mamNamespaces: Set<String> = ["urn:xmpp:mam:0", "urn:xmpp:mam:1", "urn:xmpp:mam:2", "urn:xmpp:mam:3"]
     static let carbonNamespaces: Set<String> = ["urn:xmpp:carbons:0", "urn:xmpp:carbons:1", "urn:xmpp:carbons:2"]
 
@@ -68,8 +69,20 @@ enum SCEReceivePolicy {
         case "urn:xmpp:eme:0": return name == "encryption"
         case "urn:xmpp:delay": return name == "delay"
         case "https://xabber.com/protocol/delivery": return ["time", "received", "retry"].contains(name)
+        case schedule: return name == "deferred" && isScheduledDeliveryMetadata(element)
         default: return false
         }
+    }
+
+    static func isScheduledDeliveryMetadata(_ element: DDXMLElement) -> Bool {
+        let attributes = element.attributes ?? []
+        return matches(element, name: "deferred", namespace: schedule) &&
+            attributes.count == 2 &&
+            attributes.allSatisfy { ($0.uri ?? "").isEmpty && ["id", "deliver-at"].contains($0.name ?? "") } &&
+            element.attribute(forName: "id")?.stringValue?.isEmpty == false &&
+            element.attribute(forName: "deliver-at")?.stringValue?.isEmpty == false &&
+            !(element.children ?? []).contains { $0 is DDXMLElement } &&
+            (element.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Known semantic names cannot acquire meaning through an unrelated URI.
@@ -106,7 +119,7 @@ enum SCEReceivePolicy {
             "addresses": ["http://jabber.org/protocol/address"], "address": ["http://jabber.org/protocol/address"],
             "encryption": ["urn:xmpp:eme:0"],
             "previous-id": ["http://xabber.com/protocol/previous"],
-            "deferred": ["https://xabber.com/protocol/schedule"]
+            "deferred": []
         ]
         return namespaces[name].map { $0.contains(element.uri ?? "") } ?? true
     }
@@ -122,16 +135,40 @@ enum SCEReceivePolicy {
 
     /// Internal consumers historically address tags by their unprefixed name.
     /// Canonicalize prefixes, preserving each expanded QName and all values.
+    static func copyDeclaredNamespaces(from element: DDXMLElement, to copy: DDXMLElement) {
+        for namespace in element.namespaces ?? [] {
+            guard let name = namespace.name, !name.isEmpty else { continue }
+            // The XML prefix is predefined and KissXML cannot copy its
+            // implicit namespace node. Its attributes remain on the element.
+            if name == "xml" && namespace.stringValue == "http://www.w3.org/XML/1998/namespace" {
+                continue
+            }
+            if let copied = namespace.copy() as? DDXMLNode {
+                copy.addNamespace(copied)
+            } else if let value = namespace.stringValue,
+                      let recreated = DDXMLNode.namespace(withName: name, stringValue: value) as? DDXMLNode {
+                copy.addNamespace(recreated)
+            }
+        }
+    }
+
     static func canonicalElementCopy(_ element: DDXMLElement) -> DDXMLElement {
         let name = element.localName ?? element.name ?? ""
         let candidate: DDXMLElement? = DDXMLElement(name: name, xmlns: element.uri ?? "")
         guard let copy = candidate else {
             return element.copy() as! DDXMLElement
         }
-        for namespace in element.namespaces ?? [] where namespace.name?.isEmpty == false {
-            copy.addNamespace(namespace.copy() as! DDXMLNode)
+        copyDeclaredNamespaces(from: element, to: copy)
+        for attribute in element.attributes ?? [] {
+            // KissXML's detached attribute copy drops its namespace prefix.
+            // Preserve the qualified name so XML serialization can bind it
+            // to the declarations copied above (or the predefined xml prefix).
+            if let name = attribute.name, name.contains(":"), let value = attribute.stringValue {
+                copy.addAttribute(withName: name, stringValue: value)
+            } else {
+                copy.addAttribute(attribute.copy() as! DDXMLNode)
+            }
         }
-        for attribute in element.attributes ?? [] { copy.addAttribute(attribute.copy() as! DDXMLNode) }
         for child in element.children ?? [] {
             if let child = child as? DDXMLElement { copy.addChild(canonicalElementCopy(child)) }
             else { copy.addChild(child.copy() as! DDXMLNode) }
