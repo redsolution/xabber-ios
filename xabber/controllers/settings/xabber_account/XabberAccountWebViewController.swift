@@ -16,6 +16,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     private var breadcrumbDepth = 0
     private var authorizationRenewals = 0
     private var headerBackground = ServicesCabinetPresentation.HeaderBackground.surface
+    private var previousNavigationBarInterfaceStyle: UIUserInterfaceStyle?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -47,12 +48,33 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        applyCabinetAppearance(headerBackground: headerBackground.rawValue)
+        navigationItem.leftBarButtonItem?.tintColor = .label
         updateBackGesture()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // The outgoing Premium scroll view can update the shared bar during
+        // the pop transition. Restore this item's appearance after it finishes.
+        applyCabinetAppearance(headerBackground: headerBackground.rawValue)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if let previousNavigationBarInterfaceStyle {
+            navigationController?.navigationBar.overrideUserInterfaceStyle = previousNavigationBarInterfaceStyle
+            self.previousNavigationBarInterfaceStyle = nil
+        }
         navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if navigationController?.topViewController === self,
+           traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            applyCabinetAppearance(headerBackground: headerBackground.rawValue)
+        }
     }
 
     private func updateBackGesture() {
@@ -72,6 +94,14 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         appearance.configureWithOpaqueBackground()
         appearance.backgroundColor = background.color
         appearance.shadowColor = .clear
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.label]
+        if let bar = navigationController?.navigationBar {
+            if previousNavigationBarInterfaceStyle == nil { previousNavigationBarInterfaceStyle = bar.overrideUserInterfaceStyle }
+            // A colored native hero can leave the bar in a different contrast
+            // environment. The cabinet header follows its content's theme.
+            bar.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
+            bar.tintColor = .label
+        }
         navigationItem.standardAppearance = appearance
         navigationItem.scrollEdgeAppearance = appearance
         navigationItem.compactAppearance = appearance
@@ -191,6 +221,14 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     value = ["status": "reset"]
                 #endif
                 case "catalog": value = try Self.json(await service.catalog(jid: jid))
+                case "capabilities": value = ["premiumOffers": true]
+                case "openPremiumOffers":
+                    guard let self, await service.authorize(jid: jid) != nil else { throw ServicesPurchaseService.ServiceError.authorization }
+                    guard !SubscribtionsManager.shared.subscriptionPresentationState(for: jid).isExternallyManaged else {
+                        reply(nil, "This subscription is managed outside the App Store."); return
+                    }
+                    let opened = self.openPremiumOffers(jid: jid)
+                    value = ["status": opened ? "presented" : "busy", "jid": jid]
                 case "previewSubscriptionOffers":
                     guard let self, await service.authorize(jid: jid) != nil else { throw ServicesPurchaseService.ServiceError.authorization }
                     guard !SubscribtionsManager.shared.subscriptionPresentationState(for: jid).isExternallyManaged else {
@@ -228,6 +266,24 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
 
     private static func json<T: Encodable>(_ value: T) throws -> Any {
         try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+    }
+
+    private func openPremiumOffers(jid: String) -> Bool {
+        guard let navigation = navigationController, navigation.topViewController === self,
+              presentedViewController == nil,
+              let offers = SubscribtionsPresenter.makePremiumController(owner: jid) else { return false }
+        offers.onDismiss = { [weak self] in
+            guard let self, let script = try? Self.premiumOffersClosedScript(jid: jid) else { return }
+            self.webView?.evaluateJavaScript(script, completionHandler: nil)
+        }
+        navigation.pushViewController(offers, animated: true)
+        return true
+    }
+
+    static func premiumOffersClosedScript(jid: String) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: ["jid": jid])
+        let detail = String(decoding: data, as: UTF8.self)
+        return "window.dispatchEvent(new CustomEvent('xabber-premium-offers-closed', {detail: \(detail)}));"
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

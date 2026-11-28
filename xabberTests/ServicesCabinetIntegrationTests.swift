@@ -7,6 +7,30 @@ import JavaScriptCore
 
 @MainActor
 final class ServicesCabinetIntegrationTests: XCTestCase {
+    func testCabinetPremiumEntryUsesExistingNativeControllerForTheCapturedAccount() throws {
+        let controller = try XCTUnwrap(SubscribtionsPresenter.makePremiumController(owner: "alice@example.com"))
+        XCTAssertTrue(type(of: controller) == PremiumSubscribtionViewController.self)
+        XCTAssertEqual(controller.owner, "alice@example.com")
+        XCTAssertEqual(controller.jid, "alice@example.com")
+        XCTAssertFalse(controller.isViewLoaded)
+        XCTAssertNil(SubscribtionsPresenter.makePremiumController(owner: "  "))
+    }
+
+    func testNativePremiumCloseEventOnlyReportsTheAccountAndNeverConfirmsPayment() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        var events = [];
+        var window = {dispatchEvent: function(event) { events.push(event); }};
+        function CustomEvent(name, options) { this.type = name; this.detail = options.detail; }
+        """)
+        context.evaluateScript(try XabberAccountWebViewController.premiumOffersClosedScript(jid: "alice@example.com"))
+        XCTAssertNil(context.exception)
+        let events = try XCTUnwrap(context.evaluateScript("events")?.toArray() as? [[String: Any]])
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?["type"] as? String, "xabber-premium-offers-closed")
+        XCTAssertEqual(events.first?["detail"] as? [String: String], ["jid": "alice@example.com"])
+    }
+
     func testNativeOfferPreviewKeepsAPIPeriodsWithoutInventingAppStorePrices() {
         let product = offerPreviewProduct
         let offers = ServicesSubscriptionOfferCatalog(product: product, storePrices: [:])
@@ -70,12 +94,19 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
 
     func testHeaderAppearanceMatchesGroupedAndSurfaceColorsInBothThemes() throws {
         let cabinet = XabberAccountWebViewController()
+        let navigation = UINavigationController(rootViewController: cabinet)
+        navigation.navigationBar.tintColor = .white
         for (background, expected) in [("grouped", UIColor.systemGroupedBackground), ("surface", UIColor.secondarySystemGroupedBackground)] {
             XCTAssertTrue(cabinet.applyCabinetAppearance(headerBackground: background))
+            XCTAssertEqual(navigation.navigationBar.tintColor, .label)
+            navigation.navigationBar.tintColor = .white
+            cabinet.viewDidAppear(false)
+            XCTAssertEqual(navigation.navigationBar.tintColor, .label)
             let appearances = [cabinet.navigationItem.standardAppearance, cabinet.navigationItem.scrollEdgeAppearance,
                                cabinet.navigationItem.compactAppearance, cabinet.navigationItem.compactScrollEdgeAppearance]
             for appearance in appearances {
                 let actual = try XCTUnwrap(appearance?.backgroundColor)
+                XCTAssertEqual(appearance?.titleTextAttributes[.foregroundColor] as? UIColor, .label)
                 for style in [UIUserInterfaceStyle.light, .dark] {
                     let traits = UITraitCollection(userInterfaceStyle: style)
                     XCTAssertEqual(actual.resolvedColor(with: traits), expected.resolvedColor(with: traits))
@@ -93,6 +124,22 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
             let traits = UITraitCollection(userInterfaceStyle: .light)
             XCTAssertEqual(actual.resolvedColor(with: traits), UIColor.systemGroupedBackground.resolvedColor(with: traits))
         }
+    }
+
+    func testCabinetHeaderRestoresItsContentThemeAfterNativeOffersAndReleasesOverrideOnExit() {
+        let cabinet = XabberAccountWebViewController()
+        let navigation = UINavigationController(rootViewController: cabinet)
+        cabinet.overrideUserInterfaceStyle = .light
+        cabinet.loadViewIfNeeded()
+        cabinet.viewWillDisappear(false)
+        // Simulate the contrast environment of the outgoing purple hero.
+        navigation.navigationBar.overrideUserInterfaceStyle = .dark
+        cabinet.viewWillAppear(false)
+        cabinet.viewDidAppear(false)
+        XCTAssertEqual(navigation.navigationBar.overrideUserInterfaceStyle, .light)
+        XCTAssertEqual(navigation.navigationBar.tintColor, .label)
+        cabinet.viewWillDisappear(false)
+        XCTAssertEqual(navigation.navigationBar.overrideUserInterfaceStyle, .dark)
     }
 
     private func cabinetAppearanceContext() throws -> JSContext {

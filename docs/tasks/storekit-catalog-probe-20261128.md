@@ -1,5 +1,7 @@
 # StoreKit catalog probe — 2026-11-28
 
+**Later correction:** the original-app control below showed SDK prices but did not establish a sandbox environment. A subsequent user alert and storekitd logs proved an old persisted XcodeTest configuration was still active for `xabber.ios`. The per-bundle configuration was backed up and detached, after which logs explicitly identified Sandbox and a successful Apple sandbox catalog request. See [the environment correction and native-entry task](native-premium-entry-and-storekit-environment-20261128.md). Do not use the earlier price comparison alone to conclude that bundle identity was the sole cause.
+
 ## Scope and status
 
 Read-only investigation supporting cabinet payment-source tests. The repository's Igor-specific knowledge/vault paths are unavailable on this Mac; this task note and the cabinet's `docs/testing/payment-source-matrix-20261128.md` preserve the findings. No production code or API mapping changed. Real App Store purchase testing is still pending.

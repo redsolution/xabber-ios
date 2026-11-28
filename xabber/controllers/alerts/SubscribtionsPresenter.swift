@@ -22,6 +22,15 @@ import Foundation
 import UIKit
 
 struct SubscribtionsPresenter {
+    static func makePremiumController(owner: String) -> PremiumSubscribtionViewController? {
+        let account = owner.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !account.isEmpty else { return nil }
+        let controller = PremiumSubscribtionViewController()
+        controller.jid = account
+        controller.owner = account
+        return controller
+    }
+
     @discardableResult
     func present(
         animated: Bool,
@@ -37,13 +46,10 @@ struct SubscribtionsPresenter {
             return false
         }
         let account = owner ?? AccountManager.shared.users.first?.jid ?? ""
-        guard account.isNotEmpty else {
+        guard let vc = Self.makePremiumController(owner: account) else {
             return false
         }
         ApplicationStateManager.shared.isSubscribtionsShowed = true
-        let vc = PremiumSubscribtionViewController()
-        vc.jid = account
-        vc.owner = account
         vc.onDismiss = {
             ApplicationStateManager.shared.isSubscribtionsShowed = false
         }
