@@ -88,6 +88,10 @@ class AccountQuotaStorageItem: Object {
     }
     
     static func beautify(size: Int) -> String {
+        beautify(size: size, fractionDigits: 2)
+    }
+
+    static func beautify(size: Int, fractionDigits: Int) -> String {
         guard size > 0 else { return "0 B" }
         let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
         var value = Double(size)
@@ -96,8 +100,8 @@ class AccountQuotaStorageItem: Object {
             value /= 1024
             unit += 1
         }
-        // Match Web's fixed two-decimal representation and IEC unit symbols.
-        return String(format: "%.2f %@", locale: Locale(identifier: "en_US_POSIX"), value, units[unit])
+        // Detailed readouts retain precision; compact Settings rows use whole units.
+        return String(format: "%.*f %@", locale: Locale(identifier: "en_US_POSIX"), max(0, fractionDigits), value, units[unit])
     }
     
     static func genPrimary(jid: String) -> String {

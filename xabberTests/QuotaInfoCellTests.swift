@@ -16,15 +16,53 @@ final class QuotaInfoCellTests: XCTestCase {
         }
     }
 
-    func testCloudStorageQuotaMatchesSettingsForRealThreeGiBAllowance() {
+    func testSettingsUsesCompactQuotaWhileGalleryKeepsPreciseUnits() {
         let bytes = 3 * 1024 * 1024 * 1024
         let item = AccountQuotaStorageItem()
         item.quotaBytes = bytes
         let settings = SettingsCloudStorageQuotaDisplayState.resolve(hasCachedQuota: true, quotaBytes: bytes,
             isRefreshing: false, lastRefreshFailed: false, isAvailable: true)
         XCTAssertEqual(item.quota, "3.00 GiB")
-        XCTAssertEqual(item.quota, settings.detailText)
+        XCTAssertEqual(settings.detailText, "3 GiB")
         XCTAssertEqual(QuotaInfoCellPresentation.quotaText(used: "0 B", quotaBytes: bytes), "0 B of 3.00 GiB")
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    func testSettingsLocalAllowanceUsesCurrentAccountPlanAndReplacementAddOn() {
+        let defaults = UserDefaults(suiteName: "settings-quota-\(UUID().uuidString)")!
+        let store = SimulatorSubscriptionStore(defaults: defaults)
+        defer { store.reset() }
+        let owner = "settings-quota@dxs.xabber.com"
+        let liveQuota = 300 * 1024 * 1024
+        func displayed(_ jid: String) -> String {
+            SettingsCloudStorageQuotaDisplayState.resolve(hasCachedQuota: true, quotaBytes: liveQuota,
+                isRefreshing: false, lastRefreshFailed: false, isAvailable: true,
+                localTestQuotaBytes: store.storageMegabytes(jid: jid) * 1024 * 1024).detailText
+        }
+        XCTAssertEqual(displayed(owner), "300 MiB")
+        store.set(jid: owner, productID: "com_xabber_premium_account.monthly", expires: Date().addingTimeInterval(3600))
+        XCTAssertEqual(displayed(owner), "3 GiB")
+        for (extra, total) in [(3, 6), (50, 53), (100, 103)] {
+            store.set(jid: owner, productID: "sim.storage.\(extra).monthly", expires: Date().addingTimeInterval(3600))
+            XCTAssertEqual(displayed(owner), "\(total) GiB")
+        }
+        XCTAssertEqual(displayed("different@dxs.xabber.com"), "300 MiB")
+        store.reset()
+        XCTAssertEqual(displayed(owner), "300 MiB")
+    }
+    #endif
+
+    func testSettingsLocalAllowanceSurvivesAnUnavailableLiveGallery() {
+        let state = SettingsCloudStorageQuotaDisplayState.resolve(hasCachedQuota: false, quotaBytes: 0,
+            isRefreshing: false, lastRefreshFailed: true, isAvailable: false,
+            localTestQuotaBytes: 6 * 1024 * 1024 * 1024)
+        XCTAssertEqual(state.detailText, "6 GiB")
+    }
+
+    func testLiveSettingsDoesNotInventQuotaFromPremiumStatus() {
+        let state = SettingsCloudStorageQuotaDisplayState.resolve(hasCachedQuota: true, quotaBytes: 300 * 1024 * 1024,
+            isRefreshing: false, lastRefreshFailed: false, isAvailable: true, galleryType: .premium)
+        XCTAssertEqual(state.detailText, "300 MiB")
     }
 
     func testQuotaTextUsesUnlimitedLabelForNegativeQuota() {

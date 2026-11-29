@@ -54,7 +54,8 @@ struct SettingsCloudStorageQuotaDisplayState: Equatable {
         isRefreshing: Bool,
         lastRefreshFailed: Bool,
         isAvailable: Bool,
-        galleryType: AccountGalleryType? = nil
+        galleryType: AccountGalleryType? = nil,
+        localTestQuotaBytes: Int? = nil
     ) -> SettingsCloudStorageQuotaDisplayState {
         let iconName = galleryType == .premium ? premiumIconName : basicIconName
 
@@ -65,6 +66,9 @@ struct SettingsCloudStorageQuotaDisplayState: Equatable {
             )
         }
 
+        if let localTestQuotaBytes {
+            return state(maximumQuotaText(quotaBytes: localTestQuotaBytes))
+        }
         if hasCachedQuota {
             return state(maximumQuotaText(quotaBytes: quotaBytes))
         }
@@ -84,7 +88,7 @@ struct SettingsCloudStorageQuotaDisplayState: Equatable {
         guard quotaBytes >= 0 else {
             return L10n.text("simple__text__unlimited", fallback: "Unlimited")
         }
-        return AccountQuotaStorageItem.beautify(size: quotaBytes)
+        return AccountQuotaStorageItem.beautify(size: quotaBytes, fractionDigits: 0)
     }
 }
 
@@ -628,6 +632,8 @@ class SettingsViewController: BaseViewController {
             self.applyXabberAccountButtonState(.resolve(
                 connected: XabberAccountManager.shared.token(for: self.jid) != nil,
                 premium: SubscribtionsManager.shared.hasActiveSubsription(for: self.jid), checked: true, linked: XabberAccountManager.shared.hasLinkedAccount(for: self.jid)))
+            self.updateCloudStorageQuotaDetailText()
+            self.reloadCloudStorageRow()
         }
     }
 
@@ -877,6 +883,12 @@ class SettingsViewController: BaseViewController {
     }
 
     private func updateCloudStorageQuotaDetailText() {
+        var localTestQuotaBytes: Int?
+        #if DEBUG && targetEnvironment(simulator)
+        if SimulatorServicesMode.enabled, !jid.isEmpty {
+            localTestQuotaBytes = SimulatorSubscriptionStore.shared.storageMegabytes(jid: jid) * 1024 * 1024
+        }
+        #endif
         cloudStorageQuotaDisplayState = SettingsCloudStorageQuotaDisplayState
             .resolve(
                 hasCachedQuota: cloudStorageHasCachedQuota,
@@ -884,7 +896,8 @@ class SettingsViewController: BaseViewController {
                 isRefreshing: isCloudStorageQuotaRefreshing,
                 lastRefreshFailed: cloudStorageQuotaRefreshFailed,
                 isAvailable: cloudStorageQuotaAvailable,
-                galleryType: AccountGalleryConfiguration(owner: jid).currentGalleryType
+                galleryType: AccountGalleryConfiguration(owner: jid).currentGalleryType,
+                localTestQuotaBytes: localTestQuotaBytes
             )
     }
 

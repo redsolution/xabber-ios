@@ -40363,7 +40363,7 @@ final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
             isAvailable: true
         )
 
-        XCTAssertEqual(state.detailText, "300.00 MiB")
+        XCTAssertEqual(state.detailText, "300 MiB")
         XCTAssertEqual(state.iconName, "custom.cloud.square.fill")
     }
 
@@ -40376,7 +40376,7 @@ final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
             isAvailable: true
         )
 
-        XCTAssertEqual(state.detailText, "3.00 GiB")
+        XCTAssertEqual(state.detailText, "3 GiB")
     }
 
     func testRefreshingWithoutCachedQuotaShowsUpdating() {
@@ -40449,7 +40449,7 @@ final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
             galleryType: .premium
         )
 
-        XCTAssertEqual(state.detailText, "286.10 MiB")
+        XCTAssertEqual(state.detailText, "286 MiB")
         XCTAssertEqual(state.iconName, "custom.cloud.square.fill.badge.checkmark")
     }
 
@@ -40475,7 +40475,7 @@ final class SettingsCloudStorageQuotaDisplayStateTests: XCTestCase {
         XCTAssertEqual(noCacheState.iconName, "custom.cloud.square.fill.badge.checkmark")
         XCTAssertEqual(
             cachedState.detailText,
-            "2.79 GiB"
+            "3 GiB"
         )
         XCTAssertEqual(cachedState.iconName, "custom.cloud.square.fill.badge.checkmark")
     }
