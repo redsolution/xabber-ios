@@ -597,7 +597,7 @@ class SettingsViewController: BaseViewController {
         xabberAccountStatusRequestID = requestID
         let connected = XabberAccountManager.shared.token(for: owner) != nil
         applyXabberAccountButtonState(.resolve(connected: connected,
-            premium: SubscribtionsManager.shared.hasActiveSubsription(for: owner), checked: false))
+            premium: SubscribtionsManager.shared.hasActiveSubsription(for: owner), checked: false, linked: XabberAccountManager.shared.hasLinkedAccount(for: owner, previouslyVerified: SubscribtionsManager.shared.hasActiveSubsription(for: owner))))
         guard connected else { return }
         // Display the tier this native client recognizes, rather than silently
         // substituting the cabinet's tier and concealing recognition defects.
@@ -608,7 +608,7 @@ class SettingsViewController: BaseViewController {
                       self.jid == owner, self.xabberAccountStatusRequestID == requestID else { return }
                 self.applyXabberAccountButtonState(.resolve(
                     connected: XabberAccountManager.shared.token(for: owner) != nil,
-                    premium: SubscribtionsManager.shared.hasActiveSubsription(for: owner), checked: checked))
+                    premium: SubscribtionsManager.shared.hasActiveSubsription(for: owner), checked: checked, linked: XabberAccountManager.shared.hasLinkedAccount(for: owner)))
             }
         })
     }
@@ -627,7 +627,7 @@ class SettingsViewController: BaseViewController {
             guard let self, self.observingXabberAccountStatus, owner == self.jid else { return }
             self.applyXabberAccountButtonState(.resolve(
                 connected: XabberAccountManager.shared.token(for: self.jid) != nil,
-                premium: SubscribtionsManager.shared.hasActiveSubsription(for: self.jid), checked: true))
+                premium: SubscribtionsManager.shared.hasActiveSubsription(for: self.jid), checked: true, linked: XabberAccountManager.shared.hasLinkedAccount(for: self.jid)))
         }
     }
 
@@ -1083,7 +1083,7 @@ class SettingsViewController: BaseViewController {
                             xabberAccountStateOwner = jid
                             xabberAccountButtonState = .resolve(
                                 connected: XabberAccountManager.shared.token(for: jid) != nil,
-                                premium: SubscribtionsManager.shared.hasActiveSubsription(for: jid), checked: false)
+                                premium: SubscribtionsManager.shared.hasActiveSubsription(for: jid), checked: false, linked: XabberAccountManager.shared.hasLinkedAccount(for: jid, previouslyVerified: SubscribtionsManager.shared.hasActiveSubsription(for: jid)))
                         }
                         self.headerView.setupXabberAccountButton(state: xabberAccountButtonState,
                             accentColor: AccountColorManager.shared.palette(for: jid).tint500)

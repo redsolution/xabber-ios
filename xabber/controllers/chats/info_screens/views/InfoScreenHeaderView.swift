@@ -586,10 +586,10 @@ internal enum InfoScreenSectionMetrics {
 // MARK: - Gradient Border Button
 
 enum XabberAccountButtonState: String {
-    case disconnected, unknown, free, premium
+    case disconnected, reconnecting, unknown, free, premium
 
-    static func resolve(connected: Bool, premium: Bool, checked: Bool) -> Self {
-        guard connected else { return .disconnected }
+    static func resolve(connected: Bool, premium: Bool, checked: Bool, linked: Bool = false) -> Self {
+        guard connected else { return linked ? .reconnecting : .disconnected }
         if premium { return .premium }
         return checked ? .free : .unknown
     }
@@ -600,6 +600,8 @@ enum XabberAccountButtonState: String {
         switch self {
         case .disconnected:
             return L10n.format("settings__xabber_account__connect_format", fallback: "Connect %1$@ account", arguments: [accountBrand])
+        case .reconnecting:
+            return L10n.text("account__status__reconnecting", fallback: "Reconnecting")
         case .free:
             return L10n.format("settings__xabber_account__free_format", fallback: "Free %1$@ Account", arguments: [accountBrand])
         case .premium:
@@ -620,7 +622,7 @@ internal class GradientBorderButton: UIButton {
         accountAccentColor = accentColor
         var config = configuration ?? .plain()
         config.title = state.title
-        config.baseForegroundColor = state == .disconnected || state == .unknown ? .secondaryLabel : .label
+        config.baseForegroundColor = state == .disconnected || state == .unknown || state == .reconnecting ? .secondaryLabel : .label
         config.image = state == .premium ? UIImage(named: "material.star.fill")?
             .resize(targetSize: CGSize(width: 18, height: 18)).withRenderingMode(.alwaysTemplate) : nil
         config.imagePadding = 6

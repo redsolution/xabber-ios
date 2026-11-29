@@ -577,6 +577,21 @@ class CredentialsManager: NSObject {
         keychain.removeObject(forKey: [jid, "xabberAccountUUID"].prp())
     }
     
+    public func setXabberAccountLinked(for jid: String, linked: Bool) {
+        let keychain = KeychainWrapper(serviceName: Self.uniqueServiceName(), accessGroup: Self.uniqueKeychainAccessGroup())
+        keychain.set(linked, forKey: [jid, "xabberAccountLinked"].prp(), withAccessibility: .always)
+    }
+
+    public static func getXabberAccountLinked(for jid: String) -> Bool? {
+        let keychain = KeychainWrapper(serviceName: uniqueServiceName(), accessGroup: uniqueKeychainAccessGroup())
+        return keychain.bool(forKey: [jid, "xabberAccountLinked"].prp())
+    }
+
+    public func removeXabberAccountLink(for jid: String) {
+        let keychain = KeychainWrapper(serviceName: Self.uniqueServiceName(), accessGroup: Self.uniqueKeychainAccessGroup())
+        keychain.removeObject(forKey: [jid, "xabberAccountLinked"].prp())
+    }
+
     public func setXabberAccountToken(for jid: String, token: String) {
         let keychain = KeychainWrapper(serviceName: CredentialsManager.uniqueServiceName(),
                                        accessGroup: CredentialsManager.uniqueKeychainAccessGroup())

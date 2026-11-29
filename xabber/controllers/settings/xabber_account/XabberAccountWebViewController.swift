@@ -199,7 +199,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     guard await service.authorize(jid: jid) != nil else { reply(nil, "Authorization unavailable."); return }
                     value = ["status": "renewed"]
                 case "embeddedDeleted":
-                    XabberAccountManager.shared.clearToken(for: jid)
+                    XabberAccountManager.shared.unlink(for: jid)
                     self?.navigationController?.popViewController(animated: true)
                     value = ["status": "closed"]
                 case "embeddedError":

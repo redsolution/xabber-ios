@@ -8,6 +8,7 @@ final class AccountProductsAuthenticationTests: XCTestCase {
         accountsToClean.forEach { account in
             CredentialsManager.shared.removeXabberAccountToken(for: account)
             CredentialsManager.shared.removeXabberAccountTokenExpire(for: account)
+            CredentialsManager.shared.removeXabberAccountLink(for: account)
         }
         accountsToClean.removeAll()
         super.tearDown()
@@ -23,6 +24,27 @@ final class AccountProductsAuthenticationTests: XCTestCase {
         XCTAssertNil(token)
         XCTAssertNil(CredentialsManager.getXabberAccountToken(for: account))
         XCTAssertNil(CredentialsManager.getXabberAccountTokenExpire(for: account))
+    }
+
+    func testTokenExpiryAndRejectedTokenPreserveLinkageUntilExplicitUnlink() {
+        let account = makeAccount()
+        let manager = XabberAccountManager()
+        manager.storeToken(for: account, token: "expiring", expire: 999)
+        XCTAssertNil(manager.token(for: account, now: 1_000))
+        XCTAssertTrue(manager.hasLinkedAccount(for: account))
+        manager.clearToken(for: account)
+        XCTAssertTrue(manager.hasLinkedAccount(for: account))
+        manager.unlink(for: account)
+        XCTAssertFalse(manager.hasLinkedAccount(for: account, previouslyVerified: true))
+    }
+
+    func testLegacyTokenMigratesLinkageBeforeExpiryIsCleared() {
+        let account = makeAccount()
+        CredentialsManager.shared.setXabberAccountToken(for: account, token: "legacy-expired")
+        CredentialsManager.shared.setXabberAccountTokenExpire(for: account, expire: 999)
+        let manager = XabberAccountManager()
+        XCTAssertNil(manager.token(for: account, now: 1_000))
+        XCTAssertTrue(manager.hasLinkedAccount(for: account))
     }
 
     func testLegacyStoredTokenWithoutExpiryRemainsUsable() {

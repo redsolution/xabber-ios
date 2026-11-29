@@ -15,6 +15,15 @@ final class SettingsXabberAccountStatusTests: XCTestCase {
         XCTAssertEqual(XabberAccountButtonState.resolve(connected: true, premium: true, checked: false), .premium)
     }
 
+    func testExpiredOrOfflineLinkedAccountShowsReconnectingRatherThanConnect() {
+        XCTAssertEqual(XabberAccountButtonState.resolve(connected: false, premium: true, checked: false, linked: true), .reconnecting)
+        XCTAssertEqual(XabberAccountButtonState.resolve(connected: false, premium: false, checked: false, linked: true), .reconnecting)
+        let button = GradientBorderButton(frame: .zero)
+        button.setAccountState(.reconnecting, accentColor: .systemGreen)
+        XCTAssertEqual(button.accessibilityValue, "reconnecting")
+        XCTAssertNotEqual(button.accessibilityLabel, XabberAccountButtonState.disconnected.title)
+    }
+
     func testOnlyPremiumHasRainbowAndStarAndReuseClearsThem() {
         let button = GradientBorderButton(frame: CGRect(x: 0, y: 0, width: 300, height: 44))
         button.setAccountState(.premium, accentColor: .systemGreen)

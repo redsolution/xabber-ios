@@ -6,6 +6,7 @@
 //  Copyright © 2026 Igor Boldin. All rights reserved.
 //
 import Foundation
+import UIKit
 import Alamofire
 import XMPPFramework
 import CocoaLumberjack
@@ -14,17 +15,27 @@ class XabberAccountManager: NSObject {
     static let authorizationDidChange = Notification.Name("xabberAccountAuthorizationDidChange")
     open class var shared: XabberAccountManager {
         struct XabberAccountManagerSingleton {
-            static let instance = XabberAccountManager()
+            static let instance: XabberAccountManager = {
+                let manager = XabberAccountManager()
+                manager.startAutomaticRecovery()
+                return manager
+            }()
         }
         return XabberAccountManagerSingleton.instance
     }
     
+    override init() {
+        super.init()
+        _ = authorizationRecovery
+    }
+
     class AuthTaskItem: NSObject {
         var requestId: String
         let account: String
         var callback: ((String?) -> Void)?
         var requestDate: Date = Date()
         var timeoutWorkItem: DispatchWorkItem?
+        var credentialCallback: ((AccountAuthorizationRecovery.Credential) -> Void)?
         
         init(
             requestId: String,
@@ -195,6 +206,9 @@ class XabberAccountManager: NSObject {
             return nil
         }
 
+        if CredentialsManager.getXabberAccountLinked(for: account) == nil {
+            CredentialsManager.shared.setXabberAccountLinked(for: account, linked: true)
+        }
         // Tokens written by older app versions did not persist an expiry. Keep
         // those usable until the service explicitly rejects them.
         guard let expiresAt = CredentialsManager.getXabberAccountTokenExpire(for: account) else {
@@ -208,12 +222,29 @@ class XabberAccountManager: NSObject {
     }
     
     func storeToken(for account: String, token: String, expire: Double) {
+        CredentialsManager.shared.setXabberAccountLinked(for: account, linked: true)
         CredentialsManager.shared.setXabberAccountToken(for: account, token: token)
         CredentialsManager.shared.setXabberAccountTokenExpire(for: account, expire: expire)
+        scheduleExpiryRenewal(for: account, expires: expire)
         NotificationCenter.default.post(name: Self.authorizationDidChange, object: self, userInfo: ["jid": account])
     }
 
+    func hasLinkedAccount(for account: String, previouslyVerified: Bool = false) -> Bool {
+        if let linked = CredentialsManager.getXabberAccountLinked(for: account) { return linked }
+        guard previouslyVerified || CredentialsManager.getXabberAccountToken(for: account) != nil else { return false }
+        CredentialsManager.shared.setXabberAccountLinked(for: account, linked: true)
+        return true
+    }
+
+    func unlink(for account: String) {
+        authorizationRecovery.cancel(for: account)
+        CredentialsManager.shared.setXabberAccountLinked(for: account, linked: false)
+        clearToken(for: account)
+        DispatchQueue.main.async { [weak self] in self?.expiryRenewals.removeValue(forKey: account.lowercased())?.cancel() }
+    }
+
     func clearToken(for account: String) {
+        _ = hasLinkedAccount(for: account)
         CredentialsManager.shared.removeXabberAccountToken(for: account)
         CredentialsManager.shared.removeXabberAccountTokenExpire(for: account)
         NotificationCenter.default.post(name: Self.authorizationDidChange, object: self, userInfo: ["jid": account])
@@ -221,13 +252,105 @@ class XabberAccountManager: NSObject {
     
     @discardableResult
     func requestTokenIfNeeded(for account: String) -> Bool {
-        guard !account.isEmpty, token(for: account) == nil else {
+        guard !account.isEmpty, CredentialsManager.getXabberAccountLinked(for: account) != false,
+              token(for: account) == nil else {
             return false
         }
         return requestToken(for: account)
     }
 
+    private let lifecycleLock = NSLock()
+    private var applicationActive = true
+    private var lifecycleObservers = [NSObjectProtocol]()
+    private var recoveryNetworkMonitor: AccountNetworkPathMonitoring?
+    private var automaticRecoveryEnabled = false
+    private var expiryRenewals = [String: DispatchWorkItem]()
+    private lazy var authorizationRecovery = AccountAuthorizationRecovery(
+        token: { [weak self] in self?.token(for: $0) },
+        linked: { [weak self] in self?.hasLinkedAccount(for: $0) == true },
+        canAttempt: { [weak self] in
+            guard let self else { return false }
+            self.lifecycleLock.lock(); defer { self.lifecycleLock.unlock() }
+            return self.applicationActive
+        },
+        request: { [weak self] account, reply in self?.requestCredential(for: account, completion: reply) ?? false },
+        store: { [weak self] account, credential in self?.storeToken(for: account, token: credential.token, expire: credential.expires) },
+        schedule: { delay, action in
+            let item = DispatchWorkItem(block: action)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+            return { item.cancel() }
+        },
+        changed: { [weak self] account in
+            guard let self else { return }
+            NotificationCenter.default.post(name: Self.authorizationDidChange, object: self, userInfo: ["jid": account])
+        }
+    )
+
+    private func startAutomaticRecovery() {
+        guard !HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment) else { return }
+        automaticRecoveryEnabled = true
+        for name in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            lifecycleObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+                guard let self else { return }
+                self.lifecycleLock.lock()
+                self.applicationActive = notification.name == UIApplication.didBecomeActiveNotification
+                self.lifecycleLock.unlock()
+                if notification.name == UIApplication.didBecomeActiveNotification { self.recoverLinkedAccounts() }
+            })
+        }
+        lifecycleObservers.append(NotificationCenter.default.addObserver(forName: AccountManagerRegistryMutationSignal.notification, object: nil, queue: .main) { [weak self] _ in
+            self?.recoverLinkedAccounts()
+        })
+        let monitor = AccountNWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] snapshot in
+            guard snapshot.status == .satisfied else { return }
+            DispatchQueue.main.async { self?.recoverLinkedAccounts() }
+        }
+        monitor.start(queue: DispatchQueue(label: "xabber.services.authorization-network"))
+        recoveryNetworkMonitor = monitor
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lifecycleLock.lock()
+            self.applicationActive = UIApplication.shared.applicationState != .background
+            self.lifecycleLock.unlock()
+            self.recoverLinkedAccounts()
+        }
+    }
+
+    private func recoverLinkedAccounts() {
+        guard CommonConfigManager.shared.config.support_xabber_account else { return }
+        for account in AccountManager.shared.users { recoverAuthorization(for: account.jid) }
+    }
+
+    func recoverAuthorization(for account: String) {
+        guard hasLinkedAccount(for: account, previouslyVerified: SubscribtionsManager.shared.hasActiveSubsription(for: account)) else { return }
+        if token(for: account) != nil {
+            if let expiry = CredentialsManager.getXabberAccountTokenExpire(for: account) { scheduleExpiryRenewal(for: account, expires: expiry) }
+        } else {
+            _ = requestTokenIfNeeded(for: account)
+        }
+    }
+
+    private func scheduleExpiryRenewal(for account: String, expires: TimeInterval) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.automaticRecoveryEnabled, self.hasLinkedAccount(for: account) else { return }
+            let key = account.lowercased()
+            self.expiryRenewals.removeValue(forKey: key)?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                self?.expiryRenewals[key] = nil
+                self?.recoverAuthorization(for: account)
+            }
+            self.expiryRenewals[key] = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(1, expires - Date().timeIntervalSince1970 + 1), execute: item)
+        }
+    }
+
     func requestToken(for account: String, callback: ((String?) -> Void)? = nil) -> Bool {
+        authorizationRecovery.authorize(for: account, completion: callback)
+    }
+
+    private func requestCredential(for account: String, completion: @escaping (AccountAuthorizationRecovery.Credential?) -> Void) -> Bool {
+        let callback: ((String?) -> Void)? = { token in if token == nil { completion(nil) } }
         let accountAPIBaseURL = CommonConfigManager.shared.config.xabber_account_api_url
         let stringUrl = accountAPIBaseURL + "xmpp_auth/code_request/"
         guard let requestedAccount = XMPPJID(string: account)?.bare,
@@ -254,7 +377,8 @@ class XabberAccountManager: NSObject {
             method: .post,
             parameters: params,
             encoding: JSONEncoding.default,
-            headers: HTTPHeaders()
+            headers: HTTPHeaders(),
+            requestModifier: { $0.timeoutInterval = 15 }
         ).responseJSON { [weak self] response in
             guard let self else {
                 callback?(nil)
@@ -279,6 +403,7 @@ class XabberAccountManager: NSObject {
                     account: requestedAccount,
                     callback: callback
                 )
+                task.credentialCallback = { completion($0) }
                 switch self.tokenCorrelationStore.register(task) {
                 case .waiting:
                     DDLogInfo(
@@ -303,7 +428,7 @@ class XabberAccountManager: NSObject {
                 }
 
             case .failure(let error):
-                let nsError = error as NSError
+                let nsError = ((error as? AFError)?.underlyingError ?? error) as NSError
                 DDLogError(
                     "ACCOUNT_API_AUTH event=code_request_completed outcome=network_error error_domain=\(String(reflecting: nsError.domain)) error_code=\(nsError.code)"
                 )
@@ -428,7 +553,8 @@ class XabberAccountManager: NSObject {
             method: .post,
             parameters: params,
             encoding: JSONEncoding.default,
-            headers: HTTPHeaders()
+            headers: HTTPHeaders(),
+            requestModifier: { $0.timeoutInterval = 15 }
         ).responseJSON { [weak self] response in
             guard let self else {
                 task.callback?(nil)
@@ -445,25 +571,22 @@ class XabberAccountManager: NSObject {
                       let token = data["token"] as? String,
                       token.isNotEmpty,
                       let expires = data["expires"] as? String,
-                      let expiresTS = formatter.date(from: expires)?.timeIntervalSince1970 else {
+                      let expiresTS = formatter.date(from: expires)?.timeIntervalSince1970,
+                      expiresTS > Date().timeIntervalSince1970 else {
                     DDLogInfo(
                         "ACCOUNT_API_AUTH event=token_exchange_completed outcome=invalid_response http_status=\(statusCode ?? -1)"
                     )
                     task.callback?(nil)
                     return
                 }
-                self.storeToken(
-                    for: task.account,
-                    token: token,
-                    expire: expiresTS
-                )
+                task.credentialCallback?(.init(token: token, expires: expiresTS))
                 DDLogInfo(
                     "ACCOUNT_API_AUTH event=token_exchange_completed outcome=success http_status=\(statusCode)"
                 )
                 task.callback?(token)
 
             case .failure(let error):
-                let nsError = error as NSError
+                let nsError = ((error as? AFError)?.underlyingError ?? error) as NSError
                 DDLogError(
                     "ACCOUNT_API_AUTH event=token_exchange_completed outcome=network_error error_domain=\(String(reflecting: nsError.domain)) error_code=\(nsError.code)"
                 )
@@ -474,5 +597,99 @@ class XabberAccountManager: NSObject {
     
     func read(_ stream: XMPPStream, with iq: XMPPIQ) -> Bool {
         onCodeResponse(stream, with: iq)
+    }
+}
+
+/// Single renewal per account; transient failure preserves linkage and retries
+/// only while the application can use the network. Dependencies keep time and
+/// transport deterministic in tests without touching real accounts.
+final class AccountAuthorizationRecovery {
+    struct Credential { let token: String; let expires: TimeInterval }
+    private struct Attempt { let id: UUID; var callbacks: [(String?) -> Void] }
+    private let lock = NSRecursiveLock()
+    private let token: (String) -> String?
+    private let linked: (String) -> Bool
+    private let canAttempt: () -> Bool
+    private let request: (String, @escaping (Credential?) -> Void) -> Bool
+    private let store: (String, Credential) -> Void
+    private let schedule: (TimeInterval, @escaping () -> Void) -> (() -> Void)
+    private let changed: (String) -> Void
+    private var attempts = [String: Attempt]()
+    private var retryIDs = [String: UUID]()
+    private var retries = [String: () -> Void]()
+    private var failures = [String: Int]()
+
+    init(token: @escaping (String) -> String?, linked: @escaping (String) -> Bool,
+         canAttempt: @escaping () -> Bool,
+         request: @escaping (String, @escaping (Credential?) -> Void) -> Bool,
+         store: @escaping (String, Credential) -> Void,
+         schedule: @escaping (TimeInterval, @escaping () -> Void) -> (() -> Void),
+         changed: @escaping (String) -> Void) {
+        self.token = token; self.linked = linked; self.canAttempt = canAttempt
+        self.request = request; self.store = store; self.schedule = schedule; self.changed = changed
+    }
+
+    @discardableResult
+    func authorize(for account: String, completion: ((String?) -> Void)? = nil) -> Bool {
+        let key = account.lowercased()
+        lock.lock()
+        if let value = token(account) {
+            lock.unlock(); completion?(value); return true
+        }
+        if var attempt = attempts[key] {
+            if let completion { attempt.callbacks.append(completion); attempts[key] = attempt }
+            lock.unlock(); return true
+        }
+        retries.removeValue(forKey: key)?(); retryIDs[key] = nil
+        guard canAttempt(), !account.isEmpty else {
+            lock.unlock(); completion?(nil); return false
+        }
+        let id = UUID()
+        attempts[key] = Attempt(id: id, callbacks: completion.map { [$0] } ?? [])
+        lock.unlock()
+        changed(account)
+        let started = request(account) { [weak self] credential in
+            self?.finish(account: account, id: id, credential: credential)
+        }
+        if !started { finish(account: account, id: id, credential: nil) }
+        return started
+    }
+
+    func cancel(for account: String) {
+        let key = account.lowercased()
+        lock.lock()
+        let callbacks = attempts.removeValue(forKey: key)?.callbacks ?? []
+        retries.removeValue(forKey: key)?(); retryIDs[key] = nil; failures[key] = nil
+        lock.unlock()
+        callbacks.forEach { $0(nil) }
+    }
+
+    private func finish(account: String, id: UUID, credential: Credential?) {
+        let key = account.lowercased()
+        lock.lock()
+        guard let attempt = attempts[key], attempt.id == id else { lock.unlock(); return }
+        attempts[key] = nil
+        if let credential {
+            store(account, credential)
+            failures[key] = nil
+        } else if linked(account), canAttempt() {
+            let count = failures[key, default: 0]
+            failures[key] = min(count + 1, 5)
+            let delays: [TimeInterval] = [2, 5, 15, 30, 60]
+            let retryID = UUID()
+            retryIDs[key] = retryID
+            retries[key] = schedule(delays[min(count, delays.count - 1)]) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                guard self.retryIDs[key] == retryID else { self.lock.unlock(); return }
+                self.retryIDs[key] = nil; self.retries[key] = nil
+                let shouldRetry = self.linked(account)
+                self.lock.unlock()
+                if shouldRetry { self.authorize(for: account) }
+            }
+        }
+        lock.unlock()
+        changed(account)
+        attempt.callbacks.forEach { $0(credential?.token) }
     }
 }

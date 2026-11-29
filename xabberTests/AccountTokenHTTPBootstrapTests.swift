@@ -49,6 +49,15 @@ final class AccountTokenHTTPBootstrapTests: XCTestCase {
         XCTAssertTrue(manager.requestedAccounts.isEmpty)
     }
 
+    func testExplicitUnlinkDoesNotRestartAutomaticAuthentication() {
+        let manager = AccountManagerSpy()
+        let account = "explicit-unlink-\(UUID().uuidString)@example.test"
+        defer { CredentialsManager.shared.removeXabberAccountLink(for: account) }
+        manager.unlink(for: account)
+        XCTAssertFalse(manager.requestTokenIfNeeded(for: account))
+        XCTAssertTrue(manager.requestedAccounts.isEmpty)
+    }
+
     func testUnavailableAccountReportsThatAuthenticationDidNotStart() {
         let manager = AccountManagerSpy()
         manager.requestStarts = false
@@ -57,5 +66,107 @@ final class AccountTokenHTTPBootstrapTests: XCTestCase {
 
         XCTAssertFalse(started)
         XCTAssertEqual(manager.requestedAccounts, ["offline@example.test"])
+    }
+}
+
+final class AccountAuthorizationRecoveryTests: XCTestCase {
+    private final class Fixture {
+        var token: String?
+        var linked = true
+        var active = true
+        var requests = [String]()
+        var replies = [(AccountAuthorizationRecovery.Credential?) -> Void]()
+        var scheduled = [(TimeInterval, () -> Void)]()
+        var cancelled = Set<Int>()
+        var stored = [String]()
+        lazy var recovery = AccountAuthorizationRecovery(
+            token: { _ in self.token },
+            linked: { _ in self.linked },
+            canAttempt: { self.active },
+            request: { jid, reply in self.requests.append(jid); self.replies.append(reply); return true },
+            store: { _, credential in self.token = credential.token; self.stored.append(credential.token) },
+            schedule: { delay, action in
+                let id = self.scheduled.count
+                self.scheduled.append((delay, action))
+                return { self.cancelled.insert(id) }
+            },
+            changed: { _ in }
+        )
+        func runRetry(_ index: Int) { if !cancelled.contains(index) { scheduled[index].1() } }
+    }
+
+    func testExpiredLinkedAccountRetriesNetworkFailureThenRecoversWithoutUnlinking() {
+        let f = Fixture()
+        var results = [String?]()
+        XCTAssertTrue(f.recovery.authorize(for: "alice@example.test") { results.append($0) })
+        f.replies[0](nil)
+        XCTAssertTrue(f.linked)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertNil(results[0])
+        XCTAssertEqual(f.scheduled[0].0, 2)
+        f.runRetry(0)
+        XCTAssertEqual(f.requests.count, 2)
+        f.replies[1](.init(token: "renewed", expires: 2_000))
+        XCTAssertEqual(f.token, "renewed")
+        XCTAssertEqual(f.stored, ["renewed"])
+    }
+
+    func testConcurrentAccountRequestsAreCoalescedAndDifferentAccountsRemainSeparate() {
+        let f = Fixture()
+        var results = [String?]()
+        f.recovery.authorize(for: "alice@example.test") { results.append($0) }
+        f.recovery.authorize(for: "ALICE@example.test") { results.append($0) }
+        XCTAssertEqual(f.requests.count, 1)
+        f.recovery.authorize(for: "bob@example.test") { results.append($0) }
+        XCTAssertEqual(f.requests.count, 2)
+        f.replies[0](.init(token: "alice-token", expires: 2_000))
+        XCTAssertEqual(results.compactMap { $0 }, ["alice-token", "alice-token"])
+    }
+
+    func testUsableTokenDoesNotTriggerAnotherAuthorizationRequest() {
+        let f = Fixture(); f.token = "usable"
+        var result: String?
+        f.recovery.authorize(for: "alice@example.test") { result = $0 }
+        XCTAssertEqual(result, "usable")
+        XCTAssertTrue(f.requests.isEmpty)
+    }
+
+    func testForegroundOrNetworkRecoveryCancelsDelayedRetryAndStartsImmediately() {
+        let f = Fixture()
+        f.recovery.authorize(for: "alice@example.test")
+        f.replies[0](nil)
+        f.recovery.authorize(for: "alice@example.test")
+        XCTAssertEqual(f.requests.count, 2)
+        XCTAssertTrue(f.cancelled.contains(0))
+        f.runRetry(0)
+        XCTAssertEqual(f.requests.count, 2)
+    }
+
+    func testBackgroundDoesNotSendOrLoopRequestsAndForegroundCanRecover() {
+        let f = Fixture(); f.active = false
+        XCTAssertFalse(f.recovery.authorize(for: "alice@example.test"))
+        XCTAssertTrue(f.requests.isEmpty)
+        XCTAssertTrue(f.scheduled.isEmpty)
+        f.active = true
+        XCTAssertTrue(f.recovery.authorize(for: "alice@example.test"))
+        XCTAssertEqual(f.requests.count, 1)
+    }
+
+    func testExplicitUnlinkCancelsRetryAndLateReplyCannotRestoreCredentials() {
+        let f = Fixture()
+        var callbacks = 0
+        f.recovery.authorize(for: "alice@example.test") { _ in callbacks += 1 }
+        f.linked = false
+        f.recovery.cancel(for: "alice@example.test")
+        f.replies[0](.init(token: "late-token", expires: 2_000))
+        XCTAssertTrue(f.stored.isEmpty)
+        XCTAssertEqual(callbacks, 1)
+        let g = Fixture()
+        g.recovery.authorize(for: "alice@example.test")
+        g.replies[0](nil)
+        g.linked = false
+        g.recovery.cancel(for: "alice@example.test")
+        g.runRetry(0)
+        XCTAssertEqual(g.requests.count, 1)
     }
 }
