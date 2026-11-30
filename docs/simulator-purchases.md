@@ -36,6 +36,10 @@ Read-only App Store Connect verification for app **6743482796**, bundle **xabber
 
 These are configuration observations, not a successful delivery or entitlement test. No App Store Connect settings were changed.
 
+### Completed real purchase check
+
+Later on 2026-11-30, the same physical TestFlight build completed a monthly Premium purchase for `test202611281@dxs.xabber.com`. Apple's sheet identified the dedicated tester, $5/month and no-charge Sandbox testing, then confirmed success. The separate API-only simulator app, without a local purchase or entitlement override, subsequently showed Premium in Settings and the current cabinet; native Gallery refreshed its server quota to 3 GiB. [The task record and screenshots](tasks/api-authoritative-purchases-20261130.md#real-monthly-sandbox-purchase-verified) distinguish this actual fulfillment proof from earlier authentication-only checks. Lifecycle and Apple storage purchases remain unverified.
+
 ## Signed device build
 
 The registered development build succeeded with the existing Redsolution certificate and app/extension provisioning profiles:
