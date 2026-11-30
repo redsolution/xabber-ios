@@ -43551,7 +43551,7 @@ final class SubscriptionEntitlementCacheTests: XCTestCase {
         )
     }
 
-    func testAccountProductsRefreshEmptyActiveIOSResponsePreservesLocalStoreKitStateAndPremiumRoute() throws {
+    func testAccountProductsRefreshEmptyResponseWithdrawsLocalStoreKitGrantAndPremiumRoute() throws {
         let owner = "empty-products@external.example"
         let configuration = AccountGalleryConfiguration(owner: owner)
         defer { configuration.clearPersistedState() }
@@ -43574,17 +43574,17 @@ final class SubscriptionEntitlementCacheTests: XCTestCase {
         )
         let state = SubscribtionsManager.shared.subscriptionPresentationState(for: owner)
 
-        XCTAssertTrue(isActive)
-        XCTAssertEqual(state.activeProductId, "com_xabber_premium_account.yearly")
+        XCTAssertFalse(isActive)
+        XCTAssertNil(state.activeProductId)
         XCTAssertEqual(
             SubscribtionsManager.shared.getPurchasedProductIds(for: owner),
-            ["com_xabber_premium_account.yearly"]
+            []
         )
-        XCTAssertTrue(configuration.isPremiumGalleryAvailable)
-        XCTAssertEqual(configuration.currentGalleryType, .premium)
+        XCTAssertFalse(configuration.isPremiumGalleryAvailable)
+        XCTAssertEqual(configuration.currentGalleryType, .basic)
         XCTAssertEqual(
             configuration.currentGalleryURL?.absoluteString,
-            "https://premium.example/api/"
+            "https://basic.example/api/"
         )
     }
 
@@ -43908,7 +43908,7 @@ final class SubscriptionEntitlementCacheTests: XCTestCase {
         )
     }
 
-    func testAccountProductsRefreshWithNoActivePaidIOSProductsPreservesLocalPremium() throws {
+    func testAccountProductsRefreshWithSuspendedAPIProductWithdrawsLocalPremium() throws {
         SubscribtionsManager.shared.saveSubscriptionInfo(
             productId: "com_xabber_premium_account.monthly",
             jid: "alice@xabber.com",
@@ -43921,8 +43921,8 @@ final class SubscriptionEntitlementCacheTests: XCTestCase {
 
         let isActive = try XCTUnwrap(SubscribtionsManager.shared.reconcileAccountProductsRefresh(products, for: "alice@xabber.com"))
 
-        XCTAssertTrue(isActive)
-        XCTAssertTrue(SubscribtionsManager.shared.hasActiveSubsription(for: "alice@xabber.com"))
+        XCTAssertFalse(isActive)
+        XCTAssertFalse(SubscribtionsManager.shared.hasActiveSubsription(for: "alice@xabber.com"))
     }
 
     func testMalformedAccountProductsResponseDoesNotDowngradeLocalPremium() {

@@ -46,14 +46,6 @@ extension CloudStorageViewController: UITableViewDelegate {
         let item = datasource[indexPath.section].children[indexPath.row]
         tableView.deselectRow(at: indexPath, animated: true)
         switch item.key {
-        #if DEBUG && targetEnvironment(simulator)
-        case "simulator_storage":
-            guard SimulatorServicesMode.enabled else { return }
-            if SimulatorSubscriptionStore.shared.presentation(jid: jid).hasActiveEntitlement || SimulatorSubscriptionStore.shared.storagePlan(jid: jid) != nil {
-                navigationController?.pushViewController(SimulatorStorageViewController(jid: jid), animated: true)
-            } else { openPremiumSubscription() }
-            return
-        #endif
         case "delete_files":
             if !canFreeUpSpace() {
                 return

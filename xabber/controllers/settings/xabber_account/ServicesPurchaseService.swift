@@ -77,12 +77,7 @@ final class ServicesPurchaseService {
         var rememberPhase: (String, String?) -> Void = { _, _ in }
     }
 
-    static let shared: ServicesPurchaseService = {
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled { return ServicesPurchaseService(dependencies: .simulator) }
-        #endif
-        return ServicesPurchaseService(dependencies: .live)
-    }()
+    static let shared = ServicesPurchaseService(dependencies: .live)
     private let dependencies: Dependencies
     private var purchasing = false
     // Retain unresolved transactions so reopening the cabinet cannot charge again.
@@ -194,29 +189,6 @@ final class ServicesPurchaseService {
         dependencies.rememberPhase(jid, phase)
     }
 
-    #if DEBUG && targetEnvironment(simulator)
-    func simulatorStorageQuote(jid: String, gigabytes: Int) async throws -> ServicesStoreProduct {
-        guard SimulatorServicesMode.enabled, !purchasing else { throw ServiceError.catalog }
-        purchasing = true
-        defer { purchasing = false }
-        guard await authorize(jid: jid) != nil else { throw ServiceError.authorization }
-        return try await SimulatorServices.shared.storageQuote(jid: jid, gigabytes: gigabytes)
-    }
-    func simulatorExpirePremium(jid: String) async throws {
-        guard SimulatorServicesMode.enabled, !purchasing else { throw ServiceError.catalog }
-        purchasing = true
-        defer { purchasing = false }
-        guard await authorize(jid: jid) != nil else { throw ServiceError.authorization }
-        try await SimulatorServices.shared.expirePremium(jid: jid)
-    }
-    func resetSimulator() {
-        guard SimulatorServicesMode.enabled else { return }
-        SimulatorServices.shared.reset()
-        awaitingConfirmation.removeAll()
-        phases.removeAll()
-    }
-    #endif
-
     private func clearPending(jid: String) {
         rememberPhase(nil, jid: jid)
         awaitingConfirmation[jid] = nil
@@ -242,7 +214,7 @@ extension ServicesPurchaseService.Dependencies {
                 let result: SubscriptionCatalogFetchResult = await withCheckedContinuation { continuation in
                     manager.fetchProducts(jid: jid) { continuation.resume(returning: $0) }
                 }
-                guard let product = result.product, product.group == "ios" else { return [] }
+                guard result.source == .remote, let product = result.product, product.group == "ios" else { return [] }
                 let identifiers = SubscribtionsManager.storeKitProductIdentifiers(for: product, fallbackIds: [])
                 let storeProducts = try await Product.products(for: identifiers)
                 manager.products = storeProducts

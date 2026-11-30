@@ -7,8 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		ACAB20261027000000000902 = {isa = PBXBuildFile; fileRef = ACAB20261027000000000901; };
-		ACAB20261027000000000904 = {isa = PBXBuildFile; fileRef = ACAB20261027000000000903; };
 		ACAB20261027000000000102 /* ServicesCabinetIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB20261027000000000101 /* ServicesCabinetIntegrationTests.swift */; };
 		ACAB20261027000000000002 /* ServicesPurchaseService.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAB20261027000000000001 /* ServicesPurchaseService.swift */; };
 		92927A599156946F6D34160E /* ArchiveWirePreparationLatencyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A253CB3E4C3E95418D64062 /* ArchiveWirePreparationLatencyTests.swift */; };
@@ -1379,8 +1377,6 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		ACAB20261027000000000901 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SimulatorServices.swift; sourceTree = "<group>"; };
-		ACAB20261027000000000903 = {isa = PBXFileReference; lastKnownFileType = text; path = XabberSimulator.storekit; sourceTree = "<group>"; };
 		ACAB20261027000000000101 /* ServicesCabinetIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServicesCabinetIntegrationTests.swift; sourceTree = "<group>"; };
 		ACAB20261027000000000001 /* ServicesPurchaseService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServicesPurchaseService.swift; sourceTree = "<group>"; };
 		1A253CB3E4C3E95418D64062 /* ArchiveWirePreparationLatencyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveWirePreparationLatencyTests.swift; sourceTree = "<group>"; };
@@ -3064,8 +3060,6 @@
 			children = (
 				661441192F596EB500D2D9A7 /* XabberAccountWebViewController.swift */,
 				ACAB20261027000000000001 /* ServicesPurchaseService.swift */,
-				ACAB20261027000000000901,
-				ACAB20261027000000000903,
 			);
 			path = xabber_account;
 			sourceTree = "<group>";
@@ -6212,7 +6206,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				ACAB20261027000000000904,
 				C01400000000000000000005 /* XabberCryptoAcknowledgements.txt in Resources */,
 				66F34A352D8AF95F008D2BC3 /* bubblecorners.json in Resources */,
 				66159E00201EDC7D00B1CF92 /* LaunchScreen.storyboard in Resources */,
@@ -6822,7 +6815,6 @@
 				1A24A7C927B292B60052F12B /* VideosMediaCollectionCell.swift in Sources */,
 				6614411A2F596EC000D2D9A7 /* XabberAccountWebViewController.swift in Sources */,
 				ACAB20261027000000000002 /* ServicesPurchaseService.swift in Sources */,
-				ACAB20261027000000000902,
 				66022FA023E16AA300E88473 /* BaseNibView.swift in Sources */,
 				4DC843CB28AA22BC00F61AEE /* PasscodeViewController.swift in Sources */,
 				66FF657B21FF347500BFDC22 /* DeleteContactPresenter.swift in Sources */,
@@ -7991,7 +7983,6 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = C423LXVKU5;
 				ENABLE_BITCODE = NO;
-				EXCLUDED_SOURCE_FILE_NAMES = XabberSimulator.storekit;
 				ENABLE_ON_DEMAND_RESOURCES = NO;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",

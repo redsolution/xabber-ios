@@ -1616,22 +1616,6 @@ class SubscribtionsManager: NSObject {
     }
 
     func fetchProducts(jid: String, completion: @escaping (SubscriptionCatalogFetchResult) -> Void) {
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled {
-            Task { @MainActor in
-                do {
-                    try SimulatorServices.shared.prepare()
-                    SimulatorServices.shared.register(jid)
-                    self.apiProduct = SimulatorServices.apiProduct
-                    self.products = try await Product.products(for: SimulatorServices.productIDs)
-                    completion(.init(product: self.apiProduct, source: .remote, warningMessage: nil, errorMessage: nil))
-                } catch {
-                    completion(.init(product: nil, source: .empty, warningMessage: nil, errorMessage: "Could not start local StoreKit testing: \(error.localizedDescription)"))
-                }
-            }
-            return
-        }
-        #endif
         guard let apiUrl = SubscribtionsSecretStore.bundle?.api_url else {
             let fallbackIds = SubscribtionsSecretStore.bundle?.product_list ?? []
             let fallbackProduct = Self.apiProductFromFallbackProductIds(fallbackIds)
@@ -1787,16 +1771,6 @@ class SubscribtionsManager: NSObject {
         verifiedProductsCallback: (([AccountProductEntitlement]?) -> Void)? = nil,
         callback: ((Bool) -> Void)? = nil
     ) {
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled {
-            Task { @MainActor in
-                let products = SimulatorServices.shared.entitlements(jid: jid)
-                verifiedProductsCallback?(products)
-                callback?(!products.isEmpty)
-            }
-            return
-        }
-        #endif
         logSubscriptionDiagnostic(
             event: .accountProductsRefreshStarted,
             attemptID: diagnosticAttemptID,
@@ -2240,10 +2214,15 @@ class SubscribtionsManager: NSObject {
                             entitlementActive: entitlementActive,
                             persisted: persisted
                         )
-                        if entitlementActive {
-                            completion(.verified(transaction))
-                        } else {
+                        let accountMatches = transaction.appAccountToken.map {
+                            self.resolvedJid(forAccountUUID: $0.uuidString, fallbackJid: jid) != nil
+                        } ?? false
+                        let paidTransactionValid = accountMatches && transaction.revocationDate == nil
+                            && (transaction.expirationDate ?? .distantPast) > Date()
+                        if #available(iOS 16.0, *), transaction.environment == .xcode {
                             completion(.failed)
+                        } else {
+                            completion(paidTransactionValid ? .verified(transaction) : .failed)
                         }
                     case .unverified(let transaction, let verificationError):
                         logSubscriptionDiagnostic(
@@ -2345,15 +2324,9 @@ class SubscribtionsManager: NSObject {
         diagnosticAttemptID: UUID = UUID(),
         diagnosticSource: SubscriptionDiagnosticEvent.Source = .transactionUpdates
     ) async -> Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled {
-            return await SimulatorServices.shared.accept(transaction, jid: fallbackJid)
-        }
-        #endif
         // Xcode-signed transactions are local test artifacts, never server receipts.
         if #available(iOS 16.0, *), transaction.environment == .xcode { return false }
 
-        let transactionId = "\(transaction.id)"
         let expirationState: SubscriptionDiagnosticEvent.ExpirationState
         if let expiration = transaction.expirationDate {
             expirationState = expiration > Date() ? .active : .expired
@@ -2373,12 +2346,7 @@ class SubscribtionsManager: NSObject {
                 expirationState: expirationState,
                 entitlementActive: false
             )
-            let removed = handleTerminalSubscriptionRemoval(
-                transactionId: transactionId,
-                productId: transaction.productID,
-                accountUUID: transaction.appAccountToken?.uuidString,
-                fallbackJid: fallbackJid
-            )
+            let removed = await refreshTerminalTransactionFromAPI(transaction, fallbackJid: fallbackJid)
             logSubscriptionDiagnostic(
                 event: .transactionPersistenceCompleted,
                 attemptID: diagnosticAttemptID,
@@ -2405,12 +2373,7 @@ class SubscribtionsManager: NSObject {
                 expirationState: .missing,
                 entitlementActive: false
             )
-            let removed = handleTerminalSubscriptionRemoval(
-                transactionId: transactionId,
-                productId: transaction.productID,
-                accountUUID: transaction.appAccountToken?.uuidString,
-                fallbackJid: fallbackJid
-            )
+            let removed = await refreshTerminalTransactionFromAPI(transaction, fallbackJid: fallbackJid)
             logSubscriptionDiagnostic(
                 event: .transactionPersistenceCompleted,
                 attemptID: diagnosticAttemptID,
@@ -2437,12 +2400,7 @@ class SubscribtionsManager: NSObject {
                 expirationState: .expired,
                 entitlementActive: false
             )
-            let removed = handleTerminalSubscriptionRemoval(
-                transactionId: transactionId,
-                productId: transaction.productID,
-                accountUUID: transaction.appAccountToken?.uuidString,
-                fallbackJid: fallbackJid
-            )
+            let removed = await refreshTerminalTransactionFromAPI(transaction, fallbackJid: fallbackJid)
             logSubscriptionDiagnostic(
                 event: .transactionPersistenceCompleted,
                 attemptID: diagnosticAttemptID,
@@ -2495,42 +2453,40 @@ class SubscribtionsManager: NSObject {
             attemptID: diagnosticAttemptID,
             source: diagnosticSource,
             productID: transaction.productID,
-            outcome: .active,
+            outcome: .verified,
             reason: .activeEntitlement,
             accountBinding: .resolved,
             expirationState: .active,
-            entitlementActive: true
+            entitlementActive: hasActiveSubsription(for: resolvedJid)
         )
 
-        let persisted = saveSubscriptionInfo(
-            productId: transaction.productID,
-            jid: resolvedJid,
-            accountUUID: transactionToken,
-            expires: expiration,
-            purchaseDate: transaction.purchaseDate,
-            transactionId: transactionId
-        )
-        logSubscriptionDiagnostic(
-            event: .transactionPersistenceCompleted,
-            attemptID: diagnosticAttemptID,
-            source: diagnosticSource,
-            productID: transaction.productID,
-            outcome: persisted ? .persisted : .persistenceFailed,
-            reason: persisted ? .activeEntitlement : .realmPersistenceFailed,
-            accountBinding: .resolved,
-            expirationState: .active,
-            entitlementActive: persisted,
-            persisted: persisted
-        )
-        if persisted {
+        // StoreKit proves payment; only the account API grants capabilities.
+        let confirmed: Bool = await withCheckedContinuation { continuation in
+            checkXMPPAccountState(jid: resolvedJid, verifiedProductsCallback: { products in
+                continuation.resume(returning: products?.contains {
+                    $0.storeKitProductId == transaction.productID && $0.expires > Date()
+                } ?? false)
+            })
+        }
+        if !confirmed {
             startAccountProductsRefreshAfterStoreKitChange(
-                for: resolvedJid,
-                diagnosticAttemptID: diagnosticAttemptID,
-                diagnosticSource: diagnosticSource,
-                productID: transaction.productID
+                for: resolvedJid, diagnosticAttemptID: diagnosticAttemptID,
+                diagnosticSource: diagnosticSource, productID: transaction.productID
             )
         }
-        return persisted
+        return confirmed
+    }
+
+    private func refreshTerminalTransactionFromAPI(_ transaction: Transaction, fallbackJid: String?) async -> Bool {
+        guard let token = transaction.appAccountToken,
+              let jid = resolvedJid(forAccountUUID: token.uuidString, fallbackJid: fallbackJid) else { return false }
+        // Expiration/revocation is reconciled by the API too; never remove an
+        // API grant based solely on client-side StoreKit transaction state.
+        return await withCheckedContinuation { continuation in
+            checkXMPPAccountState(jid: jid, verifiedProductsCallback: { products in
+                continuation.resume(returning: products != nil)
+            })
+        }
     }
 
     private func startAccountProductsRefreshAfterStoreKitChange(
@@ -2546,8 +2502,8 @@ class SubscribtionsManager: NSObject {
             source: diagnosticSource,
             productID: productID,
             outcome: .started,
-            entitlementActive: true,
-            persisted: true
+            entitlementActive: hasActiveSubsription(for: jid),
+            persisted: false
         )
         Self.startBoundedAccountProductsRefresh(
             jid: jid,
@@ -2573,9 +2529,6 @@ class SubscribtionsManager: NSObject {
     }
 
     func hasActiveSubsription(for jid: String? = nil) -> Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled { return SimulatorSubscriptionStore.shared.presentation(jid: jid).hasActiveEntitlement }
-        #endif
         do {
             let realm = try WRealm.safe()
             realm.refresh()
@@ -2617,9 +2570,6 @@ class SubscribtionsManager: NSObject {
         scheduledProductId: String? = nil,
         scheduledEffectiveDate: Date? = nil
     ) -> SubscriptionPresentationState {
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled { return SimulatorSubscriptionStore.shared.presentation(jid: jid) }
-        #endif
 
         do {
             let realm = try WRealm.safe()
@@ -2847,14 +2797,6 @@ class SubscribtionsManager: NSObject {
             return nil
         }
 
-        guard activeProducts.isNotEmpty else {
-            removeExternalPremiumMirrors(for: jid)
-            // The account-products backend is updated asynchronously after a
-            // StoreKit transaction. An empty valid response is therefore a
-            // transient state, not an authoritative revocation signal.
-            return hasActiveSubsription(for: jid)
-        }
-
         AccountGalleryConfiguration(owner: jid).reconcilePremiumGalleryAvailability(
             isAvailable: galleryAvailability.isAvailable,
             storageURL: galleryAvailability.storageURL,
@@ -2862,7 +2804,7 @@ class SubscribtionsManager: NSObject {
         )
 
         let reconciled = reconcileNativePremiumEntitlements(activeProducts, for: jid)
-        return reconciled ? true : hasActiveSubsription(for: jid)
+        return reconciled ? !activeProducts.isEmpty : hasActiveSubsription(for: jid)
     }
 
     @discardableResult
@@ -2903,31 +2845,6 @@ class SubscribtionsManager: NSObject {
         } catch {
             DDLogDebug("SubscribtionsManager: Failed to reconcile account products: \(error.localizedDescription)")
             return false
-        }
-    }
-
-    /// A successful read can withdraw an external grant. Retain local Apple
-    /// transactions while their asynchronous backend mirror is still arriving.
-    private func removeExternalPremiumMirrors(for jid: String) {
-        do {
-            let realm = try WRealm.safe()
-            let uuid = Self.appAccountToken(for: jid)
-            let rows = realm.objects(SubsriptionInfoRealmStorage.self).filter(
-                "(jid == %@ OR accountUUID == %@) AND productId BEGINSWITH %@", jid, uuid.uuidString, "services.")
-            guard !rows.isEmpty else { return }
-            try realm.write { realm.delete(rows) }
-            accounts = accounts.filter { $0.jid != jid }
-            subscribtionsList = subscribtionsList.filter { $0.uuid != uuid }
-            for row in activeSubscriptionRows(in: realm, for: jid) {
-                accounts.insert(AccountSubscriptions(jid: jid, date: row.expires))
-                subscribtionsList.insert(AppSubscribtions(product_id: row.productId, expires: row.expires, uuid: uuid))
-            }
-            if !hasActiveSubsription(for: jid) {
-                AccountGalleryConfiguration(owner: jid).reconcilePremiumGalleryAvailability(isAvailable: false, storageURL: nil)
-            }
-            postPremiumEntitlementDidChange(for: jid)
-        } catch {
-            DDLogDebug("SubscribtionsManager: Failed to withdraw external Premium: \(error.localizedDescription)")
         }
     }
 

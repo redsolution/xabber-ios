@@ -69,20 +69,6 @@ extension CloudStorageViewController: UITableViewDataSource {
                 }
             )
             return cell
-        #if DEBUG && targetEnvironment(simulator)
-        case "simulator_storage":
-            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-            var content = cell.defaultContentConfiguration()
-            content.text = item.title
-            content.textProperties.color = .systemBlue
-            content.textProperties.numberOfLines = 0
-            content.image = UIImage(systemName: "externaldrive.badge.plus")
-            content.imageProperties.tintColor = .systemBlue
-            cell.contentConfiguration = content
-            cell.accessoryType = .disclosureIndicator
-            cell.accessibilityIdentifier = "cloudStorage.simulatorStorage"
-            return cell
-        #endif
         case "delete_files":
             let cell = UITableViewCell(style: .value1, reuseIdentifier: "value1CellReuseID")
             var listContentConfiguration = cell.defaultContentConfiguration()

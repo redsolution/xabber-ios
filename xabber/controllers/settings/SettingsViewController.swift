@@ -54,8 +54,7 @@ struct SettingsCloudStorageQuotaDisplayState: Equatable {
         isRefreshing: Bool,
         lastRefreshFailed: Bool,
         isAvailable: Bool,
-        galleryType: AccountGalleryType? = nil,
-        localTestQuotaBytes: Int? = nil
+        galleryType: AccountGalleryType? = nil
     ) -> SettingsCloudStorageQuotaDisplayState {
         let iconName = galleryType == .premium ? premiumIconName : basicIconName
 
@@ -66,9 +65,6 @@ struct SettingsCloudStorageQuotaDisplayState: Equatable {
             )
         }
 
-        if let localTestQuotaBytes {
-            return state(maximumQuotaText(quotaBytes: localTestQuotaBytes))
-        }
         if hasCachedQuota {
             return state(maximumQuotaText(quotaBytes: quotaBytes))
         }
@@ -883,12 +879,6 @@ class SettingsViewController: BaseViewController {
     }
 
     private func updateCloudStorageQuotaDetailText() {
-        var localTestQuotaBytes: Int?
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled, !jid.isEmpty {
-            localTestQuotaBytes = SimulatorSubscriptionStore.shared.storageMegabytes(jid: jid) * 1024 * 1024
-        }
-        #endif
         cloudStorageQuotaDisplayState = SettingsCloudStorageQuotaDisplayState
             .resolve(
                 hasCachedQuota: cloudStorageHasCachedQuota,
@@ -896,8 +886,7 @@ class SettingsViewController: BaseViewController {
                 isRefreshing: isCloudStorageQuotaRefreshing,
                 lastRefreshFailed: cloudStorageQuotaRefreshFailed,
                 isAvailable: cloudStorageQuotaAvailable,
-                galleryType: AccountGalleryConfiguration(owner: jid).currentGalleryType,
-                localTestQuotaBytes: localTestQuotaBytes
+                galleryType: AccountGalleryConfiguration(owner: jid).currentGalleryType
             )
     }
 

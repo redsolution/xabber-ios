@@ -21,9 +21,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     override func viewDidLoad() {
         super.viewDidLoad()
         applyCabinetAppearance(headerBackground: headerBackground.rawValue)
-        #if DEBUG && targetEnvironment(simulator)
-        if SimulatorServicesMode.enabled { navigationItem.prompt = "Simulator test · no charges" }
-        #endif
         title = ServicesCabinetPresentation.title(for: nil)
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.left"), style: .plain, target: self, action: #selector(backButtonTapped))
         sessionOwner = owner
@@ -139,7 +136,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         let bridge = ServicesCabinetBridge(controller: self)
         self.bridge = bridge
         config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "xabberServices")
-        guard let script = try? ServicesCabinetEmbed.script(cabinetURL: policy.launchURL, simulator: SimulatorServicesMode.enabled) else {
+        guard let script = try? ServicesCabinetEmbed.script(cabinetURL: policy.launchURL) else {
             showStatus("Couldn’t prepare the Services view."); return
         }
         config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -206,23 +203,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     self?.showStatus("Couldn’t authorize Xabber Services. Check your connection and reopen Services.")
                     self?.webView.isHidden = true
                     value = ["status": "error"]
-                #if DEBUG && targetEnvironment(simulator)
-                case "simulatorAPI":
-                    guard SimulatorServicesMode.enabled else { reply(nil, "Simulator mode is disabled."); return }
-                    value = try SimulatorServices.shared.api(jid: jid, method: request["method"] as? String ?? "get",
-                        path: request["url"] as? String ?? "", params: request["params"] as? [String: Any] ?? [:])
-                case "simulatorStorageQuote":
-                    guard SimulatorServicesMode.enabled, let amount = request["gigabytes"] as? Int else { reply(nil, "Choose a simulator storage amount."); return }
-                    value = try Self.json(await service.simulatorStorageQuote(jid: jid, gigabytes: amount))
-                case "simulatorExpirePremium":
-                    guard SimulatorServicesMode.enabled else { reply(nil, "Simulator mode is disabled."); return }
-                    try await service.simulatorExpirePremium(jid: jid)
-                    value = ["status": "expired"]
-                case "simulatorReset":
-                    guard SimulatorServicesMode.enabled else { reply(nil, "Simulator mode is disabled."); return }
-                    service.resetSimulator()
-                    value = ["status": "reset"]
-                #endif
                 case "catalog": value = try Self.json(await service.catalog(jid: jid))
                 case "capabilities": value = ["premiumOffers": true]
                 case "openPremiumOffers":
@@ -349,7 +329,7 @@ private final class ServicesCabinetBridge: NSObject, WKScriptMessageHandlerWithR
 /// Supplies the opener/parent message exchange expected by the unmodified
 /// cabinet, while keeping the actual cabinet as the top-level HTTPS document.
 enum ServicesCabinetEmbed {
-    static func script(cabinetURL: URL, simulator: Bool = false) throws -> String {
+    static func script(cabinetURL: URL) throws -> String {
         var origin = URLComponents()
         origin.scheme = cabinetURL.scheme
         origin.host = cabinetURL.host
@@ -360,7 +340,6 @@ enum ServicesCabinetEmbed {
         (() => {
           const cabinetOrigin = \(originLiteral);
           if (window.location.origin !== cabinetOrigin || window.top !== window) return;
-          \(simulator ? "window.xabberSimulatorServices = true;" : "")
           // The cabinet selects opener first, then parent. A self opener keeps
           // MessageEvent.source equal to its selected host window.
           window.opener = window;

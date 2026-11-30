@@ -33,7 +33,7 @@ enum QuotaInfoCellPresentation {
     static func quotaText(
         used: String,
         quotaBytes: Int,
-        quotaFormatter: (Int) -> String = AccountQuotaStorageItem.beautify(size:)
+        quotaFormatter: (Int) -> String = { AccountQuotaStorageItem.beautify(size: $0, fractionDigits: 0) }
     ) -> String {
         let displayedQuota = quotaBytes < 0 ? "Unlimited" : quotaFormatter(quotaBytes)
         return used + " of ".localizeString(id: "of", arguments: []) + displayedQuota
@@ -74,7 +74,7 @@ private final class CloudStorageQuotaBarView: UIView {
         let rawTotal = usage.values.reduce(0.0) { $0 + Double($1) }
         let safeTotal = Int(min(rawTotal, Double(Int.max)))
         accessibilityValue = QuotaInfoCellPresentation.quotaText(
-            used: AccountQuotaStorageItem.beautify(size: safeTotal),
+            used: AccountQuotaStorageItem.beautify(size: safeTotal, fractionDigits: 0),
             quotaBytes: quotaBytes
         )
         setNeedsDisplay()
@@ -446,7 +446,7 @@ final class QuotaInfoCell: UITableViewCell {
 
     private func apply(_ item: AccountQuotaStorageItem) {
         quotaLabel.text = QuotaInfoCellPresentation.quotaText(
-            used: item.total,
+            used: AccountQuotaStorageItem.beautify(size: item.totalBytes, fractionDigits: 0),
             quotaBytes: item.quotaBytes
         )
         quotaBar.configure(

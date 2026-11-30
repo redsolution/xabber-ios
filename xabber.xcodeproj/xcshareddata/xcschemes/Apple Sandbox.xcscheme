@@ -112,11 +112,7 @@
             isEnabled = "NO">
          </CommandLineArgument>
       </CommandLineArguments>
-      <StoreKitConfigurationFileReference identifier="../../xabber/controllers/settings/xabber_account/XabberSimulator.storekit"/>
       <EnvironmentVariables>
-         <EnvironmentVariable key="DYLD_FRAMEWORK_PATH" value="$(PLATFORM_DIR)/Developer/Library/Frameworks" isEnabled="YES"/>
-         <EnvironmentVariable key="XABBER_SIMULATOR_SERVICES" value="1" isEnabled="YES"/>
-         <EnvironmentVariable key="XABBER_SIMULATOR_DIALOGS" value="1" isEnabled="YES"/>
          <EnvironmentVariable
             key = "CG_CONTEXT_SHOW_BACKTRACE"
             value = "1"
