@@ -1282,6 +1282,8 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                     forPrimaryKey: primary
                   ),
                   let messageElement = Self.syncLastMessage(from: Self.syncMetadata(from: conversation)),
+                  !isHiddenRewritePreview(messageElement, jid: jid, type: conversationType,
+                                          isAccountServer: isAccountServer, in: realm),
                   let projection = LastChatListSyncPreviewParser.projection(
                     owner: owner,
                     conversationPrimary: primary,
@@ -1302,6 +1304,21 @@ class ClientSynchronizationManager: AbstractXMPPManager {
             throw SyncSessionApplyError.invalidated
         }
         routeCanonicalGroupSynchronization(from: acceptedCurrentConversations)
+        if isAccountServer, let account = AccountManager.shared.find(for: owner) {
+            let hints = acceptedCurrentConversations
+                .filter { RewriteV3.syncVersion(in: $0) != nil }
+                .map(\.xmlString)
+            if !hints.isEmpty {
+                account.action { [weak self] user, stream in
+                    guard self?.isCurrentSyncSessionGeneration(expectedGeneration) == true else { return }
+                    for xml in hints {
+                        if let conversation = try? DDXMLElement(xmlString: xml) {
+                            user.msgDeleteManager.observeSyncRewriteVersion(conversation: conversation, stream: stream)
+                        }
+                    }
+                }
+            }
+        }
         if appliedFingerprints.count > 4096 { appliedFingerprints.removeAll(keepingCapacity: true) }
         encryptedPrimaries.forEach { appliedFingerprints.removeValue(forKey: $0) }
         appliedFingerprints.merge(committedFingerprints
@@ -1600,7 +1617,39 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     private static func syncLastMessage(from metadata: DDXMLElement?) -> DDXMLElement? {
         guard let last = metadata?.element(forName: "last-message") else { return nil }
         let messages = SCEReceivePolicy.children(of: last, named: "message", xmlns: "jabber:client")
-        return messages.count == 1 ? messages[0] : nil
+        guard messages.count == 1, !SCEReceivePolicy.hasRewriteControl(messages[0]) else { return nil }
+        return messages[0]
+    }
+
+    private func isHiddenRewritePreview(_ element: DDXMLElement, jid: String,
+                                        type: ConversationType, isAccountServer: Bool, in realm: Realm) -> Bool {
+        if isAccountServer, let date = Self.archivedMessageDate(from: element, owner: owner),
+           MessageDeleteManager.isHiddenByLocalClear(
+                .init(owner: owner, jid: jid, conversationType: type), archivedAt: date, in: realm) {
+            return true
+        }
+        let archive = [.group, .channel].contains(type) ? jid : owner
+        if MessageDeleteManager.isHiddenByCorrection(owner: owner, conversation: jid,
+                                                      message: element, archive: archive, in: realm) { return true }
+        let target = RewriteV3.target(in: element, by: archive)
+        let origin = RewriteV3.origin(in: element)
+        guard target != nil || origin != nil else { return false }
+        let rows = realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@",
+                    owner, jid, type.rawValue)
+        let exact = target.flatMap { rows.filter("archivedId == %@", $0.id).first }
+        let matchingOrigin = origin.flatMap { origin -> MessageStorageItem? in
+            let matches = rows.filter("messageId == %@", origin)
+            guard matches.count == 1, let match = matches.first,
+                  target == nil || match.archivedId.isEmpty else { return nil }
+            return match
+        }
+        guard let stored = exact ?? matchingOrigin else { return false }
+        if stored.isDeleted { return true }
+        guard let storedEdit = stored.editDate else { return false }
+        let incomingEdit = SCEReceivePolicy.children(of: element, named: "replaced", xmlns: RewriteV3.namespace)
+            .first?.attributeStringValue(forName: "stamp")?.xmppDate
+        return incomingEdit.map { $0 < storedEdit } ?? true
     }
 
     private static func normalizedArchiveId(_ value: String?) -> String? {
@@ -2204,7 +2253,9 @@ class ClientSynchronizationManager: AbstractXMPPManager {
             .element(forName: "delivered")?
             .attributeStringValue(forName: "id")
 
-        let messageElement = Self.syncLastMessage(from: metadata)
+        let messageElement = Self.syncLastMessage(from: metadata).flatMap {
+            isHiddenRewritePreview($0, jid: jid, type: conversationType, isAccountServer: isAccountServer, in: realm) ? nil : $0
+        }
         let syncStamp = conversation.attributeDoubleValue(forName: "stamp")
         if let messageElement {
             let message = XMPPMessage(from: messageElement)

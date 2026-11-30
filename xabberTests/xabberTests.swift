@@ -22882,6 +22882,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         transportMessageID: String? = nil,
         sourceFrom: String = "romeo@example.com",
         sourceTo: String = "owner@example.com",
+        archiveOwner: String = "owner@example.com",
         extraSourceXML: String = ""
     ) throws -> XMPPMessage {
         let resultID = resultID ?? "archive-\(index)"
@@ -22889,15 +22890,15 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         let stamp = date?.XMPPFormattedDate ?? "2026-06-04T10:00:00Z"
         let transportMessageID = transportMessageID ?? "message-\(index)"
         let deliveryTime = coherentServerTriple
-            ? "<time xmlns='https://xabber.com/protocol/delivery' by='owner@example.com' stamp='\(stamp)'/>"
+            ? "<time xmlns='https://xabber.com/protocol/delivery' by='\(archiveOwner)' stamp='\(stamp)'/>"
             : ""
         return try XMPPMessage(from: makeElement(xml: """
-        <message to='owner@example.com' from='owner@example.com'>
+        <message to='\(archiveOwner)' from='\(archiveOwner)'>
           <result xmlns='urn:xmpp:mam:2' queryid='\(queryId)' id='\(resultID)'>
             <forwarded xmlns='urn:xmpp:forward:0'>
               <message xmlns='jabber:client' from='\(sourceFrom)' to='\(sourceTo)' type='chat' id='\(transportMessageID)'>
-                <archived xmlns='urn:xmpp:mam:tmp' by='owner@example.com' id='\(stanzaID)'/>
-                <stanza-id xmlns='urn:xmpp:sid:0' by='owner@example.com' id='\(stanzaID)'/>
+                <archived xmlns='urn:xmpp:mam:tmp' by='\(archiveOwner)' id='\(stanzaID)'/>
+                <stanza-id xmlns='urn:xmpp:sid:0' by='\(archiveOwner)' id='\(stanzaID)'/>
                 \(deliveryTime)
                 <origin-id xmlns='urn:xmpp:sid:0' id='message-\(index)'/>
                 <body>\(body ?? String(index))</body>
@@ -23638,169 +23639,64 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         )
     }
 
-    func testQueuedRetractAndRewriteWaitForAllInteractiveChunksWithoutDrainingOrdinaryBacklog() throws {
-        let owner = "owner@example.com"
-        let interactiveQueryId = "mutation-during-interactive-query"
+    func testInvalidatedInteractiveArchiveDoesNotCommitRowsQueuedBeforeCorrection() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let key = ArchiveConversationKey(owner: owner, jid: "romeo@example.com", conversationType: .regular)
+        let oldQuery = "before-rewrite-\(UUID().uuidString)"
+        let newQuery = "after-rewrite-\(UUID().uuidString)"
         let manager = MessageManager(withOwner: owner, activeStream: false)
-        let deleteManager = MessageDeleteManager(withOwner: owner)
         manager.unsubscribeReceiver()
-        manager.messagePersistenceChunkSize = 500
-        manager.archiveQueryIdPersistenceResolver = { $0 == interactiveQueryId }
-        manager.beginArchiveQueryBatch(
-            queryId: interactiveQueryId,
-            priority: .interactive
-        )
-        deleteManager.queuedMessageManagerResolver = { _ in manager }
+        defer { manager.unsubscribeReceiver() }
+        manager.archiveQueryIdPersistenceResolver = { $0 == oldQuery || $0 == newQuery }
 
-        for index in 1...205 {
-            manager.enqueue(try makeQueueItem(index: index))
+        manager.beginArchiveQueryBatch(queryId: oldQuery, priority: .interactive)
+        RewriteArchiveFence.register(owner: owner, queryID: oldQuery)
+        manager.receiveArchived(try makeArchivedMessage(index: 10_001, queryId: oldQuery, sourceTo: owner, archiveOwner: owner))
+        RewriteArchiveFence.invalidate(key)
+
+        let oldPageFlushed = expectation(description: "stale archive batch finished")
+        manager.sealArchiveQueryBatch(queryId: oldQuery, priority: .interactive) { summary in
+            XCTAssertEqual(summary.persistedRows, 0)
+            XCTAssertEqual(summary.failed, 1)
+            oldPageFlushed.fulfill()
         }
-        for index in 1...201 {
-            manager.receiveArchived(try makeArchivedMessage(
-                index: 10_000 + index,
-                queryId: interactiveQueryId
-            ))
+        wait(for: [oldPageFlushed], timeout: 10)
+
+        manager.beginArchiveQueryBatch(queryId: newQuery, priority: .interactive)
+        RewriteArchiveFence.register(owner: owner, queryID: newQuery)
+        manager.receiveArchived(try makeArchivedMessage(index: 10_002, queryId: newQuery, sourceTo: owner, archiveOwner: owner))
+        let newPageFlushed = expectation(description: "replacement archive batch finished")
+        manager.sealArchiveQueryBatch(queryId: newQuery, priority: .interactive) { summary in
+            XCTAssertEqual(summary.persistedRows, 1)
+            newPageFlushed.fulfill()
         }
-
-        let retract = try XMPPMessage(from: makeElement(xml: """
-        <message type='headline' from='example.com' to='\(owner)'>
-          <retract-message xmlns='https://xabber.com/protocol/rewrite#notify'
-                           conversation='romeo@example.com'
-                           type='regular'
-                           id='archive-10001'
-                           version='1'/>
-        </message>
-        """))
-        let rewrite = try XMPPMessage(from: makeElement(xml: """
-        <message type='headline' from='example.com' to='\(owner)'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify'
-                   conversation='romeo@example.com'
-                   type='regular'
-                   id='archive-10002'
-                   version='2'>
-            <message xmlns='jabber:client'
-                     from='romeo@example.com'
-                     to='\(owner)'
-                     type='chat'
-                     id='message-10002'>
-              <stanza-id xmlns='urn:xmpp:sid:0'
-                         by='\(owner)'
-                         id='archive-10002'/>
-              <origin-id xmlns='urn:xmpp:sid:0' id='message-10002'/>
-              <replaced xmlns='https://xabber.com/protocol/rewrite'
-                        stamp='2026-06-04T10:01:00Z'/>
-              <body>edited-target</body>
-            </message>
-          </replace>
-        </message>
-        """))
-
-        let firstOrdinaryChunkStarted = expectation(
-            description: "first ordinary chunk started"
-        )
-        let notificationsAccepted = expectation(
-            description: "queued mutation notifications accepted"
-        )
-        let interactiveFlushFinished = expectation(
-            description: "interactive persistence finished before mutations"
-        )
-        let allowFirstOrdinaryChunk = DispatchSemaphore(value: 0)
-        let eventsLock = NSLock()
-        var events: [String] = []
-        var didBlockFirstChunk = false
-        manager.messagePersistenceChunkObserver = { size, _ in
-            eventsLock.lock()
-            events.append("chunk:\(size)")
-            let shouldBlock = !didBlockFirstChunk
-            didBlockFirstChunk = true
-            eventsLock.unlock()
-            if shouldBlock {
-                firstOrdinaryChunkStarted.fulfill()
-                XCTAssertEqual(
-                    allowFirstOrdinaryChunk.wait(timeout: .now() + 5),
-                    .success
-                )
-            }
-        }
-        defer {
-            allowFirstOrdinaryChunk.signal()
-            manager.messagePersistenceChunkObserver = nil
-            manager.unsubscribeReceiver()
-        }
-
-        manager.subscribeReceiver()
-        wait(for: [firstOrdinaryChunkStarted], timeout: 2)
-
-        // Put both notifications ahead of the persistence pump. The legacy
-        // nil-query storeMessagesNow() executes inline here and drains all 306
-        // remaining rows before the sealed interactive request gets a turn.
-        manager.queue.async {
-            XCTAssertTrue(deleteManager.read(headline: retract))
-            XCTAssertTrue(deleteManager.read(headline: rewrite))
-            notificationsAccepted.fulfill()
-        }
-        manager.sealArchiveQueryBatch(
-            queryId: interactiveQueryId,
-            priority: .interactive
-        ) { summary in
-            XCTAssertEqual(summary.persistedRows, 201)
-            eventsLock.lock()
-            events.append("interactive-finished")
-            eventsLock.unlock()
-            interactiveFlushFinished.fulfill()
-        }
-        allowFirstOrdinaryChunk.signal()
-
-        wait(
-            for: [notificationsAccepted, interactiveFlushFinished],
-            timeout: 10
-        )
-        XCTAssertTrue(
-            waitUntil(timeout: 10) {
-                manager.performMessageQueueSync {
-                    manager.queuedMessages.isEmpty &&
-                    !manager.hasPendingMessages(forQueryId: interactiveQueryId) &&
-                    !manager.isQueuedMessagesDrainScheduled &&
-                    manager.deferredQueuedMutationPersistenceRequests.isEmpty
-                }
-            }
-        )
-
-        eventsLock.lock()
-        let recordedEvents = events
-        eventsLock.unlock()
-        XCTAssertEqual(
-            recordedEvents,
-            [
-                "chunk:100",
-                "chunk:100",
-                "chunk:100",
-                "chunk:1",
-                "interactive-finished",
-                "chunk:100",
-                "chunk:5",
-            ],
-            "queued retract/rewrite must wait for every interactive chunk and must not trigger an unscoped drain"
-        )
+        wait(for: [newPageFlushed], timeout: 10)
 
         let realm = try WRealm.safe()
         realm.refresh()
-        XCTAssertNil(
-            realm.objects(MessageStorageItem.self)
-                .filter("owner == %@ AND archivedId == %@", owner, "archive-10001")
-                .first
+        XCTAssertEqual(Array(realm.objects(MessageStorageItem.self).map(\.archivedId)), ["archive-10002"])
+    }
+
+    func testRewriteFenceSeparatesOwnersPeersAndConversationTypes() {
+        let owner = "owner-\(UUID().uuidString)@example.com"
+        let affected = ArchiveConversationKey(owner: owner, jid: "peer@example.com", conversationType: .regular)
+        let omemo = ArchiveConversationKey(owner: owner, jid: "peer@example.com", conversationType: .omemo)
+        let otherPeer = ArchiveConversationKey(owner: owner, jid: "other@example.com", conversationType: .regular)
+        let otherOwner = ArchiveConversationKey(
+            owner: "second-\(owner)", jid: "peer@example.com", conversationType: .regular
         )
-        XCTAssertEqual(
-            realm.objects(MessageStorageItem.self)
-                .filter("owner == %@ AND archivedId == %@", owner, "archive-10002")
-                .first?
-                .body,
-            "edited-target"
-        )
-        XCTAssertEqual(
-            realm.objects(MessageStorageItem.self).count,
-            405
-        )
+        RewriteArchiveFence.register(owner: owner, queryID: "before")
+        RewriteArchiveFence.invalidate(affected)
+        RewriteArchiveFence.register(owner: owner, queryID: "after")
+        RewriteArchiveFence.register(owner: owner, queryID: "before")
+
+        XCTAssertFalse(RewriteArchiveFence.permits(affected, queryIDs: ["before"]))
+        XCTAssertFalse(RewriteArchiveFence.permits(affected, queryIDs: ["untracked"]))
+        XCTAssertFalse(RewriteArchiveFence.permits(affected, queryIDs: ["before", "after"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(affected, queryIDs: ["after"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(omemo, queryIDs: ["before"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(otherPeer, queryIDs: ["before"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(otherOwner, queryIDs: ["before"]))
     }
 
     func testAlreadyEnqueuedOrdinaryDrainYieldsWhenInteractiveBatchSealsBeforeExecution() throws {
@@ -27531,7 +27427,7 @@ final class ClientSynchronizationManagerTests: XCTestCase {
           <query xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
             <conversation pinned='0' stamp='1776840442469439' status='active' type='urn:xabber:xen:0' jid='notifications.redsolution.com'>
               <metadata node='https://xabber.com/protocol/rewrite'>
-                <retract version='263'/>
+                <query xmlns='https://xabber.com/protocol/rewrite' version='263'/>
               </metadata>
               <metadata node='https://xabber.com/protocol/synchronization'>
                 <unread after='1776509222888890' count='5'/>
@@ -32187,28 +32083,29 @@ final class MessageDeleteManagerRegressionTests: XCTestCase {
         XMPPIQ(from: try makeElement(xml: xml))
     }
 
-    func testSuccessfulDeleteReadClearsQueryTracking() throws {
-        let manager = MessageDeleteManager(withOwner: "owner@example.com")
-        let elementId = "RRR: success"
+    private final class RewriteTestStream: XMPPStream {
+        var sent: XMPPIQ?
+        override var isAuthenticated: Bool { true }
+        override func send(_ element: DDXMLElement) { sent = XMPPIQ(from: element) }
+    }
 
-        manager.queryIds.insert(elementId)
-        manager.itemsQuery.insert(
-            MessageDeleteManager.Item(
-                "",
-                kind: .retract,
-                messageId: "message-1",
-                iqId: elementId,
-                callback: nil
-            )
-        )
+    func testSuccessfulDeleteReadCorrelatesSenderAndCompletesOnce() throws {
+        let owner = "owner@example.com"
+        let manager = MessageDeleteManager(withOwner: owner)
+        let stream = RewriteTestStream()
+        stream.myJID = XMPPJID(string: owner + "/phone")
+        var outcomes: [Bool] = []
 
-        let iq = try makeIQ(xml: """
-        <iq type='result' id='\(elementId)'/>
-        """)
-
-        XCTAssertTrue(manager.read(withIQ: iq))
-        XCTAssertEqual(manager.queryIds.count, 0)
-        XCTAssertEqual(manager.itemsQuery.count, 0)
+        manager.deleteAllMessages(stream, jid: "romeo@example.com", conversationType: .regular) { _, success in
+            outcomes.append(success)
+        }
+        let id = try XCTUnwrap(stream.sent?.elementID)
+        let foreign = try makeIQ(xml: "<iq type='result' id='\(id)' from='attacker@example.net'/>")
+        let accepted = try makeIQ(xml: "<iq type='result' id='\(id)' from='\(owner)'/>")
+        XCTAssertFalse(manager.read(withIQ: foreign, sourceStream: stream))
+        XCTAssertTrue(manager.read(withIQ: accepted, sourceStream: stream))
+        XCTAssertFalse(manager.read(withIQ: accepted, sourceStream: stream))
+        XCTAssertEqual(outcomes, [true])
     }
 
     func testRewriteNotificationPersistsNewMediaIndexRow() throws {
@@ -32231,18 +32128,25 @@ final class MessageDeleteManagerRegressionTests: XCTestCase {
         stored.date = Date(timeIntervalSince1970: 10)
         stored.sentDate = stored.date
         stored.conversationType = .regular
+        stored.originalStanza = try XMPPMessage(from: makeElement(xml: """
+        <message xmlns='jabber:client' from='\(opponent)' to='\(owner)' type='chat' id='rewrite-media-message-1'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(archivedID)'/>
+          <body>before edit</body>
+        </message>
+        """))
         try realm.write {
             realm.add(stored, update: .modified)
+            stored.storeStanza(in: realm)
         }
 
         let sourceURL = "https://files.example.com/rewrite-photo.jpg"
         let rewrite = try XMPPMessage(from: makeElement(xml: """
-        <message type='headline' from='example.com' to='\(owner)'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify'
+        <message xmlns='jabber:client' type='headline' from='example.com' to='\(owner)'>
+          <replace xmlns='https://xabber.com/protocol/rewrite'
                    conversation='\(opponent)'
-                   type='regular'
-                   id='\(archivedID)'
                    version='2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(archivedID)'/>
+            <replacement>
             <message xmlns='jabber:client'
                      from='\(opponent)'
                      to='\(owner)'
@@ -32265,6 +32169,7 @@ final class MessageDeleteManagerRegressionTests: XCTestCase {
                 </file-sharing>
               </reference>
             </message>
+            </replacement>
           </replace>
         </message>
         """))
@@ -33292,11 +33197,12 @@ final class FavoritesFeatureTests: XCTestCase {
             archivedId: "archive-saved-delete-all-omemo"
         )
 
-        MessageDeleteManager(withOwner: owner).deleteAllMessages(
-            CapturingXMPPStream(),
+        try MessageDeleteManager.hideConversation(
+            owner: owner,
             jid: favoritesJid,
-            conversationType: .saved,
-            callback: nil
+            type: .saved,
+            through: .distantFuture,
+            in: WRealm.safe()
         )
 
         XCTAssertTrue(currentSaved.isDeleted)
@@ -33307,7 +33213,7 @@ final class FavoritesFeatureTests: XCTestCase {
         XCTAssertFalse(encrypted.isDeleted)
     }
 
-    func testSavedDeleteAllUsesServerRewriteWhenAvailable() throws {
+    func testSavedDeleteAllDeclinesUnknownArchiveAuthority() throws {
         try seedLastChat(jid: favoritesJid, conversationType: .saved)
         try seedMessage(
             opponent: favoritesJid,
@@ -33325,20 +33231,13 @@ final class FavoritesFeatureTests: XCTestCase {
             stream,
             jid: favoritesJid,
             conversationType: .saved,
-            callback: nil
+            callback: { _, success in XCTAssertFalse(success) }
         )
 
-        let iq = XMPPIQ(from: try XCTUnwrap(sentElement))
-        let retract = try XCTUnwrap(iq.element(forName: "retract-all"))
-        XCTAssertEqual(retract.attributeStringValue(forName: "conversation"), favoritesJid)
-        XCTAssertEqual(
-            retract.attributeStringValue(forName: "type"),
-            ClientSynchronizationManager.ConversationType.saved.rawValue
-        )
-        XCTAssertTrue(["0", "false"].contains(retract.attributeStringValue(forName: "symmetric") ?? ""))
+        XCTAssertNil(sentElement)
     }
 
-    func testSavedIndividualRetractUsesFavoritesConversation() throws {
+    func testSavedIndividualRetractHidesLocallyWithoutSendingToUnknownAuthority() throws {
         let message = try seedMessage(
             opponent: favoritesJid,
             conversationType: .saved,
@@ -33355,17 +33254,11 @@ final class FavoritesFeatureTests: XCTestCase {
             stream,
             primary: message.primary,
             symmetric: false,
-            callback: nil
+            callback: { _, success in XCTAssertFalse(success) }
         )
 
-        let iq = XMPPIQ(from: try XCTUnwrap(sentElement))
-        let retract = try XCTUnwrap(iq.element(forName: "retract-message"))
-        XCTAssertEqual(retract.attributeStringValue(forName: "conversation"), favoritesJid)
-        XCTAssertEqual(
-            retract.attributeStringValue(forName: "type"),
-            ClientSynchronizationManager.ConversationType.saved.rawValue
-        )
-        XCTAssertEqual(retract.attributeStringValue(forName: "id"), "archive-saved-individual-retract")
+        XCTAssertNil(sentElement)
+        XCTAssertTrue(message.isDeleted)
     }
 
     func testBuildForwardMessageTargetsFavoritesNodeAndAddsForwardReference() throws {

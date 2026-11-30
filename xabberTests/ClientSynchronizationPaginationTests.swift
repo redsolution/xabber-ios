@@ -1887,17 +1887,20 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         try realm.write { realm.add(stored, update: .modified) }
         let message = XMPPMessage(from: try makeElement("""
         <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(jid)'
-                   type='urn:xmpp:omemo:2' id='edited-archive' version='2'>
-            <message xmlns='jabber:client' from='\(jid)' to='\(owner)' id='edited-provenance'>
+          <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(jid)' version='2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='edited-archive'/>
+            <replacement><message xmlns='jabber:client' from='\(jid)' to='\(owner)' id='edited-provenance'>
               <encrypted xmlns='urn:xmpp:omemo:2'><header sid='42'/></encrypted>
               <body>Checked new text</body>
               <replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-10-02T00:00:00Z'/>
               <omemo-result__system result='true'/>
-            </message>
+            </message></replacement>
           </replace>
         </message>
         """))
+        stored.originalStanza = try XMPPMessage(xmlString: "<message xmlns='jabber:client'><stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='edited-archive'/></message>")
+        try realm.write { stored.storeStanza(in: realm) }
+        stored.originalStanza = nil
         let manager = MessageDeleteManager(withOwner: owner)
         XCTAssertTrue(manager.readRewriteNotify(message))
         XCTAssertEqual(stored.body, "Original text")
@@ -1942,7 +1945,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count, 1)
     }
 
-    func testSCEPrefixedRetractUserAndAllUseExpandedQName() throws {
+    func testLegacyRetractUserIsIgnoredAndPrefixedV3RetractAllIsAccepted() throws {
         let manager = MessageDeleteManager(withOwner: owner)
         let user = XMPPMessage(from: try makeElement("""
         <message xmlns='jabber:client' type='headline' from='example.com' to='\(owner)'>
@@ -1950,11 +1953,11 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
                           conversation='retract-peer@example.com' version='user-version'/>
         </message>
         """))
-        XCTAssertTrue(manager.readRetractUserNotify(user))
-        XCTAssertEqual(manager.version, "user-version")
+        XCTAssertFalse(manager.read(headline: user))
+        XCTAssertEqual(manager.version, "")
         let all = XMPPMessage(from: try makeElement("""
         <message xmlns='jabber:client' type='headline' from='example.com' to='\(owner)'>
-          <r:retract-all xmlns:r='https://xabber.com/protocol/rewrite#notify'
+          <r:retract-all xmlns:r='https://xabber.com/protocol/rewrite'
                         conversation='retract-peer@example.com' type='urn:xabber:chat' version='all-version'/>
         </message>
         """))

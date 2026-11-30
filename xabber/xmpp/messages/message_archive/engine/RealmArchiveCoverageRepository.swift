@@ -179,6 +179,8 @@ final class RealmArchiveCoverageRepository:
         freshnessToken: ArchiveFreshnessToken
     ) async throws -> ArchiveRepositoryCommit {
         try await perform { realm in
+            guard RewriteArchiveFence.permits(request.conversation, queryIDs: [request.queryID])
+            else { throw ArchiveCoverageRepositoryError.staleSyncHead }
             if page.isAuthoritativeEmpty {
                 try realm.write {
                     let chat = try Self.validateFirstPageSyncClaim(request, in: realm)
@@ -718,6 +720,9 @@ final class RealmArchiveCoverageRepository:
                 throw ArchiveCoverageRepositoryError.storageFailure
             }
             let generation: UInt64 = try realm.write {
+                let queryIDs = [exactPage, olderPage, newerPage].map { $0.queryID ?? "" }
+                guard RewriteArchiveFence.permits(intent.conversation, queryIDs: queryIDs)
+                else { throw ArchiveCoverageRepositoryError.staleSyncHead }
                 let storage = ConversationArchiveCoverageStorageItem.ensure(
                     key: intent.conversation,
                     in: realm
@@ -1066,6 +1071,8 @@ final class RealmArchiveCoverageRepository:
     private static func validateFirstPageSyncClaim(
         _ request: ArchiveTransportRequest, in realm: Realm
     ) throws -> LastChatsStorageItem? {
+        guard RewriteArchiveFence.permits(request.conversation, queryIDs: [request.queryID])
+        else { throw ArchiveCoverageRepositoryError.staleSyncHead }
         guard startsFirstPage(request.locator) || request.firstPageSyncClaim != nil else { return nil }
         let chat = syncChat(request.conversation, in: realm)
         let head = chat?.archiveSyncHead

@@ -799,144 +799,65 @@ extension MessageManager {
         references: [MessageReferenceStorageItem] = [],
         groupMentionIntent: GroupMessageMentionIntent? = nil,
         groupMentionSenderRole: GroupMemberRole? = nil,
-        groupMentionAllCapabilityGranted: Bool = false
+        groupMentionAllCapabilityGranted: Bool = false,
+        completion: ((String?, Bool) -> Void)? = nil
     ) -> Bool {
         do {
-            let realm = try  WRealm.safe()
-            if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                guard instance.owner == self.owner, instance.outgoing, instance.displayAs != .sticker,
-                      optOutAllowsOutgoing(to: instance.opponent) else { return false }
-                let stanzaId = instance.archivedId
-                let conversationType = instance.conversationType
-                if let raw = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
-                   raw.owner != self.owner { return false }
-                let original = try Self.originalMessageForEdit(instance, in: realm)
-                let hasStoredForwards = !instance.inlineForwards.isEmpty || instance.references.contains { $0.kind == .forward }
-                let isPreparedUnit = instance.systemMetadata?["forwardPreparedVersion"] as? Int == 1
-                let directForwardMarkers = original.map { message in
-                    SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references").filter {
-                        ($0.children ?? []).compactMap { $0 as? DDXMLElement }.contains { $0.localName == "forwarded" }
-                    }
-                } ?? []
-                let preservesPreparedContent = isPreparedUnit || hasStoredForwards || !directForwardMarkers.isEmpty
-                if preservesPreparedContent {
-                    guard realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza") != nil,
-                          let original, original.from?.bare == self.owner, original.to?.bare == instance.opponent else { return false }
-                    if hasStoredForwards && directForwardMarkers.isEmpty { return false }
-                }
-                let editedReferences = references.map { reference -> MessageReferenceStorageItem in
-                    let detached = MessageReferenceStorageItem(value: reference)
-                    if reference.realm != nil { detached.primary = UUID().uuidString }
-                    detached.temporaryData = reference.temporaryData
-                    detached.pendingMediaAttachment = reference.pendingMediaAttachment
-                    return detached
-                }
-                editedReferences.forEach {
-                    $0.owner = self.owner
-                    $0.jid = instance.opponent
-                    $0.messageId = primary
-                    $0.conversationType = conversationType
-                    $0.sentDate = Date()
-                }
-                let preservedForwardEdit: XMPPMessage?
-                if preservesPreparedContent, let original {
-                    let projection = MessageStorageItem()
-                    projection.references.append(objectsIn: editedReferences)
-                    projection.groupMentionIntent = groupMentionIntent
-                    projection.groupMentionSenderRole = groupMentionSenderRole
-                    projection.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
-                    preservedForwardEdit = try Self.messageByEditingForwardComment(original, body: body,
-                        references: projection.createReferences(), mentions: projection.createMentionsElement())
-                } else {
-                    preservedForwardEdit = nil
-                }
-                try realm.write {
-                    instance.groupMentionIntent = groupMentionIntent
-                    instance.groupMentionSenderRole = groupMentionSenderRole
-                    instance.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
-                    if let preservedForwardEdit {
-                        let pending = instance.editMessage(preservedForwardEdit, editDate: Date())
-                        MessageStorageItem.persistPendingMediaAttachments(pending, forMessagePrimary: instance.primary, in: realm)
-                        instance.storeStanza(in: realm)
-                    } else {
-                    instance.legacyBody = body
-                    instance.body = body
-                    instance.references
-                        .filter { [.markup, .mention, .quote].contains($0.kind) }
-                        .compactMap { instance.references.index(of: $0) }
-                        .sorted(by: >)
-                        .forEach { instance.references.remove(at: $0) }
-                    instance.references.append(objectsIn: editedReferences)
-                    }
-                    instance.messageError = "Editing".localizeString(id: "editing", arguments: [])
-                    instance.editDate = Date()
-                }
-                let message = preservedForwardEdit ?? XMPPMessage(from: DDXMLElement(name: "message", xmlns: "jabber:client"))
-                if preservedForwardEdit == nil {
-                if let original {
-                    for name in ["type", "id", "from", "to"] {
-                        if let value = original.attributeStringValue(forName: name) {
-                            message.addAttribute(withName: name, stringValue: value)
-                        }
-                    }
-                    if let origin = SCEReceivePolicy.children(of: original, named: "origin-id", xmlns: "urn:xmpp:sid:0").first {
-                        message.addChild(origin.copy() as! DDXMLElement)
-                    }
-                } else if !conversationType.isEncrypted {
-                    // Preserve the existing ordinary-message fallback.
-                    message.addAttribute(withName: "type", stringValue: conversationType == .group ? "groupchat" : "chat")
-                    message.addAttribute(withName: "id", stringValue: instance.messageId)
-                    message.addAttribute(withName: "from", stringValue: self.owner)
-                    message.addAttribute(withName: "to", stringValue: instance.opponent)
-                    message.addOriginId(instance.messageId)
-                }
-                if conversationType.isEncrypted {
-                    // The server targets the archived stanza by replace.id and
-                    // retains its routing identifiers. Recover known bare
-                    // bindings when original XML is unavailable or incomplete;
-                    // do not synthesize an old XML id, resource or thread.
-                    if message.attributeStringValue(forName: "from") == nil {
-                        message.addAttribute(withName: "from", stringValue: self.owner)
-                    }
-                    if message.attributeStringValue(forName: "to") == nil {
-                        message.addAttribute(withName: "to", stringValue: instance.opponent)
-                    }
-                }
-                if let thread = original.flatMap({ SCEReceivePolicy.children(of: $0, named: "thread", xmlns: "jabber:client").first }) {
-                    message.addChild(thread.copy() as! DDXMLElement)
-                }
-                // KissXML's addBody creates a namespace-less DOM node even
-                // under a jabber:client message. Bind the QName explicitly for
-                // the common SCE sender's validation before serialization.
-                let editedBody = DDXMLElement(name: "body", xmlns: "jabber:client")
-                editedBody.stringValue = body
-                message.addChild(editedBody)
-                if let mentions = instance.createMentionsElement() {
-                    message.addChild(mentions)
-                }
-                instance.createReferences().forEach {
-                    message.addChild($0)
-                }
-                }
-                let stanzaIdElement = DDXMLElement(name: "stanza-id", xmlns: "urn:xmpp:sid:0")
-                stanzaIdElement.addAttribute(withName: "by",
-                                             stringValue: instance.groupchatMetadata != nil ? instance.opponent : self.owner)
-                stanzaIdElement.addAttribute(withName: "id",
-                                             stringValue: stanzaId)
-                message.addChild(stanzaIdElement)
-                XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
-                    session.retract?.editMessage(stream, primary: primary, editedMessage: message, conversationType: conversationType)
-                }, fail: {
-                    AccountManager.shared.find(for: self.owner)?.action({ (user, stream) in
-                        user.msgDeleteManager.editMessage(stream, primary: primary, editedMessage: message, conversationType: conversationType)
-                    })
-                })
-                return true
+            let realm = try WRealm.safe()
+            guard let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+                  instance.owner == self.owner, instance.outgoing, !instance.isDeleted,
+                  instance.displayAs != .sticker, optOutAllowsOutgoing(to: instance.opponent),
+                  let original = try Self.originalMessageForEdit(instance, in: realm),
+                  let archive = MessageDeleteManager.archiveJID(for: instance),
+                  RewriteV3.target(in: original, by: archive) != nil else { return false }
+            let conversationType = instance.conversationType
+            let projection = MessageStorageItem()
+            projection.groupMentionIntent = groupMentionIntent
+            projection.groupMentionSenderRole = groupMentionSenderRole
+            projection.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
+            for reference in references {
+                let detached = MessageReferenceStorageItem(value: reference)
+                detached.temporaryData = reference.temporaryData
+                detached.pendingMediaAttachment = reference.pendingMediaAttachment
+                detached.owner = self.owner
+                detached.jid = instance.opponent
+                detached.messageId = primary
+                detached.conversationType = conversationType
+                projection.references.append(detached)
             }
+            let draft = try Self.messageByEditingForwardComment(
+                original,
+                body: body,
+                references: projection.createReferences(),
+                mentions: projection.createMentionsElement()
+            )
+            SCEReceivePolicy.children(of: draft, named: "replaced", xmlns: MessageDeleteManager.namespace)
+                .forEach { $0.detach() }
+            if !instance.inlineForwards.isEmpty && admittedInlineForwardReferences(in: draft).isEmpty {
+                return false
+            }
+            XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
+                guard let manager = session.retract else {
+                    completion?(MessageDeleteManager.rewriteUnavailable, false)
+                    return
+                }
+                manager.editMessage(stream, primary: primary, editedMessage: draft,
+                                    conversationType: conversationType, callback: completion)
+            }, fail: {
+                guard let account = AccountManager.shared.find(for: self.owner) else {
+                    completion?(MessageDeleteManager.rewriteUnavailable, false)
+                    return
+                }
+                account.action { (user, stream) in
+                    user.msgDeleteManager.editMessage(stream, primary: primary, editedMessage: draft,
+                                                     conversationType: conversationType, callback: completion)
+                }
+            })
+            return true
         } catch {
             DDLogDebug("MessageManager: edit admission rejected: \(error.localizedDescription)")
+            return false
         }
-        return false
     }
 
     private static func originalMessageForEdit(_ instance: MessageStorageItem, in realm: Realm) throws -> XMPPMessage? {

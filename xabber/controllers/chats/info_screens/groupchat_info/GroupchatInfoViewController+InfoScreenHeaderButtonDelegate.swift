@@ -439,58 +439,33 @@ extension GroupchatInfoViewController: InfoScreenHeaderDelegate {
             cancel: "Cancel".localizeString(id: "cancel", arguments: []),
             values: deleteItems,
             animated: true
-        ) { (value) in
-            switch value {
-            case "delete":
-                self.view.makeToastActivity(ToastPosition.center)
-                XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
-                    session.retract?.deleteMessageGroupchat(stream, chat: self.jid)
-                    { (error, result) in
-                        DispatchQueue.main.async {
-                            self.view.hideToastActivity()
-                        }
-                        if result {
-                            DispatchQueue.main.async {
-                                self.view.makeToast("All message history for this chat was deleted".localizeString(id: "groupchats_message_history_deleted_message", arguments: []))
-                                self.navigationController?.popToRootViewController(animated: true)
-                            }
-                        } else {
-                            DispatchQueue.main.async {
-                                if let error = error {
-                                    self.view.makeToast("Internal error: \(error)".localizeString(id: "message_manager_internal_error_message", arguments: ["\(error)"]))
-                                }
-                            }
-                        }
-                    }
-                }, fail: {
-                    AccountManager.shared.find(for: self.owner)?.action({ (user, stream) in
-                        user.msgDeleteManager
-                            .deleteMessageGroupchat(stream, chat: self.jid)
-                            { (error, result) in
-                                DispatchQueue.main.async {
-                                    self.view.hideToastActivity()
-                                }
-                                if result {
-                                    DispatchQueue.main.async {
-                                        self.view.makeToast("All message history for this chat was deleted".localizeString(id: "groupchats_message_history_deleted_message", arguments: []))
-                                        self.navigationController?.popToRootViewController(animated: true)
-                                    }
-                                } else {
-                                    DispatchQueue.main.async {
-                                        if let error = error {
-                                            self.view.makeToast("Internal error: \(error)".localizeString(id: "message_manager_internal_error_message", arguments: ["\(error)"]))
-                                        }
-                                    }
-                                }
-                            }
-                    })
-                })
-            default:
-                break
+        ) { [weak self] value in
+            guard value == "delete", let self else { return }
+            let owner = self.owner
+            let jid = self.jid
+            let boundary = Date()
+            do {
+                let realm = try WRealm.safe()
+                try MessageDeleteManager.hideConversation(owner: owner, jid: jid, type: .group,
+                                                          through: boundary, in: realm)
+            } catch {
+                ToastPresenter().presentError(message: MessageDeleteManager.rewriteUnavailable)
+                return
+            }
+            self.navigationController?.popToRootViewController(animated: true)
+
+            guard let account = AccountManager.shared.find(for: owner) else {
+                ToastPresenter().presentError(message: MessageDeleteManager.rewriteUnavailable)
+                return
+            }
+            account.action { user, stream in
+                user.msgDeleteManager.deleteMessageGroupchat(stream, chat: jid, confirmedThrough: boundary) { error, _ in
+                    if let error { DispatchQueue.main.async { ToastPresenter().presentError(message: error) } }
+                }
             }
         }
     }
-    
+
     func exportHistory() {
         self.view.makeToast("History export is not implemented yet".localizeString(id: "history_export_not_implemented", arguments: []))
     }

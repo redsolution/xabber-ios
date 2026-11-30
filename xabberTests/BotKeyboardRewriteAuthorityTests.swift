@@ -34,22 +34,32 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         keyboard.kind = .keyboard
         row.references.append(keyboard)
         let realm = try WRealm.safe()
-        try realm.write { realm.add(row) }
+        row.originalStanza = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(peer)' to='\(owner)' id='\(id)' type='chat'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(type == .regular ? owner : peer)' id='same-archive-id'/>
+          <body>before</body>
+        </message>
+        """)
+        try realm.write {
+            realm.add(row)
+            row.storeStanza(in: realm)
+        }
         return row
     }
 
-    private func notification(from: String, conversation: String = "bot@example.test", type: String = "regular",
+    private func notification(from: String, conversation: String = "bot@example.test", type: String = "urn:xabber:chat",
                               body: String = "after", childFrom: String = "bot@example.test",
                               extra: String = "") throws -> XMPPMessage {
         let document = try DDXMLDocument(xmlString: """
         <message xmlns='jabber:client' type='headline' from='\(from)' to='\(owner)'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify'
-                   conversation='\(conversation)' type='\(type)' id='same-archive-id' version='new-version'>
-            <message from='\(childFrom)' to='\(owner)'>
+          <replace xmlns='https://xabber.com/protocol/rewrite'
+                   conversation='\(conversation)' version='new-version'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='same-archive-id'/>
+            <replacement><message xmlns='jabber:client' from='\(childFrom)' to='\(owner)'>
               <body xml:lang='ru'>\(body)</body>
               \(extra)
               <replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-01-01T00:00:00Z'/>
-            </message>
+            </message></replacement>
           </replace>
         </message>
         """, options: 0)
@@ -86,10 +96,10 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
 
     private func retractAll(from: String? = nil, to: String? = nil,
                             conversation: String = "bot@example.test",
-                            type: String = "regular", version: String = "v2") throws -> XMPPMessage {
+                            type: String = "urn:xabber:chat", version: String = "v2") throws -> XMPPMessage {
         let document = try DDXMLDocument(xmlString: """
         <message xmlns='jabber:client' type='headline' from='\(from ?? owner)' to='\(to ?? owner)'>
-          <retract-all xmlns='https://xabber.com/protocol/rewrite#notify'
+          <retract-all xmlns='https://xabber.com/protocol/rewrite'
             conversation='\(conversation)' type='\(type)' version='\(version)'/>
         </message>
         """, options: 0)
@@ -155,7 +165,7 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
             let row = startRow(owner: owner, peer: peer, id: receipt.messageID)
             try realm.write { realm.add([receipt, row] as [Object], update: .modified) }
             let packet = try retractAll(from: from, to: to, version: version)
-            if version.isEmpty { packet.element(forName: "retract-all", xmlns: "https://xabber.com/protocol/rewrite#notify")?.removeAttribute(forName: "version") }
+            if version.isEmpty { packet.element(forName: "retract-all", xmlns: "https://xabber.com/protocol/rewrite")?.removeAttribute(forName: "version") }
 
             _ = MessageDeleteManager(withOwner: owner).readRetractAllNotify(packet)
 
@@ -264,8 +274,10 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         try realm.write { XCTAssertTrue(BotReplyKeyboardBoundaryStore.advance(otherSource, in: realm)) }
         let document = try DDXMLDocument(xmlString: """
         <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
-          <retract-message xmlns='https://xabber.com/protocol/rewrite#notify'
-            conversation='\(peer)' type='regular' id='same-archive-id' version='v2'/>
+          <retract-message xmlns='https://xabber.com/protocol/rewrite'
+            conversation='\(peer)' version='v2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='same-archive-id'/>
+          </retract-message>
         </message>
         """, options: 0)
         documents.append(document)
@@ -285,6 +297,7 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         removedMessage.owner = owner
         removedMessage.opponent = peer
         removedMessage.conversationType = .regular
+        removedMessage.archivedId = "removed-sid"
         let keptMessage = MessageStorageItem()
         keptMessage.primary = "kept-message"
         keptMessage.owner = otherOwner
@@ -294,6 +307,7 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         removedRef.owner = owner
         removedRef.jid = peer
         removedRef.conversationType = .regular
+        removedMessage.references.append(removedRef)
         let keptRef = MessageReferenceStorageItem()
         keptRef.owner = otherOwner
         keptRef.jid = peer
@@ -302,8 +316,8 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         try realm.write { realm.add(rows) }
         let document = try DDXMLDocument(xmlString: """
         <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
-          <retract-all xmlns='https://xabber.com/protocol/rewrite#notify'
-            conversation='\(peer)' type='regular' version='v2'/>
+          <retract-all xmlns='https://xabber.com/protocol/rewrite'
+            conversation='\(peer)' type='urn:xabber:chat' version='v2'/>
         </message>
         """, options: 0)
         documents.append(document)
@@ -327,5 +341,140 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         let body = try XCTUnwrap(document.rootElement()?.element(forName: "body"))
         let language = body.attributes?.first { $0.localName == "lang" && $0.uri == "http://www.w3.org/XML/1998/namespace" }?.stringValue
         XCTAssertEqual(language, "ru", "stored XML: \(xml); attributes: \(body.attributes ?? [])")
+    }
+
+    private final class ReplayStream: XMPPStream {
+        private(set) var sent: [XMPPIQ] = []
+        override var isAuthenticated: Bool { true }
+        override func send(_ element: DDXMLElement) {
+            if let iq = element as? XMPPIQ { sent.append(iq) }
+        }
+    }
+
+    func testReplayAdvancesCursorOnlyAtMatchingIQBarrier() throws {
+        let realm = try WRealm.safe()
+        let manager = MessageDeleteManager(withOwner: owner)
+        let stream = ReplayStream()
+        stream.myJID = XMPPJID(string: owner + "/test")
+        manager.enable(stream)
+        let bootstrap = try XCTUnwrap(stream.sent.last?.elementID)
+        let seed = XMPPIQ(iqType: .result, to: nil, elementID: bootstrap,
+                          child: RewriteV3.query(version: "z-first", max: nil))
+        XCTAssertTrue(manager.read(withIQ: seed, sourceStream: stream))
+        XCTAssertEqual(manager.version, "z-first")
+
+        let row = try message(type: .regular, id: "regular-replay")
+        manager.clearSession()
+        manager.enable(stream, maxItems: 2)
+        let query = try XCTUnwrap(stream.sent.last)
+        let queryElement = try XCTUnwrap(query.element(forName: "query", xmlns: RewriteV3.namespace))
+        XCTAssertEqual(queryElement.attributeStringValue(forName: "version"), "z-first")
+        XCTAssertEqual(queryElement.attributeStringValue(forName: "max"), "2")
+        XCTAssertTrue(manager.read(headline: try notification(from: owner), sourceStream: stream))
+        XCTAssertEqual(row.body, "after")
+        XCTAssertEqual(manager.version, "z-first")
+
+        let barrier = XMPPIQ(iqType: .result, to: nil, elementID: query.elementID, child: nil)
+        let otherStream = ReplayStream()
+        otherStream.myJID = stream.myJID
+        XCTAssertTrue(manager.read(withIQ: barrier, sourceStream: otherStream))
+        XCTAssertEqual(manager.version, "z-first")
+        XCTAssertTrue(manager.read(withIQ: barrier, sourceStream: stream))
+        XCTAssertEqual(manager.version, "new-version")
+        XCTAssertEqual(realm.objects(BotCorrectionCheckpoint.self).filter("owner == %@", owner).count, 1)
+    }
+
+    func testGroupArchiveRetractionDoesNotMutatePersonalArchive() throws {
+        let realm = try WRealm.safe()
+        let groupJID = "group@rooms.example.test"
+        let group = GroupSnapshotStorageItem()
+        group.primary = "first-group"
+        group.owner = owner
+        group.groupJID = groupJID
+        let directRow = try message(type: .regular, id: "personal-copy")
+        let groupRow = MessageStorageItem()
+        groupRow.primary = "group-only"
+        groupRow.owner = owner
+        groupRow.opponent = groupJID
+        groupRow.archivedId = "same-archive-id"
+        groupRow.conversationType = .group
+        try realm.write { realm.add(group); realm.add(groupRow) }
+        let headline = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(groupJID)' to='\(owner)'>
+          <retract-archive xmlns='https://xabber.com/protocol/rewrite' version='group-version'/>
+        </message>
+        """)
+        let manager = MessageDeleteManager(withOwner: owner)
+        XCTAssertTrue(manager.read(headline: headline))
+        XCTAssertTrue(groupRow.isInvalidated)
+        XCTAssertFalse(directRow.isInvalidated)
+        XCTAssertEqual(manager.version, "")
+        let groupCheckpoint = realm.objects(BotCorrectionCheckpoint.self)
+            .filter("owner == %@ AND archive == %@", owner, groupJID).first
+        XCTAssertEqual(groupCheckpoint?.cursor, "group-version")
+    }
+
+    func testUntypedInvalidationPurgesEveryTypeWithoutTouchingOtherConversation() throws {
+        let realm = try WRealm.safe()
+        let plain = try message(type: .regular, id: "regular-reset")
+        let encrypted = try message(type: .omemo, id: "encrypted-reset")
+        let unrelated = try message(type: .regular, id: "unrelated-reset")
+        try realm.write { unrelated.opponent = "third@example.test" }
+        let headline = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
+          <invalidate xmlns='https://xabber.com/protocol/rewrite' conversation='\(peer)' version='v-reset'/>
+        </message>
+        """)
+        XCTAssertTrue(MessageDeleteManager(withOwner: owner).read(headline: headline))
+        XCTAssertTrue(plain.isInvalidated)
+        XCTAssertTrue(encrypted.isInvalidated)
+        XCTAssertFalse(unrelated.isInvalidated)
+        XCTAssertEqual(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").count, 2)
+    }
+
+    func testSeedAloneCannotPurgeAnExistingArchive() throws {
+        let row = try message(type: .regular, id: "historical")
+        let stream = ReplayStream()
+        stream.myJID = XMPPJID(string: owner + "/test")
+        let manager = MessageDeleteManager(withOwner: owner)
+        defer { manager.clearSession() }
+        manager.enable(stream)
+        let bootstrap = try XCTUnwrap(stream.sent.last?.elementID)
+        let seed = XMPPIQ(iqType: .result, to: nil, elementID: bootstrap,
+                          child: RewriteV3.query(version: "seed", max: nil))
+
+        XCTAssertTrue(manager.read(withIQ: seed, sourceStream: stream))
+        XCTAssertFalse(row.isInvalidated)
+        let confirmation = try XCTUnwrap(stream.sent.last)
+        XCTAssertNotEqual(confirmation.elementID, bootstrap)
+
+        let barrier = XMPPIQ(iqType: .result, to: nil, elementID: confirmation.elementID, child: nil)
+        XCTAssertTrue(manager.read(withIQ: barrier, sourceStream: stream))
+        XCTAssertTrue(row.isInvalidated)
+        XCTAssertEqual(manager.version, "seed")
+    }
+
+    func testRepeatedVersionStillAppliesInvalidationsForTwoPeers() throws {
+        let realm = try WRealm.safe()
+        let first = try message(type: .regular, id: "peer-a")
+        let second = try message(type: .regular, id: "peer-b")
+        let otherPeer = "other@example.test"
+        try realm.write { second.opponent = otherPeer }
+        let manager = MessageDeleteManager(withOwner: owner)
+
+        for jid in [peer, otherPeer, peer] {
+            let headline = try XMPPMessage(xmlString: """
+            <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
+              <invalidate xmlns='https://xabber.com/protocol/rewrite' conversation='\(jid)' version='same-batch'/>
+            </message>
+            """)
+            XCTAssertTrue(manager.read(headline: headline))
+        }
+
+        XCTAssertTrue(first.isInvalidated)
+        XCTAssertTrue(second.isInvalidated)
+        XCTAssertEqual(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND ordinal > 0", owner).count, 2)
     }
 }

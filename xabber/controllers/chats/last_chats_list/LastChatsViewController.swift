@@ -1507,7 +1507,8 @@ final class LastChatsMaterializedPreviewCache {
         for chat in unresolved where entries[Key(chat)] != nil {
             counter.record(.candidateHit)
             if let primary = entries[Key(chat)]?.messagePrimary,
-               let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
+               let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+               !message.isDeleted, !message.isLocallyHiddenByReport {
                 out[chat.primary] = message
             }
         }
@@ -3705,6 +3706,23 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         return datasourceSections[section].kind
     }
 
+    internal func publishLocalRecentsRemoval(owner: String, jid: String,
+                                            conversationType: ClientSynchronizationManager.ConversationType) {
+        assert(Thread.isMainThread)
+        let remaining = datasource.filter {
+            $0.specialMessageKind != .none || $0.owner != owner || $0.jid != jid ||
+                $0.conversationType != conversationType
+        }
+        guard remaining.count != datasource.count else { return }
+        // Any in-flight map was calculated against the prior row offsets.
+        navigationDatasetMutationGeneration &+= 1
+        let sections = Self.makeDatasourceSections(from: remaining, showsSkeleton: datasourceShowsSkeleton)
+        UIView.performWithoutAnimation {
+            setDatasource(remaining, sections: sections, showsSkeleton: datasourceShowsSkeleton)
+            tableView.reloadData()
+        }
+    }
+
     internal final func setDatasource(
         _ newDatasource: [Datasource],
         sections newSections: [DatasourceSection],
@@ -4693,8 +4711,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 item in
                 let blankMessageText: String = "Start messaging here".localizeString(id: "chat_message_start_messaging", arguments: [])
                 let isSavedConversation = item.conversationType == .saved
-                let presentationLastMessage = item.lastMessage ??
-                    materializedPreviewMessagesByChatPrimary[item.primary]
+                let presentationLastMessage = [item.lastMessage, materializedPreviewMessagesByChatPrimary[item.primary]]
+                    .compactMap { $0 }.first { !$0.isDeleted && !$0.isLocallyHiddenByReport }
                 let synchronizedPreview = presentationLastMessage == nil
                     ? LastChatListSyncPreviewStore.shared.projection(
                         owner: item.owner,

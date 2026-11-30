@@ -41,7 +41,7 @@ enum OMEMO2OptOutPolicy {
 
     static func allowsOutgoing(_ stanza: DDXMLElement, owner: String,
                                storage: XabberOMEMO2Storage? = nil) -> Bool {
-        let recipients = outgoingRecipients(stanza)
+        guard let recipients = outgoingRecipients(stanza) else { return false }
         return recipients.allSatisfy { allowsMessage(owner: owner, jid: $0, storage: storage) }
     }
 
@@ -107,7 +107,7 @@ enum OMEMO2OptOutPolicy {
         if realm.isInWriteTransaction { apply() } else { try realm.write { apply() } }
     }
 
-    private static func outgoingRecipients(_ stanza: DDXMLElement) -> [String] {
+    private static func outgoingRecipients(_ stanza: DDXMLElement) -> [String]? {
         func children(_ parent: DDXMLElement, name: String, namespaces: [String]) -> [DDXMLElement] {
             (parent.children?.compactMap { $0 as? DDXMLElement } ?? []).filter {
                 $0.localName == name && namespaces.contains($0.uri ?? "")
@@ -120,11 +120,14 @@ enum OMEMO2OptOutPolicy {
         if stanza.localName == "message", ["", "jabber:client"].contains(stanza.uri ?? "") { return to(stanza) }
         guard stanza.localName == "iq", ["", "jabber:client"].contains(stanza.uri ?? "") else { return [] }
         var recipients: [String] = []
-        let rewrite = "https://xabber.com/protocol/rewrite"
-        for wrapper in children(stanza, name: "replace", namespaces: [rewrite]) {
-            for message in children(wrapper, name: "message", namespaces: [rewrite, "jabber:client", ""]) {
-                recipients.append(contentsOf: to(message))
-            }
+        let replaces = children(stanza, name: "replace", namespaces: [SCEReceivePolicy.rewrite])
+        guard replaces.count <= 1 else { return nil }
+        if let replace = replaces.first {
+            guard stanza.attributeStringValue(forName: "type") == "set",
+                  let peer = replace.attributeStringValue(forName: "conversation"),
+                  let replacement = SCEReceivePolicy.rewriteReplacement(in: replace) else { return nil }
+            recipients.append(peer)
+            recipients.append(contentsOf: to(replacement.message))
         }
         let schedule = "https://xabber.com/protocol/schedule"
         for wrapper in children(stanza, name: "schedule", namespaces: [schedule]) {

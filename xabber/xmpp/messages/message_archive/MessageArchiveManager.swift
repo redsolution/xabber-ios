@@ -2973,6 +2973,31 @@ class MessageArchiveManager: AbstractXMPPManager {
         return excluded ? .excludedRegularProjection : .tracked
     }
 
+    /// A replacement or outbox identity can only be repaired by a result of
+    /// a query sent on this same authenticated stream and scoped to the row.
+    func verifiedRewriteArchive(for message: XMPPMessage, on stream: XMPPStream) -> String? {
+        guard stream.isAuthenticated, let binding = stream.myJID, binding.bare == owner,
+              let envelopeFrom = message.from, let envelopeTo = message.to,
+              envelopeFrom.resource == nil, envelopeTo.bare == owner,
+              envelopeTo.resource == nil || envelopeTo.full == binding.full,
+              let queryID = getMAMQueryId(message), let cursor = getMAMResultID(message), !cursor.isEmpty,
+              let content = getArchivedMessageContainer(message),
+              let from = content.from?.bare, let to = content.to?.bare,
+              from == owner || to == owner else { return nil }
+        let peer = to == owner ? from : to
+        let type = conversationTypeByMessage(content)
+        let key = ArchiveConversationKey(owner: owner, jid: peer, conversationType: type)
+        guard RewriteArchiveFence.ownsResult(key, queryID: queryID, stream: ObjectIdentifier(stream)) else { return nil }
+        switch type {
+        case .group:
+            return envelopeFrom.bare == peer ? peer : nil
+        case .regular, .omemo, .omemo1, .axolotl:
+            return envelopeFrom.bare == owner || envelopeFrom.bare == binding.domain ? owner : nil
+        case .channel, .saved, .notifications:
+            return nil
+        }
+    }
+
     private static func regularProjectionNamespace(_ message: XMPPMessage) -> RegularProjectionEncryptedNamespace? {
         let type = message.attributeStringValue(forName: "type") ?? "normal"
         guard type == "chat" || type == "normal" else { return nil }
@@ -3212,6 +3237,11 @@ class MessageArchiveManager: AbstractXMPPManager {
             )
             return
         }
+        let rewriteScope = jid.flatMap { XMPPJID(string: $0)?.bare }.map {
+            ArchiveConversationKey(owner: owner, jid: $0, conversationType: conversationType)
+        }
+        RewriteArchiveFence.register(owner: owner, queryID: elementId,
+                                     conversation: rewriteScope, stream: ObjectIdentifier(stream))
         archiveRequestLifecycleLock.lock()
         archiveRequestLifecycleGeneration &+= 1
         defer { archiveRequestLifecycleLock.unlock() }
@@ -3707,6 +3737,23 @@ class MessageArchiveManager: AbstractXMPPManager {
             if instance.autoDeleteExpiresAt > 0,
                instance.autoDeleteExpiresAt <= Date().timeIntervalSince1970 {
                 instance.markAutoDeleted()
+            }
+
+            let key = ArchiveConversationKey(owner: owner, jid: instance.opponent,
+                conversationType: instance.conversationType)
+            guard RewriteArchiveFence.permits(key, queryIDs: [queryId]) else { return true }
+            if let realm = try? WRealm.safe() {
+                if let archive = MessageDeleteManager.archiveJID(for: instance),
+                   MessageDeleteManager.isHiddenByCorrection(owner: owner, conversation: key.jid,
+                       message: item.message, archive: archive, in: realm) {
+                    return true
+                }
+                if !realm.objects(MessageStorageItem.self)
+                    .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@ AND " +
+                            "isDeleted == true AND (mamArchiveId == %@ OR (primary == %@ AND mamArchiveId == ''))",
+                            key.owner, key.jid, key.conversationTypeRaw, mamResultID, instance.primary).isEmpty {
+                    return true
+                }
             }
 
             let requestCallbacks = self.firstCallbackQueueItem(where: {

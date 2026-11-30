@@ -1253,7 +1253,13 @@ extension ChatViewController: MessageCellDelegate {
               let item = self.timelineSession?.snapshot.item(primary: primary) else {
             return false
         }
-        return item.outgoing && item.archivedId.isNotEmpty && item.displayAs == .text
+        guard item.outgoing, item.displayAs == .text,
+              let realm = try? WRealm.safe(),
+              let row = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+              !row.isDeleted, row.owner == owner, row.opponent == jid, row.conversationType == conversationType,
+              let archive = MessageDeleteManager.archiveJID(for: row),
+              let source = MessageDeleteManager.originalForRewrite(row, in: realm) else { return false }
+        return RewriteV3.target(in: source, by: archive) != nil
     }
     
     private func indexPathFor(_ cell: MessageCollectionViewCell) -> IndexPath? {

@@ -513,7 +513,8 @@ enum LastChatListSyncPreviewParser {
     ) -> LastChatListSyncPreviewProjection? {
         guard owner.isNotEmpty,
               conversationPrimary.isNotEmpty,
-              lastMessageID.isNotEmpty else {
+              lastMessageID.isNotEmpty,
+              !SCEReceivePolicy.hasRewriteControl(messageElement) else {
             return nil
         }
 
@@ -685,8 +686,6 @@ enum LastChatListSyncPreviewParser {
             ("system-message", "https://xabber.com/protocol/groups"),
             ("system-message", "https://xabber.com/protocol/groups#system-message"),
             ("system-message", "https://xabber.com/protocol/system-message"),
-            ("retract", "https://xabber.com/protocol/rewrite"),
-            ("replace", "https://xabber.com/protocol/rewrite"),
             ("apply-to", "urn:xmpp:fasten:0")
         ]
         return pairs.contains { name, namespace in

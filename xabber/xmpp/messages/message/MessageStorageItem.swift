@@ -737,7 +737,7 @@ class MessageStorageItem: Object {
         }
     }
 
-    private func durableMediaAttachmentPrimaryKeys() -> Set<String> {
+    internal func durableMediaAttachmentPrimaryKeys() -> Set<String> {
         Set(referencesIncludingInlineForwards().compactMap { entry in
             guard entry.reference.kind == .media,
                   let url = entry.reference.url,
@@ -1014,6 +1014,8 @@ class MessageStorageItem: Object {
             "shouldPersistArchiveQueryId",
             "shouldReconcileMAMArchiveIdentity",
             "archivePrimarySelectionConflict",
+            "verifiedRewriteArchive",
+            "incomingAuthenticatedSender",
             "countsAsRuntimeUnread",
             "isLiveIncomingForTimeline",
             "liveIncomingConnectionGeneration",
@@ -1027,6 +1029,9 @@ class MessageStorageItem: Object {
     var incomingEncryption: MessageEncryptionProvenance = .plaintext
     /// A query-local identity selection failure; never persisted as authority.
     var archivePrimarySelectionConflict = false
+    /// Set only by the bound archive response pipeline and consumed by persistence.
+    var verifiedRewriteArchive: String?
+    var incomingAuthenticatedSender: OMEMOAuthenticatedSender?
     /// Prepared before opening a Realm write, preserving storage lock order.
     var incomingReplayFingerprint: Data? = nil
 

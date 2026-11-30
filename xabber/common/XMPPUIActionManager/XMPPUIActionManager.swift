@@ -937,6 +937,7 @@ class XMPPUIActionManager: NSObject {
         self.cloudStorage = nil
         self.roster = nil
         self.presences = nil
+        self.retract?.clearSession()
         self.retract = nil
         self.blocked = nil
         self.vcardManager = nil

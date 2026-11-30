@@ -1,5 +1,86 @@
 import Foundation
 
+/// Ties MAM results and page completion to the correction state at send time.
+enum RewriteArchiveFence {
+    private final class State: @unchecked Sendable {
+        let lock = NSLock()
+        var owners: [String: OwnerState] = [:]
+    }
+
+    private struct QueryBinding {
+        let conversation: ArchiveConversationKey
+        let stream: ObjectIdentifier
+    }
+
+    private struct OwnerState {
+        var generation: UInt64 = 0
+        var conversations: [ArchiveConversationKey: UInt64] = [:]
+        var conversationTypes: [String: UInt64] = [:]
+        var queries: [String: UInt64] = [:]
+        var bindings: [String: QueryBinding] = [:]
+        var queryOrder: [String] = []
+    }
+
+    private static let state = State()
+    private static let queryLimit = 4_096
+
+    static func invalidate(_ key: ArchiveConversationKey) {
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        state.owners[key.owner, default: OwnerState()].generation += 1
+        let generation = state.owners[key.owner]?.generation ?? 0
+        state.owners[key.owner]?.conversations[key] = generation
+        state.owners[key.owner]?.conversationTypes[key.conversationTypeRaw] = generation
+    }
+
+    static func register(owner: String, queryID: String, conversation: ArchiveConversationKey? = nil,
+                         stream: ObjectIdentifier? = nil) {
+        guard !queryID.isEmpty else { return }
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        guard state.owners[owner]?.queries[queryID] == nil else { return }
+        let generation = state.owners[owner]?.generation ?? 0
+        state.owners[owner, default: OwnerState()].queries[queryID] = generation
+        state.owners[owner]?.queryOrder.append(queryID)
+        if let conversation, let stream, conversation.owner == owner {
+            state.owners[owner]?.bindings[queryID] = QueryBinding(conversation: conversation, stream: stream)
+        }
+        if (state.owners[owner]?.queryOrder.count ?? 0) > queryLimit,
+           let oldest = state.owners[owner]?.queryOrder.removeFirst() {
+            state.owners[owner]?.queries.removeValue(forKey: oldest)
+            state.owners[owner]?.bindings.removeValue(forKey: oldest)
+        }
+    }
+
+    static func ownsResult(_ key: ArchiveConversationKey, queryID: String, stream: ObjectIdentifier) -> Bool {
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        guard let owner = state.owners[key.owner],
+              let binding = owner.bindings[queryID], binding.stream == stream, binding.conversation == key,
+              let queryGeneration = owner.queries[queryID] else { return false }
+        return queryGeneration >= (owner.conversations[key] ?? 0)
+    }
+
+    static func permits(_ key: ArchiveConversationKey, queryIDs: [String]) -> Bool {
+        guard !queryIDs.isEmpty else { return true }
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        guard let owner = state.owners[key.owner], let generation = owner.conversations[key] else { return true }
+        return queryIDs.allSatisfy { queryID in
+            owner.queries[queryID].map { $0 >= generation } ?? false
+        }
+    }
+
+    static func permitsSearch(_ scope: ArchiveSearchScope, queryID: String) -> Bool {
+        if let conversation = scope.conversation { return permits(conversation, queryIDs: [queryID]) }
+        state.lock.lock()
+        defer { state.lock.unlock() }
+        guard let owner = state.owners[scope.owner],
+              let generation = owner.conversationTypes[scope.conversationType.rawValue] else { return true }
+        return owner.queries[queryID].map { $0 >= generation } ?? false
+    }
+}
+
 /// Captures the sync head before a latest query is sent. A nil revision means
 /// the query started before the conversation had an observed sync head.
 struct ArchiveFirstPageSyncClaim: Hashable, Sendable {
@@ -124,7 +205,8 @@ enum ArchiveSearchTransportReceiptValidator {
         guard receipt.finalReceived else {
             throw ArchiveTransportValidationError.missingFinal
         }
-        guard receipt.queryID == request.queryID else {
+        guard receipt.queryID == request.queryID,
+              RewriteArchiveFence.permitsSearch(request.scope, queryID: request.queryID) else {
             throw ArchiveTransportValidationError.staleQuery
         }
         guard receipt.connectionGeneration == request.connectionGeneration else {
@@ -195,6 +277,7 @@ struct ValidatedArchiveTransportPage: Hashable, Sendable {
     let deliveredResultCount: Int
     let intentionallyConsumedResultCount: Int
     let requestComplete: Bool
+    var queryID: String? = nil
 }
 
 struct ArchiveMaterializedAnchor: Hashable, Sendable {
@@ -215,7 +298,8 @@ enum ArchiveTransportReceiptValidator {
         guard receipt.finalReceived else {
             throw ArchiveTransportValidationError.missingFinal
         }
-        guard receipt.queryID == request.queryID else {
+        guard receipt.queryID == request.queryID,
+              RewriteArchiveFence.permits(request.conversation, queryIDs: [request.queryID]) else {
             throw ArchiveTransportValidationError.staleQuery
         }
         guard receipt.connectionGeneration == request.connectionGeneration else {
@@ -284,7 +368,8 @@ enum ArchiveTransportReceiptValidator {
                 cheapPageCount: max(0, receipt.cheapPageCount),
                 deliveredResultCount: delivered,
                 intentionallyConsumedResultCount: consumed,
-                requestComplete: receipt.complete
+                requestComplete: receipt.complete,
+                queryID: request.queryID
             )
         }
 
@@ -355,7 +440,8 @@ enum ArchiveTransportReceiptValidator {
             cheapPageCount: max(0, receipt.cheapPageCount),
             deliveredResultCount: delivered,
             intentionallyConsumedResultCount: consumed,
-            requestComplete: receipt.complete
+            requestComplete: receipt.complete,
+            queryID: request.queryID
         )
     }
 }

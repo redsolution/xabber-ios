@@ -114,6 +114,7 @@ extension MessageManager {
         var logicalDuplicateProof: ArchiveLogicalDuplicateProof? = nil
         var isLiveIncomingForTimeline = false
         var liveIncomingConnectionGeneration: UInt64?
+        var resolvedPendingLocalDeletion = false
     }
 
     private func updateArchivePersistenceSummary(
@@ -149,6 +150,7 @@ extension MessageManager {
                             summary.updatedExisting += 1
                         case .skipped:
                             summary.skipped += 1
+                            if item.isDeleted { summary.recordSkippedArchiveId(item.archiveCursorID) }
                         case .logicalDuplicate:
                             if let proof = item.logicalDuplicateProof,
                                Data(proof.queryID.utf8) == Data(queryId.utf8) {
@@ -179,6 +181,11 @@ extension MessageManager {
                         }
                     }
                 }
+            }
+        }
+        if outcomes.contains(where: { $0.resolvedPendingLocalDeletion }) {
+            AccountManager.shared.find(for: owner)?.action { account, stream in
+                account.msgDeleteManager.drainPendingLocalDeletes(stream)
             }
         }
         let account = AccountManager.shared.find(for: owner)
@@ -1277,6 +1284,7 @@ extension MessageManager {
                 lhs.queryId == rhs.queryId &&
                 lhs.mamResultID == rhs.mamResultID &&
                 lhs.isMAMArchiveResult == rhs.isMAMArchiveResult &&
+                lhs.verifiedRewriteArchive == rhs.verifiedRewriteArchive &&
                 lhs.liveIncomingConnectionGeneration == rhs.liveIncomingConnectionGeneration &&
                 lhs.liveIncomingIngressKind == rhs.liveIncomingIngressKind &&
                 lhs.scheduledDeliveryID == rhs.scheduledDeliveryID &&
@@ -1299,6 +1307,7 @@ extension MessageManager {
         var queryId: String? = nil
         var mamResultID: String? = nil
         var isMAMArchiveResult: Bool = false
+        var verifiedRewriteArchive: String?
         var groupchatUserCard: DDXMLElement? = nil
         var readDate: Date? = nil
         var messageId: String? = nil
@@ -1341,6 +1350,7 @@ extension MessageManager {
             hasher.combine(queryId)
             hasher.combine(mamResultID)
             hasher.combine(isMAMArchiveResult)
+            hasher.combine(verifiedRewriteArchive)
             hasher.combine(liveIncomingConnectionGeneration)
             hasher.combine(liveIncomingIngressKind)
             hasher.combine(scheduledDeliveryID)
@@ -1596,7 +1606,9 @@ extension MessageManager {
         receiveArchived(message, encryption: .plaintext)
     }
 
-    public func receiveArchived(_ message: XMPPMessage, encryption: MessageEncryptionProvenance, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+    public func receiveArchived(_ message: XMPPMessage, encryption: MessageEncryptionProvenance,
+                                authenticatedSender: OMEMOAuthenticatedSender? = nil,
+                                verifiedRewriteArchive: String? = nil) {
         guard isArchivedMessage(message) else {
             return
         }
@@ -1657,7 +1669,7 @@ extension MessageManager {
 
             let shouldPersistArchiveQueryId =
                 self.shouldPersistArchiveQueryId(queryId)
-            let didQueue = enqueue(MessageQueueItem(
+            let item = MessageQueueItem(
                 archivedMessage,
                 messageId: getOriginId(archivedMessage),
                 archivedFrom: message.from?.bare,
@@ -1674,7 +1686,9 @@ extension MessageManager {
                     shouldPersistArchiveQueryId,
                 encryption: encryption,
                 authenticatedSender: authenticatedSender
-            ))
+            )
+            item.verifiedRewriteArchive = verifiedRewriteArchive
+            let didQueue = enqueue(item)
             if didQueue {
                 self.updateArchivePersistenceSummary(for: queryId) { summary in
                     summary.queued += 1
@@ -1937,7 +1951,7 @@ extension MessageManager {
         }
 
         func select(message: XMPPMessage, peer: String, cursor: ArchiveCursor, date: Date,
-                    queryID: String?) -> Decision {
+                    queryID: String?, verifiedRewriteArchive: String?) -> Decision {
             let messageID = getUniqueMessageId(message, owner: owner)
             let basePrimary = MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
             let cursorKey = CursorKey(peer: Data(peer.utf8), cursor: cursor)
@@ -1988,6 +2002,12 @@ extension MessageManager {
                         report(sourceCode: 1, selectedFork: exact.isFork)
                     }
                     return Decision(primary: exact.isFork ? exact.primary : nil)
+                }
+                if verifiedRewriteArchive == owner, exact.wireQueryID == nil,
+                   let original = exact.message,
+                   RewriteV3.hasSameArchiveTarget(original, message, archive: owner),
+                   RewriteV3.replacementStamp(in: original) != nil || RewriteV3.replacementStamp(in: message) != nil {
+                    return Decision(primary: exact.primary)
                 }
                 if exact.isFork {
                     // Reusing a proved fork requires positive source equality.
@@ -2271,7 +2291,8 @@ extension MessageManager {
                let rawCursor = item.mamResultID, let cursor = ArchiveCursor(rawValue: rawCursor) {
                 plaintextArchiveCursor = cursor
                 let decision = archivePrimaries.select(message: item.message, peer: opponent,
-                    cursor: cursor, date: item.date, queryID: item.queryId)
+                    cursor: cursor, date: item.date, queryID: item.queryId,
+                    verifiedRewriteArchive: item.verifiedRewriteArchive)
                 if let witness = decision.duplicateWitness {
                     logicalDuplicateWitnesses.append(witness)
                     return
@@ -2306,6 +2327,8 @@ extension MessageManager {
             instance.envelopeContainer = envelopeContainer
             if item.isMAMArchiveResult {
                 instance.shouldReconcileMAMArchiveIdentity = true
+                instance.verifiedRewriteArchive = item.verifiedRewriteArchive
+                instance.incomingAuthenticatedSender = item.authenticatedSender
                 if let mamResultID = item.mamResultID,
                    mamResultID.isNotEmpty {
                     instance.mamArchiveId = mamResultID
@@ -2710,6 +2733,12 @@ extension MessageManager {
     ) -> (ArchivePersistenceOutcomeItem, MessageStorageItem.SaveSideEffects?) {
         message.updatePrimary()
         let queryIds = self.archiveQueryIds(for: message, runtimeQueryIds: runtimeQueryIds)
+        let conversation = ArchiveConversationKey(owner: message.owner, jid: message.opponent,
+            conversationType: message.conversationType)
+        if message.shouldReconcileMAMArchiveIdentity,
+           !RewriteArchiveFence.permits(conversation, queryIDs: queryIds.isEmpty ? [""] : queryIds) {
+            return (failedOutcome(for: message, runtimeQueryIds: queryIds), nil)
+        }
         let existing = realm.object(
             ofType: MessageStorageItem.self,
             forPrimaryKey: message.primary
@@ -2768,11 +2797,66 @@ extension MessageManager {
             }
         }
 
+        let archive = MessageDeleteManager.archiveJID(for: message)
+        let hiddenByLocalClear = expectedMAMArchiveID != nil && archive != nil &&
+            message.verifiedRewriteArchive == archive &&
+            MessageDeleteManager.isHiddenByLocalClear(conversation, archivedAt: message.date, in: realm)
+        let hiddenByServerCorrection = message.originalStanza.flatMap { original in
+            archive.map { MessageDeleteManager.isHiddenByCorrection(owner: message.owner,
+                conversation: message.opponent, message: original, archive: $0, in: realm) }
+        } ?? false
+        let existingHidden: MessageStorageItem?
+        if let existing, existing.isDeleted, existing.owner == message.owner,
+           existing.opponent == message.opponent,
+           existing.conversationType == message.conversationType {
+            existingHidden = existing
+        } else {
+            existingHidden = nil
+        }
+        if hiddenByServerCorrection || hiddenByLocalClear || existingHidden != nil {
+            var resolvedPending = false
+            if !hiddenByServerCorrection, let existingHidden, let expectedMAMArchiveID,
+               let archive, message.verifiedRewriteArchive == archive, let newSource = message.originalStanza,
+               MessageDeleteManager.hasPendingLocalDeletion(existingHidden),
+               let oldSource = MessageDeleteManager.originalForRewrite(existingHidden, in: realm),
+               RewriteV3.target(in: oldSource, by: archive) == nil,
+               let oldOrigin = RewriteV3.origin(in: oldSource),
+               RewriteV3.origin(in: newSource) == oldOrigin,
+               let target = RewriteV3.target(in: newSource, by: archive),
+               existingHidden.outgoing == message.outgoing,
+               (existingHidden.archivedId.isEmpty || existingHidden.archivedId == target.id),
+               (existingHidden.mamArchiveId.isEmpty || existingHidden.mamArchiveId == expectedMAMArchiveID),
+               !existingHidden.conversationType.isEncrypted || message.incomingEncryption.isAuthenticated {
+                existingHidden.archivedId = target.id
+                existingHidden.mamArchiveId = expectedMAMArchiveID
+                message.storeStanza(in: realm)
+                resolvedPending = true
+            }
+            return (ArchivePersistenceOutcomeItem(queryIds: queryIds, primaryID: message.primary,
+                owner: message.owner, opponent: message.opponent, conversationType: message.conversationType,
+                archiveCursorID: message.mamArchiveCursorID, isDeleted: true,
+                outcome: .skipped, resolvedPendingLocalDeletion: resolvedPending), nil)
+        }
+
+        if let existing, let expectedMAMArchiveID, let archive,
+           message.verifiedRewriteArchive == archive,
+           existing.owner == message.owner, existing.opponent == message.opponent,
+           existing.conversationType == message.conversationType, existing.outgoing == message.outgoing,
+           existing.mamArchiveId.isEmpty || ArchiveCursor(rawValue: existing.mamArchiveId) == ArchiveCursor(rawValue: expectedMAMArchiveID),
+           let source = message.originalStanza, let stamp = RewriteV3.replacementStamp(in: source),
+           existing.editDate.map({ stamp > $0 }) ?? true,
+           let original = MessageDeleteManager.originalForRewrite(existing, in: realm),
+           RewriteV3.hasSameArchiveTarget(original, source, archive: archive) {
+            _ = MessageDeleteManager.applyReplacement(source, to: existing, source: archive,
+                encryption: message.incomingEncryption, authenticatedSender: message.incomingAuthenticatedSender,
+                in: realm, replayFingerprint: message.incomingReplayFingerprint)
+        }
+
         let sideEffects = message.applyMessagePersistence(in: realm, silentNotifications: silentNotifications,
             historyIndexContext: historyIndexContext)
 
         if sideEffects?.shouldStoreStanza == true ||
-            message.incomingEncryption == .authenticatedSCE(profile: .omemo2) {
+            (message.incomingEncryption == .authenticatedSCE(profile: .omemo2) && existing?.editDate == nil) {
             // Existing rows also acquire proof after their first verified replay.
             message.storeStanza(in: realm)
         }
@@ -2861,7 +2945,9 @@ extension MessageManager {
                 conversationType: .regular, archiveCursorID: witness.duplicateCursor.rawValue,
                 isDeleted: false, outcome: .failed)
         }
-        guard Data(witness.owner.utf8) == Data(owner.utf8), witness.queryID.isNotEmpty,
+        let key = ArchiveConversationKey(owner: witness.owner, jid: witness.peer, conversationType: .regular)
+        guard RewriteArchiveFence.permits(key, queryIDs: [witness.queryID]),
+              Data(witness.owner.utf8) == Data(owner.utf8), witness.queryID.isNotEmpty,
               witness.canonicalCursor != witness.duplicateCursor,
               witness.canonicalWireDate < witness.duplicateWireDate,
               batch.archiveQueryIdsByPrimary[witness.canonicalPrimary]?.contains(where: {

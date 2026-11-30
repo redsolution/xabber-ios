@@ -545,6 +545,7 @@ extension Account: XMPPStreamDelegate {
         self.disco.clearBotDiscoveryRequests()
         self.push.clearSession()
         self.messageSchedule.clearSession()
+        if sender === self.xmppStream { self.msgDeleteManager.clearSession() }
         self.vcards.clearSession()
         self.avatarManager.clearSession()
         self.omemo.clearSession()
@@ -680,7 +681,7 @@ extension Account: XMPPStreamDelegate {
             case self.cloudStorage.read(withIQ: iq): break
             case self.xTokens.read(withIQ: iq): break
             case self.blocked.read(withIQ: iq): break
-            case self.msgDeleteManager.read(withIQ: iq): break
+            case self.msgDeleteManager.read(withIQ: iq, sourceStream: sender): break
             case sender === self.xmppStream && sender.isAuthenticated && self.messageSchedule.read(withIQ: iq): break
             case self.vcards.read(withIQ: iq):
                 _ = self.avatarManager.readFromVcard(iq)
@@ -838,16 +839,27 @@ extension Account: XMPPStreamDelegate {
             didIntentionallyConsumeArchiveResult = true
             return
         }
+        if context == .archive, let leaf = getArchivedMessageContainer(message),
+           SCEReceivePolicy.hasRewriteControl(leaf) {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        if message.type != "headline", SCEReceivePolicy.hasRewriteControl(message) { return }
         let encryption = prepared.provenance
         let authenticatedSender = prepared.authenticatedSender
         if case .failed = prepared {
+            if context == .live, self.msgDeleteManager.read(headline: message,
+                    encryption: encryption, sourceStream: sender) == true {
+                return
+            }
             // Only verified content may reach semantic routers. A failed
             // encrypted stanza still has a safe history/error projection.
             if self.mam.readMessage(message, encryption: encryption, authenticatedSender: authenticatedSender) {
                 didIntentionallyConsumeArchiveResult = true
             } else if isArchivedMessage(message) {
                 didRouteArchiveResultToPersistence = true
-                self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? self.mam.verifiedRewriteArchive(for: message, on: sender) : nil)
             } else if isCarbonCopy(message) {
                 self.messages.receiveCarbon(message, encryption: encryption,
                     authenticatedSender: authenticatedSender,
@@ -967,7 +979,8 @@ extension Account: XMPPStreamDelegate {
                     return
                 } else {
                     didRouteArchiveResultToPersistence = true
-                    self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? self.mam.verifiedRewriteArchive(for: message, on: sender) : nil)
                 }
             } else if isPriorityMessage(message) {
                 if let bareMessage = getPriorityMessageContainer(message) {
@@ -1095,7 +1108,7 @@ extension Account: XMPPStreamDelegate {
             if self.avatarManager.readMessage(message) {
                 return
             }
-            if self.msgDeleteManager.read(headline: message, encryption: encryption, authenticatedSender: authenticatedSender) {
+            if self.msgDeleteManager.read(headline: message, encryption: encryption, authenticatedSender: authenticatedSender, sourceStream: sender) {
                 return
             }
             if sender === self.xmppStream, sender.isAuthenticated,

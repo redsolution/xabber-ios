@@ -358,75 +358,58 @@ extension LastChatsViewController {
     }
 
     internal func onDelete(_ jid: String, owner: String, conversationType: ClientSynchronizationManager.ConversationType, displayName: String) {
-
+        let canClearPersonalHistory = [.regular, .omemo, .omemo1, .axolotl].contains(conversationType)
         YesNoPresenter().present(
             in: self,
             style: .actionSheet,
             title: L10n.text("delete_chat", fallback: "Delete chat"),
-            message: L10n.text("last_chats__delete__all_messages_will_be_deleted", fallback: "All messages will be deleted"),
+            message: canClearPersonalHistory
+                ? L10n.text("last_chats__delete__all_messages_will_be_deleted", fallback: "All messages will be deleted")
+                : displayName,
             yesText: L10n.text("common__action__delete", fallback: "Delete"),
             dangerYes: true,
             noText: L10n.text("common__action__cancel", fallback: "Cancel"),
-            animated: true) { value in
-                if value {
-//                    XMPPUIActionManager.shared.performRequest(owner: owner) { stream, user in
-//                        _ = user.sync?.update(
-//                            stream,
-//                            jid: jid,
-//                            conversationType: conversationType,
-//                            status: .deleted
-//                        )
-//                        user.retract?.deleteAllMessages(
-//                            stream,
-//                            jid: jid,
-//                            conversationType: conversationType,
-//                            callback: nil
-//                        )
-//                    } fail: {
-                        AccountManager.shared.find(for: owner)?.action({ user, stream in
-                            _ = user.syncManager.update(
-                                stream,
-                                jid: jid,
-                                conversationType: conversationType,
-                                status: .deleted
-                            )
-                            user.msgDeleteManager.deleteAllMessages(
-                                stream,
-                                jid: jid,
-                                conversationType: conversationType,
-                                callback: nil
-                            )
-                        })
-//                    }
-                    do {
-                        let realm = try  WRealm.safe()
-
-                        if let instance = realm.object(
-                            ofType: LastChatsStorageItem.self,
-                            forPrimaryKey: LastChatsStorageItem.genPrimary(
-                                jid: jid,
-                                owner: owner,
-                                conversationType: conversationType
-                            )
-                        ) {
-
-                            try realm.write {
-                                realm.delete(instance)
-                            }
-
-                            if conversationType == .saved {
-                                try AccountManager.shared.find(for: owner)?.favorites.createLastChatsStorageItem()
-                            }
-                        }
-
-                        self.canUpdateDataset = true
-                        self.runDatasetUpdateTask()
-                    } catch {
-                        DDLogDebug("ClientSynchronizationManager: \(#function). \(error.localizedDescription)")
+            animated: true
+        ) { [weak self] confirmed in
+            guard confirmed, let self else { return }
+            let boundary = Date()
+            do {
+                let realm = try WRealm.safe()
+                if canClearPersonalHistory {
+                    try MessageDeleteManager.hideConversation(owner: owner, jid: jid, type: conversationType,
+                                                              through: boundary, in: realm)
+                }
+                let primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: conversationType)
+                if let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary) {
+                    try realm.write { realm.delete(chat) }
+                    if conversationType == .saved {
+                        try AccountManager.shared.find(for: owner)?.favorites.createLastChatsStorageItem()
                     }
+                }
+                self.publishLocalRecentsRemoval(owner: owner, jid: jid, conversationType: conversationType)
+                self.canUpdateDataset = true
+                self.runDatasetUpdateTask()
+            } catch {
+                ToastPresenter().presentError(message: MessageDeleteManager.rewriteUnavailable)
+                return
+            }
 
+            AccountManager.shared.find(for: owner)?.action { user, stream in
+                guard stream.isAuthenticated else {
+                    if canClearPersonalHistory {
+                        DispatchQueue.main.async { ToastPresenter().presentError(message: MessageDeleteManager.rewriteUnavailable) }
+                    }
+                    return
+                }
+                _ = user.syncManager.update(stream, jid: jid, conversationType: conversationType, status: .deleted)
+                if canClearPersonalHistory {
+                    user.msgDeleteManager.deleteAllMessages(stream, jid: jid, conversationType: conversationType,
+                                                             confirmedThrough: boundary) { error, _ in
+                        if let error { DispatchQueue.main.async { ToastPresenter().presentError(message: error) } }
+                    }
                 }
             }
+        }
     }
 
     internal func onChangeNotifications(jid: String, owner: String, isMuted: Bool, conversationType: ClientSynchronizationManager.ConversationType) {

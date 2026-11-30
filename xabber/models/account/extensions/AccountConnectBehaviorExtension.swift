@@ -348,15 +348,7 @@ extension Account {
             self.queue.asyncAfter(deadline: .now() + 2) {
                 AccountManager.shared.changeNewUserState(for: self.jid, to: .dataLoaded)
             }
-            if AccountManager.shared.activeUsers.value.count == 1 {
-                XMPPUIActionManager.shared.performRequest(owner: self.jid, action: { (stream, session) in
-                    session.retract?.enable(stream)
-                }, fail: {
-                    self.msgDeleteManager.enable(self.xmppStream)
-                })
-            } else {
-                self.msgDeleteManager.enable(self.xmppStream)
-            }
+            self.msgDeleteManager.enable(self.xmppStream)
         }
     }
 }

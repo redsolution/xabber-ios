@@ -7017,6 +7017,11 @@ extension ChatViewController {
         completion: (() -> Void)? = nil
     ) {
         _ = presentationOwner
+        // A mapper may finish after the user's local deletion, but before the
+        // Realm observer has published a replacement timeline snapshot.
+        let items = locallyRetractedMessagePrimaries.isEmpty
+            ? items
+            : items.filter { !locallyRetractedMessagePrimaries.contains($0.primary) }
         var datasourceApplySignpost = ChatPerformanceSignposts.begin(.datasourceApply)
         let applyStartedAt = Date()
         let applyConversationKey = self.chatTimelineConversationKey

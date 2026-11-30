@@ -404,12 +404,22 @@ final class OMEMO2NormativeIncomingTrustTests: XCTestCase {
         original.archivedId = "n09-original-archive"; original.conversationType = .omemo
         original.body = "original history"; original.legacyBody = original.body
         original.date = Date(); original.sentDate = original.date
-        try keeper.write { keeper.add(original) }
+        let source = MessageStanzaStorageItem()
         let content = "<body xmlns='jabber:client'>authenticated edit</body><replaced xmlns='\(MessageDeleteManager.namespace)' stamp='2026-10-06T10:00:00Z'/>"
         let wire = try packet(f, content: content)
+        let timestamp = try XCTUnwrap(SCEReceivePolicy.children(of: wire, named: "time", xmlns: "https://xabber.com/protocol/delivery")
+            .first?.attributeStringValue(forName: "stamp"))
+        wire.addChild(try DDXMLElement(xmlString: "<replaced xmlns='https://xabber.com/protocol/rewrite' stamp='\(timestamp)'/>"))
+        let oldWire = try XCTUnwrap(wire.copy() as? XMPPMessage)
+        oldWire.addChild(try DDXMLElement(xmlString: "<stanza-id xmlns='urn:xmpp:sid:0' id='n09-original-archive' by='\(f.receiver.owner)'/>"))
+        source.set(original.messageId, for: original.owner, with: oldWire.xmlString, at: original.date, primary: original.primary)
+        try keeper.write { keeper.add(original); keeper.add(source) }
         let wrapper = try XMPPMessage(xmlString: """
             <message xmlns='jabber:client' from='\(f.receiver.owner)' to='\(f.receiver.owner)' type='headline'>
-              <replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(f.peer)' type='urn:xmpp:omemo:2' id='n09-original-archive' version='n09-edit-version'>\(wire.xmlString)</replace>
+              <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(f.peer)' version='n09-edit-version'>
+                <stanza-id xmlns='urn:xmpp:sid:0' id='n09-original-archive' by='\(f.receiver.owner)'/>
+                <replacement>\(wire.xmlString)</replacement>
+              </replace>
             </message>
             """)
         let result = f.receiver.prepareIncoming(wrapper)

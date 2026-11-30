@@ -462,7 +462,7 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
         case (self.vcardManager?.read(withIQ: iq) ?? false): return true
         case (self.avatarUploader?.read(withIQ: iq) ?? false): return true
         case (self.blocked?.read(withIQ: iq) ?? false): return true
-        case (self.retract?.read(withIQ: iq) ?? false): return true
+        case (self.retract?.read(withIQ: iq, sourceStream: sender) ?? false): return true
 //        case (self.xtokens?.read(withIQ: iq) ?? false): return true
         case (self.devices?.read(withIQ: iq) ?? false): return true
 
@@ -574,15 +574,26 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
             didIntentionallyConsumeArchiveResult = true
             return
         }
+        if context == .archive, let leaf = getArchivedMessageContainer(message),
+           SCEReceivePolicy.hasRewriteControl(leaf) {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        if message.type != "headline", SCEReceivePolicy.hasRewriteControl(message) { return }
         let encryption = prepared.provenance
         let authenticatedSender = prepared.authenticatedSender
         if case .failed = prepared {
+            if context == .live, (AccountManager.shared.find(for: sender.myJID?.bare ?? currentJid ?? "")?.msgDeleteManager ?? self.retract)?.read(headline: message,
+                    encryption: encryption, sourceStream: sender) == true {
+                return
+            }
             if self.mam?.readMessage(message, encryption: encryption, authenticatedSender: authenticatedSender) ?? false {
                 didIntentionallyConsumeArchiveResult = true
             } else if isArchivedMessage(message) {
                 if let messages = self.messages {
                     didRouteArchiveResultToPersistence = true
-                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? archiveManager?.verifiedRewriteArchive(for: message, on: sender) : nil)
                 }
             } else if isCarbonCopy(message) {
                 self.messages?.receiveCarbon(message, encryption: encryption, authenticatedSender: authenticatedSender)
@@ -637,7 +648,8 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
                 }
                 if let messages = self.messages {
                     didRouteArchiveResultToPersistence = true
-                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? archiveManager?.verifiedRewriteArchive(for: message, on: sender) : nil)
                 }
             } else {
                 if VoIPManager.shared.onReceiveMessage(message, owner: sender.myJID!.bare, archivedDate: nil, runtime: true) {
@@ -657,7 +669,9 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
             break
         case .headline:
             _ = self.deliveryManager?.read(headline: message)
-            _ = self.retract?.read(headline: message, encryption: encryption, authenticatedSender: authenticatedSender)
+            let corrections = AccountManager.shared.find(for: sender.myJID?.bare ?? currentJid ?? "")?.msgDeleteManager ?? self.retract
+            _ = corrections?.read(headline: message, encryption: encryption,
+                                  authenticatedSender: authenticatedSender, sourceStream: sender)
         case .error:
             _ = self.deliveryManager?.read(error: message)
         }
@@ -720,6 +734,7 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
     
     func xmppStreamDidDisconnect(_ sender: XMPPStream, withError error: Error?) {
         guard self.isCurrentStream(sender, callback: "didDisconnect") else { return }
+        self.retract?.clearSession()
         let disconnectError = self.disconnectErrorDescription(error)
         let pendingMamQueryIds = self.mam?.pendingArchiveRequestQueryIds() ?? []
         self.logConnectionDiagnostics(

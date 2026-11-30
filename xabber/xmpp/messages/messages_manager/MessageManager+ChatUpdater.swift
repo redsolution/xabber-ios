@@ -27,20 +27,8 @@ extension MessageManager {
     public func runChatUpdateTasks(_ xmppStream: XMPPStream, for jid: String, conversationType: ClientSynchronizationManager.ConversationType, callback: (() -> Void)?) {
         if conversationType == .group {
             refreshCanonicalGroupState(jid)
-            XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
-                session.retract?.enableForGroupchat(stream, jid: jid)
-            }) {
-                AccountManager.shared.find(for: self.owner)?.delayedAction(delay: 3, toExecute: { (user, stream) in
-                    user.msgDeleteManager.enableForGroupchat(stream, jid: jid)
-                })
-            }
-        } else if conversationType == .channel {
-            XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
-                session.retract?.enableForGroupchat(stream, jid: jid)
-            }) {
-                AccountManager.shared.find(for: self.owner)?.delayedAction(delay: 3, toExecute: { (user, stream) in
-                    user.msgDeleteManager.enableForGroupchat(stream, jid: jid)
-                })
+            AccountManager.shared.find(for: owner)?.action { user, stream in
+                user.msgDeleteManager.enableForGroupchat(stream, jid: jid)
             }
         }
     }

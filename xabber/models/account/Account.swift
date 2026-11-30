@@ -3846,11 +3846,14 @@ final class Account: NSObject {
             let generation = archiveLiveIngressGeneration.ready(allocate: ArchiveConnectionGenerationAllocator.take)
             let transitionSequence = archiveEngineConnectionTransitionSequence
             archiveEngineConnectionLock.unlock()
-            Task { [archiveEngine] in
+            Task { [weak self, archiveEngine] in
                 await archiveEngine.connectionDidBecomeReady(
                     generation: generation,
                     transitionSequence: transitionSequence
                 )
+                if let self, self.archiveEngineConnectionGeneration(for: self.xmppStream) == generation {
+                    self.msgDeleteManager.archiveConnectionReady()
+                }
             }
             return
         }

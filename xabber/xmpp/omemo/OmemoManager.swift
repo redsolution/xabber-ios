@@ -1003,11 +1003,11 @@ extension OmemoManager {
             return ClientSyncConversationValue(copy)
         }
         let messages = SCEReceivePolicy.children(of: last, named: "message", xmlns: "jabber:client")
-        guard messages.count == 1 else {
+        guard messages.count == 1, let message = messages.first,
+              !SCEReceivePolicy.hasRewriteControl(message) else {
             last.detach()
             return ClientSyncConversationValue(copy, consumed: true)
         }
-        let message = messages[0]
         let result = (prepareMessage ?? { self.prepareIncoming($0, context: .syncPreview, serverContext: serverContext) })(XMPPMessage(from: message))
         if let reconstructed = result.message {
             message.detach()
@@ -1136,10 +1136,22 @@ extension OmemoManager {
         do {
             let copy = XMPPMessage(from: SCEReceivePolicy.droppingUnprotectedSCE(message))
             let path = try Self.incomingPath(copy, owner: owner)
-            guard let bare = path.last, SCEReceivePolicy.hasOMEMO2(bare) else { return .notEncrypted(copy) }
+            guard let bare = path.last, SCEReceivePolicy.hasOMEMO2(bare) else {
+                return SCEReceivePolicy.hasRewriteControl(copy) && SCEReceivePolicy.containsOMEMO2(copy)
+                    ? .consumed(.invalidTransport) : .notEncrypted(copy)
+            }
+            let isCorrection = path.contains {
+                SCEReceivePolicy.matches($0, name: "replace", namespace: SCEReceivePolicy.rewrite)
+            }
+            // A peer can deliver a valid ciphertext in a forged correction.
+            // Reject that envelope before touching protected ratchet state.
+            if isCorrection, !Self.isOwnedRewrite(copy, owner: owner) {
+                return .consumed(.invalidTransport)
+            }
             do {
                 let originalSendingTime = try Self.originalSendingTime(in: path, supplied: suppliedTime, owner: owner, serverContext: timestampAuthority)
                 let receivedMessageDate = getReceivedMessageDate(copy, owner: owner)
+                let isDatedCorrection = isCorrection && originalSendingTime?.source == .rewriteReplacement
                 if authenticatedScheduleDelivery, receivedMessageDate != nil,
                    let previews = AccountManager.shared.find(for: owner)?.messageSchedule.omemo2Previews,
                    let local = ScheduledOMEMO2.localDeliveryContent(for: XMPPMessage(from: bare), owner: owner,
@@ -1153,7 +1165,7 @@ extension OmemoManager {
                 switch try decryptIncoming(XMPPMessage(from: bare), originalSendingTime: originalSendingTime, optOutContext: context, validatingUserContent: {
                     // Classify authenticated SCE content before committing a
                     // native candidate. Pure controls do not create dated rows.
-                    guard receivedMessageDate != nil else {
+                    guard receivedMessageDate != nil || isDatedCorrection else {
                         throw IncomingDateAdmissionError.missingUserMessageDate
                     }
                 }) {
@@ -1187,7 +1199,10 @@ extension OmemoManager {
         let copy = XMPPMessage(from: SCEReceivePolicy.droppingUnprotectedSCE(message))
         do {
             let path = try incomingPath(copy, owner: owner)
-            guard let bare = path.last, SCEReceivePolicy.hasOMEMO2(bare) else { return .notEncrypted(copy) }
+            guard let bare = path.last, SCEReceivePolicy.hasOMEMO2(bare) else {
+                return SCEReceivePolicy.hasRewriteControl(copy) && SCEReceivePolicy.containsOMEMO2(copy)
+                    ? .consumed(.invalidTransport) : .notEncrypted(copy)
+            }
             reconstruct(path, content: nil)
         } catch {
             return SCEReceivePolicy.containsOMEMO2(message) ? .consumed(.invalidTransport) : .notEncrypted(copy)
@@ -1206,7 +1221,7 @@ extension OmemoManager {
                 (["sent", "received"].contains($0.localName ?? "") && SCEReceivePolicy.carbonNamespaces.contains($0.uri ?? "")) ||
                 SCEReceivePolicy.matches($0, name: "forwarded", namespace: "urn:xmpp:forward:0") ||
                 SCEReceivePolicy.matches($0, name: "priority-message", namespace: "https://xabber.com/protocol/priority") ||
-                SCEReceivePolicy.matches($0, name: "replace", namespace: "https://xabber.com/protocol/rewrite#notify")
+                SCEReceivePolicy.matches($0, name: "replace", namespace: SCEReceivePolicy.rewrite)
             }
             guard wrappers.count <= 1 else { throw OmemoManagerError.invalidEncryptedPayload }
             guard let wrapper = wrappers.first else { return path }
@@ -1222,11 +1237,12 @@ extension OmemoManager {
                     throw OmemoManagerError.invalidEncryptedPayload
                 }
             }
-            if SCEReceivePolicy.matches(wrapper, name: "replace", namespace: "https://xabber.com/protocol/rewrite#notify") {
-                let messages = SCEReceivePolicy.rewriteMessages(in: wrapper)
-                guard messages.count == 1, !SCEReceivePolicy.hasOMEMO2(wrapper) else { throw OmemoManagerError.invalidEncryptedPayload }
-                path += [wrapper, messages[0]]
-                current = messages[0]
+            if SCEReceivePolicy.matches(wrapper, name: "replace", namespace: SCEReceivePolicy.rewrite) {
+                guard RewriteV3.decodeHeadline(current)?.kind == .replace,
+                      let replacement = SCEReceivePolicy.rewriteReplacement(in: wrapper),
+                      !SCEReceivePolicy.hasOMEMO2(wrapper) else { throw OmemoManagerError.invalidEncryptedPayload }
+                path += [wrapper, replacement.container, replacement.message]
+                current = replacement.message
                 continue
             }
             let isDirectForward = SCEReceivePolicy.matches(wrapper, name: "forwarded", namespace: "urn:xmpp:forward:0")
@@ -1327,16 +1343,29 @@ extension OmemoManager {
             return try replacementMetadata(in: leaf)
         }
         guard path.count > 1 else { return nil }
-        let isRewrite = path.contains { SCEReceivePolicy.matches($0, name: "replace", namespace: "https://xabber.com/protocol/rewrite#notify") }
+        let isRewrite = path.contains { SCEReceivePolicy.matches($0, name: "replace", namespace: SCEReceivePolicy.rewrite) }
         let isArchive = path.contains { $0.localName == "result" && SCEReceivePolicy.mamNamespaces.contains($0.uri ?? "") }
-        guard isRewrite || isArchive,
+        if isRewrite {
+            guard isOwnedRewrite(root, owner: owner) else { return nil }
+            return try replacementMetadata(in: leaf)
+        }
+        guard isArchive,
               let to = root.attributeStringValue(forName: "to").flatMap({ XMPPJID(string: $0)?.bare }),
               owner == nil || to == owner else { return nil }
-        let from = root.attributeStringValue(forName: "from").flatMap { XMPPJID(string: $0)?.bare }
-        // Server archives may omit from; a peer-addressed wrapper cannot grant
-        // authority to an external replacement marker.
-        guard from == to || (isArchive && from == nil && owner == to) else { return nil }
+        let fromValue = root.attributeStringValue(forName: "from")
+        let from = fromValue.flatMap { XMPPJID(string: $0) }
+        // Only the account authority may supply an edit timestamp for the
+        // protected direct-chat archive. A resource does not share that authority.
+        guard from?.full == to || (fromValue == nil && owner == to) else { return nil }
         return try replacementMetadata(in: leaf)
+    }
+
+    private static func isOwnedRewrite(_ root: DDXMLElement, owner: String?) -> Bool {
+        guard let from = root.attributeStringValue(forName: "from").flatMap({ XMPPJID(string: $0) }),
+              let to = root.attributeStringValue(forName: "to").flatMap({ XMPPJID(string: $0) }),
+              owner == nil || to.bare == owner,
+              RewriteV3.decodeHeadline(root)?.target?.by == to.bare else { return false }
+        return from.full == to.bare || from.full == to.domain
     }
 
     private static func replacementMetadata(in leaf: DDXMLElement) throws -> (element: DDXMLElement, time: OMEMOOriginalSendingTime)? {
@@ -1356,12 +1385,18 @@ extension OmemoManager {
     private static func reconstruct(_ path: [DDXMLElement], content: DDXMLElement?, owner: String? = nil, serverContext: OMEMOReceiveServerContext = .unverified) {
         guard let target = path.last else { return }
         let reconstructed = SCEReceivePolicy.sanitized(target, content: content)
-        if let content,
-           SCEReceivePolicy.children(of: content, named: "replaced", xmlns: "https://xabber.com/protocol/rewrite").isEmpty,
-           let replacement = try? serverReplacement(in: path, owner: owner, serverContext: serverContext) {
-            // Only a successful decrypt can materialize the server edit marker.
-            // Protected markers in legacy history remain authoritative.
-            reconstructed.addChild(SCEReceivePolicy.canonicalElementCopy(replacement.element))
+        if content != nil {
+            let correction = path.contains { SCEReceivePolicy.matches($0, name: "replace", namespace: SCEReceivePolicy.rewrite) }
+            let markers = SCEReceivePolicy.children(of: reconstructed, named: "replaced", xmlns: SCEReceivePolicy.rewrite)
+            if correction {
+                // The V3 archive chooses the correction timestamp. A marker
+                // inside peer-authored protected content cannot override it.
+                markers.forEach { $0.detach() }
+            }
+            if (correction || markers.isEmpty),
+               let replacement = try? serverReplacement(in: path, owner: owner, serverContext: serverContext) {
+                reconstructed.addChild(SCEReceivePolicy.canonicalElementCopy(replacement.element))
+            }
         }
         for child in target.children ?? [] { child.detach() }
         for child in reconstructed.children ?? [] { target.addChild(child.copy() as! DDXMLNode) }

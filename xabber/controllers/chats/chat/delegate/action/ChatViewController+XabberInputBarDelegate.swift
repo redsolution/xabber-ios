@@ -1333,9 +1333,15 @@ extension ChatViewController: XabberInputBarDelegate {
                         references: payload.references,
                         groupMentionIntent: payload.groupMentionIntent,
                         groupMentionSenderRole: payload.groupMentionSenderRole,
-                        groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
+                        groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted,
+                        completion: { [weak self] error, success in
+                            completion(success ? primary : "")
+                            if let error {
+                                DispatchQueue.main.async { self?.showToast(error: error) }
+                            }
+                        }
                     )
-                    completion(accepted ? primary : "")
+                    if !accepted { completion("") }
                     return
                 }
                 let messageID = user.messages.sendSimpleMessage(

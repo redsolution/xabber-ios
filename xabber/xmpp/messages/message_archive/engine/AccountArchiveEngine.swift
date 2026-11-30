@@ -283,6 +283,54 @@ actor AccountArchiveEngine {
         }
     }
 
+    /// Restarts affected presentation and search reads after the correction's
+    /// durability boundary. Results already delivered by the old execution
+    /// are discarded, including stored search text and pagination anchors.
+    func rewriteHistoryDidChange(affected: Set<ArchiveConversationKey>,
+                                 invalidated: Set<ArchiveConversationKey>) {
+        let changed = affected.union(invalidated).filter { $0.owner == owner }
+        guard !changed.isEmpty else { return }
+
+        let searchScopes = searchExecutions.keys.filter { scope in
+            if let conversation = scope.conversation { return changed.contains(conversation) }
+            return changed.contains {
+                $0.owner == scope.owner && $0.conversationType == scope.conversationType
+            }
+        }
+        for scope in searchScopes {
+            guard let previous = searchExecutions[scope] else { continue }
+            searchGeneration &+= 1
+            var replacement = SearchExecution(clientQueryID: previous.clientQueryID, scope: scope,
+                                              query: previous.query, generation: searchGeneration)
+            replacement.shouldResumeAfterReconnect = connection == nil
+            searchExecutions[scope] = replacement
+            publishSearch(.results(searchSnapshot(replacement)), for: scope)
+            if connection != nil { _ = startSearchPage(for: scope) }
+        }
+
+        for conversation in invalidated where conversation.owner == owner {
+            let descriptors = activeByDescriptor.keys.filter { $0.conversation == conversation }
+            for descriptor in descriptors {
+                pendingLatestSyncRefresh.remove(descriptor)
+                guard let execution = activeByDescriptor[descriptor] else { continue }
+                finish(execution.id, descriptor: descriptor, result: .cancelled)
+            }
+            retryBudgets = retryBudgets.filter { $0.key.conversation != conversation }
+            unreadScanProgress.removeValue(forKey: conversation)
+            states.removeValue(forKey: conversation)
+            currentLiveEdgeAdmissions.removeValue(forKey: conversation)
+            let background = backgroundReconciliations.keys.filter { $0.conversation == conversation }
+            for key in background {
+                backgroundReconciliations.removeValue(forKey: key)?.task.cancel()
+            }
+            if hasPresentationDemand(for: conversation), let previous = latestIntentByConversation[conversation] {
+                submit(ArchiveWindowIntent(conversation: conversation, locator: .latest,
+                    contextBefore: previous.contextBefore, contextAfter: previous.contextAfter,
+                    priority: .visibleIntegrity))
+            }
+        }
+    }
+
     /// Fetches a bounded latest page for non-presentation reconciliation.
     /// The returned page is ephemeral: callers must independently match its
     /// cursor/primary identities to scoped persisted rows before using it as
@@ -308,7 +356,9 @@ actor AccountArchiveEngine {
         var failures = 0
         while connection?.generation == key.generation {
             do {
+                try Task.checkCancellation()
                 _ = try await admissionProvider.admit(key.conversation, connectionGeneration: key.generation)
+                try Task.checkCancellation()
                 guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
                 let queryID = "archive.background.\(UUID().uuidString)"
                 let freshness = ArchiveFreshnessToken.sessionMAM(connectionGeneration: key.generation, queryID: queryID)
@@ -317,10 +367,12 @@ actor AccountArchiveEngine {
                 let request = makeRequest(intent: intent, queryID: queryID, generation: key.generation,
                     proofFingerprint: freshness.fingerprint)
                 let receipt = try await transport.request(request, priority: .nearEdgePrefetch)
+                try Task.checkCancellation()
                 guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
                 return try ArchiveTransportReceiptValidator.validate(receipt, for: request)
             } catch {
-                guard connection?.generation == key.generation, isRetryable(error), failures < 1 else { throw error }
+                guard !Task.isCancelled, connection?.generation == key.generation,
+                      isRetryable(error), failures < 1 else { throw error }
                 failures += 1
                 await retryClock.sleep(retryClock.jitter(retryDelays[failures - 1]))
             }

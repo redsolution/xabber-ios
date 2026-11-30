@@ -11,16 +11,20 @@ final class OMEMO2PayloadCodecTests: XCTestCase {
           <envelope xmlns='urn:xmpp:sce:1'><content>
             <body xmlns='jabber:client'>hello</body>
             <replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-10-02T00:00:00Z'/>
-            <retract-all xmlns='https://xabber.com/protocol/rewrite#notify' conversation='bob@example.com' version='9'/>
-            <retract-message xmlns='https://xabber.com/protocol/rewrite#notify' id='victim' version='9'/>
-            <retract-user xmlns='https://xabber.com/protocol/rewrite#notify' version='9'/>
+            <retract-all xmlns='https://xabber.com/protocol/rewrite' conversation='bob@example.com' version='9'/>
+            <retract-message xmlns='https://xabber.com/protocol/rewrite' conversation='bob@example.com' version='9'>
+              <stanza-id xmlns='urn:xmpp:sid:0' id='victim' by='bob@example.com'/>
+            </retract-message>
+            <retract-archive xmlns='https://xabber.com/protocol/rewrite' version='9'/>
+            <invalidate xmlns='https://xabber.com/protocol/rewrite' conversation='bob@example.com' version='9'/>
+            <query xmlns='https://xabber.com/protocol/rewrite' version='9'/>
           </content><rpad>pad</rpad></envelope>
         """)
         let opened = try XCTUnwrap(Omemo2PayloadCodec.openVerified(packet.ciphertext,
             keyAndMAC: packet.keyAndMAC, expectedFrom: nil, expectedTo: nil))
         XCTAssertNotNil(opened.content.element(forName: "body"))
         XCTAssertNotNil(opened.content.element(forName: "replaced"))
-        for name in ["retract-all", "retract-message", "retract-user"] {
+        for name in ["retract-all", "retract-message", "retract-archive", "invalidate", "query"] {
             XCTAssertNil(opened.content.element(forName: name))
         }
     }

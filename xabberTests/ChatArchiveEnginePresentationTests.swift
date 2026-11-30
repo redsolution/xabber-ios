@@ -27,6 +27,21 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalRetractPublishesImmediatelyAndRejectsPreviouslyMappedHistory() throws {
+        let controller = try controllerWithCommittedMessage()
+        let stale = controller.datasource
+        let primary = try XCTUnwrap(stale.first { !$0.isFakeMessage }?.primary)
+
+        controller.publishLocalRetractions([primary])
+
+        XCTAssertFalse(controller.datasource.contains { $0.primary == primary })
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        controller.applyChatDatasource(stale, mode: .targetedDiff, animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+        XCTAssertFalse(controller.datasource.contains { $0.primary == primary })
+    }
+
+    @MainActor
     func testColdOpenWithoutDirtyTailDoesNotInstallFakeRows() {
         let controller = ChatViewController()
         controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

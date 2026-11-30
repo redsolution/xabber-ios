@@ -2746,6 +2746,22 @@ class ChatViewController: MessagesViewController {
     var archiveInteractiveGateToken: AccountInteractiveChatOpenGate.Token?
     var archiveSearchInteractiveGateToken: AccountInteractiveChatOpenGate.Token?
     var archiveSearchInteractiveGateQueryID: String?
+    var locallyRetractedMessagePrimaries = Set<String>()
+
+    func publishLocalRetractions(_ primaries: Set<String>) {
+        assert(Thread.isMainThread)
+        locallyRetractedMessagePrimaries.formUnion(primaries)
+        if let source = botReplySnapshot?.sourcePrimary, primaries.contains(source) {
+            botReplySnapshot = nil
+            xabberInputView?.botReplyKeyboardAvailable = false
+            xabberInputView?.botReplyPanelEnabled = false
+            xabberInputView?.botReplyPanel.resetExpansion()
+        }
+        guard datasource.contains(where: { primaries.contains($0.primary) }) else { return }
+        applyChatDatasource(datasource, mode: .targetedDiff, animated: false,
+                            suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+    }
+
     var datasource: [Datasource] = [] {
         didSet {
             rebuildScrollResidentMetadata()
@@ -6374,6 +6390,7 @@ class ChatViewController: MessagesViewController {
         }
         let isConversationReplacement = self.timelineSession != nil
         if isConversationReplacement {
+            self.locallyRetractedMessagePrimaries.removeAll()
             self.setLoadingIndicatorVisible(false)
             self.setArchiveLoading(false)
             self.cancelDatasetMappingJobs()

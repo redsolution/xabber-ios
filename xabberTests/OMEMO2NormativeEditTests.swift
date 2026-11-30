@@ -28,7 +28,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                 let item = try storedMessage(owner: fixture.alice.owner, jid: fixture.bob.owner, type: type)
                 let replacement = try replacementMessage(item: item, body: "private corrected text")
                 let originalXML = replacement.xmlString
-                let stream = CapturingStream()
+                let stream = capturingStream(owner: item.owner)
 
                 account.msgDeleteManager.editMessage(stream, primary: item.primary, editedMessage: replacement, conversationType: type)
 
@@ -36,18 +36,16 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                 let iq = try XCTUnwrap(stream.iqs.first)
                 let replace = try XCTUnwrap(iq.element(forName: "replace", xmlns: MessageDeleteManager.namespace))
                 let wire = try replacementWire(in: iq)
-                XCTAssertEqual(wire.uri, MessageDeleteManager.namespace, "Pinned server codec decodes the replacement message in the rewrite namespace")
-                XCTAssertEqual(SCEReceivePolicy.children(of: wire, named: "body", xmlns: MessageDeleteManager.namespace).count, 1, "Fallback is the server codec's replacement body")
-                XCTAssertTrue(SCEReceivePolicy.children(of: wire, named: "body", xmlns: "jabber:client").isEmpty)
-                XCTAssertEqual(replace.attributeStringValue(forName: "id"), item.archivedId)
-                XCTAssertEqual(replace.attributeStringValue(forName: "type"), type.rawValue)
+                XCTAssertEqual(wire.uri, SCEReceivePolicy.client)
+                XCTAssertEqual(SCEReceivePolicy.children(of: wire, named: "body", xmlns: SCEReceivePolicy.client).count, 1)
+                assertRewriteTarget(replace, item: item)
                 XCTAssertEqual(iq.to?.bare, item.owner)
-                XCTAssertEqual(iq.from?.bare, item.owner)
+                XCTAssertTrue(account.omemo.allowsPreparedOMEMO2Transport(iq))
                 XCTAssertEqual(wire.from?.bare, item.owner)
                 XCTAssertEqual(wire.to?.bare, item.opponent)
                 XCTAssertEqual(wire.elementID, item.messageId)
                 XCTAssertEqual(getOriginId(wire), item.messageId)
-                XCTAssertEqual(getStanzaId(wire, owner: item.owner), item.archivedId)
+                XCTAssertTrue(SCEReceivePolicy.children(of: wire, named: "stanza-id", xmlns: "urn:xmpp:sid:0").isEmpty)
                 XCTAssertFalse(iq.xmlString.contains("private corrected text"))
                 XCTAssertFalse(iq.xmlString.contains("https://example.test/private-edit.jpg"))
                 XCTAssertTrue(SCEReceivePolicy.children(of: wire, named: "reference", xmlns: referenceNamespace).isEmpty)
@@ -77,14 +75,17 @@ final class OMEMO2NormativeEditTests: XCTestCase {
             let realm = try WRealm.safe()
             let devices = realm.objects(SignalDeviceStorageItem.self).filter("owner == %@ AND jid == %@", fixture.alice.owner, fixture.bob.owner)
             try realm.write { devices.forEach { $0.state = .distrusted } }
-            let stream = CapturingStream()
+            let stream = capturingStream(owner: item.owner)
             let pendingBefore = account.msgDeleteManager.queryIds.filter { _ in true }
 
-            account.msgDeleteManager.editMessage(stream, primary: item.primary, editedMessage: replacement, conversationType: .omemo)
+            var accepted: Bool?
+            account.msgDeleteManager.editMessage(stream, primary: item.primary, editedMessage: replacement,
+                                                 conversationType: .omemo) { _, success in accepted = success }
 
             XCTAssertTrue(stream.iqs.isEmpty)
             XCTAssertEqual(account.msgDeleteManager.queryIds.filter { _ in true }, pendingBefore)
-            XCTAssertEqual(item.messageErrorCode, "omemo")
+            XCTAssertEqual(accepted, false)
+            XCTAssertEqual(item.body, "before correction")
         }
     }
 
@@ -98,7 +99,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
             reference.begin = 0
             reference.end = 0
             reference.metadata = ["uri": "https://example.test/private-edit.jpg", "name": "private-edit.jpg", "media-type": "image/jpeg"]
-            let stream = CapturingStream()
+            let stream = capturingStream(owner: item.owner)
             let ui = XMPPUIActionManager.shared
             let previousOwner = ui.currentJid
             let previousStream = ui.stream
@@ -131,6 +132,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
             let iq = try XCTUnwrap(stream.iqs.first)
             let replace = try XCTUnwrap(iq.element(forName: "replace", xmlns: MessageDeleteManager.namespace))
             let wire = try replacementWire(in: iq)
+            assertRewriteTarget(replace, item: item)
             XCTAssertEqual(wire.elementID, item.messageId)
             XCTAssertEqual(wire.from?.bare, item.owner)
             XCTAssertEqual(wire.to?.bare, item.opponent)
@@ -157,7 +159,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                 }
                 item.originalStanza = nil
                 XCTAssertNil(item.originalStanza)
-                let stream = CapturingStream()
+                let stream = capturingStream(owner: item.owner)
                 try withUIActionStream(account, stream: stream) {
                     let sent = expectation(description: "Persisted original identity reaches rewrite IQ")
                     stream.onIQ = { _ in sent.fulfill() }
@@ -173,7 +175,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                     XCTAssertEqual(wire.elementID, "original-xml-id", "XML id and origin-id are distinct identifiers")
                     XCTAssertEqual(getOriginId(wire), item.messageId)
                     XCTAssertEqual(SCEReceivePolicy.children(of: wire, named: "thread", xmlns: "jabber:client").first?.stringValue, "original-thread", "Immutable server-visible thread is preserved")
-                    XCTAssertEqual(replace.attributeStringValue(forName: "id"), item.archivedId)
+                    assertRewriteTarget(replace, item: item)
                     XCTAssertEqual(raw.stanza.contains("original-xml-id"), true)
                     guard case let .verified(clean, _, _) = f.bob.prepareIncoming(try delivered(wire, owner: f.bob.owner)) else { return XCTFail("Expected authentic persisted-identity edit") }
                     XCTAssertEqual(clean.body, "corrected after reopening")
@@ -183,43 +185,27 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         }
     }
 
-    func testEncryptedUIEditWithoutUsableOriginalXMLUsesKnownConversationRoutingWithoutInventingMetadata() throws {
-        let unavailableOriginals: [String?] = [nil, "<message", "<message xmlns='urn:foreign' from='alice@example.test' to='bob@example.test' id='foreign-id'/>"]
-        for unavailable in unavailableOriginals {
-            let f = try fixture()
-            try withAccount(f.alice) { account in
-                let item = try storedMessage(owner: f.alice.owner, jid: f.bob.owner, type: .omemo)
-                item.originalStanza = nil
-                if let unavailable {
-                    let raw = MessageStanzaStorageItem()
-                    raw.set(item.messageId, for: item.owner, with: unavailable, at: item.date, primary: item.primary)
-                    let realm = try WRealm.safe()
-                    try realm.write { realm.add(raw) }
-                }
-                let stream = CapturingStream()
-                try withUIActionStream(account, stream: stream) {
-                    let sent = expectation(description: "Known archive and conversation permit encrypted replacement")
-                    stream.onIQ = { _ in sent.fulfill() }
-
-                    account.messages.editSimpleMessage("protected correction without raw XML", primary: item.primary)
-                    wait(for: [sent], timeout: 3)
-
-                    let iq = try XCTUnwrap(stream.iqs.first)
-                    let replace = try XCTUnwrap(iq.element(forName: "replace", xmlns: MessageDeleteManager.namespace))
-                    let wire = try replacementWire(in: iq)
-                    XCTAssertEqual(replace.attributeStringValue(forName: "id"), item.archivedId)
-                    XCTAssertEqual(wire.from?.full, item.owner)
-                    XCTAssertEqual(wire.to?.full, item.opponent)
-                    XCTAssertNil(wire.elementID, "No unknown original XML identifier is synthesized")
-                    XCTAssertTrue(SCEReceivePolicy.children(of: wire, named: "origin-id", xmlns: "urn:xmpp:sid:0").isEmpty)
-                    XCTAssertTrue(SCEReceivePolicy.children(of: wire, named: "thread", xmlns: "jabber:client").isEmpty)
-                    XCTAssertFalse(iq.xmlString.contains("protected correction without raw XML"))
-                    guard case let .verified(clean, _, _) = f.bob.prepareIncoming(try delivered(wire, owner: f.bob.owner)) else { return XCTFail("Expected authentic edit using known bare routing") }
-                    XCTAssertEqual(clean.body, "protected correction without raw XML")
-                    XCTAssertTrue(SCEReceivePolicy.children(of: clean, named: "origin-id", xmlns: "urn:xmpp:sid:0").isEmpty)
-                    XCTAssertTrue(SCEReceivePolicy.children(of: clean, named: "thread", xmlns: "jabber:client").isEmpty)
-                }
+    func testEncryptedUIEditWithoutOriginalIdentityDoesNotSendRewrite() throws {
+        let f = try fixture()
+        try withAccount(f.alice) { account in
+            let item = try storedMessage(owner: f.alice.owner, jid: f.bob.owner, type: .omemo)
+            let realm = try WRealm.safe()
+            if let raw = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: item.primary + "_stanza") {
+                try realm.write { realm.delete(raw) }
             }
+            item.originalStanza = nil
+            let stream = capturingStream(owner: item.owner)
+            let sent = expectation(description: "Unproven target or original identity cannot be sent")
+            sent.isInverted = true
+            stream.onIQ = { _ in sent.fulfill() }
+
+            withUIActionStream(account, stream: stream) {
+                account.messages.editSimpleMessage("protected correction without raw XML", primary: item.primary)
+                wait(for: [sent], timeout: 0.5)
+            }
+
+            XCTAssertEqual(item.body, "before correction")
+            XCTAssertTrue(stream.iqs.isEmpty)
         }
     }
 
@@ -228,37 +214,45 @@ final class OMEMO2NormativeEditTests: XCTestCase {
             let fixture = try fixture()
             try withAccount(fixture.alice) { account in
                 let item = try storedMessage(owner: fixture.alice.owner, jid: fixture.bob.owner, type: .omemo)
-                let stream = CapturingStream()
+                let stream = capturingStream(owner: item.owner)
                 account.msgDeleteManager.editMessage(stream, primary: item.primary, editedMessage: try replacementMessage(item: item, body: "edited one hour later"), conversationType: .omemo)
                 let iq = try XCTUnwrap(stream.iqs.first)
-                let replacement = try XCTUnwrap(iq.element(forName: "replace", xmlns: MessageDeleteManager.namespace))
-                let wire = try serverMessage(from: replacementWire(in: iq), xmlns: route == "rewrite" ? "https://xabber.com/protocol/rewrite#notify" : "jabber:client")
+                let wire = try replacementWire(in: iq)
                 XCTAssertNotNil(wire.element(forName: "encrypted", xmlns: "urn:xmpp:omemo:2"))
                 let originalStamp = Date().addingTimeInterval(-3_600).XMPPFormattedDate
                 let replacementStamp = Date().XMPPFormattedDate
                 let replacementDate = try XCTUnwrap(replacementStamp.xmppDate)
-                wire.addChild(try DDXMLElement(xmlString: "<time xmlns='https://xabber.com/protocol/delivery' stamp='\(originalStamp)'/>"))
-                wire.addChild(try DDXMLElement(xmlString: "<r:replaced xmlns:r='\(MessageDeleteManager.namespace)' stamp='\(replacementStamp)'/>"))
-                let packet: XMPPMessage
-                if route == "rewrite" {
-                    packet = XMPPMessage(from: try DDXMLElement(xmlString: "<message xmlns='jabber:client' from='\(fixture.bob.owner)' to='\(fixture.bob.owner)' type='headline'><replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(fixture.alice.owner)' type='urn:xmpp:omemo:2' id='\(item.archivedId)' version='2'>\(wire.xmlString)</replace></message>"))
-                } else {
-                    packet = XMPPMessage(from: try DDXMLElement(xmlString: "<message xmlns='jabber:client' from='\(fixture.bob.owner)' to='\(fixture.bob.owner)'><result xmlns='urn:xmpp:mam:2' id='edited-archive' queryid='edit-query'><forwarded xmlns='urn:xmpp:forward:0'><delay xmlns='urn:xmpp:delay' stamp='\(originalStamp)'/>\(wire.xmlString)</forwarded></result></message>"))
+                if route == "mam" {
+                    wire.addChild(try DDXMLElement(xmlString: "<time xmlns='https://xabber.com/protocol/delivery' stamp='\(originalStamp)'/>"))
                 }
+                wire.addChild(try DDXMLElement(xmlString: "<stanza-id xmlns='urn:xmpp:sid:0' by='\(fixture.bob.owner)' id='\(item.archivedId)'/>"))
+                wire.addChild(try DDXMLElement(xmlString: "<r:replaced xmlns:r='\(MessageDeleteManager.namespace)' stamp='\(replacementStamp)'/>"))
+                let packet = try serverPacket(route: route, fixture: fixture, wire: wire, originalStamp: originalStamp)
 
                 XCTAssertEqual(try OmemoManager.originalSendingTime(for: packet, owner: fixture.bob.owner)?.date, replacementDate, route)
-                guard case let .verified(clean, proof, _) = fixture.bob.prepareIncoming(packet, context: route == "mam" ? .archive : .live) else {
+                guard case let .verified(clean, proof, sender) = fixture.bob.prepareIncoming(packet, context: route == "mam" ? .archive : .live) else {
                     return XCTFail("Expected authentic edit despite original archive time being an hour old: \(route)")
                 }
                 let inner: XMPPMessage
                 if route == "rewrite" {
-                    let replace = try XCTUnwrap(SCEReceivePolicy.children(of: clean, named: "replace", xmlns: "https://xabber.com/protocol/rewrite#notify").first)
-                    inner = XMPPMessage(from: try XCTUnwrap(SCEReceivePolicy.children(of: replace, named: "message", xmlns: "https://xabber.com/protocol/rewrite#notify").first))
+                    let replace = try XCTUnwrap(SCEReceivePolicy.children(of: clean, named: "replace", xmlns: MessageDeleteManager.namespace).first)
+                    inner = try receiveLeaf(clean, route: route)
                     let received = try storedMessage(owner: fixture.bob.owner, jid: fixture.alice.owner, type: .omemo)
+                    let originalDate = try XCTUnwrap(originalStamp.xmppDate)
+                    let realm = try WRealm.safe()
+                    try realm.write {
+                        received.outgoing = false
+                        received.date = originalDate
+                        received.sentDate = originalDate
+                        received.editDate = nil
+                    }
+                    _ = try storeOriginal(received, xmlID: item.messageId, originID: item.messageId,
+                                          from: item.owner, to: received.owner)
                     let receiver = MessageDeleteManager(withOwner: fixture.bob.owner)
-                    XCTAssertTrue(receiver.readRewriteNotify(clean, encryption: proof))
+                    XCTAssertTrue(receiver.readRewriteNotify(clean, encryption: proof, authenticatedSender: sender))
                     XCTAssertEqual(received.body, "edited one hour later")
                     XCTAssertEqual(received.editDate, replacementDate)
+                    XCTAssertEqual(received.date, originalDate)
                     XCTAssertTrue(proof.isAuthenticated)
                     XCTAssertEqual(replace.attributeStringValue(forName: "version"), "2")
                 } else {
@@ -267,9 +261,10 @@ final class OMEMO2NormativeEditTests: XCTestCase {
                     XCTAssertTrue(clean.xmlString.contains("stamp=\"\(originalStamp)\""), "MAM's original timeline date is preserved")
                 }
                 XCTAssertEqual(inner.body, "edited one hour later")
-                XCTAssertEqual(SCEReceivePolicy.children(of: inner, named: "time", xmlns: "https://xabber.com/protocol/delivery").first?.attributeStringValue(forName: "stamp"), originalStamp)
+                XCTAssertEqual(SCEReceivePolicy.children(of: inner, named: "time", xmlns: "https://xabber.com/protocol/delivery").first?.attributeStringValue(forName: "stamp"),
+                               route == "mam" ? originalStamp : nil)
                 XCTAssertEqual(SCEReceivePolicy.children(of: inner, named: "replaced", xmlns: MessageDeleteManager.namespace).first?.attributeStringValue(forName: "stamp"), replacementStamp)
-                XCTAssertEqual(getStanzaId(inner, owner: item.owner), item.archivedId)
+                XCTAssertEqual(getStanzaId(inner, owner: fixture.bob.owner), item.archivedId)
             }
         }
     }
@@ -302,8 +297,13 @@ final class OMEMO2NormativeEditTests: XCTestCase {
             let before = f.memory.records[f.bob.owner]
 
             XCTAssertEqual(try OmemoManager.originalSendingTime(for: packet, owner: f.bob.owner)?.date, originalStamp.xmppDate, route)
-            guard case let .failed(clean, _) = f.bob.prepareIncoming(packet, context: route == "mam" ? .archive : .live) else { return XCTFail("Untrusted \(route) metadata must not authorize the fresh edit time") }
+            let outcome = f.bob.prepareIncoming(packet, context: route == "mam" ? .archive : .live)
             XCTAssertEqual(f.memory.records[f.bob.owner], before)
+            if route == "rewrite" {
+                guard case .consumed(.invalidTransport) = outcome else { return XCTFail("Untrusted rewrite must never decrypt") }
+                continue
+            }
+            guard case let .failed(clean, _) = outcome else { return XCTFail("Untrusted \(route) metadata must not authorize the fresh edit time") }
             let leaf = try receiveLeaf(clean, route: route)
             XCTAssertNil(leaf.body)
             XCTAssertTrue(SCEReceivePolicy.children(of: leaf, named: "replaced", xmlns: MessageDeleteManager.namespace).isEmpty)
@@ -358,7 +358,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         let owner = "no-provider-\(UUID().uuidString.lowercased())@example.test"
         let item = try storedMessage(owner: owner, jid: "bob@example.test", type: .omemo)
         let manager = MessageDeleteManager(withOwner: owner)
-        let stream = CapturingStream()
+        let stream = capturingStream(owner: item.owner)
 
         // Isolate the policy prerequisite from the host's protected storage;
         // the encryption provider itself must remain absent for this test.
@@ -368,18 +368,21 @@ final class OMEMO2NormativeEditTests: XCTestCase {
             owner: owner, jid: item.opponent, storage: manager.omemo2OptOutStorage
         ))
 
-        manager.editMessage(stream, primary: item.primary, editedMessage: try replacementMessage(item: item, body: "private"), conversationType: .omemo)
+        var accepted: Bool?
+        manager.editMessage(stream, primary: item.primary, editedMessage: try replacementMessage(item: item, body: "private"),
+                            conversationType: .omemo) { _, success in accepted = success }
 
         XCTAssertTrue(stream.iqs.isEmpty)
         XCTAssertTrue(manager.queryIds.isEmpty)
-        XCTAssertEqual(item.messageErrorCode, "omemo")
+        XCTAssertEqual(accepted, false)
+        XCTAssertEqual(item.body, "before correction")
     }
 
     func testStoredEncryptedKindCannotBeDowngradedByCallerConversationArgument() throws {
         let owner = "no-provider-\(UUID().uuidString.lowercased())@example.test"
         let item = try storedMessage(owner: owner, jid: "bob@example.test", type: .omemo)
         let manager = MessageDeleteManager(withOwner: owner)
-        let stream = CapturingStream()
+        let stream = capturingStream(owner: item.owner)
         manager.omemo2OptOutStorage = try XabberOMEMO2Storage(owner: owner, persistence: Memory())
         XCTAssertTrue(OMEMO2OptOutPolicy.allowsMessage(
             owner: owner, jid: item.opponent, storage: manager.omemo2OptOutStorage
@@ -394,7 +397,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         let item = try storedMessage(owner: "alice@example.test", jid: "bob@example.test", type: .regular)
         let replacement = try replacementMessage(item: item, body: "ordinary correction")
         let manager = MessageDeleteManager(withOwner: item.owner)
-        let stream = CapturingStream()
+        let stream = capturingStream(owner: item.owner)
 
         manager.omemo2OptOutStorage = try XabberOMEMO2Storage(owner: item.owner, persistence: Memory())
         XCTAssertTrue(OMEMO2OptOutPolicy.allowsMessage(
@@ -406,10 +409,9 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         let iq = try XCTUnwrap(stream.iqs.first)
         let replace = try XCTUnwrap(iq.element(forName: "replace", xmlns: MessageDeleteManager.namespace))
         let wire = try replacementWire(in: iq)
-        XCTAssertEqual(wire.uri, MessageDeleteManager.namespace)
-        XCTAssertEqual(SCEReceivePolicy.children(of: wire, named: "body", xmlns: MessageDeleteManager.namespace).first?.stringValue, "ordinary correction")
-        XCTAssertEqual(replace.attributeStringValue(forName: "id"), item.archivedId)
-        XCTAssertEqual(replace.attributeStringValue(forName: "type"), ClientSynchronizationManager.ConversationType.regular.rawValue)
+        XCTAssertEqual(wire.uri, SCEReceivePolicy.client)
+        XCTAssertEqual(SCEReceivePolicy.children(of: wire, named: "body", xmlns: SCEReceivePolicy.client).first?.stringValue, "ordinary correction")
+        assertRewriteTarget(replace, item: item)
         XCTAssertEqual(iq.to?.bare, item.owner)
         XCTAssertEqual(wire.body, "ordinary correction")
         XCTAssertNotNil(wire.element(forName: "reference", xmlns: referenceNamespace))
@@ -418,18 +420,27 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         XCTAssertEqual(getOriginId(wire), item.messageId)
     }
 
-    func testActualServerPlaintextRewriteNotifyBodyIsAppliedAndForeignQNameStaysInactive() throws {
-        for bodyNamespace in ["https://xabber.com/protocol/rewrite#notify", "urn:foreign"] {
+    func testPlaintextV3RewriteBodyIsAppliedAndForeignQNameStaysInactive() throws {
+        for bodyNamespace in [SCEReceivePolicy.client, "urn:foreign"] {
             let owner = "notify-bob-\(UUID().uuidString.lowercased())@example.test"
             let peer = "alice@example.test"
             let item = try storedMessage(owner: owner, jid: peer, type: .regular)
             let originalBody = item.body
             let originalEditDate = item.editDate
             let stamp = Date().addingTimeInterval(1).XMPPFormattedDate
-            // Pinned xmpplibrary 37c58c935464d8c2b7fa67b85fba3bed0eaeeba1
-            // xep_rewrite.erl772–798 encodes a notify message/body in its wrapper
-            // namespace and transmits optional from/to, without XML id/type.
-            let packet = XMPPMessage(from: try DDXMLElement(xmlString: "<message xmlns='jabber:client' from='\(owner)' to='\(owner)' type='headline'><replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(peer)' type='\(ClientSynchronizationManager.ConversationType.regular.rawValue)' id='\(item.archivedId)' version='2'><message from='\(peer)' to='\(owner)'><body xmlns='\(bodyNamespace)'>server plain correction</body><replaced xmlns='\(MessageDeleteManager.namespace)' stamp='\(stamp)'/></message></replace></message>"))
+            let packet = try XMPPMessage(xmlString: """
+            <message xmlns='jabber:client' from='\(owner)' to='\(owner)' type='headline'>
+              <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(peer)' version='2'>
+                <stanza-id xmlns='urn:xmpp:sid:0' id='\(item.archivedId)' by='\(owner)'/>
+                <replacement>
+                  <message xmlns='jabber:client' from='\(owner)' to='\(peer)' id='\(item.messageId)' type='chat'>
+                    <body xmlns='\(bodyNamespace)'>server plain correction</body>
+                    <replaced xmlns='\(MessageDeleteManager.namespace)' stamp='\(stamp)'/>
+                  </message>
+                </replacement>
+              </replace>
+            </message>
+            """)
             let receiver = MessageDeleteManager(withOwner: owner)
 
             let handled = receiver.readRewriteNotify(packet)
@@ -469,6 +480,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         item.editDate = item.date
         let realm = try WRealm.safe()
         try realm.write { realm.add(item) }
+        try storeOriginal(item, xmlID: item.messageId, originID: item.messageId, from: owner, to: jid)
         return item
     }
 
@@ -506,7 +518,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
     private func storeOriginal(_ item: MessageStorageItem, xmlID: String, originID: String, from: String, to: String, thread: String? = nil) throws -> MessageStanzaStorageItem {
         let threadXML = thread.map { "<thread>\($0)</thread>" } ?? ""
         let raw = MessageStanzaStorageItem()
-        raw.set(item.messageId, for: item.owner, with: "<message xmlns='jabber:client' type='chat' from='\(from)' to='\(to)' id='\(xmlID)'><origin-id xmlns='urn:xmpp:sid:0' id='\(originID)'/>\(threadXML)<body>before correction</body></message>", at: item.date, primary: item.primary)
+        raw.set(item.messageId, for: item.owner, with: "<message xmlns='jabber:client' type='chat' from='\(from)' to='\(to)' id='\(xmlID)'><origin-id xmlns='urn:xmpp:sid:0' id='\(originID)'/><stanza-id xmlns='urn:xmpp:sid:0' id='\(item.archivedId)' by='\(item.owner)'/>\(threadXML)<body>before correction</body></message>", at: item.date, primary: item.primary)
         let realm = try WRealm.safe()
         try realm.write { realm.add(raw, update: .modified) }
         return raw
@@ -538,10 +550,10 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         var output: XMPPMessage?
         try withAccount(fixture.alice) { account in
             let item = try storedMessage(owner: fixture.alice.owner, jid: fixture.bob.owner, type: .omemo)
-            let stream = CapturingStream()
+            let stream = capturingStream(owner: item.owner)
             account.msgDeleteManager.editMessage(stream, primary: item.primary, editedMessage: try replacementMessage(item: item, body: body), conversationType: .omemo)
             let iq = try XCTUnwrap(stream.iqs.first)
-            output = try serverMessage(from: replacementWire(in: iq), xmlns: "jabber:client")
+            output = try replacementWire(in: iq)
         }
         return try XCTUnwrap(output)
     }
@@ -550,8 +562,7 @@ final class OMEMO2NormativeEditTests: XCTestCase {
         if route == "direct" { return wire }
         let content: String
         if route == "rewrite" {
-            let notified = try serverMessage(from: wire, xmlns: "https://xabber.com/protocol/rewrite#notify")
-            content = "<replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(fixture.alice.owner)' type='urn:xmpp:omemo:2' id='archive-original' version='2'>\(notified.xmlString)</replace>"
+            content = "<replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(fixture.alice.owner)' version='2'><stanza-id xmlns='urn:xmpp:sid:0' id='archive-original' by='\(fixture.bob.owner)'/><replacement>\(wire.xmlString)</replacement></replace>"
         } else {
             content = "<result xmlns='urn:xmpp:mam:2' id='edited-archive' queryid='edit-query'><forwarded xmlns='urn:xmpp:forward:0'><delay xmlns='urn:xmpp:delay' stamp='\(originalStamp)'/>\(wire.xmlString)</forwarded></result>"
         }
@@ -561,37 +572,31 @@ final class OMEMO2NormativeEditTests: XCTestCase {
     private func receiveLeaf(_ message: XMPPMessage, route: String) throws -> XMPPMessage {
         if route == "direct" { return message }
         if route == "mam" { return try XCTUnwrap(getArchivedMessageContainer(message)) }
-        let replace = try XCTUnwrap(SCEReceivePolicy.children(of: message, named: "replace", xmlns: "https://xabber.com/protocol/rewrite#notify").first)
-        return XMPPMessage(from: try XCTUnwrap(SCEReceivePolicy.children(of: replace, named: "message", xmlns: "https://xabber.com/protocol/rewrite#notify").first))
+        let replace = try XCTUnwrap(SCEReceivePolicy.children(of: message, named: "replace", xmlns: MessageDeleteManager.namespace).first)
+        return XMPPMessage(from: try XCTUnwrap(SCEReceivePolicy.rewriteReplacement(in: replace)?.message))
     }
 
     /// Inspect expanded QNames after the final IQ has actually been serialized.
     private func replacementWire(in iq: XMPPIQ) throws -> XMPPMessage {
         let serialized = try DDXMLElement(xmlString: iq.xmlString)
         let replace = try XCTUnwrap(SCEReceivePolicy.children(of: serialized, named: "replace", xmlns: MessageDeleteManager.namespace).first)
-        return XMPPMessage(from: try XCTUnwrap(SCEReceivePolicy.children(of: replace, named: "message", xmlns: MessageDeleteManager.namespace).first))
+        return XMPPMessage(from: try XCTUnwrap(SCEReceivePolicy.rewriteReplacement(in: replace)?.message))
     }
 
-    /// Fixtures follow pinned xep_rewrite's notify record and mod_retract's
-    /// preserved archived stanza: notify omits XML id/type, archive retains them.
-    private func serverMessage(from source: XMPPMessage, xmlns: String) throws -> XMPPMessage {
-        let message = DDXMLElement(name: "message", xmlns: xmlns)
-        let isNotification = xmlns == "https://xabber.com/protocol/rewrite#notify"
-        for attribute in source.attributes ?? [] {
-            if isNotification && ["id", "type"].contains(attribute.localName ?? "") { continue }
-            message.addAttribute(attribute.copy() as! DDXMLNode)
-        }
-        for child in source.children ?? [] {
-            guard let element = child as? DDXMLElement else { continue }
-            if element.localName == "body" && ["jabber:client", MessageDeleteManager.namespace].contains(element.uri ?? "") {
-                let body = DDXMLElement(name: "body", xmlns: xmlns)
-                body.stringValue = element.stringValue
-                message.addChild(body)
-            } else {
-                message.addChild(SCEReceivePolicy.canonicalElementCopy(element))
-            }
-        }
-        return XMPPMessage(from: try DDXMLElement(xmlString: message.xmlString))
+    private func assertRewriteTarget(_ replace: DDXMLElement, item: MessageStorageItem, file: StaticString = #filePath,
+                                     line: UInt = #line) {
+        let sid = SCEReceivePolicy.children(of: replace, named: "stanza-id", xmlns: "urn:xmpp:sid:0").first
+        XCTAssertEqual(sid?.attributeStringValue(forName: "id"), item.archivedId, file: file, line: line)
+        XCTAssertEqual(sid?.attributeStringValue(forName: "by"), item.owner, file: file, line: line)
+        XCTAssertEqual(replace.attributeStringValue(forName: "conversation"), item.opponent, file: file, line: line)
+        XCTAssertNil(replace.attributeStringValue(forName: "id"), file: file, line: line)
+        XCTAssertNil(replace.attributeStringValue(forName: "type"), file: file, line: line)
+    }
+
+    private func capturingStream(owner: String) -> CapturingStream {
+        let stream = CapturingStream()
+        stream.myJID = XMPPJID(string: owner + "/test")
+        return stream
     }
 
     private final class CapturingStream: XMPPStream {
