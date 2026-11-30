@@ -18863,6 +18863,115 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
         wait(for: [completed], timeout: 1)
     }
 
+    func testSearchIgnoresForgedErrorBeforeAcceptingArchiveError() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let failed = expectation(description: "archive error")
+        var failures = 0
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: "search-error", searchText: "garden",
+            flipPage: false, requestCallbacks: .init(onFailure: { event in
+                failures += 1
+                XCTAssertEqual(event.queryId, "search-error")
+                XCTAssertTrue(event.errorDescription?.contains("forbidden") == true)
+                failed.fulfill()
+            }))
+        func error(_ sender: String) throws -> XMPPIQ {
+            let xml = """
+                <iq type='error' from='\(sender)' id='search-error'>
+                  <error type='auth'><forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>
+                </iq>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            return XMPPIQ(from: element)
+        }
+        XCTAssertFalse(manager.read(stream, withIQ: try error("other@example.com")))
+        XCTAssertNotNil(queuedTask(manager, queryId: "search-error"))
+        XCTAssertTrue(manager.read(stream, withIQ: try error(owner)))
+        wait(for: [failed], timeout: 1)
+        XCTAssertEqual(failures, 1)
+    }
+
+    func testSearchRejectsSpoofedAndMalformedResultsBeforeRecording() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let query = "archive.engine.search.mock"
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: query, searchText: "garden", flipPage: false)
+        func result(from: String, namespace: String, uid: String) throws -> XMPPMessage {
+            let xml = """
+                <message from='\(from)' to='owner@example.com/ios'>
+                  <result xmlns='\(namespace)' queryid='\(query)' id='\(uid)'>
+                    <forwarded xmlns='urn:xmpp:forward:0'>
+                      <delay xmlns='urn:xmpp:delay' stamp='2026-11-24T12:00:00Z'/>
+                      <message xmlns='jabber:client' from='romeo@example.com' to='owner@example.com' type='chat'>
+                        <body>garden</body>
+                      </message>
+                    </forwarded>
+                  </result>
+                </message>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            return XMPPMessage(from: element)
+        }
+        XCTAssertEqual(manager.observeOriginalArchiveResult(try result(from: "other@example.com", namespace: "urn:xmpp:mam:2", uid: "one"), from: stream), .rejectedSearchResult)
+        XCTAssertEqual(manager.observeOriginalArchiveResult(try result(from: owner, namespace: "urn:xmpp:mam:1", uid: "one"), from: stream), .rejectedSearchResult)
+        XCTAssertEqual(manager.observeOriginalArchiveResult(try result(from: owner, namespace: "urn:xmpp:mam:2", uid: ""), from: stream), .rejectedSearchResult)
+        XCTAssertNotEqual(manager.observeOriginalArchiveResult(try result(from: owner, namespace: "urn:xmpp:mam:2", uid: "one"), from: stream), .rejectedSearchResult)
+        XCTAssertEqual(manager.archiveTransportAccountingSnapshot(queryId: query)?.resultArchiveIDs, ["one"])
+    }
+
+    func testTwoInterleavedSearchesRouteMessagesWithoutInnerIDsAndIndependentFinals() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let gotRows = expectation(description: "both detached search rows")
+        gotRows.expectedFulfillmentCount = 2
+        let gotFinals = expectation(description: "both search finals")
+        gotFinals.expectedFulfillmentCount = 2
+        var rows: [String: String] = [:]
+        for query in ["archive.engine.search.one", "archive.engine.search.two"] {
+            manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+                purpose: .engineSearchPage, queryId: query, searchText: "garden", flipPage: false,
+                requestCallbacks: .init(onMessage: { item, queryID in
+                    rows[queryID] = item.mamArchiveId
+                    XCTAssertEqual(item.body, "garden")
+                    gotRows.fulfill()
+                }, onEndPage: { _, _, _, _, _ in gotFinals.fulfill() }))
+        }
+        for (query, uid) in [("archive.engine.search.two", "uid-2"), ("archive.engine.search.one", "uid-1")] {
+            let xml = """
+                <message from='owner@example.com' to='owner@example.com/ios'>
+                  <result xmlns='urn:xmpp:mam:2' queryid='\(query)' id='\(uid)'>
+                    <forwarded xmlns='urn:xmpp:forward:0'>
+                      <delay xmlns='urn:xmpp:delay' stamp='2026-11-24T12:00:00Z'/>
+                      <message xmlns='jabber:client' from='romeo@example.com' to='owner@example.com' type='chat'>
+                        <body>garden</body>
+                      </message>
+                    </forwarded>
+                  </result>
+                </message>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            let message = XMPPMessage(from: element)
+            XCTAssertNotEqual(manager.observeOriginalArchiveResult(message, from: stream), .rejectedSearchResult)
+            XCTAssertTrue(manager.readMessage(message))
+        }
+        wait(for: [gotRows], timeout: 2)
+        XCTAssertEqual(rows, ["archive.engine.search.one": "uid-1", "archive.engine.search.two": "uid-2"])
+        for query in ["archive.engine.search.one", "archive.engine.search.two"] {
+            let xml = """
+                <iq type='result' from='owner@example.com' id='\(query)'>
+                  <fin xmlns='urn:xmpp:mam:2' complete='true'>
+                    <set xmlns='http://jabber.org/protocol/rsm'/>
+                  </fin>
+                </iq>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            XCTAssertTrue(manager.read(stream, withIQ: XMPPIQ(from: element)))
+        }
+        wait(for: [gotFinals], timeout: 2)
+    }
+
     func testArchiveProducingPurposesAreClassifiedExplicitly() {
         let archiveProducing: [MessageArchiveManager.RequestPurpose] = [
             .bootstrap,

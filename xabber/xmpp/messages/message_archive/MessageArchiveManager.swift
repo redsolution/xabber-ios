@@ -2484,6 +2484,15 @@ class MessageArchiveManager: AbstractXMPPManager {
         }
         if iq.iqType == .error,
            let elementId = iq.elementID {
+            if let item = firstCallbackQueueItem(where: {
+                $0.elementId == elementId && $0.task.purpose == .engineSearchPage
+            }) {
+                let isGroup = [.group, .channel].contains(item.task.conversationType)
+                let expectedArchive = isGroup ? (item.task.jid ?? owner) : owner
+                guard iq.from?.bare == expectedArchive, iq.from?.resource == nil else {
+                    return false
+                }
+            }
             let localCallbackRegistered = self.callbackQueueContains { $0.elementId == elementId }
             let dispatcherRegistered = MessageArchiveEndPageDispatcher.hasHandler(owner: self.owner, queryId: elementId)
             let failureDispatcherRegistered = MessageArchiveRequestFailureDispatcher.hasHandler(

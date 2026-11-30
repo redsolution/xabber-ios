@@ -2967,7 +2967,7 @@ class ChatViewController: MessagesViewController {
     var searchSessionDebounceGeneration: UInt64? = nil
     var searchSessionGenerationByQueryId: [String: UInt64] = [:]
     var searchOlderPageNavigationGate = ChatSearchOlderPageNavigationGate(generation: 0)
-    let searchLocalProvider: ChatSearchLocalProvider = ChatSearchLocalProvider()
+    var searchLocalProvider: ChatSearchLocalProvider = ChatSearchLocalProvider()
     enum SearchArchivePhase { case pending, paging, complete, unavailable }
     var searchArchivePhase: SearchArchivePhase = .pending
     var localSearchResults: [ChatSearchResult] = []

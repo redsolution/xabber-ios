@@ -380,7 +380,20 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
             self.logReceivedIQ(iq)
         }
         let mamPresent = self.mam != nil
-        let handledByMam = self.mam?.read(sender, withIQ: iq) ?? false
+        var handledByMam = self.mam?.read(sender, withIQ: iq) ?? false
+        if !handledByMam, let owner = self.currentJid,
+           let elementID = iq.elementID,
+           let primary = AccountManager.shared.find(for: owner)?.mam,
+           primary !== self.mam,
+           primary.callbackQueueContains(where: {
+               $0.elementId == elementID && $0.task.purpose == .engineSearchPage
+           }) {
+            // Search requests are owned by the account MAM manager even when
+            // sent over this stream. It validates the IQ's archive sender.
+            // Do not let the generic fallback publish a rejected search IQ.
+            handledByMam = primary.read(sender, withIQ: iq)
+            if !handledByMam { return true }
+        }
         var fallbackDelivered = false
         if !handledByMam,
            let owner = self.currentJid {

@@ -286,6 +286,14 @@ enum LastChatsSearchLocalResolver {
 
 struct LastChatsSearchCursor: Hashable, Sendable {
     let opaque: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.opaque.utf8.elementsEqual(rhs.opaque.utf8)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        for byte in opaque.utf8 { hasher.combine(byte) }
+    }
 }
 
 struct LastChatsSearchLocalCursorPosition: Equatable, Sendable, Codable {
@@ -550,7 +558,8 @@ struct LastChatsSearchPipeline {
               request.generation == generation,
               request.query == query,
               var state = providerStates[request.provider],
-              state.inflight == request || state.lastAccepted == request else {
+              state.terminal == nil,
+              state.inflight == request || (state.inflight == nil && state.lastAccepted == request) else {
             counters.rejectedEventCount += 1
             return false
         }

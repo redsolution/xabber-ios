@@ -2633,6 +2633,7 @@ extension ChatViewController {
             )
             if snapshot.isComplete {
                 if offerLocalSearchPage(queryId: snapshot.clientQueryID, generation: generation) { return }
+                if searchLocalProvider.hasActiveRequest(queryId: snapshot.clientQueryID, generation: generation) { return }
                 markOlderSearchResultsTerminal(generation: generation)
                 _ = finishInChatSearchQueryIfCurrent(
                     queryId: snapshot.clientQueryID,
@@ -2656,6 +2657,9 @@ extension ChatViewController {
                     searchOlderPageNavigationGate.reset(generation: generation)
                     offerLocalSearchPage(queryId: snapshot.clientQueryID, generation: generation)
                     applySearchResults(emptyList: searchResultPresentations.isEmpty)
+                    return
+                }
+                if searchLocalProvider.hasActiveRequest(queryId: snapshot.clientQueryID, generation: generation) {
                     return
                 }
             }

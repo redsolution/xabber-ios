@@ -1782,6 +1782,9 @@ final class ArchiveTransportReceiptTests: XCTestCase {
     func testDuplicateSearchFinalDeliveryWaitsForPersistenceAndCompletesExactlyOnce() throws {
         let owner = "duplicate-search-final-owner@example.org"
         let queryID = "duplicate-search-final-page"
+        ArchiveDiscoSnapshotCache().store(owner: owner, archive: owner,
+            features: [ArchiveDiscoSnapshotCache.searchFeature])
+        defer { SettingManager.shared.removeItem(for: owner, scope: .messageArchive, key: ArchiveDiscoSnapshotCache.key) }
         let previousRealmConfiguration = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = Realm.Configuration(
             inMemoryIdentifier: "ArchiveTransportReceiptTests-duplicate-search-final"
@@ -1873,7 +1876,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
             from: XCTUnwrap(
                 DDXMLDocument(
                     xmlString: """
-                    <iq type='result' id='\(queryID)'>
+                    <iq type='result' from='\(owner)' id='\(queryID)'>
                       <fin xmlns='urn:xmpp:mam:2' complete='true' queryid='\(queryID)'>
                         <set xmlns='http://jabber.org/protocol/rsm'>
                           <count>0</count>
@@ -1913,6 +1916,9 @@ final class ArchiveTransportReceiptTests: XCTestCase {
     func testConflictingSearchMAMResultPrimaryFailsAfterPersistenceBarrier() throws {
         let owner = "conflicting-search-result-owner@example.org"
         let queryID = "conflicting-search-result-page"
+        ArchiveDiscoSnapshotCache().store(owner: owner, archive: owner,
+            features: [ArchiveDiscoSnapshotCache.searchFeature])
+        defer { SettingManager.shared.removeItem(for: owner, scope: .messageArchive, key: ArchiveDiscoSnapshotCache.key) }
         let previousRealmConfiguration = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = Realm.Configuration(
             inMemoryIdentifier: "ArchiveTransportReceiptTests-conflicting-search-result"
@@ -2016,7 +2022,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
             from: XCTUnwrap(
                 DDXMLDocument(
                     xmlString: """
-                    <iq type='result' id='\(queryID)'>
+                    <iq type='result' from='\(owner)' id='\(queryID)'>
                       <fin xmlns='urn:xmpp:mam:2' complete='true' queryid='\(queryID)'>
                         <set xmlns='http://jabber.org/protocol/rsm'>
                           <count>1</count>
