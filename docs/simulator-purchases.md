@@ -22,6 +22,20 @@ Connect and unlock a physical test iPhone, trust the Mac, and use the registered
 
 The new organization Sandbox tester successfully signed in on a physical iPhone 12 mini with iOS 26.5 on 2026-11-30. Its management screen loaded Sandbox Testing/no charges with purchases enabled. This verifies Apple authentication only; no purchase or API fulfillment was tested yet. The default renewal rate was Every 5 minutes, so record server expiry changes against actual Sandbox transaction periods when testing renewals.
 
+## TestFlight uses a different purchase identity rule
+
+[Apple's Sandbox instructions](https://developer.apple.com/documentation/storekit/testing-in-app-purchases-with-sandbox) distinguish development-signed apps from TestFlight. TestFlight purchases are always Sandbox, but if the regular Media & Purchases account remains signed in, Apple attributes those test purchases to that account rather than the dedicated Sandbox tester. To use the dedicated tester and its renewal controls, download the beta first, then sign out of **Media & Purchases** and sign into the tester under **Settings > Developer > Sandbox Apple Account**. Preserve the primary iCloud account. Signing out of Media & Purchases can affect access to purchased content; obtain the phone owner's agreement before doing it. Signing the regular store account back in changes TestFlight's purchase attribution again.
+
+On 2026-11-30, Andrew's physical phone updated Xabber through TestFlight to version 1.0, build 236, and signed into the real free DXS test account. This beta opens the older cabinet, so it is not proof that the local cabinet integration branch was installed. Real StoreKit offers loaded, but no purchase was made during this check. Do not interpret a beta's optimistic native Premium presentation as proof of DXS fulfillment; verify the real account-products and Gallery responses independently.
+
+Read-only App Store Connect verification for app **6743482796**, bundle **xabber.ios**, found:
+
+- Sandbox notification URL: `https://api.dxs.xabber.com/api/v1/payments/apple/webhook/`.
+- Production notification URL: `https://api.services.xabber.com/api/v1/payments/apple/webhook/`.
+- Registered Premium subscriptions: `com_xabber_premium_account.monthly` (one month) and `com_xabber_premium_account.yearly` (one year), group **22037531**. Both currently say Prepare for Submission.
+
+These are configuration observations, not a successful delivery or entitlement test. No App Store Connect settings were changed.
+
 ## Signed device build
 
 The registered development build succeeded with the existing Redsolution certificate and app/extension provisioning profiles:
