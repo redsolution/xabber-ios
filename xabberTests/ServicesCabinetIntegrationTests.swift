@@ -459,6 +459,22 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(SubscribtionsManager.ownedStoreKitAccountProducts(from: [owned])?.first?.storeKitProductId, "premium.monthly")
     }
 
+    func testAppleStorageConfirmsOnlyTheOwnedUnexpiredApplePriceAndDoesNotGrantPremium() throws {
+        let sku = "com_xabber_cloud_storage.50gb.monthly"
+        let row: [String: Any] = [
+            "id": 51, "status": "active", "quantity": 1,
+            "product_data": ["product_id": "add_quota_50", "group": "storage"],
+            "price_data": ["price_id": sku, "period": "monthly"],
+            "expires": "2099-01-01T00:00:00Z"
+        ]
+        let stripe = row.merging(["price_data": ["price_id": "price_stripe50", "period": "monthly"]]) { _, new in new }
+        let shared = row.merging(["is_shared": true]) { _, new in new }
+        let expired = row.merging(["expires": "2000-01-01T00:00:00Z"]) { _, new in new }
+        let suspended = row.merging(["status": "suspended"]) { _, new in new }
+        XCTAssertEqual(SubscribtionsManager.ownedStoreKitAccountProducts(from: [stripe, shared, expired, suspended, row])?.map(\.storeKitProductId), [sku])
+        XCTAssertEqual(SubscribtionsManager.activePremiumAccountProducts(from: [row])?.count, 0)
+    }
+
     private var product: ServicesStoreProduct {
         .init(productID: "premium", priceID: "monthly", storeProductID: "premium.monthly", name: "Premium", displayPrice: "$4.99", period: "monthly")
     }

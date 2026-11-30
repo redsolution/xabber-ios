@@ -204,7 +204,8 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     self?.webView.isHidden = true
                     value = ["status": "error"]
                 case "catalog": value = try Self.json(await service.catalog(jid: jid))
-                case "capabilities": value = ["premiumOffers": true]
+                case "storageCatalog": value = try Self.json(await service.catalog(jid: jid, storage: true))
+                case "capabilities": value = ["premiumOffers": true, "storageCatalog": true]
                 case "openPremiumOffers":
                     guard let self, await service.authorize(jid: jid) != nil else { throw ServicesPurchaseService.ServiceError.authorization }
                     guard !SubscribtionsManager.shared.subscriptionPresentationState(for: jid).isExternallyManaged else {

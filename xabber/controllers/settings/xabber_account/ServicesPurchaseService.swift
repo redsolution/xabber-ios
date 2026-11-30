@@ -37,6 +37,82 @@ struct ServicesStoreProduct: Codable, Equatable {
     let period: String
 }
 
+struct ServicesAppleStorageSKU: Equatable {
+    let gibibytes: Int
+    let period: String
+
+    init?(_ identifier: String) {
+        let parts = identifier.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "com_xabber_cloud_storage",
+              parts[1].hasSuffix("gb"), let size = Int(parts[1].dropLast(2)),
+              [3, 50, 100].contains(size), parts[1] == "\(size)gb",
+              parts[2] == "monthly" || parts[2] == "yearly" else { return nil }
+        gibibytes = size
+        period = String(parts[2])
+    }
+
+    var productID: String { "add_quota_\(gibibytes)" }
+}
+
+struct ServicesAppleStorageCatalog {
+    struct Price: Decodable {
+        let price_id: String
+        let period: String
+    }
+
+    struct ProductEntry: Decodable {
+        let product_id: String
+        let group: String
+        let prices: [Price]
+    }
+
+    struct Page: Decodable {
+        let results: [ProductEntry]
+        let next: URL?
+    }
+
+    static func matchedPrices(_ entries: [ProductEntry]) -> [String: ServicesAppleStorageSKU] {
+        var matches: [String: ServicesAppleStorageSKU] = [:]
+        for entry in entries where entry.group == "storage" {
+            for price in entry.prices {
+                guard let sku = ServicesAppleStorageSKU(price.price_id),
+                      sku.productID == entry.product_id, sku.period == price.period else { continue }
+                matches[price.price_id] = sku
+            }
+        }
+        return matches
+    }
+
+    static func prices() async throws -> [String: ServicesAppleStorageSKU] {
+        guard let api = SubscribtionsSecretStore.bundle?.api_url,
+              var endpoint = URLComponents(string: api + "accounts/products/"),
+              endpoint.scheme == "https", endpoint.host != nil else { throw ServicesPurchaseService.ServiceError.catalog }
+        endpoint.queryItems = [.init(name: "group", value: "storage"), .init(name: "include_apple_storage", value: "1")]
+        var next = endpoint.url
+        var visited = Set<URL>()
+        var entries: [ProductEntry] = []
+        let decoder = JSONDecoder()
+        while let url = next {
+            guard url.scheme == endpoint.scheme, url.host == endpoint.host,
+                  url.port == endpoint.port, url.path == endpoint.path,
+                  url.user == nil, url.password == nil, visited.insert(url).inserted else {
+                throw ServicesPurchaseService.ServiceError.catalog
+            }
+            let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw ServicesPurchaseService.ServiceError.catalog }
+            if let list = try? decoder.decode([ProductEntry].self, from: data) {
+                entries.append(contentsOf: list)
+                next = nil
+            } else {
+                let page = try decoder.decode(Page.self, from: data)
+                entries.append(contentsOf: page.results)
+                next = page.next
+            }
+        }
+        return matchedPrices(entries)
+    }
+}
+
 enum ServicesStoreStatus: String {
     case verified, cancelled, pending, failed
 }
@@ -75,6 +151,8 @@ final class ServicesPurchaseService {
         var recover: (String, String) async -> ServicesStoreRecovery = { _, _ in .unavailable }
         var pendingPhase: (String) -> String? = { _ in nil }
         var rememberPhase: (String, String?) -> Void = { _, _ in }
+        var storageCatalog: () async throws -> [ServicesStoreProduct] = { [] }
+        var canPurchaseStorage: (String, ServicesAppleStorageSKU) async -> Bool = { _, _ in false }
     }
 
     static let shared = ServicesPurchaseService(dependencies: .live)
@@ -91,8 +169,9 @@ final class ServicesPurchaseService {
         return await dependencies.authorize(jid)
     }
 
-    func catalog(jid: String) async throws -> [ServicesStoreProduct] {
+    func catalog(jid: String, storage: Bool = false) async throws -> [ServicesStoreProduct] {
         guard await authorize(jid: jid) != nil else { throw ServiceError.authorization }
+        if storage { return try await dependencies.storageCatalog() }
         return try await dependencies.catalog(jid)
     }
 
@@ -107,7 +186,14 @@ final class ServicesPurchaseService {
         if let pendingProduct = awaitingConfirmation[jid] ?? dependencies.pendingProduct(jid) {
             return await reconcile(jid: jid, productID: pendingProduct)
         }
-        guard let products = try? await dependencies.catalog(jid),
+        let products: [ServicesStoreProduct]?
+        if let sku = ServicesAppleStorageSKU(productID) {
+            guard await dependencies.canPurchaseStorage(jid, sku) else { return response(.failed) }
+            products = try? await dependencies.storageCatalog()
+        } else {
+            products = try? await dependencies.catalog(jid)
+        }
+        guard let products,
               products.contains(where: { $0.storeProductID == productID }) else { return response(.failed) }
         // Save the attempt before presenting Apple: process termination must not
         // turn a possibly completed purchase into a new charge on relaunch.
@@ -272,6 +358,31 @@ extension ServicesPurchaseService.Dependencies {
                 let key = "xabber.services.pending-phase.\(jid)"
                 if let phase { UserDefaults.standard.set(phase, forKey: key) }
                 else { UserDefaults.standard.removeObject(forKey: key) }
+            },
+            storageCatalog: {
+                let prices = try await ServicesAppleStorageCatalog.prices()
+                guard !prices.isEmpty else { return [] }
+                let storeProducts = try await Product.products(for: Array(prices.keys))
+                let manager = SubscribtionsManager.shared
+                manager.products.removeAll { ServicesAppleStorageSKU($0.id) != nil }
+                manager.products.append(contentsOf: storeProducts)
+                return storeProducts.compactMap { store in
+                    guard store.type == .autoRenewable, let sku = prices[store.id] else { return nil }
+                    return .init(productID: sku.productID, priceID: store.id, storeProductID: store.id,
+                                 name: store.displayName, displayPrice: store.displayPrice, period: sku.period)
+                }
+            },
+            canPurchaseStorage: { jid, sku in
+                await withCheckedContinuation { continuation in
+                    SubscribtionsManager.shared.checkXMPPAccountState(jid: jid, verifiedProductsCallback: { products in
+                        let owned = products ?? []
+                        let hasMatchingPremium = owned.contains {
+                            $0.productId == SubscribtionsManager.premiumProductId && $0.storeKitProductId.hasSuffix(".\(sku.period)")
+                        }
+                        let current = owned.compactMap { ServicesAppleStorageSKU($0.storeKitProductId)?.gibibytes }.max() ?? 0
+                        continuation.resume(returning: hasMatchingPremium && sku.gibibytes > current)
+                    })
+                }
             }
         )
     }

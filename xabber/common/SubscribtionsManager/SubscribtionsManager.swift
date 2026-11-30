@@ -35,6 +35,7 @@ public struct SubscribtionsSecretStore: Codable {
     var uuid_ns: String
     var api_url: String
     var product_list: Array<String>
+    var premiumProductIDs: [String] { product_list.filter { ServicesAppleStorageSKU($0) == nil } }
 
     static var bundle: SubscribtionsSecretStore? {
         get {
@@ -1035,7 +1036,7 @@ class SubscribtionsManager: NSObject {
     }
 
     static func normalizedPremiumPlanKey(for productId: String?) -> String? {
-        guard let productId else {
+        guard let productId, ServicesAppleStorageSKU(productId) == nil else {
             return nil
         }
 
@@ -1408,7 +1409,20 @@ class SubscribtionsManager: NSObject {
     /// Fresh purchase confirmation must not use another owner's shared plan.
     static func ownedStoreKitAccountProducts(from value: Any, now: Date = Date()) -> [AccountProductEntitlement]? {
         guard let items = dictionaries(from: value) else { return nil }
-        return activePremiumAccountProducts(from: items.filter { bool(from: $0["is_shared"]) != true }, now: now)
+        let owned = items.filter { bool(from: $0["is_shared"]) != true }
+        let premium = activePremiumAccountProducts(from: owned, now: now) ?? []
+        let storage = owned.compactMap { item -> AccountProductEntitlement? in
+            guard let active = activeAccountProduct(from: item, now: now),
+                  string(from: active.productData["group"]) == "storage",
+                  let price = dictionary(from: item["price_data"]),
+                  let priceId = nonEmptyString(from: price["price_id"]),
+                  let sku = ServicesAppleStorageSKU(priceId),
+                  sku.productID == string(from: active.productData["product_id"]),
+                  sku.period == string(from: price["period"]), int(from: item["quantity"]) == 1 else { return nil }
+            return AccountProductEntitlement(accountProductId: int(from: item["id"]) ?? 0,
+                                             productId: sku.productID, storeKitProductId: priceId, expires: active.expires)
+        }
+        return premium + storage
     }
 
     static func activePremiumGalleryAvailability(from value: Any, now: Date = Date()) -> PremiumGalleryAvailability? {
@@ -1603,7 +1617,7 @@ class SubscribtionsManager: NSObject {
     /// Fallback: load product IDs from plist. Only used if fetchProducts() hasn't run yet.
     fileprivate func loadProductList() {
         guard self.products.isEmpty,
-              let products_ids = SubscribtionsSecretStore.bundle?.product_list else {
+              let products_ids = SubscribtionsSecretStore.bundle?.premiumProductIDs else {
             return
         }
         Task {
@@ -1617,7 +1631,7 @@ class SubscribtionsManager: NSObject {
 
     func fetchProducts(jid: String, completion: @escaping (SubscriptionCatalogFetchResult) -> Void) {
         guard let apiUrl = SubscribtionsSecretStore.bundle?.api_url else {
-            let fallbackIds = SubscribtionsSecretStore.bundle?.product_list ?? []
+            let fallbackIds = SubscribtionsSecretStore.bundle?.premiumProductIDs ?? []
             let fallbackProduct = Self.apiProductFromFallbackProductIds(fallbackIds)
             completion(
                 SubscriptionCatalogFetchResult(
@@ -1631,7 +1645,7 @@ class SubscribtionsManager: NSObject {
         }
 
         let url = apiUrl + "accounts/products/"
-        let fallbackIds = SubscribtionsSecretStore.bundle?.product_list ?? []
+        let fallbackIds = SubscribtionsSecretStore.bundle?.premiumProductIDs ?? []
         let fallbackProduct = Self.apiProductFromFallbackProductIds(fallbackIds)
 
         AF.request(
