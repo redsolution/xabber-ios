@@ -353,9 +353,8 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
 
     private func mamCompletionRoutingId(for iq: XMPPIQ) -> String? {
         if iq.iqType == .result,
-           let fin = MessageArchiveManager.mamFinalElement(in: iq),
-           let queryId = fin.attributeStringValue(forName: "queryid") {
-            return queryId
+           let fin = MessageArchiveManager.mamFinalElement(in: iq) {
+            return fin.attributeStringValue(forName: "queryid") ?? iq.elementID
         }
 
         if iq.iqType == .error,
@@ -545,7 +544,7 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
         }
         let archiveManager = self.mam
         let archiveDisposition = archiveManager?.observeOriginalArchiveResult(message, from: sender) ?? .untracked
-        if case .excludedRegularProjection = archiveDisposition { return }
+        if archiveDisposition == .excludedRegularProjection || archiveDisposition == .rejectedSearchResult { return }
         let didObserveArchiveResult: Bool
         if case .tracked = archiveDisposition { didObserveArchiveResult = true }
         else { didObserveArchiveResult = false }

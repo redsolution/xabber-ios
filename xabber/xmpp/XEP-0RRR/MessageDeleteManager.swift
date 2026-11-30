@@ -59,6 +59,7 @@ class MessageDeleteManager: AbstractXMPPManager {
     private var replayRetryCounts: [String: Int] = [:]
     private var isEnabled = false
 
+    static let archiveSearchHistoryDidChange = Notification.Name("xabber.archiveSearchHistoryDidChange")
     static let namespace = "https://xabber.com/protocol/rewrite"
 
     override func namespaces() -> [String] { [Self.namespace] }
@@ -507,8 +508,17 @@ class MessageDeleteManager: AbstractXMPPManager {
     }
 
     private func publishHistoryChange(affected: Set<ArchiveConversationKey>, invalidated: Set<ArchiveConversationKey>) {
-        guard !affected.isEmpty, let account = AccountManager.shared.find(for: owner) else { return }
-        Task { await account.archiveEngine.rewriteHistoryDidChange(affected: affected, invalidated: invalidated) }
+        let changed = affected.union(invalidated)
+        guard !changed.isEmpty else { return }
+        let account = AccountManager.shared.find(for: owner)
+        Task {
+            await account?.archiveEngine.rewriteHistoryDidChange(affected: affected, invalidated: invalidated)
+            await MainActor.run {
+                NotificationCenter.default.post(name: Self.archiveSearchHistoryDidChange, object: nil,
+                    userInfo: ["conversations": changed])
+            }
+        }
+
     }
 
     private static func refillRecordID(_ key: ArchiveConversationKey) -> String {

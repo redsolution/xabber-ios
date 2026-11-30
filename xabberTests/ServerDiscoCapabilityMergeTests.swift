@@ -937,3 +937,74 @@ final class BotCapabilityAdvertisementTests: XCTestCase {
         XCTAssertEqual(query.elements(forName: "feature").filter { $0.attributeStringValue(forName: "var") == feature }.count, 1)
     }
 }
+
+extension ServerDiscoCapabilityMergeTests {
+    func testArchiveDiscoSnapshotExpiresAtThirtyDaysAndPersists() {
+        let suiteName = "archive-disco-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let origin = Date(timeIntervalSince1970: 1_000_000)
+        let cache = ArchiveDiscoSnapshotCache(defaults: defaults)
+        cache.store(owner: "a@example.org", archive: "a@example.org",
+                    features: ["urn:xmpp:mam:2:search"], now: origin)
+
+        let reopened = ArchiveDiscoSnapshotCache(defaults: defaults)
+        XCTAssertEqual(reopened.support(owner: "a@example.org", archive: "a@example.org",
+                                        now: origin.addingTimeInterval(30 * 86400 - 1)), true)
+        XCTAssertNil(reopened.support(owner: "a@example.org", archive: "a@example.org",
+                                      now: origin.addingTimeInterval(30 * 86400)))
+        XCTAssertNil(reopened.support(owner: "a@example.org", archive: "a@example.org",
+                                      now: origin.addingTimeInterval(-1)))
+    }
+
+    func testArchiveDiscoEmptySnapshotAndOwnerIsolation() {
+        let suiteName = "archive-disco-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let cache = ArchiveDiscoSnapshotCache(defaults: defaults)
+        let now = Date()
+        cache.store(owner: "a@example.org", archive: "room@example.org", features: [], now: now)
+        cache.store(owner: "b@example.org", archive: "room@example.org",
+                    features: ["urn:xmpp:mam:2:search"], now: now)
+        XCTAssertEqual(cache.support(owner: "a@example.org", archive: "room@example.org", now: now), false)
+        XCTAssertEqual(cache.support(owner: "b@example.org", archive: "room@example.org", now: now), true)
+        cache.remove(owner: "a@example.org", archive: "room@example.org")
+        XCTAssertNil(cache.support(owner: "a@example.org", archive: "room@example.org", now: now))
+        XCTAssertEqual(cache.support(owner: "b@example.org", archive: "room@example.org", now: now), true)
+    }
+}
+
+extension ServerDiscoCapabilityMergeTests {
+    func testArchiveDiscoDeduplicatesAndRejectsOtherSender() throws {
+        let manager = ServerDiscoManager(withOwner: owner)
+        let stream = BotDiscoCapturingStream()
+        var replies: [Bool?] = []
+        manager.resolveArchiveSearchSupport(stream: stream, archive: "archive.example.org") { replies.append($0) }
+        manager.resolveArchiveSearchSupport(stream: stream, archive: "archive.example.org") { replies.append($0) }
+        XCTAssertEqual(stream.sent.count, 1)
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        XCTAssertFalse(manager.read(withIQ: try makeDiscoResult(id: id, from: "other.example.org",
+                                                                 features: [ArchiveDiscoSnapshotCache.searchFeature])))
+        XCTAssertTrue(replies.isEmpty)
+        XCTAssertTrue(manager.read(withIQ: try makeDiscoResult(id: id, from: "archive.example.org",
+                                                                features: [ArchiveDiscoSnapshotCache.searchFeature])))
+        XCTAssertEqual(replies.compactMap { $0 }, [true, true])
+        SettingManager.shared.removeItem(for: owner, scope: .messageArchive, key: ArchiveDiscoSnapshotCache.key)
+    }
+
+    func testArchiveDiscoCancelledResponseCannotPopulateCache() throws {
+        let manager = ServerDiscoManager(withOwner: owner)
+        let stream = BotDiscoCapturingStream()
+        var callbacks = 0
+        manager.resolveArchiveSearchSupport(stream: stream, archive: "archive.example.org") {
+            callbacks += 1
+            XCTAssertNil($0)
+        }
+        let id = try XCTUnwrap(stream.sent.first?.attributeStringValue(forName: "id"))
+        manager.cancelArchiveSearchDiscovery()
+        XCTAssertEqual(callbacks, 1)
+        XCTAssertFalse(manager.read(withIQ: try makeDiscoResult(id: id, from: "archive.example.org",
+                                                                 features: [ArchiveDiscoSnapshotCache.searchFeature])))
+        XCTAssertNil(ArchiveDiscoSnapshotCache().support(owner: owner, archive: "archive.example.org"))
+    }
+}

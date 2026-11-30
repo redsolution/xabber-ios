@@ -1766,6 +1766,8 @@ extension ChatViewController {
                 }
             }
         }
+        localSearchResults = []
+        searchArchivePhase = .pending
         currentSearchQueryId = nil
         currentInChatSearchQueryContext = nil
         if clearResults {
@@ -1959,7 +1961,7 @@ extension ChatViewController {
         return true
     }
 
-    private static func legacySearchMessage(_ result: ChatSearchResult) -> MessageStorageItem {
+    internal static func legacySearchMessage(_ result: ChatSearchResult) -> MessageStorageItem {
         let item = MessageStorageItem()
         item.primary = result.anchor.primary
         // Preserve opaque local/protocol identity separately from a verified
@@ -2131,10 +2133,12 @@ extension ChatViewController {
             return false
         }
         endArchiveSearchInteractiveCriticalSection(queryID: queryId)
-        reduceSearchPresentationState(
-            .failed(generation: searchPresentationState.generation)
-        )
-        applySearchResults(emptyList: searchResultPresentations.isEmpty)
+        if searchResultPresentations.isEmpty {
+            reduceSearchPresentationState(.failed(generation: searchPresentationState.generation))
+            applySearchResultsPanelState(isLoadingContext: false)
+        } else {
+            applySearchResults()
+        }
         setLoadingIndicatorVisible(false)
         postChatSearchAccessibilityAnnouncement(
             .searchFailure,
@@ -2577,6 +2581,13 @@ extension ChatViewController {
         renderSearchNavigationButtons(animated: true)
     }
 
+    @discardableResult
+    internal func offerLocalSearchPage(queryId: String, generation: UInt64) -> Bool {
+        guard searchLocalProvider.hasPendingPage(queryId: queryId, generation: generation) else { return false }
+        offerOlderSearchResultsCursor("local:\(localSearchResults.count)", queryId: queryId, generation: generation)
+        return true
+    }
+
     internal func receiveArchiveEngineSearchState(_ state: ArchiveSearchState) {
         assert(Thread.isMainThread, "Archive search presentation is main-owned")
         let snapshot: ArchiveSearchSnapshot
@@ -2597,6 +2608,9 @@ extension ChatViewController {
         case .loading:
             setLoadingIndicatorVisible(true)
         case .results:
+            let switchingToArchive = searchArchivePhase != .paging
+            searchArchivePhase = snapshot.isComplete ? .complete : .paging
+            if switchingToArchive { searchOlderPageNavigationGate.reset(generation: generation) }
             let mapped = snapshot.residentMessages.compactMap {
                 ChatSearchResultMapper.map(
                     $0,
@@ -2604,7 +2618,7 @@ extension ChatViewController {
                 )
             }
             guard replaceDetachedInChatSearchResultsIfCurrent(
-                mapped,
+                localSearchResults + mapped,
                 queryId: snapshot.clientQueryID
             ) else {
                 return
@@ -2618,6 +2632,7 @@ extension ChatViewController {
                 queryId: snapshot.clientQueryID
             )
             if snapshot.isComplete {
+                if offerLocalSearchPage(queryId: snapshot.clientQueryID, generation: generation) { return }
                 markOlderSearchResultsTerminal(generation: generation)
                 _ = finishInChatSearchQueryIfCurrent(
                     queryId: snapshot.clientQueryID,
@@ -2635,7 +2650,26 @@ extension ChatViewController {
             endArchiveSearchInteractiveCriticalSection(
                 queryID: snapshot.clientQueryID
             )
+            if snapshot.residentPages.isEmpty {
+                searchArchivePhase = .unavailable
+                if searchLocalProvider.hasPendingPage(queryId: snapshot.clientQueryID, generation: generation) {
+                    searchOlderPageNavigationGate.reset(generation: generation)
+                    offerLocalSearchPage(queryId: snapshot.clientQueryID, generation: generation)
+                    applySearchResults(emptyList: searchResultPresentations.isEmpty)
+                    return
+                }
+            }
             applySearchResults(emptyList: searchResultPresentations.isEmpty)
+            if failure.canRetry && snapshot.residentPages.isEmpty {
+                // The engine can retry a first page after reconnect. Retain the
+                // session and its local rows so the resumed receipt can publish.
+                if searchResultPresentations.isEmpty {
+                    reduceSearchPresentationState(.failed(generation: searchPresentationState.generation))
+                    applySearchResultsPanelState(isLoadingContext: false)
+                }
+                postChatSearchAccessibilityAnnouncement(.searchFailure, generation: searchPresentationState.generation)
+                return
+            }
             if failure.canRetry,
                snapshot.canRequestNextPage,
                searchResultPresentations.isNotEmpty {
@@ -2669,7 +2703,7 @@ extension ChatViewController {
             renderSearchNavigationButtons(animated: true)
             return
         }
-        if conversationType.isEncrypted {
+        if searchArchivePhase != .paging {
             let didStartPage = searchLocalProvider.requestNextPage(
                 queryId: queryId,
                 generation: generation
@@ -5353,6 +5387,15 @@ extension ChatViewController {
         self.preventHidingDate = true
         self.setLoadingIndicatorVisible(false)
         self.searchMessagesQueue = self.normalizedInChatSearchResultsForDisplay(self.searchMessagesQueue)
+        if let selection = selectedSearchResultId,
+           let selectedIndex = searchMessagesQueue.firstIndex(where: { searchResultItem($0, matchesSelection: selection) }) {
+            reduceSearchPresentationState(.residentSelectionUpdated(count: searchMessagesQueue.count,
+                index: selectedIndex, generation: searchPresentationState.generation))
+            applySearchResultsPanelState()
+            refreshVisibleSearchSelection()
+            setFloatingDateVisible(true)
+            return
+        }
         if self.searchMessagesQueue.isEmpty {
             self.reduceSearchPresentationState(
                 .emptyReceived(generation: self.searchPresentationState.generation)

@@ -75,8 +75,13 @@ enum RewriteArchiveFence {
         if let conversation = scope.conversation { return permits(conversation, queryIDs: [queryID]) }
         state.lock.lock()
         defer { state.lock.unlock() }
-        guard let owner = state.owners[scope.owner],
-              let generation = owner.conversationTypes[scope.conversationType.rawValue] else { return true }
+        guard let owner = state.owners[scope.owner] else { return true }
+        let generation: UInt64
+        if let type = scope.searchConversationTypeRaw {
+            generation = owner.conversationTypes[type] ?? 0
+        } else {
+            generation = owner.generation
+        }
         return owner.queries[queryID].map { $0 >= generation } ?? false
     }
 }
@@ -136,6 +141,8 @@ struct ArchiveSearchTransportRequest: Hashable, Sendable {
     let connectionGeneration: UInt64
     let pageCursor: String?
     let pageSize: Int
+    let start: Date?
+    let end: Date?
 
     init(
         queryID: String,
@@ -143,7 +150,9 @@ struct ArchiveSearchTransportRequest: Hashable, Sendable {
         query: String,
         connectionGeneration: UInt64,
         pageCursor: String?,
-        pageSize: Int
+        pageSize: Int,
+        start: Date? = nil,
+        end: Date? = nil
     ) {
         self.queryID = queryID
         self.scope = scope
@@ -151,6 +160,8 @@ struct ArchiveSearchTransportRequest: Hashable, Sendable {
         self.connectionGeneration = connectionGeneration
         self.pageCursor = pageCursor
         self.pageSize = pageSize
+        self.start = start
+        self.end = end
     }
 
     init(

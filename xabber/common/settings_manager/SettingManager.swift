@@ -516,6 +516,7 @@ open class SettingManager: NSObject {
     }
 
     public final func clear(for jid: String) {
+        AccountManager.shared.find(for: jid)?.disco.closeArchiveSearchDiscovery()
         PrivacyProxyMediaRouter.shared.clearImageConsent(owner: jid)
         PrivacyProxyPushRouting.live.clear(owner: jid)
         removeItem(for: jid, scope: .security, key: Self.privacyProxyEnabledKey)
@@ -527,6 +528,7 @@ open class SettingManager: NSObject {
         )
         removeItem(for: jid, scope: .trustCertificatePolicy, key: "allowed")
         removeItem(for: jid, scope: .roster, key: "version")
+        removeItem(for: jid, scope: .messageArchive, key: "archiveDiscoSnapshots")
         removeItem(for: jid, scope: .messageArchive, key: "version")
         removeItem(for: jid, scope: .messageArchive, key: "initial")
         removeItem(for: jid, scope: .messageSchedule, key: "node")

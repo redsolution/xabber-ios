@@ -18818,6 +18818,51 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
         return (queryId, XMPPIQ(from: try XCTUnwrap(sentElement)))
     }
 
+    func testSearchFinalWithoutQueryIDOrCountCompletesRegisteredIQ() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let completed = expectation(description: "search final")
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: "search-page", searchText: "garden",
+            flipPage: false, requestCallbacks: .init(onEndPage: { queryID, _, _, _, _ in
+                XCTAssertEqual(queryID, "search-page")
+                completed.fulfill()
+            }))
+        let element = try XCTUnwrap(DDXMLDocument(xmlString: """
+            <iq type='result' from='owner@example.com' id='search-page'>
+              <fin xmlns='urn:xmpp:mam:2' complete='true'>
+                <set xmlns='http://jabber.org/protocol/rsm'/>
+              </fin>
+            </iq>
+            """, options: 0).rootElement())
+        XCTAssertTrue(manager.read(stream, withIQ: XMPPIQ(from: element)))
+        wait(for: [completed], timeout: 1)
+    }
+
+    func testSearchRejectsFinalFromWrongArchiveOrMismatchedQuery() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let completed = expectation(description: "accepted final")
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: "search-validation", searchText: "garden",
+            flipPage: false, requestCallbacks: .init(onEndPage: { _, _, _, _, _ in completed.fulfill() }))
+        func final(_ from: String, query: String?) throws -> XMPPIQ {
+            let queryAttribute = query.map { " queryid='\($0)'" } ?? ""
+            let xml = """
+                <iq type='result' from='\(from)' id='search-validation'>
+                  <fin xmlns='urn:xmpp:mam:2' complete='true'\(queryAttribute)>
+                    <set xmlns='http://jabber.org/protocol/rsm'/>
+                  </fin>
+                </iq>
+                """
+            return XMPPIQ(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        }
+        XCTAssertFalse(manager.read(stream, withIQ: try final("other@example.com", query: nil)))
+        XCTAssertFalse(manager.read(stream, withIQ: try final(owner, query: "different")))
+        XCTAssertTrue(manager.read(stream, withIQ: try final(owner, query: nil)))
+        wait(for: [completed], timeout: 1)
+    }
+
     func testArchiveProducingPurposesAreClassifiedExplicitly() {
         let archiveProducing: [MessageArchiveManager.RequestPurpose] = [
             .bootstrap,
@@ -18931,11 +18976,16 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
 
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [type.rawValue])
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [jid])
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["typed search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), ["typed search"])
+            let query = try XCTUnwrap(request.iq.element(forName: "query", xmlns: "urn:xmpp:mam:2:search"))
+            XCTAssertEqual(query.attributeStringValue(forName: "queryid"), request.queryId)
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "FORM_TYPE"), ["urn:xmpp:mam:2:search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), [])
+            XCTAssertEqual(request.iq.to?.bare, owner)
         }
     }
 
-    func testAccountWideSearchRequestXMLOmitsOrdinaryTypeButKeepsEncryptedType() throws {
+    func testAccountWideSearchRequestXMLOmitsConversationType() throws {
         let types: [ClientSynchronizationManager.ConversationType] = [.regular, .omemo]
         for (index, type) in types.enumerated() {
             let manager = MessageArchiveManager(withOwner: owner)
@@ -18946,9 +18996,9 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
             )
 
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"),
-                type == .regular ? [] : [type.rawValue])
+                [])
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [])
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["account-wide search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), ["account-wide search"])
         }
     }
 
@@ -18991,8 +19041,8 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
                 manager: manager, jid: jid, conversationType: type,
                 text: "standard search", queryId: "standard-search-\(typeIndex)"
             )
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [])
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["standard search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [type.rawValue])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), ["standard search"])
         }
     }
 
@@ -19109,7 +19159,7 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
 
         XCTAssertEqual(request.queryId, "saved-search")
         XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [favoritesJid])
-        XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), [searchText])
+        XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), [searchText])
         XCTAssertEqual(
             dataFormFieldValues(in: request.iq, named: "conversation-type"),
             [ClientSynchronizationManager.ConversationType.saved.rawValue]

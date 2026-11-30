@@ -14,7 +14,7 @@ final class LastChatsSearchPipelineTests: XCTestCase {
             .localDirectory,
             .localMessages,
             .encryptedMessages,
-            .remoteArchive(owner: "owner@example.com", conversationTypeRawValue: "regular")
+            .remoteArchive(owner: "owner@example.com")
         ]
 
         let first = pipeline.begin(query: " test ", providers: providers)
@@ -111,23 +111,53 @@ final class LastChatsSearchPipelineTests: XCTestCase {
         XCTAssertTrue(providers.contains(.localDirectory))
         XCTAssertTrue(providers.contains(.localMessages))
         XCTAssertTrue(providers.contains(.encryptedMessages))
-        XCTAssertTrue(providers.contains(.remoteArchive(owner: "a@example.com", conversationTypeRawValue: ClientSynchronizationManager.ConversationType.regular.rawValue)))
-        XCTAssertTrue(providers.contains(.remoteArchive(owner: "a@example.com", conversationTypeRawValue: ClientSynchronizationManager.ConversationType.group.rawValue)))
-        XCTAssertFalse(providers.contains { provider in
-            guard case .remoteArchive(_, let rawValue) = provider else { return false }
-            return rawValue.contains("omemo") || rawValue.contains("axolotl")
-        })
+        XCTAssertEqual(Array(providers.dropFirst(3)), [
+            .remoteArchive(owner: "a@example.com"), .remoteArchive(owner: "b@example.com")
+        ])
         XCTAssertEqual(Set(providers).count, providers.count)
+    }
+
+    func testDetachedHitsWithCollidingPrimariesRenderAndRouteByDistinctArchiveUID() throws {
+        let owner = "detached@example.test"
+        let request = LastChatsSearchPageRequest(generation: 1, provider: .remoteArchive(owner: owner),
+            query: "garden", cursor: nil, ordinal: 0, limit: 50)
+        let messages = ["A", "B"].map { uid in
+            ArchiveSearchMessage(primaryID: "same", archiveID: uid, messageID: "", owner: owner,
+                conversationJID: "romeo@example.test", conversationTypeRaw: "urn:xabber:chat",
+                body: "gardens", date: Date(timeIntervalSince1970: 42), outgoing: false,
+                deliveryStateRaw: 0, groupAuthorID: nil, groupAuthorNickname: nil, groupAuthorAvatarURL: nil)
+        }
+        let rows = try messages.map { message in
+            try XCTUnwrap(SearchResultsViewController.Datasource.archiveHit(
+                LastChatsSearchLocalPageLoader.messageProjection(message, request: request)))
+        }
+        XCTAssertNotEqual(rows[0].diffId, rows[1].diffId)
+        XCTAssertEqual(rows.map(\.message), ["gardens", "gardens"])
+        let route = try XCTUnwrap(SearchResultOpenRequestFactory.request(for: rows[1]))
+        XCTAssertEqual(route.anchor.archiveCursor?.rawValue, "B")
+        XCTAssertNil(route.anchor.messagePrimary)
+        XCTAssertFalse(route.markReadOnVisible)
+    }
+
+    func testGroupHitFromAccountArchiveDoesNotOpenRoomWithForeignUID() throws {
+        let owner = "owner@example.test"
+        let hit = ArchiveSearchMessage(primaryID: "synthetic", archiveID: "personal-uid", messageID: "",
+            owner: owner, conversationJID: "room@conference.example.test",
+            conversationTypeRaw: ClientSynchronizationManager.ConversationType.group.rawValue,
+            body: "result", date: Date(), outgoing: false, deliveryStateRaw: 0,
+            groupAuthorID: nil, groupAuthorNickname: nil, groupAuthorAvatarURL: nil, sourceArchiveJID: owner)
+        let request = LastChatsSearchPageRequest(generation: 3, provider: .remoteArchive(owner: owner),
+            query: "result", cursor: nil, ordinal: 0, limit: 50)
+        let row = try XCTUnwrap(SearchResultsViewController.Datasource.archiveHit(
+            LastChatsSearchLocalPageLoader.messageProjection(hit, request: request)))
+        XCTAssertEqual(SearchResultOpenRequestFactory.outcome(for: row), .unavailable(.targetNotFound))
     }
 
     func testLocalRemoteAndEncryptedPagesUseTheSameTerminalContract() throws {
         let providers: [LastChatsSearchProviderID] = [
             .localMessages,
             .encryptedMessages,
-            .remoteArchive(
-                owner: "owner@example.com",
-                conversationTypeRawValue: ClientSynchronizationManager.ConversationType.regular.rawValue
-            )
+            .remoteArchive(owner: "owner@example.com")
         ]
         var pipeline = LastChatsSearchPipeline(configuration: configuration)
         let requests = pipeline.begin(query: "test", providers: providers)

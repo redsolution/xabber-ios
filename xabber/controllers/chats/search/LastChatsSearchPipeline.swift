@@ -5,7 +5,7 @@ enum LastChatsSearchProviderID: Hashable, Sendable {
     case localDirectory
     case localMessages
     case encryptedMessages
-    case remoteArchive(owner: String, conversationTypeRawValue: String)
+    case remoteArchive(owner: String)
 }
 
 struct LastChatsSearchConversation: Hashable, Sendable {
@@ -40,6 +40,13 @@ enum LastChatsSearchFingerprint {
 }
 
 struct LastChatsSearchResultProvenance: Hashable, Sendable {
+    var sourceArchiveJID: String? = nil
+    var sourceArchiveUID: String? = nil
+
+    var expectedArchiveJID: String {
+        [.group, .channel].contains(conversation.conversationType) ? conversation.jid : conversation.owner
+    }
+
     let targetKind: LastChatsSearchResultTargetKind
     let conversation: LastChatsSearchConversation
     let messagePrimary: String?
@@ -106,10 +113,13 @@ struct LastChatsSearchResultProvenance: Hashable, Sendable {
             return "latest:\(conversation.stableID)"
         case .message:
             let identity: String
-            if let messagePrimary {
+            if let uid = sourceArchiveUID ?? archiveCursor?.rawValue {
+                // Base64 preserves the exact UTF-8 bytes even for canonically
+                // equivalent Unicode UIDs, which Swift String equality folds.
+                let components = [conversation.owner, sourceArchiveJID ?? expectedArchiveJID, uid]
+                return "mam:" + components.map { Data($0.utf8).base64EncodedString() }.joined(separator: ":")
+            } else if let messagePrimary {
                 identity = "primary:\(messagePrimary)"
-            } else if let archiveCursor {
-                identity = "mam:\(archiveCursor.rawValue)"
             } else if let archivedId {
                 identity = "raw:\(archivedId)"
             } else if let messageId {
@@ -148,8 +158,8 @@ private extension LastChatsSearchProviderID {
             return "local-messages"
         case .encryptedMessages:
             return "encrypted-messages"
-        case .remoteArchive(let owner, let conversationTypeRawValue):
-            return "remote:\([owner, conversationTypeRawValue].prp())"
+        case .remoteArchive(let owner):
+            return "remote:\(owner)"
         }
     }
 }
@@ -215,16 +225,16 @@ enum LastChatsSearchLocalResolver {
         candidates: [LastChatsSearchLocalCandidate],
         fallbackCandidateLimit: Int = defaultFallbackCandidateLimit
     ) -> LastChatsSearchLocalResolution {
+        if let archiveCursor = provenance.archiveCursor {
+            let matches = candidates.filter { $0.archiveCursor == archiveCursor }
+            guard matches.count == 1, let match = matches.first else {
+                return .unavailable(.targetNotFound, inspectedFallbackCandidateCount: 0)
+            }
+            return .matched(match, source: .archivedID)
+        }
         if let primary = provenance.messagePrimary,
            let candidate = candidates.first(where: { $0.primary == primary }) {
             return .matched(candidate, source: .primary)
-        }
-
-        if let archiveCursor = provenance.archiveCursor,
-           let candidate = candidates.first(where: {
-               $0.archiveCursor == archiveCursor
-           }) {
-            return .matched(candidate, source: .archivedID)
         }
 
         if let archivedId = provenance.archivedId,
@@ -310,6 +320,7 @@ struct LastChatsSearchItem: Equatable, Sendable {
     let storagePrimary: String
     let date: Date
     let revision: UInt64
+    var archiveMessage: ArchiveSearchMessage? = nil
     let localCursorPosition: LastChatsSearchLocalCursorPosition?
     let provenance: LastChatsSearchResultProvenance?
 
@@ -670,6 +681,9 @@ struct LastChatsSearchPipeline {
         if candidate.date != current.date {
             return candidate.date > current.date
         }
+        if (candidate.archiveMessage == nil) != (current.archiveMessage == nil) {
+            return candidate.archiveMessage == nil
+        }
         return candidate.storagePrimary > current.storagePrimary
     }
 
@@ -686,19 +700,9 @@ enum LastChatsSearchProviderPlan {
             .localMessages,
             .encryptedMessages
         ]
-        for owner in enabledOwners {
-            providers.append(
-                .remoteArchive(
-                    owner: owner,
-                    conversationTypeRawValue: ClientSynchronizationManager.ConversationType.regular.rawValue
-                )
-            )
-            providers.append(
-                .remoteArchive(
-                    owner: owner,
-                    conversationTypeRawValue: ClientSynchronizationManager.ConversationType.group.rawValue
-                )
-            )
+        var seen = Set<String>()
+        for owner in enabledOwners where seen.insert(owner).inserted {
+            providers.append(.remoteArchive(owner: owner))
         }
         return providers
     }
@@ -1103,7 +1107,7 @@ struct LastChatsSearchLocalPageLoader: @unchecked Sendable {
             )
         }
         return LastChatsSearchItem(
-            stableID: "message:\(item.primary)",
+            stableID: provenance?.stableID ?? "message:\(item.primary)",
             kind: .message,
             owner: item.owner,
             jid: item.opponent,
@@ -1126,14 +1130,14 @@ struct LastChatsSearchLocalPageLoader: @unchecked Sendable {
         _ message: ArchiveSearchMessage,
         request: LastChatsSearchPageRequest
     ) -> LastChatsSearchItem {
-        let provenance = LastChatsSearchResultProvenance(
+        var provenance = LastChatsSearchResultProvenance(
             targetKind: .message,
             conversation: LastChatsSearchConversation(
                 owner: message.owner,
                 jid: message.conversationJID,
                 conversationTypeRawValue: message.conversationTypeRaw
             ),
-            messagePrimary: message.primaryID,
+            messagePrimary: nil,
             archivedId: message.archiveID,
             archiveCursor: ArchiveCursor(rawValue: message.archiveID),
             messageId: message.messageID,
@@ -1143,8 +1147,10 @@ struct LastChatsSearchLocalPageLoader: @unchecked Sendable {
             provider: request.provider,
             queryGeneration: request.generation
         )
-        return LastChatsSearchItem(
-            stableID: "message:\(message.primaryID)",
+        provenance.sourceArchiveJID = message.sourceArchiveJID ?? message.owner
+        provenance.sourceArchiveUID = message.archiveID
+        var item = LastChatsSearchItem(
+            stableID: provenance.stableID,
             kind: .message,
             owner: message.owner,
             jid: message.conversationJID,
@@ -1154,6 +1160,8 @@ struct LastChatsSearchLocalPageLoader: @unchecked Sendable {
             revision: revision(timestamp: message.date.timeIntervalSince1970),
             provenance: provenance
         )
+        item.archiveMessage = message
+        return item
     }
 
     private static func conversationStableID(

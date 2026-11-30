@@ -802,7 +802,7 @@ extension Account: XMPPStreamDelegate {
             return
         }
         let archiveDisposition = self.mam.observeOriginalArchiveResult(message, from: sender)
-        if case .excludedRegularProjection = archiveDisposition { return }
+        if archiveDisposition == .excludedRegularProjection || archiveDisposition == .rejectedSearchResult { return }
         let didObserveArchiveResult: Bool
         if case .tracked = archiveDisposition { didObserveArchiveResult = true }
         else { didObserveArchiveResult = false }

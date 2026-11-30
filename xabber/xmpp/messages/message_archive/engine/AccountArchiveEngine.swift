@@ -160,6 +160,8 @@ actor AccountArchiveEngine {
         let scope: ArchiveSearchScope
         let query: String
         let generation: UInt64
+        var start: Date? = nil
+        var end: Date? = nil
         var residentPages: [ArchiveSearchPage] = []
         // nil is the initial unbounded page; every actual UID compares by bytes.
         var cursorStack: [ArchiveCursor?] = []
@@ -293,6 +295,7 @@ actor AccountArchiveEngine {
 
         let searchScopes = searchExecutions.keys.filter { scope in
             if let conversation = scope.conversation { return changed.contains(conversation) }
+            if scope.searchConversationTypeRaw == nil { return true }
             return changed.contains {
                 $0.owner == scope.owner && $0.conversationType == scope.conversationType
             }
@@ -301,7 +304,8 @@ actor AccountArchiveEngine {
             guard let previous = searchExecutions[scope] else { continue }
             searchGeneration &+= 1
             var replacement = SearchExecution(clientQueryID: previous.clientQueryID, scope: scope,
-                                              query: previous.query, generation: searchGeneration)
+                                              query: previous.query, generation: searchGeneration,
+                                              start: previous.start, end: previous.end)
             replacement.shouldResumeAfterReconnect = connection == nil
             searchExecutions[scope] = replacement
             publishSearch(.results(searchSnapshot(replacement)), for: scope)
@@ -708,18 +712,20 @@ actor AccountArchiveEngine {
 
     @discardableResult
     func startSearch(_ intent: ArchiveSearchIntent) -> UInt64 {
+        if let start = intent.start, let end = intent.end, start > end { return 0 }
         guard intent.scope.owner == owner,
               intent.clientQueryID.isNotEmpty,
-              intent.query.isNotEmpty else {
+              intent.query.isNotEmpty,
+              !intent.scope.conversationType.isEncrypted else {
             return 0
         }
         let joinedGeneration = searchExecutions.values.first(where: {
             $0.clientQueryID == intent.clientQueryID &&
-                $0.query == intent.query
+                $0.query == intent.query && $0.start == intent.start && $0.end == intent.end
         })?.generation
         if let existing = searchExecutions[intent.scope],
            existing.clientQueryID == intent.clientQueryID,
-           existing.query == intent.query {
+           existing.query == intent.query, existing.start == intent.start, existing.end == intent.end {
             return existing.generation
         }
         let executionGeneration: UInt64
@@ -740,7 +746,9 @@ actor AccountArchiveEngine {
             clientQueryID: intent.clientQueryID,
             scope: intent.scope,
             query: intent.query,
-            generation: executionGeneration
+            generation: executionGeneration,
+            start: intent.start,
+            end: intent.end
         )
         execution.shouldResumeAfterReconnect = connection == nil
         searchExecutions[intent.scope] = execution
@@ -1991,7 +1999,9 @@ actor AccountArchiveEngine {
                 query: admittedExecution.query,
                 connectionGeneration: connectionGeneration,
                 pageCursor: admittedExecution.nextCursor,
-                pageSize: ArchivePageSizing.search
+                pageSize: ArchivePageSizing.search,
+                start: admittedExecution.start,
+                end: admittedExecution.end
             )
             let receipt = try await transport.searchPage(
                 request,

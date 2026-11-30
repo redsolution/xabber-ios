@@ -239,6 +239,8 @@ final class RewriteV3Tests: XCTestCase {
         RewriteArchiveFence.register(owner: account, queryID: "after")
 
         XCTAssertFalse(RewriteArchiveFence.permitsSearch(.conversation(conversation), queryID: "before"))
+        XCTAssertFalse(RewriteArchiveFence.permitsSearch(.accountAll(owner: account), queryID: "before"))
+        XCTAssertTrue(RewriteArchiveFence.permitsSearch(.accountAll(owner: account), queryID: "after"))
         XCTAssertFalse(RewriteArchiveFence.permitsSearch(.account(owner: account, conversationType: .regular),
             queryID: "before"))
         XCTAssertTrue(RewriteArchiveFence.permitsSearch(.account(owner: account, conversationType: .group),

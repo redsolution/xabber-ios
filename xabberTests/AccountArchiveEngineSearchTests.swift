@@ -2,6 +2,50 @@ import XCTest
 @testable import xabber
 
 final class AccountArchiveEngineSearchTests: XCTestCase {
+    func testAccountWideScopeHasNoConversationTypeFilter() {
+        let scope = ArchiveSearchScope.accountAll(owner: "romeo@example.org")
+        XCTAssertEqual(scope.owner, "romeo@example.org")
+        XCTAssertNil(scope.conversation)
+        XCTAssertNil(scope.searchConversationTypeRaw)
+        XCTAssertEqual(scope.archiveJID, "romeo@example.org")
+    }
+
+    func testConversationSearchUsesItsArchiveAndType() {
+        let scope = ArchiveSearchScope.conversation(conversation)
+        XCTAssertEqual(scope.archiveJID, conversation.owner)
+        XCTAssertEqual(scope.searchConversationTypeRaw, ClientSynchronizationManager.ConversationType.regular.rawValue)
+    }
+
+    func testSearchIntentPreservesInclusiveDateFilters() {
+        let start = Date(timeIntervalSince1970: 100)
+        let end = Date(timeIntervalSince1970: 200)
+        let intent = ArchiveSearchIntent(clientQueryID: "query", scope: .accountAll(owner: "romeo@example.org"), query: "garden", start: start, end: end)
+        XCTAssertEqual(intent.start, start)
+        XCTAssertEqual(intent.end, end)
+    }
+
+    func testSearchWithReversedDatesDoesNotStart() async {
+        let transport = ArchiveSearchTransportSpy()
+        let engine = makeEngine(transport: transport)
+        await engine.connectionDidBecomeReady(generation: 1)
+        let intent = ArchiveSearchIntent(clientQueryID: "q", conversation: conversation,
+            query: "garden", start: Date(timeIntervalSince1970: 200), end: Date(timeIntervalSince1970: 100))
+        let generation = await engine.startSearch(intent)
+        let count = await transport.requestCount
+        XCTAssertEqual(generation, 0)
+        XCTAssertEqual(count, 0)
+    }
+
+    func testEncryptedConversationDoesNotStartRemoteSearch() async {
+        let transport = ArchiveSearchTransportSpy()
+        let engine = makeEngine(transport: transport)
+        await engine.connectionDidBecomeReady(generation: 1)
+        let encrypted = ArchiveConversationKey(owner: conversation.owner, jid: conversation.jid, conversationType: .omemo)
+        let generation = await engine.startSearch(ArchiveSearchIntent(clientQueryID: "q", conversation: encrypted, query: "private"))
+        let count = await transport.requestCount
+        XCTAssertEqual(generation, 0)
+        XCTAssertEqual(count, 0)
+    }
     private let conversation = ArchiveConversationKey(
         owner: "romeo@example.org",
         jid: "juliet@example.org",

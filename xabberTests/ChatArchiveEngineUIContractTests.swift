@@ -172,6 +172,22 @@ final class ChatArchiveEngineUIContractTests: XCTestCase {
         )
     }
 
+    func testRewriteRefreshesOnlySubmittedSearchForSameConversationAndKeepsDraft() {
+        let controller = makeController()
+        controller.loadViewIfNeeded()
+        controller.acceptSearchSessionQuery("needle", flushImmediately: true)
+        controller.reduceSearchPresentationState(.draftChanged("unsubmitted edit"))
+        let generation = controller.searchSession.generation
+        let other = ArchiveConversationKey(owner: controller.owner, jid: "other@example.org", conversationType: .regular)
+        controller.refreshSearchAfterRewrite(affected: [other])
+        XCTAssertEqual(controller.searchSession.generation, generation)
+        controller.refreshSearchAfterRewrite(affected: [controller.archiveEngineConversationKey])
+        XCTAssertGreaterThan(controller.searchSession.generation, generation)
+        XCTAssertEqual(controller.searchPresentationState.query, "needle")
+        XCTAssertEqual(controller.searchPresentationState.draftQuery, "unsubmitted edit")
+        controller.acceptSearchSessionQuery(nil, flushImmediately: true)
+    }
+
     func testInitialArchiveWindowDoesNotPromoteSyncUnreadAfterToMAMFirstUnreadCursor() throws {
         let source = try archiveEngineSource()
         let initialIntent = try sourceMethod(

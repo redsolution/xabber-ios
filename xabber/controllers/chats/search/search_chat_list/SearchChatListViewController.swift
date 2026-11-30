@@ -294,14 +294,9 @@ class SearchChatListViewController: SimpleBaseViewController {
         return try results.sorted(by: { $0.date > $1.date }).compactMap { messageItem -> Datasource? in
             
             let realm = try WRealm.safe()
-            guard let item = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: messageItem.opponent, owner: messageItem.owner, conversationType: messageItem.conversationType)) else {
-                return nil
-            }
-            
-            if (XMPPJID(string: item.jid)?.isServer ?? false) && item.conversationType != .saved {
-                return nil
-            }
-                       
+            let item = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(
+                jid: messageItem.opponent, owner: messageItem.owner, conversationType: messageItem.conversationType))
+
             let date = messageItem.date
             
             var message: String = messageItem.body
@@ -343,7 +338,7 @@ class SearchChatListViewController: SimpleBaseViewController {
             }
             
             var isSystemMessage: Bool = [.system].contains(messageItem.displayAs)
-            if LastChatMessagePreviewPolicy.shouldShowEmptyEncryptedPlaceholder(
+            if let item, LastChatMessagePreviewPolicy.shouldShowEmptyEncryptedPlaceholder(
                 for: item,
                 message: messageItem
             ) {
@@ -351,11 +346,11 @@ class SearchChatListViewController: SimpleBaseViewController {
                 isSystemMessage = true
             }
             
-            let username = messageItem.outgoing ? AccountManager.shared.find(for: messageItem.owner)?.username ?? messageItem.opponent : item.rosterItem?.displayName ?? item.jid
+            let username = messageItem.outgoing ? AccountManager.shared.find(for: messageItem.owner)?.username ?? messageItem.opponent : item?.rosterItem?.displayName ?? messageItem.opponent
             var attributedUsername: NSAttributedString? = nil
             
                             
-            if item.conversationType.isEncrypted {
+            if messageItem.conversationType.isEncrypted {
                 let attributedTitle: NSMutableAttributedString = NSMutableAttributedString()
                 let indicatorAttach = NSTextAttachment()
                 var color: UIColor = .label
@@ -363,7 +358,7 @@ class SearchChatListViewController: SimpleBaseViewController {
                     let realm = try WRealm.safe()
                     let collectionJid = realm
                         .objects(SignalDeviceStorageItem.self)
-                        .filter("jid == %@ AND owner == %@", item.jid, item.owner)
+                        .filter("jid == %@ AND owner == %@", messageItem.opponent, messageItem.owner)
                     if collectionJid.count == 0 {
                         color = .secondaryLabel
                         indicatorAttach.image = UIImage(systemName: "lock.fill")?.withTintColor(.secondaryLabel)
@@ -396,7 +391,7 @@ class SearchChatListViewController: SimpleBaseViewController {
                 attributedUsername = attributedTitle as NSAttributedString
             }
             return Datasource(
-                jid: messageItem.opponent,//item.jid,
+                jid: messageItem.opponent,//messageItem.opponent,
                 owner: messageItem.owner,
                 username: username,
                 attributedUsername: attributedUsername,
@@ -407,21 +402,21 @@ class SearchChatListViewController: SimpleBaseViewController {
                 isSynced: false,
                 status: .offline,//primaryResource?.status ?? .offline,
                 entity: .contact,
-                conversationType: item.conversationType,
+                conversationType: messageItem.conversationType,
                 unread: 0,//messageItem.outgoing ? 0 : item.unread,
                 unreadString: isInvite ? "1" : nil,
-                hasUnreadMention: item.hasUnreadMention,
-                color: AccountManager.shared.users.count <= 1 ? .clear : AccountColorManager.shared.primaryColor(for: item.owner),
+                hasUnreadMention: item?.hasUnreadMention ?? false,
+                color: AccountManager.shared.users.count <= 1 ? .clear : AccountColorManager.shared.primaryColor(for: messageItem.owner),
                 isDraft: false,
                 hasAttachment: isAttachment,
                 userNickname: nickname,
                 isSystemMessage: isSystemMessage,
                 isPinned: false,
-                subRequest: false,//(XMPPJID(string: item.jid)?.isServer ?? true) ? false :  subscriptionRequest,
-                isEncrypted: item.conversationType.isEncrypted,
-                avatarUrl: item.rosterItem?.avatarUrl,
+                subRequest: false,//(XMPPJID(string: messageItem.opponent)?.isServer ?? true) ? false :  subscriptionRequest,
+                isEncrypted: messageItem.conversationType.isEncrypted,
+                avatarUrl: item?.rosterItem?.avatarUrl,
                 hasErrorInChat: false,
-                updateTS: item.updateTS,
+                updateTS: item?.updateTS ?? 0,
                 isVerificationActionRequired: false
             )
         }
@@ -607,18 +602,12 @@ class SearchChatListViewController: SimpleBaseViewController {
         }
         guard snapshot.clientQueryID == clientQueryID else { return }
         archiveSearchSnapshot = snapshot
-        do {
-            let realm = try WRealm.safe()
-            messagesQueue = snapshot.residentMessages.compactMap {
-                realm.object(
-                    ofType: MessageStorageItem.self,
-                    forPrimaryKey: $0.primaryID
-                )
-            }
-            searchResultsObserver.accept(clientQueryID)
-        } catch {
-            DDLogDebug("SearchChatListViewController: \(#function). \(error.localizedDescription)")
-        }
+        let context = ChatSearchResultMappingContext(scope: .init(owner: owner, jid: jid,
+            conversationTypeRawValue: conversationType.rawValue), localizedYou: owner, contactDisplayName: jid)
+        messagesQueue = snapshot.residentMessages.compactMap { ChatSearchResultMapper.map($0, context: context) }
+            .map(ChatViewController.legacySearchMessage).sorted { $0.date > $1.date }
+        searchResultsObserver.accept(clientQueryID)
+
     }
 
     private func requestNextArchiveSearchPage() {

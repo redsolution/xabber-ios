@@ -780,6 +780,7 @@ enum ArchivePageSizing {
 enum ArchiveSearchScope: Hashable, Sendable {
     case conversation(ArchiveConversationKey)
     case account(owner: String, conversationTypeRaw: String)
+    case accountAll(owner: String)
 
     static func account(
         owner: String,
@@ -796,6 +797,8 @@ enum ArchiveSearchScope: Hashable, Sendable {
         case .conversation(let conversation):
             return conversation.owner
         case .account(let owner, _):
+            return owner
+        case .accountAll(let owner):
             return owner
         }
     }
@@ -815,7 +818,24 @@ enum ArchiveSearchScope: Hashable, Sendable {
             return conversation.conversationType
         case .account(_, let rawValue):
             return ClientSynchronizationManager.ConversationType(rawValue: rawValue) ?? .regular
+        case .accountAll:
+            return .regular
         }
+    }
+
+    var searchConversationTypeRaw: String? {
+        switch self {
+        case .conversation(let conversation): return conversation.conversationTypeRaw
+        case .account(_, let raw): return raw
+        case .accountAll: return nil
+        }
+    }
+
+    var archiveJID: String {
+        guard let conversation, [.group, .channel].contains(conversation.conversationType) else {
+            return owner
+        }
+        return conversation.jid
     }
 }
 
@@ -823,27 +843,37 @@ struct ArchiveSearchIntent: Hashable, Sendable {
     let clientQueryID: String
     let scope: ArchiveSearchScope
     let query: String
+    let start: Date?
+    let end: Date?
 
     init(
         clientQueryID: String,
         conversation: ArchiveConversationKey,
-        query: String
+        query: String,
+        start: Date? = nil,
+        end: Date? = nil
     ) {
         self.init(
             clientQueryID: clientQueryID,
             scope: .conversation(conversation),
-            query: query
+            query: query,
+            start: start,
+            end: end
         )
     }
 
     init(
         clientQueryID: String,
         scope: ArchiveSearchScope,
-        query: String
+        query: String,
+        start: Date? = nil,
+        end: Date? = nil
     ) {
         self.clientQueryID = clientQueryID
         self.scope = scope
         self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.start = start
+        self.end = end
     }
 }
 
@@ -863,6 +893,10 @@ struct ArchiveSearchMessage: Hashable, Sendable {
     let groupAuthorID: String?
     let groupAuthorNickname: String?
     let groupAuthorAvatarURL: String?
+    /// Archive which assigned the outer result UID. A room archive and the
+    /// user's archive may store the same event under different identifiers.
+    var sourceArchiveJID: String? = nil
+
 }
 
 struct ArchiveSearchPage: Hashable, Sendable {

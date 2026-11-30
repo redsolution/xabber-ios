@@ -58,7 +58,7 @@ final class ArchiveGlobalSearchHardCutTests: XCTestCase {
             "xabber/controllers/chats/search/SearchResultsViewController.swift"
         )
 
-        XCTAssertTrue(searchResults.contains("ArchiveSearchScope.account("))
+        XCTAssertTrue(searchResults.contains("ArchiveSearchScope.accountAll("))
         XCTAssertTrue(searchResults.contains("archiveEngine.searchStates(for:"))
         XCTAssertTrue(searchResults.contains("archiveEngine.startSearch("))
         XCTAssertTrue(searchResults.contains("archiveEngine.requestNextSearchPage("))
