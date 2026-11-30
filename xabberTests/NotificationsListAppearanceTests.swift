@@ -474,6 +474,36 @@ final class NotificationsListAppearanceTests: XCTestCase {
         )
     }
 
+    func testPhoneNotificationsMenuContainsAllCategoriesAndTracksSelection() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let controller = NotificationsListViewController()
+        let navigationController = UINavigationController(rootViewController: controller)
+        let container = embedInTraitContainer(navigationController, horizontalSizeClass: .compact)
+        container.loadViewIfNeeded()
+        let button = try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first)
+        XCTAssertEqual(button.image, UIImage(systemName: "line.3.horizontal.decrease"))
+        let actions = try XCTUnwrap(button.menu).children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(actions.map(\.title), [
+            L10n.text("notifications__filter__all", fallback: "All"),
+            L10n.text("notifications__category__security", fallback: "Security"),
+            L10n.text("notifications__category__mentions", fallback: "Mentions"),
+            L10n.text("notifications__category__information", fallback: "Information")
+        ])
+        controller.shouldFilterBy(category: NotificationsListViewController.Filter.security.rawValue)
+        controller.configureBars()
+        let updatedActions = try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first?.menu).children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(updatedActions[1].state, .on)
+    }
+
+    func testCompactIPadDoesNotShowPhoneNotificationsFilterMenu() {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        let controller = NotificationsListViewController()
+        let navigation = UINavigationController(rootViewController: controller)
+        let container = embedInTraitContainer(navigation, horizontalSizeClass: .compact)
+        container.loadViewIfNeeded()
+        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.isEmpty ?? true)
+    }
+
     func testNotificationsCategoryIntroCardUsesSystemBackground() {
         let controller = NotificationsCategoriesViewController()
         controller.loadViewIfNeeded()
@@ -485,7 +515,7 @@ final class NotificationsListAppearanceTests: XCTestCase {
         assertInformationalHeaderDoesNotAcceptSelectionFeedback(cell)
     }
 
-    func testNotificationsCompactSplitUsesBottomBarAndClearsNavbarDuplicates() throws {
+    func testNotificationsCompactSplitShowsPhoneCategoryMenuAndBottomBar() throws {
         let controller = NotificationsListViewController()
         let navigationController = UINavigationController(rootViewController: controller)
         let container = embedInTraitContainer(navigationController, horizontalSizeClass: .compact)
@@ -493,7 +523,10 @@ final class NotificationsListAppearanceTests: XCTestCase {
         container.loadViewIfNeeded()
 
         XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.accessibilityIdentifier, "notifications_back_to_chats_button")
-        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.isEmpty ?? true)
+        XCTAssertEqual(
+            controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier) ?? [],
+            UIDevice.current.userInterfaceIdiom == .phone ? ["notifications_filter_menu_button"] : []
+        )
         XCTAssertFalse(controller.isNotificationsCompactBottomBarHidden)
         XCTAssertEqual(controller.notificationsCompactBottomBarFilterButton.accessibilityIdentifier, "notifications_unread_filter_button")
         XCTAssertEqual(controller.notificationsCompactBottomBarPrimaryButton.accessibilityIdentifier, "notifications_read_all_bottom_button")

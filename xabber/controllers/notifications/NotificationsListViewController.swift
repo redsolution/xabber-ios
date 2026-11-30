@@ -1066,7 +1066,8 @@ class NotificationsListViewController: SimpleBaseViewController {
             navigationItem.titleView = navigationTitleView
         }
         lastConfiguredBarsState = (filter: filter.value, account: filterAccount.value, unreadOnly: unreadOnly.value)
-        let button = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), style: .plain, target: self, action: nil)
+        let symbol = UIDevice.current.userInterfaceIdiom == .phone ? "line.3.horizontal.decrease" : "ellipsis.circle"
+        let button = UIBarButtonItem(image: UIImage(systemName: symbol), style: .plain, target: self, action: nil)
         button.accessibilityIdentifier = "notifications_filter_menu_button"
         var childs: [UIMenuElement] = [
             UIAction(
@@ -1160,7 +1161,10 @@ class NotificationsListViewController: SimpleBaseViewController {
         readAllNotificationsButton.accessibilityIdentifier = "notifications_mark_all_read_button"
         updateNotificationsCompactBottomBarState()
         if shouldUseNotificationsCompactBottomBar {
-            self.navigationItem.setRightBarButtonItems([], animated: animated)
+            self.navigationItem.setRightBarButtonItems(
+                UIDevice.current.userInterfaceIdiom == .phone ? [button] : [],
+                animated: animated
+            )
             return
         }
         if childs.isEmpty {
