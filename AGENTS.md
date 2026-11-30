@@ -195,6 +195,8 @@ Rules for imported markdown:
 
 ## Build and test policy
 
+- For XcodeBuildMCP hosted tests, pass `testRunnerEnv: { XABBER_DISABLE_ACCOUNT_AUTOCONNECT: "1", XABBER_ISOLATED_STORAGE: "1" }` directly to `test_sim`. Session-default `env` is for app launch and does not configure the hosted test process. Include `HostedCredentialIsolationTests/testRunningHostedProcessCannotAddressBundledProductionService` in the focused selection before trusting test isolation. Without these flags, an empty test installation can enter onboarding and clear the real app's shared Keychain service. A different test bundle ID alone is insufficient.
+
 - Before committing directly to `develop` or `master`, or completing a merge into either branch, run the full localization checks against the contents that will land on the branch. This applies to every change.
 - Run `python3 -B -m unittest discover -s tools/tests -p 'test_localization_*.py'`, the manifest and catalog validation steps in the `localization` job, and the complete XCTest selection from `Test compiled localization catalog` in [the build and test workflow](.github/workflows/build-and-test.yml).
 - After Swift or Objective-C changes, prefer running the narrowest relevant verification first.
