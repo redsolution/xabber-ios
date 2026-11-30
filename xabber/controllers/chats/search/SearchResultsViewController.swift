@@ -1646,6 +1646,25 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             return
         }
 
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if GlobalSearchMockFixture.isEnabled && owner == GlobalSearchMockFixture.owner {
+            let body = "Meet me in the garden"
+            let messages: [LastChatsSearchItem]
+            if body.localizedCaseInsensitiveContains(request.query) {
+                let hit = ArchiveSearchMessage(primaryID: "", archiveID: "archive-1", messageID: "",
+                    owner: owner, conversationJID: "peer@example.invalid", conversationTypeRaw: ClientSynchronizationManager.ConversationType.regular.rawValue,
+                    body: body, date: Date(timeIntervalSince1970: 42), outgoing: false, deliveryStateRaw: 0,
+                    groupAuthorID: nil, groupAuthorNickname: nil, groupAuthorAvatarURL: nil, sourceArchiveJID: owner)
+                messages = [LastChatsSearchLocalPageLoader.messageProjection(hit, request: request)]
+            } else {
+                messages = []
+            }
+            receive(.page(LastChatsSearchProviderPage(request: request, items: messages, nextCursor: nil)))
+            receive(.finished(request))
+            return
+        }
+        #endif
+
         guard let account = AccountManager.shared.find(for: owner) else {
             DispatchQueue.main.async { [weak self] in
                 self?.receive(.failed(request, reason: .providerUnavailable))
@@ -2186,3 +2205,104 @@ extension SearchResultsViewController: UITableViewDelegate {
         requestNextArchiveSearchPageIfNeeded(at: indexPath)
     }
 }
+
+#if DEBUG || CHAT_PERFORMANCE_LAB
+/// Isolated UI harness for the production global-search controller.
+final class GlobalSearchMockFixture: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
+    static let owner = "search-mock@example.invalid"
+
+    static var isEnabled: Bool {
+        ProcessInfo.processInfo.environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1" &&
+        ProcessInfo.processInfo.arguments.contains("--xabber-global-search-ui-fixture") &&
+        ChatPerformanceUITestLaunchPolicy.descriptor() != nil &&
+        Realm.Configuration.defaultConfiguration.inMemoryIdentifier != nil
+    }
+
+    private let updater = ChatSearchResultsController()
+    private let search = UISearchBar()
+    private let table = UITableView(frame: .zero, style: .insetGrouped)
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        precondition(Self.isEnabled)
+        title = "Search fixture"
+        view.backgroundColor = .systemBackground
+        updater.enabledAccounts = [Self.owner]
+        updater.onSnapshotChanged = { [weak self] in self?.table.reloadData() }
+
+        search.delegate = self
+        search.searchTextField.accessibilityIdentifier = "fixture.global.search"
+        search.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(search)
+        table.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
+        table.dataSource = self
+        table.delegate = self
+        table.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(table)
+
+        let clear = UIButton(type: .system)
+        clear.setTitle("Clear", for: .normal)
+        clear.accessibilityIdentifier = "fixture.global.clear"
+        clear.addTarget(self, action: #selector(clearSearch), for: .touchUpInside)
+        clear.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(clear)
+        NSLayoutConstraint.activate([
+            search.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            search.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            search.trailingAnchor.constraint(equalTo: clear.leadingAnchor),
+            clear.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            clear.centerYAnchor.constraint(equalTo: search.centerYAnchor),
+            table.topAnchor.constraint(equalTo: search.bottomAnchor),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        updater.updateSearchResults(with: searchText)
+    }
+
+    @objc private func clearSearch() {
+        search.text = ""
+        updater.updateSearchResults(with: "")
+    }
+
+    func numberOfSections(in tableView: UITableView) -> Int { updater.numberOfSections() }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        updater.numberOfRows(in: section)
+    }
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        updater.titleForHeader(in: section)
+    }
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: ChatListTableViewCell.cellName, for: indexPath) as! ChatListTableViewCell
+        updater.configureSearchResultCell(cell, at: indexPath)
+        cell.accessibilityIdentifier = "fixture.global.result.\(updater.item(at: indexPath)?.messageArchiveId ?? "unknown")"
+        return cell
+    }
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard let item = updater.item(at: indexPath),
+              let route = SearchResultOpenRequestFactory.request(for: item),
+              let cursor = route.anchor.archiveCursor?.rawValue else { return }
+        let destination = UIViewController()
+        destination.view.backgroundColor = .systemBackground
+        destination.title = "Mock target"
+        destination.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Back", style: .plain, target: self, action: #selector(back))
+        destination.navigationItem.leftBarButtonItem?.accessibilityIdentifier = "fixture.global.back"
+        let label = UILabel()
+        label.text = "Opened \(cursor)"
+        label.accessibilityIdentifier = "fixture.global.route.\(cursor)"
+        label.translatesAutoresizingMaskIntoConstraints = false
+        destination.view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: destination.view.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: destination.view.centerYAnchor)
+        ])
+        navigationController?.pushViewController(destination, animated: true)
+    }
+    @objc private func back() {
+        navigationController?.popViewController(animated: true)
+    }
+}
+#endif

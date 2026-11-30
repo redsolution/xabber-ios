@@ -284,6 +284,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     private var isBotUIFixture: Bool {
         ProcessInfo.processInfo.environment["XABBER_BOT_UI_FIXTURE"] == "1" && descriptor.openScenario == nil
     }
+    private var isSearchMockUIFixture: Bool {
+        ProcessInfo.processInfo.environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1" &&
+            descriptor.openScenario == nil
+    }
     private var isBotKeyboardUIFixture: Bool {
         isBotUIFixture && ProcessInfo.processInfo.environment["XABBER_BOT_KEYBOARD_UI_FIXTURE"] == "1"
     }
@@ -452,6 +456,9 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             descriptor.openScenario == .mentionDeletedAdvance
             ? .group
             : .regular
+        if isSearchMockUIFixture {
+            conversationType = .omemo
+        }
         if isBotUIFixture {
             do {
                 let realm = try WRealm.safe()
@@ -899,6 +906,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     }
     override func viewDidAppear(_ animated: Bool) {
         if isBotUIFixture { super.viewDidAppear(animated) }
+        if isSearchMockUIFixture {
+            let button = UIBarButtonItem(title: "Search", style: .plain, target: self,
+                                         action: #selector(openRealSearchFixture))
+            button.accessibilityIdentifier = "chat.fixture.open_search"
+            navigationItem.rightBarButtonItem = button
+        }
         if isBotUIFixture && ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_UI_FIXTURE"] == "1" {
             let button = UIBarButtonItem(title: "Open mini app fixture", style: .plain, target: self, action: #selector(openMiniAppFixture))
             button.accessibilityIdentifier = "chat.bot.fixture.open-mini-app"
@@ -3749,6 +3762,25 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         fixtureMessages[42].messageId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].archivedId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].body = "test exact target"
+        if isSearchMockUIFixture {
+            do {
+                let realm = try WRealm.safe()
+                guard realm.configuration.inMemoryIdentifier != nil else {
+                    throw OpenScenarioError.storageIsNotEphemeral
+                }
+                openScenarioRealmLease = realm
+                for (index, message) in fixtureMessages.enumerated() {
+                    message.conversationType = conversationType
+                    message.historyPositionOrdinal = Int64(index)
+                }
+                fixtureMessages[12].body = "mockneedle earlier message"
+                fixtureMessages[42].body = "mockneedle later message"
+                try realm.write { realm.add(fixtureMessages, update: .modified) }
+            } catch {
+                stateLabel.text = "search fixture setup failed"
+                return
+            }
+        }
         if isBotKeyboardUIFixture {
             do {
                 try seedBotKeyboardFixture()
@@ -4066,6 +4098,11 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             self?.routeFromSearch(query: query)
         }
         navigationController?.pushViewController(controller, animated: false)
+    }
+
+    @objc private func openRealSearchFixture() {
+        guard isSearchMockUIFixture else { return }
+        activateSearchModeFromExternalRoute(activateKeyboard: true, animated: false)
     }
 
     private func routeFromSearch(query: String) {

@@ -33,6 +33,43 @@ private enum ChatPerformanceArtifactRouteEnvironment {
 }
 
 final class ChatPerformanceUITests: XCTestCase {
+    func testMockChatSearchFindsLocalMessagesAndDisplaysResultsList() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_SEARCH_MOCK_UI_TEST": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let entry = app.buttons["chat.fixture.open_search"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        let input = app.textFields["chat_search_input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("mockneedle\n")
+
+        let count = app.descendants(matching: .any)["chat_search_results_count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 15))
+        let mode = app.descendants(matching: .any)["chat_search_view_mode_control"]
+        let foundMode = mode.waitForExistence(timeout: 10)
+        if !foundMode {
+            XCTFail("Search mode control unavailable after searching for mock messages")
+            return
+        }
+        XCTAssertTrue(mode.isHittable)
+        mode.tap()
+        let list = app.descendants(matching: .any)["chat_search_results_list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat_search_result_row."))
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 10))
+        let labels = [rows.element(boundBy: 0).label, rows.element(boundBy: 1).label]
+        XCTAssertTrue(labels.contains(where: { $0.contains("mockneedle later message") }))
+        XCTAssertTrue(labels.contains(where: { $0.contains("mockneedle earlier message") }))
+    }
     private enum SkeletonAcknowledgementIPC {
         static let tokenLaunchArgument =
             "--xabber-chat-open-skeleton-ack-token"
@@ -1889,5 +1926,30 @@ final class ChatPerformanceUITests: XCTestCase {
         let predicate = NSPredicate(format: "label CONTAINS %@", text)
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+}
+
+final class GlobalSearchMockUITests: XCTestCase {
+    func testGlobalSearchShowsMockArchiveHitAndClearsResults() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture"]
+        app.launchEnvironment["XABBER_CHAT_PERFORMANCE_UI_TEST"] = "1"
+        app.launchEnvironment["XABBER_SEARCH_MOCK_UI_TEST"] = "1"
+        app.launch()
+        defer { app.terminate() }
+
+        let search = app.searchFields["fixture.global.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText("garden")
+        let hit = app.cells["fixture.global.result.archive-1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 10))
+        hit.tap()
+        XCTAssertTrue(app.staticTexts["fixture.global.route.archive-1"].waitForExistence(timeout: 5))
+        app.buttons["fixture.global.back"].tap()
+        let clear = app.buttons["fixture.global.clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        XCTAssertFalse(hit.exists)
     }
 }

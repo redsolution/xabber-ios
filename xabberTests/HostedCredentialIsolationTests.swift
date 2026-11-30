@@ -3,6 +3,16 @@ import SwiftKeychainWrapper
 @testable import xabber
 
 final class HostedCredentialIsolationTests: XCTestCase {
+    func testSearchMockFixtureUsesIsolatedPreferencesAndKeychainService() {
+        let environment = ["XABBER_SEARCH_MOCK_UI_TEST": "1", "XABBER_CHAT_PERFORMANCE_UI_TEST": "1"]
+        let isolated = CredentialsManager.resolvedCredentialsStore(base: bundledStore, environment: environment,
+            arguments: ["--xabber-chat-performance-fixture", "small"], processIdentifier: 101)
+        XCTAssertNotEqual(isolated.uniqueAccessGroup, bundledStore.uniqueAccessGroup)
+        XCTAssertNotEqual(isolated.uniqueServiceName, bundledStore.uniqueServiceName)
+        let withoutFixture = CredentialsManager.resolvedCredentialsStore(base: bundledStore, environment: environment,
+            arguments: [], processIdentifier: 101)
+        XCTAssertEqual(withoutFixture.uniqueAccessGroup, bundledStore.uniqueAccessGroup)
+    }
     func testKeychainAccessGroupUsesProcessedInfoValueInsteadOfApplicationGroup() {
         let resolved = CredentialsManager.resolvedKeychainAccessGroup(
             infoDictionary: [

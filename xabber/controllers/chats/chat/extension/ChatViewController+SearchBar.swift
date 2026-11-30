@@ -4433,16 +4433,18 @@ extension ChatViewController {
             return
         }
 
-        CATransaction.begin()
-        CATransaction.setCompletionBlock(finalize)
-        self.messagesCollectionView.setContentOffset(
-            CGPoint(
-                x: self.messagesCollectionView.contentOffset.x,
-                y: targetOffsetY
-            ),
-            animated: true
+        UIView.animate(
+            withDuration: 0.25,
+            delay: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction],
+            animations: {
+                self.messagesCollectionView.setContentOffset(
+                    CGPoint(x: self.messagesCollectionView.contentOffset.x, y: targetOffsetY),
+                    animated: false
+                )
+            },
+            completion: { _ in finalize() }
         )
-        CATransaction.commit()
     }
 
     private func centeredContentOffsetY(for indexPath: IndexPath) -> CGFloat? {

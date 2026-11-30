@@ -34,6 +34,14 @@ final class PasscodeWipeMarkerStore {
 
     static func live(fileManager: FileManager = .default) -> PasscodeWipeMarkerStore {
         let environment = ProcessInfo.processInfo.environment
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if Bundle.main.bundleIdentifier == "xabber.ios.codex-hosted-tests",
+           CredentialsManager.isSearchMockFixture(environment: environment, arguments: ProcessInfo.processInfo.arguments) {
+            let directory = fileManager.temporaryDirectory.appendingPathComponent(
+                "xabber-search-mock-wipe-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            return PasscodeWipeMarkerStore(markerURL: directory.appendingPathComponent(markerName), fileManager: fileManager)
+        }
+        #endif
         if environment["XCTestConfigurationFilePath"] != nil,
            environment["XABBER_DISABLE_ACCOUNT_AUTOCONNECT"] == "1",
            environment["XABBER_ISOLATED_STORAGE"] == "1" {

@@ -695,7 +695,10 @@ final class AppRootCoordinator: NSObject {
            let descriptor = ChatPerformanceUITestLaunchPolicy.descriptor() {
             isDebugFixtureActive = true
             performanceFixtureDescriptor = descriptor
-            if ChatPerformanceManualNativeBackLaunchPolicy.isEnabled() {
+            if GlobalSearchMockFixture.isEnabled {
+                window.rootViewController = UINavigationController(rootViewController: GlobalSearchMockFixture())
+                applyCompatibilityReferences()
+            } else if ChatPerformanceManualNativeBackLaunchPolicy.isEnabled() {
                 startChatPerformanceManualNativeBackFixture(
                     descriptor: descriptor
                 )

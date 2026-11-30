@@ -87,14 +87,34 @@ class CredentialsManager: NSObject {
 
     static let hostedXCTestServiceSuffix = ".hosted-xctest"
 
+    #if DEBUG || CHAT_PERFORMANCE_LAB
+    static func isSearchMockFixture(environment: [String: String], arguments: [String]) -> Bool {
+        guard environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1",
+              environment["XABBER_CHAT_PERFORMANCE_UI_TEST"] == "1",
+              environment["XABBER_DISABLE_ACCOUNT_AUTOCONNECT"] == nil,
+              environment["XABBER_ISOLATED_STORAGE"] == nil,
+              arguments.filter({ $0 == "--xabber-chat-performance-fixture" }).count == 1,
+              let index = arguments.firstIndex(of: "--xabber-chat-performance-fixture"),
+              arguments.indices.contains(index + 1), arguments[index + 1] == "small" else { return false }
+        return true
+    }
+    #endif
+
     static func resolvedCredentialsStore(
         base: CredentialsStore,
         environment: [String: String] = ProcessInfo.processInfo.environment,
+        arguments: [String] = ProcessInfo.processInfo.arguments,
         processIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier
     ) -> CredentialsStore {
         // The test-only service must be stable between hosted test processes so
         // their cleanup can reach prior test data without ever reaching the app service.
         _ = processIdentifier
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if isSearchMockFixture(environment: environment, arguments: arguments) {
+            return CredentialsStore(uniqueServiceName: base.uniqueServiceName + ".search-mock-ui",
+                                    uniqueAccessGroup: "xabber.search.mock-ui.preferences")
+        }
+        #endif
         guard HostedXCTestIsolationPolicy.isEnabled(environment: environment) else {
             return base
         }
@@ -146,7 +166,15 @@ class CredentialsManager: NSObject {
     }
 
     static func uniqueKeychainAccessGroup() -> String {
-        resolvedKeychainAccessGroup(
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if isSearchMockFixture(environment: ProcessInfo.processInfo.environment, arguments: ProcessInfo.processInfo.arguments),
+           let configured = Bundle.main.object(forInfoDictionaryKey: keychainAccessGroupInfoKey) as? String,
+           let prefix = configured.split(separator: ".").first,
+           let bundleID = Bundle.main.bundleIdentifier {
+            return "\(prefix).\(bundleID)"
+        }
+        #endif
+        return resolvedKeychainAccessGroup(
             infoDictionary: Bundle.main.infoDictionary ?? [:],
             legacyAccessGroup: uniqueAccessGroup()
         )

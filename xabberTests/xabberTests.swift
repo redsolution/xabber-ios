@@ -22598,6 +22598,37 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testAnimatedLoadedSearchFinishesOnlyAfterRealScrollPositioning() {
+        let controller = makeLoadedSearchController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.datasource = (0..<80).map { index in
+            makeDatasource(primary: "row-\(index)", archivedId: "archive-\(index)", messageId: "message-\(index)")
+        }
+        controller.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: controller.datasource)
+        controller.syncCurrentPage(with: ChatDatasetWindow(minIndex: 0, maxIndex: controller.datasource.count))
+        controller.messagesCollectionView.reloadData()
+        controller.view.layoutIfNeeded()
+        controller.messagesCollectionView.layoutIfNeeded()
+        controller.messagesCollectionView.setContentOffset(.zero, animated: false)
+
+        let positioned = expectation(description: "animated search anchor positioned")
+        let request = makeRequest(archivedId: "archive-45", messageId: "message-45", source: .search)
+        controller.queueOpenMessageRequest(request, hooks: ChatAnchorExecutionHooks(
+            direction: .up,
+            animatedScroll: true,
+            onFailed: { XCTFail("Loaded message must not be reported deleted") },
+            onPositioned: { positioned.fulfill() }
+        ))
+        wait(for: [positioned], timeout: 5)
+        XCTAssertEqual(controller.anchorTransactionGate.snapshot.lastTerminalOutcome, .positioned)
+        XCTAssertNil(controller.activeAnchorExecutionState)
+    }
+
+    @MainActor
     func testLoadedAnchorWaitsForForeignDatasourceLaneAndOwnsViewportUntilTerminalDrain() throws {
         let controller = makeLoadedSearchController()
         let freshness = ArchiveFreshnessToken.sessionMAM(
