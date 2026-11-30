@@ -326,8 +326,6 @@ calls_filter_outgoing,Outgoing,Исходящие,Sortants,Salientes,صادرة,
 calls_search_hint,Search calls,Поиск звонков,Rechercher des appels,Buscar llamadas,البحث في المكالمات,搜索通话
 cancel,Cancel,Отмена,Annuler,Cancelar,إلغاء,取消
 cancel_action,Cancel,Отмена,Annuler,Cancelar,إلغاء,取消
-cant_delete_message_error,Can`t delete message: unexpected error,Не удалось удалить сообщение: непредвиденная ошибка,Impossible de supprimer le message : erreur inattendue,No se puede eliminar el mensaje: error inesperado,تعذر حذف الرسالة: خطأ غير متوقع,无法删除消息：意外错误
-cant_delete_message_first_part,Can't delete message:,Не удалось удалить сообщение:,Impossible de supprimer le message :,No se puede eliminar el mensaje:,تعذر حذف الرسالة:,无法删除消息：
 category_appearance,Appearance,Внешний вид,Apparence,Aspecto,المظهر العام,外观
 category_contact_list,Contact list,Список контактов,Liste de contacts,Lista de contactos,قائمة جهات الاتصال,联系人列表
 category_interface,Interface,Интерфейс,Interface,Interfaz,واجهة المستخدم,界面
@@ -1143,7 +1141,6 @@ Las solicitudes de suscripción entrantes no se aceptarán automáticamente.","�
 لن يتم قبول طلبات الاشتراك الواردة تلقائيًا.","你会收到此联系人的在线状态信息，但对方尚未请求查看你的状态。
 
 收到的订阅请求不会自动接受。"
-editing,Editing,Редактирование,Modification,Editando,جارٍ التحرير,正在编辑
 empty_state__content__select_chat_to_start_conversation,Select chat to start conversation,"Выберите чат, чтобы начать беседу",Sélectionnez une discussion pour commencer la conversation,Selecciona un chat para iniciar la conversación,اختر دردشة لبدء المحادثة,选择聊天以开始对话
 empty_state__content__select_contact_to_start_call,Select contact to start call,"Выберите контакт, чтобы начать звонок",Sélectionnez un contact pour démarrer un appel,Selecciona un contacto para iniciar una llamada,اختر جهة اتصال لبدء مكالمة,选择联系人以发起通话
 empty_state__content__select_contact_to_start_conversation,Select contact to start conversation,"Выберите контакт, чтобы начать беседу",Sélectionnez un contact pour commencer la conversation,Selecciona un contacto para iniciar la conversación,اختر جهة اتصال لبدء المحادثة,选择联系人以开始对话
@@ -1651,7 +1648,6 @@ groupchats_groupchat_invitations,Groupchat invitations,Приглашения в
 groupchats_incognito_hint,In incognito groupchats nobody knows who is you and you don`t know this too,"В групповых чатах инкогнито никто не знает, кто вы, а вы не знаете, кто остальные участники","Dans les groupes incognito, personne ne sait qui vous êtes et vous ignorez également l’identité des autres",En los chats grupales de incógnito nadie sabe quién eres y tú tampoco sabes quiénes son los demás.,في المحادثات الجماعية المتخفية، لا يعرف أحد هويتك ولا تعرف أنت هويات الآخرين أيضًا.,在隐身群聊中，没有人知道你是谁，你也不知道其他人是谁。
 groupchats_leave_block,Leave and block,Покинуть и заблокировать,Quitter et bloquer,Salir y bloquear,المغادرة والحظر,离开并屏蔽
 groupchats_member_avatar_no_permission,You have no permission to change member`s avatar,У вас нет разрешения изменять аватар участника,Vous n’êtes pas autorisé à modifier l’avatar du membre,No tienes permiso para cambiar el avatar del miembro,ليست لديك صلاحية تغيير الصورة الرمزية للعضو,你无权更改成员头像
-groupchats_message_history_deleted_message,All message history for this chat was deleted,Вся история сообщений этого чата удалена,Tout l’historique des messages de cette discussion a été supprimé,Se eliminó todo el historial de mensajes de este chat,تم حذف سجل الرسائل بالكامل لهذه المحادثة,此聊天的所有消息历史记录已删除
 groupchats_more_than_one_circle,You can add group to more than one circle.,Группу можно добавить в несколько кругов.,Vous pouvez ajouter le groupe à plusieurs cercles.,Puedes añadir el grupo a más de un círculo.,يمكنك إضافة المجموعة إلى أكثر من دائرة.,你可以将群组添加到多个圈子。
 groupchats_new_group,New group,Новая группа,Nouveau groupe,Nuevo grupo,مجموعة جديدة,新建群组
 groupchats_new_groupchat_owner,Selected account would be a groupchat owner,Выбранный аккаунт станет владельцем группового чата,Le compte sélectionné sera propriétaire de la discussion de groupe,La cuenta seleccionada será propietaria del chat grupal,سيكون الحساب المحدد مالك المحادثة الجماعية,所选账户将成为群聊所有者

@@ -530,24 +530,6 @@
       "reason": "XMPP stanza type passed to the empty OMEMO control builder; stable wire token, not UI copy."
     },
     {
-      "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
-      "sink": "body",
-      "value": "body",
-      "reason": "XML body local name used by the server rewrite codec serializer; stable protocol token, not displayed body text."
-    },
-    {
-      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
-      "sink": "message",
-      "value": "jabber:client",
-      "reason": "XMPP client namespace used to build the protected replacement stanza; stable wire URI, not UI copy."
-    },
-    {
-      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
-      "sink": "message",
-      "value": "message",
-      "reason": "XML message local name used to build the protected replacement stanza; stable protocol token, not UI copy."
-    },
-    {
       "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
       "sink": "parseVisibleMessage",
       "value": "jabber:client",
