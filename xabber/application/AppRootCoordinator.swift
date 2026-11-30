@@ -2196,6 +2196,27 @@ private enum GlobalSearchNativeMockFixture {
     }
 
     private static var realmLease: Realm?
+    static var requiresRemoteLoad: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("--xabber-global-search-remote-load")
+    }
+
+    static func makeMessage(_ ordinal: Int, owner: String, peer: String) -> MessageStorageItem {
+        let message = MessageStorageItem()
+        message.messageId = "global-native-message-\(ordinal)"
+        message.primary = MessageStorageItem.genPrimary(messageId: message.messageId, owner: owner)
+        message.owner = owner
+        message.opponent = peer
+        message.conversationType = .regular
+        message.archivedId = ordinal == 42 ? "archive-1" : String(format: "archive-%@-%03d", ordinal < 42 ? "0" : "2", ordinal)
+        message.mamArchiveId = message.archivedId
+        message.date = Date(timeIntervalSince1970: TimeInterval(1_700_000_000 + ordinal * 60))
+        message.sentDate = message.date
+        message.body = ordinal == 42 ? "Meet me in the garden" : "Global native fixture message \(ordinal)"
+        message.outgoing = ordinal.isMultiple(of: 3)
+        message.isRead = true
+        message.state = .read
+        return message
+    }
 
     static func makeRoot() -> UIViewController {
         precondition(isEnabled)
@@ -2208,30 +2229,17 @@ private enum GlobalSearchNativeMockFixture {
             let type = ClientSynchronizationManager.ConversationType.regular
             let generation: UInt64 = 42
             let fingerprint = "session:\(generation)"
-            let messages = (0..<100).map { ordinal -> MessageStorageItem in
-                let message = MessageStorageItem()
-                message.messageId = "global-native-message-\(ordinal)"
-                message.primary = MessageStorageItem.genPrimary(messageId: message.messageId, owner: owner)
-                message.owner = owner
-                message.opponent = peer
-                message.conversationType = type
-                message.archivedId = ordinal == 42 ? "archive-1" : String(format: "archive-%@-%03d", ordinal < 42 ? "0" : "2", ordinal)
-                message.mamArchiveId = message.archivedId
-                message.date = Date(timeIntervalSince1970: TimeInterval(1_700_000_000 + ordinal * 60))
-                message.sentDate = message.date
-                message.body = ordinal == 42 ? "Meet me in the garden" : "Global native fixture message \(ordinal)"
-                message.outgoing = ordinal.isMultiple(of: 3)
-                message.isRead = true
-                message.state = .read
-                return message
-            }
+            let remoteLoad = requiresRemoteLoad
+            let messages = (0..<100).map { makeMessage($0, owner: owner, peer: peer) }
             try realm.write {
                 let account = AccountStorageItem()
                 account.jid = owner
                 account.enabled = true
                 account.savePassword = false
                 realm.add(account, update: .modified)
-                messages.forEach { realm.add($0, update: .modified) }
+                for (ordinal, message) in messages.enumerated() where !remoteLoad || ordinal != 42 {
+                    realm.add(message, update: .modified)
+                }
                 let chat = LastChatsStorageItem()
                 chat.primary = LastChatsStorageItem.genPrimary(jid: peer, owner: owner, conversationType: type)
                 chat.owner = owner
@@ -2241,35 +2249,61 @@ private enum GlobalSearchNativeMockFixture {
                 chat.lastMessageId = messages[99].messageId
                 chat.syncSnapshotLastArchiveId = messages[99].archivedId
                 realm.add(chat, update: .modified)
-                let coverage = ConversationArchiveCoverageStorageItem.ensure(
-                    key: ArchiveConversationKey(owner: owner, jid: peer, conversationType: type), in: realm
-                )
-                let cursors = messages.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) }
-                if cursors.count == messages.count,
-                   let segment = ArchiveCoverageSegment(orderedArchiveIDs: cursors,
-                       reachesArchiveStart: true, reachesLiveEdge: true,
-                       fingerprint: fingerprint, isVerified: true) {
-                    coverage.segments = [segment]
+                if !remoteLoad {
+                    let coverage = ConversationArchiveCoverageStorageItem.ensure(
+                        key: ArchiveConversationKey(owner: owner, jid: peer, conversationType: type), in: realm
+                    )
+                    let cursors = messages.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) }
+                    if cursors.count == messages.count,
+                       let segment = ArchiveCoverageSegment(orderedArchiveIDs: cursors,
+                           reachesArchiveStart: true, reachesLiveEdge: true,
+                           fingerprint: fingerprint, isVerified: true) {
+                        coverage.segments = [segment]
+                    }
+                    coverage.coverageGeneration = 1
+                    coverage.lastObservedXEPSYNCFingerprint = fingerprint
+                    coverage.updatedAt = Date()
                 }
-                coverage.coverageGeneration = 1
-                coverage.lastObservedXEPSYNCFingerprint = fingerprint
-                coverage.updatedAt = Date()
+            }
+            if remoteLoad {
+                let target = messages[42]
+                precondition(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: target.primary) == nil)
+                precondition(realm.objects(MessageStorageItem.self).filter(
+                    "owner == %@ AND opponent == %@ AND mamArchiveId == %@", owner, peer, "archive-1"
+                ).isEmpty)
             }
             AccountManager.shared.add(withJid: owner, autoConnect: false)
             AccountManager.shared.markAsConnected(jid: owner)
             guard let account = AccountManager.shared.find(for: owner) else {
                 fatalError("Could not create isolated global-search account")
             }
+            let navigation = UINavigationController(rootViewController: UIViewController())
+            let marker = UILabel(frame: CGRect(x: 2, y: 110, width: 2, height: 2))
+            if remoteLoad {
+                marker.text = "Target initially absent"
+                marker.textColor = .clear
+                marker.isAccessibilityElement = true
+                marker.accessibilityIdentifier = "fixture.global.native.target-absent"
+                navigation.view.addSubview(marker)
+            }
             let engine = AccountArchiveEngine(
                 owner: owner, repository: RealmArchiveCoverageRepository(),
-                transport: GlobalSearchNativeArchiveTransport(),
+                transport: GlobalSearchNativeArchiveTransport(remoteLoad: remoteLoad) { [weak navigation, weak marker] in
+                    DispatchQueue.main.async {
+                        guard let navigation, let marker else { return }
+                        marker.accessibilityIdentifier = "fixture.global.native.target-loaded"
+                        marker.text = "Target loaded from mock archive"
+                        if let window = navigation.view.window { window.addSubview(marker) }
+                        else { navigation.view.bringSubviewToFront(marker) }
+                    }
+                },
                 admissionProvider: GlobalSearchNativeAdmissionProvider()
             )
             account.archiveEngine = engine
-            let navigation = UINavigationController(rootViewController: UIViewController())
             Task { @MainActor in
                 await engine.connectionDidBecomeReady(generation: generation)
                 navigation.setViewControllers([LastChatsViewController()], animated: false)
+                if remoteLoad { navigation.view.bringSubviewToFront(marker) }
             }
             return navigation
         } catch {
@@ -2278,11 +2312,86 @@ private enum GlobalSearchNativeMockFixture {
     }
 }
 
-/// Network requests are never forwarded by the native UI fixture.
-private struct GlobalSearchNativeArchiveTransport: ArchiveTransport {
+/// Supplies page receipts and persists their messages without using the network.
+private actor GlobalSearchNativeArchiveTransport: ArchiveTransport {
+    private let remoteLoad: Bool
+    private let onTargetPersisted: () -> Void
+    private var targetPersisted = false
+
+    init(remoteLoad: Bool, onTargetPersisted: @escaping () -> Void) {
+        self.remoteLoad = remoteLoad
+        self.onTargetPersisted = onTargetPersisted
+    }
+
     func request(_ request: ArchiveTransportRequest,
                  priority: ArchiveIntentPriority) async throws -> ArchiveTransportReceipt {
-        throw ArchiveTransportError.protocolViolation
+        guard remoteLoad,
+              request.conversation.owner == GlobalSearchMockFixture.owner,
+              request.conversation.jid == GlobalSearchMockFixture.peer,
+              request.conversation.conversationType == .regular else {
+            throw ArchiveTransportError.protocolViolation
+        }
+        let ids = (0..<100).map { ordinal in
+            ordinal == 42 ? "archive-1" : String(format: "archive-%@-%03d", ordinal < 42 ? "0" : "2", ordinal)
+        }
+        let matching: [Int]
+        let selected: [Int]
+        switch request.locator {
+        case .archiveID(let cursor):
+            matching = ids.indices.filter { ids[$0] == cursor.rawValue }
+            selected = matching
+        case .older(let cursor):
+            guard let index = ids.firstIndex(of: cursor.rawValue) else { throw ArchiveTransportError.malformedCursor }
+            matching = Array(0..<index)
+            selected = Array(matching.suffix(request.pageSize))
+        case .newer(let cursor):
+            guard let index = ids.firstIndex(of: cursor.rawValue) else { throw ArchiveTransportError.malformedCursor }
+            matching = Array((index + 1)..<ids.count)
+            selected = Array(matching.prefix(request.pageSize))
+        case .latest:
+            matching = Array(ids.indices)
+            selected = Array(matching.suffix(request.pageSize))
+        default:
+            throw ArchiveTransportError.protocolViolation
+        }
+        let isExactTarget: Bool
+        if case .archiveID(let cursor) = request.locator {
+            isExactTarget = cursor.rawValue == "archive-1"
+        } else {
+            isExactTarget = false
+        }
+        // A foreground/latest request must never prepopulate the searched row.
+        if !targetPersisted && selected.contains(42) && !isExactTarget {
+            throw ArchiveTransportError.protocolViolation
+        }
+        let realm = try WRealm.safe()
+        guard realm.configuration.inMemoryIdentifier != nil else { throw ArchiveTransportError.storage }
+        let owner = request.conversation.owner
+        let peer = request.conversation.jid
+        if isExactTarget && !targetPersisted {
+            let primary = MessageStorageItem.genPrimary(messageId: "global-native-message-42", owner: owner)
+            guard realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) == nil,
+                  realm.objects(MessageStorageItem.self).filter(
+                    "owner == %@ AND opponent == %@ AND mamArchiveId == %@", owner, peer, "archive-1"
+                  ).isEmpty else { throw ArchiveTransportError.protocolViolation }
+        }
+        let messages = selected.map { GlobalSearchNativeMockFixture.makeMessage($0, owner: owner, peer: peer) }
+        let primaries = messages.map(\.primary)
+        try realm.write { messages.forEach { realm.add($0, update: .modified) } }
+        if isExactTarget && !targetPersisted {
+            targetPersisted = true
+            onTargetPersisted()
+        }
+        let chronological = selected.map { ids[$0] }
+        let transmitted = request.usesFlippedPage ? Array(chronological.reversed()) : chronological
+        return ArchiveTransportReceipt(
+            queryID: request.queryID, connectionGeneration: request.connectionGeneration,
+            resultArchiveIDs: transmitted, messagePrimaryIDs: primaries,
+            first: transmitted.first ?? "", last: transmitted.last ?? "",
+            complete: selected.count == matching.count, cheapPageCount: matching.count,
+            deliveredResultCount: selected.count, persistedResultCount: selected.count,
+            intentionallyConsumedResultCount: 0, failedPersistenceCount: 0, finalReceived: true
+        )
     }
     func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64,
                  to priority: ArchiveIntentPriority) async {}

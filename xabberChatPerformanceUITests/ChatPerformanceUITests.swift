@@ -1930,6 +1930,35 @@ final class ChatPerformanceUITests: XCTestCase {
 }
 
 final class GlobalSearchMockUITests: XCTestCase {
+    func testGlobalSearchLoadsMissingMessageFromMockArchive() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture", "--xabber-global-search-native-route", "--xabber-global-search-remote-load"]
+        app.launchEnvironment["XABBER_CHAT_PERFORMANCE_UI_TEST"] = "1"
+        app.launchEnvironment["XABBER_SEARCH_MOCK_UI_TEST"] = "1"
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.staticTexts["fixture.global.native.target-absent"].waitForExistence(timeout: 20), "Target must be absent in Realm before selecting the search result")
+        let searchButton = app.buttons["bottom_search_button"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 15))
+        searchButton.tap()
+        let search = app.textFields["bottom_search_text_field"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("garden")
+        let hit = app.cells["fixture.global.native.result.archive-1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["fixture.global.native.target-loaded"].exists, "The mock archive must not load the target before selection")
+        hit.tap()
+        XCTAssertTrue(app.staticTexts["fixture.global.native.target-loaded"].waitForExistence(timeout: 25), "The mock archive must persist the requested target")
+        let messageID = "global-native-message-42"
+        let primary = "\(messageID)_chat-performance-owner@invalid"
+        let identifier = "chat.message.\(Data(messageID.utf8).base64EncodedString()).\(Data(primary.utf8).base64EncodedString())"
+        let message = app.cells[identifier]
+        XCTAssertTrue(message.waitForExistence(timeout: 20))
+        XCTAssertTrue(message.isHittable, "The exact downloaded message must be visible in the native chat")
+    }
+
     func testGlobalSearchOpensExactMessageInNativeChat() {
         let app = XCUIApplication()
         app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture", "--xabber-global-search-native-route"]
