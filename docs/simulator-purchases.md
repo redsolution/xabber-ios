@@ -20,6 +20,26 @@ Apple documents the distinction in [Xcode local testing](https://developer.apple
 
 Connect and unlock a physical test iPhone, trust the Mac, and use the registered development-signed app. Follow Apple's development-build Sandbox sign-in instructions; do not sign out of the device's main Apple Account. Verify the purchase environment is Sandbox, then require real DXS account-products and Gallery responses before declaring fulfillment successful. Local Xcode transactions remain unsuitable for the existing signed-notification backend path.
 
+The new organization Sandbox tester successfully signed in on a physical iPhone 12 mini with iOS 26.5 on 2026-11-30. Its management screen loaded Sandbox Testing/no charges with purchases enabled. This verifies Apple authentication only; no purchase or API fulfillment was tested yet. The default renewal rate was Every 5 minutes, so record server expiry changes against actual Sandbox transaction periods when testing renewals.
+
+## Signed device build
+
+The registered development build succeeded with the existing Redsolution certificate and app/extension provisioning profiles:
+
+```sh
+XABBER_SCHEME='Apple Sandbox' \
+XABBER_CONFIGURATION=Debug \
+XABBER_DESTINATION='generic/platform=iOS' \
+tools/xcodebuild_cached.sh build \
+  DEVELOPMENT_TEAM=C423LXVKU5 \
+  CODE_SIGNING_ALLOWED=YES \
+  'CODE_SIGN_IDENTITY=Apple Development' \
+  XABBER_APP_BUNDLE_IDENTIFIER=xabber.ios \
+  XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER=xabber.ios.xabber-push-extension
+```
+
+Set `XABBER_XCODE_CACHE_ROOT` to the existing Codex cache when necessary; do not clean or replace the shared package cache. Supplying the team globally is needed for signing dependency/resource targets as well as the app. The successful app passed deep/strict signature verification and retained `C423LXVKU5.xabber,ios` as its keychain group. Preserve that legacy comma spelling. A successful build and iPhone Mirroring session do not prove an active Xcode installation/debugging connection.
+
 ## Known storage integration gap
 
 The real DXS storage catalog currently returns Stripe products/prices, and the native live StoreKit catalog exposes Premium only. Registered Apple storage SKUs and API mappings remain to be verified/configured. Do not create synthetic products or local grants to cover this gap. Show unavailable/pending states honestly.
