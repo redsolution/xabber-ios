@@ -58,6 +58,8 @@ tools/xcodebuild_cached.sh build \
 
 Set `XABBER_XCODE_CACHE_ROOT` to the existing Codex cache when necessary; do not clean or replace the shared package cache. Supplying the team globally is needed for signing dependency/resource targets as well as the app. The successful app passed deep/strict signature verification and retained `C423LXVKU5.xabber,ios` as its keychain group. Preserve that legacy comma spelling. A successful build and iPhone Mirroring session do not prove an active Xcode installation/debugging connection.
 
+The current API-only branch was subsequently delivered to Andrew's registered iPhone as development build 237 using a temporary HTTPS OTA manifest and the existing development profile. iOS required the TestFlight copy to be removed first; Andrew explicitly approved that local-data deletion. Installation and launch were verified on 2026-11-30. The app was left at its fresh EULA for Andrew's acceptance and testing; no new purchase or restore was performed during delivery. Keep signed IPAs and device profiles out of Git, and remove temporary hosted distribution files after installation.
+
 ## Known storage integration gap
 
 The real DXS storage catalog currently returns Stripe products/prices, and the native live StoreKit catalog exposes Premium only. Registered Apple storage SKUs and API mappings remain to be verified/configured. Do not create synthetic products or local grants to cover this gap. Show unavailable/pending states honestly.
