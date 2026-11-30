@@ -636,6 +636,102 @@
       "sink": "reason",
       "value": "unsupportedProfile",
       "reason": "Stable diagnostic reason code for a rejected OMEMO bundle."
+    },
+    {
+      "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
+      "sink": "body",
+      "value": "Meet me in the garden",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "body",
+      "value": "Global native fixture message %@",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "body",
+      "value": "Meet me in the garden",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
+      "sink": "title",
+      "value": "Search fixture",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
+      "sink": "setTitle",
+      "value": "Clear",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "text",
+      "value": "Target initially absent",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "text",
+      "value": "Target loaded from mock archive",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "body",
+      "value": "Meet me in the garden",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "global route fixture setup failed",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "body",
+      "value": "mockneedle earlier message",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "body",
+      "value": "mockneedle later message",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "search fixture setup failed",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "route-failed",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "route-positioned-wrong-message",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "positioned %@",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "title",
+      "value": "Search",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
     }
   ]
 }
