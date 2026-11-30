@@ -286,8 +286,13 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     }
     private var isSearchMockUIFixture: Bool {
         ProcessInfo.processInfo.environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1" &&
-            descriptor.openScenario == nil
+            descriptor.openScenario == nil &&
+            !ProcessInfo.processInfo.arguments.contains("--xabber-global-search-ui-fixture")
     }
+    private var isGlobalSearchRouteFixture: Bool {
+        GlobalSearchMockFixture.isEnabled && descriptor.openScenario == nil
+    }
+    var globalSearchOpenRequest: ChatOpenMessageRequest?
     private var isBotKeyboardUIFixture: Bool {
         isBotUIFixture && ProcessInfo.processInfo.environment["XABBER_BOT_KEYBOARD_UI_FIXTURE"] == "1"
     }
@@ -3762,6 +3767,21 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         fixtureMessages[42].messageId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].archivedId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].body = "test exact target"
+        if isGlobalSearchRouteFixture {
+            fixtureMessages[42].mamArchiveId = "archive-1"
+            fixtureMessages[42].body = "Meet me in the garden"
+            do {
+                let realm = try WRealm.safe()
+                guard realm.configuration.inMemoryIdentifier != nil else {
+                    throw OpenScenarioError.storageIsNotEphemeral
+                }
+                openScenarioRealmLease = realm
+                try realm.write { realm.add(fixtureMessages, update: .modified) }
+            } catch {
+                stateLabel.text = "global route fixture setup failed"
+                return
+            }
+        }
         if isSearchMockUIFixture {
             do {
                 let realm = try WRealm.safe()
@@ -3791,7 +3811,27 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         }
         showSkeletonObserver.accept(false)
         applyFixtureMessages(mode: .fullReload(), ready: true) { [weak self] in
-            self?.startReleaseProbeIfRequested()
+            guard let self else { return }
+            self.startReleaseProbeIfRequested()
+            if self.isGlobalSearchRouteFixture, let request = self.globalSearchOpenRequest {
+                self.globalSearchOpenRequest = nil
+                let requestedCursor = request.anchor.archiveCursor?.rawValue
+                self.queueOpenMessageRequest(request, hooks: ChatAnchorExecutionHooks(
+                    direction: .up, animatedScroll: true,
+                    onFailed: { [weak self] in self?.readyLabel.text = "route-failed" },
+                    onPositioned: { [weak self] in
+                        guard let self, let requestedCursor,
+                              self.messagesCollectionView.indexPathsForVisibleItems.contains(where: {
+                                  self.datasourceItem(at: $0)?.mamArchiveId == requestedCursor
+                              }) else {
+                            self?.readyLabel.text = "route-positioned-wrong-message"
+                            return
+                        }
+                        self.readyLabel.accessibilityIdentifier = "fixture.global.chat.positioned.\(requestedCursor)"
+                        self.readyLabel.text = "positioned \(requestedCursor)"
+                    }
+                ))
+            }
         }
     }
 

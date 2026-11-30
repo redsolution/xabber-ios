@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import UserNotifications
+import RealmSwift
 
 let EULA_VERSION = "2026-05-04"
 
@@ -695,7 +696,10 @@ final class AppRootCoordinator: NSObject {
            let descriptor = ChatPerformanceUITestLaunchPolicy.descriptor() {
             isDebugFixtureActive = true
             performanceFixtureDescriptor = descriptor
-            if GlobalSearchMockFixture.isEnabled {
+            if GlobalSearchNativeMockFixture.isEnabled {
+                window.rootViewController = GlobalSearchNativeMockFixture.makeRoot()
+                applyCompatibilityReferences()
+            } else if GlobalSearchMockFixture.isEnabled {
                 window.rootViewController = UINavigationController(rootViewController: GlobalSearchMockFixture())
                 applyCompatibilityReferences()
             } else if ChatPerformanceManualNativeBackLaunchPolicy.isEnabled() {
@@ -2181,3 +2185,122 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         completionHandler(false)
     }
 }
+
+#if DEBUG || CHAT_PERFORMANCE_LAB
+/// A real Recents screen and real chat, with only their storage and archive
+/// search response supplied by the isolated UI-test fixture.
+private enum GlobalSearchNativeMockFixture {
+    static var isEnabled: Bool {
+        GlobalSearchMockFixture.isEnabled &&
+            ProcessInfo.processInfo.arguments.contains("--xabber-global-search-native-route")
+    }
+
+    private static var realmLease: Realm?
+
+    static func makeRoot() -> UIViewController {
+        precondition(isEnabled)
+        do {
+            let realm = try WRealm.safe()
+            precondition(realm.configuration.inMemoryIdentifier != nil)
+            realmLease = realm
+            let owner = GlobalSearchMockFixture.owner
+            let peer = GlobalSearchMockFixture.peer
+            let type = ClientSynchronizationManager.ConversationType.regular
+            let generation: UInt64 = 42
+            let fingerprint = "session:\(generation)"
+            let messages = (0..<100).map { ordinal -> MessageStorageItem in
+                let message = MessageStorageItem()
+                message.messageId = "global-native-message-\(ordinal)"
+                message.primary = MessageStorageItem.genPrimary(messageId: message.messageId, owner: owner)
+                message.owner = owner
+                message.opponent = peer
+                message.conversationType = type
+                message.archivedId = ordinal == 42 ? "archive-1" : String(format: "archive-%@-%03d", ordinal < 42 ? "0" : "2", ordinal)
+                message.mamArchiveId = message.archivedId
+                message.date = Date(timeIntervalSince1970: TimeInterval(1_700_000_000 + ordinal * 60))
+                message.sentDate = message.date
+                message.body = ordinal == 42 ? "Meet me in the garden" : "Global native fixture message \(ordinal)"
+                message.outgoing = ordinal.isMultiple(of: 3)
+                message.isRead = true
+                message.state = .read
+                return message
+            }
+            try realm.write {
+                let account = AccountStorageItem()
+                account.jid = owner
+                account.enabled = true
+                account.savePassword = false
+                realm.add(account, update: .modified)
+                messages.forEach { realm.add($0, update: .modified) }
+                let chat = LastChatsStorageItem()
+                chat.primary = LastChatsStorageItem.genPrimary(jid: peer, owner: owner, conversationType: type)
+                chat.owner = owner
+                chat.jid = peer
+                chat.conversationType = type
+                chat.messageDate = messages[99].date
+                chat.lastMessageId = messages[99].messageId
+                chat.syncSnapshotLastArchiveId = messages[99].archivedId
+                realm.add(chat, update: .modified)
+                let coverage = ConversationArchiveCoverageStorageItem.ensure(
+                    key: ArchiveConversationKey(owner: owner, jid: peer, conversationType: type), in: realm
+                )
+                let cursors = messages.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) }
+                if cursors.count == messages.count,
+                   let segment = ArchiveCoverageSegment(orderedArchiveIDs: cursors,
+                       reachesArchiveStart: true, reachesLiveEdge: true,
+                       fingerprint: fingerprint, isVerified: true) {
+                    coverage.segments = [segment]
+                }
+                coverage.coverageGeneration = 1
+                coverage.lastObservedXEPSYNCFingerprint = fingerprint
+                coverage.updatedAt = Date()
+            }
+            AccountManager.shared.add(withJid: owner, autoConnect: false)
+            AccountManager.shared.markAsConnected(jid: owner)
+            guard let account = AccountManager.shared.find(for: owner) else {
+                fatalError("Could not create isolated global-search account")
+            }
+            let engine = AccountArchiveEngine(
+                owner: owner, repository: RealmArchiveCoverageRepository(),
+                transport: GlobalSearchNativeArchiveTransport(),
+                admissionProvider: GlobalSearchNativeAdmissionProvider()
+            )
+            account.archiveEngine = engine
+            let navigation = UINavigationController(rootViewController: UIViewController())
+            Task { @MainActor in
+                await engine.connectionDidBecomeReady(generation: generation)
+                navigation.setViewControllers([LastChatsViewController()], animated: false)
+            }
+            return navigation
+        } catch {
+            fatalError("Could not set up isolated global-search native fixture: \(error)")
+        }
+    }
+}
+
+/// Network requests are never forwarded by the native UI fixture.
+private struct GlobalSearchNativeArchiveTransport: ArchiveTransport {
+    func request(_ request: ArchiveTransportRequest,
+                 priority: ArchiveIntentPriority) async throws -> ArchiveTransportReceipt {
+        throw ArchiveTransportError.protocolViolation
+    }
+    func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64,
+                 to priority: ArchiveIntentPriority) async {}
+    func searchPage(_ request: ArchiveSearchTransportRequest,
+                    priority: ArchiveIntentPriority) async throws -> ArchiveSearchTransportReceipt {
+        throw ArchiveTransportError.protocolViolation
+    }
+}
+
+private struct GlobalSearchNativeAdmissionProvider: ArchiveConversationAdmissionProviding {
+    func connectionDidBecomeReady(generation: UInt64) async {}
+    func connectionDidDisconnect() async {}
+    func admit(_ conversation: ArchiveConversationKey,
+               connectionGeneration: UInt64) async throws -> ArchiveConversationAdmissionResult {
+        guard conversation.conversationType == .regular else {
+            throw ArchiveConversationAdmissionError.ownerMismatch
+        }
+        return .notRequired
+    }
+}
+#endif

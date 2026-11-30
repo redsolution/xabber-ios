@@ -33,6 +33,14 @@ extension LastChatsViewController: UITableViewDataSource {
                 fatalError()
             }
             chatSearchResultsController.configureSearchResultCell(cell, at: indexPath)
+            #if DEBUG || CHAT_PERFORMANCE_LAB
+            if GlobalSearchMockFixture.isEnabled,
+               ProcessInfo.processInfo.arguments.contains("--xabber-global-search-native-route"),
+               let item = chatSearchResultsController.item(at: indexPath),
+               case .remoteArchive = item.searchProvenance?.provider {
+                cell.accessibilityIdentifier = "fixture.global.native.result.\(item.messageArchiveId ?? "unknown")"
+            }
+            #endif
             return cell
         }
 

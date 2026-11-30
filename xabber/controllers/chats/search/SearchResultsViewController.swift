@@ -1604,6 +1604,18 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
     }
 
     private func startLocalPage(_ request: LastChatsSearchPageRequest) {
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        // Exercise the remote hit explicitly. The same message is present in
+        // the in-memory chat store, where local search would otherwise win the
+        // normal deduplication and hide the remote result.
+        if GlobalSearchMockFixture.isEnabled,
+           ProcessInfo.processInfo.arguments.contains("--xabber-global-search-native-route"),
+           request.provider == .localMessages {
+            receive(.page(LastChatsSearchProviderPage(request: request, items: [], nextCursor: nil)))
+            receive(.finished(request))
+            return
+        }
+        #endif
         localPageCancellations[request.provider]?.cancel()
         let loader = LastChatsSearchLocalPageLoader(enabledOwners: enabledAccounts)
         let executor = LastChatsSearchBackgroundPageExecutor(loader: loader.load)
@@ -1652,8 +1664,8 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             let messages: [LastChatsSearchItem]
             if body.localizedCaseInsensitiveContains(request.query) {
                 let hit = ArchiveSearchMessage(primaryID: "", archiveID: "archive-1", messageID: "",
-                    owner: owner, conversationJID: "peer@example.invalid", conversationTypeRaw: ClientSynchronizationManager.ConversationType.regular.rawValue,
-                    body: body, date: Date(timeIntervalSince1970: 42), outgoing: false, deliveryStateRaw: 0,
+                    owner: owner, conversationJID: GlobalSearchMockFixture.peer, conversationTypeRaw: ClientSynchronizationManager.ConversationType.regular.rawValue,
+                    body: body, date: Date(timeIntervalSince1970: 1_700_000_000 + 42 * 60), outgoing: false, deliveryStateRaw: 0,
                     groupAuthorID: nil, groupAuthorNickname: nil, groupAuthorAvatarURL: nil, sourceArchiveJID: owner)
                 messages = [LastChatsSearchLocalPageLoader.messageProjection(hit, request: request)]
             } else {
@@ -2209,7 +2221,8 @@ extension SearchResultsViewController: UITableViewDelegate {
 #if DEBUG || CHAT_PERFORMANCE_LAB
 /// Isolated UI harness for the production global-search controller.
 final class GlobalSearchMockFixture: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
-    static let owner = "search-mock@example.invalid"
+    static let owner = "chat-performance-owner@invalid"
+    static let peer = "chat-performance-peer@invalid"
 
     static var isEnabled: Bool {
         ProcessInfo.processInfo.environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1" &&
@@ -2282,27 +2295,28 @@ final class GlobalSearchMockFixture: UIViewController, UITableViewDataSource, UI
         return cell
     }
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard let item = updater.item(at: indexPath),
-              let route = SearchResultOpenRequestFactory.request(for: item),
-              let cursor = route.anchor.archiveCursor?.rawValue else { return }
-        let destination = UIViewController()
-        destination.view.backgroundColor = .systemBackground
-        destination.title = "Mock target"
-        destination.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Back", style: .plain, target: self, action: #selector(back))
-        destination.navigationItem.leftBarButtonItem?.accessibilityIdentifier = "fixture.global.back"
-        let label = UILabel()
-        label.text = "Opened \(cursor)"
-        label.accessibilityIdentifier = "fixture.global.route.\(cursor)"
-        label.translatesAutoresizingMaskIntoConstraints = false
-        destination.view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: destination.view.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: destination.view.centerYAnchor)
-        ])
-        navigationController?.pushViewController(destination, animated: true)
-    }
-    @objc private func back() {
-        navigationController?.popViewController(animated: true)
+        guard let item = updater.item(at: indexPath) else { return }
+        search.endEditing(true)
+        InPlaceSearchResultRouteHelper.open(
+            item, updater: updater, dismissSearch: { _ in }, reload: {},
+            openNewChat: { [weak self] item, request, completion in
+                guard let self, let request,
+                      request.owner == Self.owner, request.chatJid == Self.peer,
+                      request.conversationType == .regular,
+                      request.anchor.archiveCursor?.rawValue == "archive-1",
+                      item.owner == Self.owner, item.jid == Self.peer,
+                      let descriptor = ChatPerformanceUITestLaunchPolicy.descriptor(),
+                      descriptor.openScenario == nil,
+                      let navigationController = self.navigationController else {
+                    completion(nil)
+                    return
+                }
+                let destination = ChatPerformanceFixtureViewController(descriptor: descriptor)
+                destination.globalSearchOpenRequest = request
+                navigationController.pushViewController(destination, animated: true)
+                completion(destination)
+            }
+        )
     }
 }
 #endif

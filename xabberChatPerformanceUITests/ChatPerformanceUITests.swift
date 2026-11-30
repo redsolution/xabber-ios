@@ -1930,6 +1930,32 @@ final class ChatPerformanceUITests: XCTestCase {
 }
 
 final class GlobalSearchMockUITests: XCTestCase {
+    func testGlobalSearchOpensExactMessageInNativeChat() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture", "--xabber-global-search-native-route"]
+        app.launchEnvironment["XABBER_CHAT_PERFORMANCE_UI_TEST"] = "1"
+        app.launchEnvironment["XABBER_SEARCH_MOCK_UI_TEST"] = "1"
+        app.launch()
+        defer { app.terminate() }
+
+        let searchButton = app.buttons["bottom_search_button"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 20))
+        searchButton.tap()
+        let search = app.textFields["bottom_search_text_field"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("garden")
+        let hit = app.cells["fixture.global.native.result.archive-1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 15))
+        hit.tap()
+        let messageID = "global-native-message-42"
+        let primary = "\(messageID)_chat-performance-owner@invalid"
+        let identifier = "chat.message.\(Data(messageID.utf8).base64EncodedString()).\(Data(primary.utf8).base64EncodedString())"
+        let message = app.cells[identifier]
+        XCTAssertTrue(message.waitForExistence(timeout: 20))
+        XCTAssertTrue(message.isHittable, "The exact selected message must be visible in the native chat")
+    }
+
     func testGlobalSearchShowsMockArchiveHitAndClearsResults() {
         let app = XCUIApplication()
         app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture"]
@@ -1945,8 +1971,18 @@ final class GlobalSearchMockUITests: XCTestCase {
         let hit = app.cells["fixture.global.result.archive-1"]
         XCTAssertTrue(hit.waitForExistence(timeout: 10))
         hit.tap()
-        XCTAssertTrue(app.staticTexts["fixture.global.route.archive-1"].waitForExistence(timeout: 5))
-        app.buttons["fixture.global.back"].tap()
+        let timeline = app.collectionViews["chat.performance.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 15))
+        let target = Data("chat-performance-exact-target".utf8).base64EncodedString()
+        let message = app.cells["chat.message.\(target).\(target)"]
+        let positioned = app.staticTexts["fixture.global.chat.positioned.archive-1"]
+        XCTAssertTrue(positioned.waitForExistence(timeout: 15))
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertTrue(message.isHittable, "The selected message must be visible in the chat")
+        XCTAssertTrue(timeline.frame.intersects(message.frame))
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
         let clear = app.buttons["fixture.global.clear"]
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
