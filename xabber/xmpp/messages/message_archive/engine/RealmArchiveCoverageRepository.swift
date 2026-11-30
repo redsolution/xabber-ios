@@ -5,6 +5,7 @@ enum ArchiveCoverageRepositoryError: Error, Equatable, Sendable {
     case missingPersistedMessages
     case persistedMessageIdentityMismatch
     case malformedPersistedArchiveID
+    case staleSyncHead
     case storageFailure
 }
 
@@ -33,6 +34,38 @@ final class RealmArchiveCoverageRepository:
         self.materializationBatchObserver = nil
     }
 
+    func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim {
+        try await perform { realm in
+            let head = Self.syncChat(conversation, in: realm)?.archiveSyncHead
+            return ArchiveFirstPageSyncClaim(revision: head?.revision, awaitsFirstPage: head?.awaitsFirstPage == true)
+        }
+    }
+
+    func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
+        connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken? {
+        switch intent.locator {
+        case .latest, .firstUnread:
+            break
+        default:
+            return nil
+        }
+        return try await perform { realm in
+            guard let chat = Self.syncChat(intent.conversation, in: realm),
+                  chat.isSynced, chat.isInitialArchiveLoaded,
+                  let head = chat.archiveSyncHead, !head.awaitsFirstPage,
+                  Self.hasProvenFirstPage(for: intent.conversation, matching: head, in: realm),
+                  let storage = realm.object(ofType: ConversationArchiveCoverageStorageItem.self,
+                    forPrimaryKey: ConversationArchiveCoverageStorageItem.genPrimary(
+                        owner: intent.conversation.owner, jid: intent.conversation.jid,
+                        conversationType: intent.conversation.conversationType)),
+                  let fingerprint = storage.archiveFreshnessFingerprint else {
+                return nil
+            }
+            return .synchronizedHead(connectionGeneration: connectionGeneration,
+                revision: head.revision, fingerprint: fingerprint)
+        }
+    }
+
     init(
         realmProvider: @escaping RealmProvider,
         materializationBatchObserver: @escaping @Sendable (Int, Int) -> Void
@@ -46,6 +79,21 @@ final class RealmArchiveCoverageRepository:
         freshnessToken: ArchiveFreshnessToken
     ) async throws -> ArchiveRepositoryAdmission? {
         try await perform { realm in
+            if case .synchronizedHead(_, let revision, _) = freshnessToken {
+                switch intent.locator {
+                case .latest, .firstUnread:
+                    break
+                default:
+                    return nil
+                }
+                guard let chat = Self.syncChat(intent.conversation, in: realm),
+                      chat.isSynced, chat.isInitialArchiveLoaded,
+                      let head = chat.archiveSyncHead, !head.awaitsFirstPage,
+                      head.revision == revision,
+                      Self.hasProvenFirstPage(for: intent.conversation, matching: head, in: realm),
+                      !Self.hasCurrentLiveTailWithoutMAMIdentity(
+                        conversation: intent.conversation, in: realm) else { return nil }
+            }
             guard let storage = realm.object(
                 ofType: ConversationArchiveCoverageStorageItem.self,
                 forPrimaryKey: ConversationArchiveCoverageStorageItem.genPrimary(
@@ -59,7 +107,8 @@ final class RealmArchiveCoverageRepository:
             }
             switch intent.locator {
             case .latest, .firstUnread(.none):
-                if Self.hasCurrentLiveTailWithoutMAMIdentity(
+                if Self.syncChat(intent.conversation, in: realm)?.archiveSyncHead?.awaitsFirstPage == true ||
+                    Self.hasCurrentLiveTailWithoutMAMIdentity(
                     conversation: intent.conversation, in: realm
                 ) {
                     return nil
@@ -68,7 +117,9 @@ final class RealmArchiveCoverageRepository:
                 break
             }
             let verified = storage.segments.filter {
-                $0.isVerified && $0.fingerprint == freshnessToken.fingerprint
+                guard $0.isVerified && $0.fingerprint == freshnessToken.fingerprint else { return false }
+                if case .synchronizedHead = freshnessToken { return $0.reachesLiveEdge }
+                return true
             }
             if verified.isEmpty, storage.segments.isEmpty,
                storage.coverageGeneration > 0,
@@ -129,7 +180,8 @@ final class RealmArchiveCoverageRepository:
     ) async throws -> ArchiveRepositoryCommit {
         try await perform { realm in
             if page.isAuthoritativeEmpty {
-                let generation: UInt64 = try realm.write {
+                try realm.write {
+                    let chat = try Self.validateFirstPageSyncClaim(request, in: realm)
                     let storage = ConversationArchiveCoverageStorageItem.ensure(
                         key: request.conversation,
                         in: realm
@@ -138,10 +190,9 @@ final class RealmArchiveCoverageRepository:
                     storage.archiveFreshnessFingerprint = freshnessToken.fingerprint
                     storage.coverageGeneration += 1
                     storage.updatedAt = Date()
+                    Self.resolveFirstPageSyncHead(on: chat)
                     Self.projectAuthoritativeEmpty(storage: storage, in: realm)
-                    return UInt64(max(0, storage.coverageGeneration))
                 }
-                _ = generation
                 return .authoritativeEmpty
             }
 
@@ -175,7 +226,7 @@ final class RealmArchiveCoverageRepository:
             if page.messagePrimaryIDs.isNotEmpty {
                 let persistedRows = realm.objects(MessageStorageItem.self)
                     .filter("primary IN %@", page.messagePrimaryIDs)
-                guard persistedRows.count == Set(page.messagePrimaryIDs.map { Data($0.utf8) }).count else {
+                guard persistedRows.count == page.messagePrimaryIDs.count else {
                     Self.logCommitRejection(
                         .missingPersistedRows,
                         page: page,
@@ -186,6 +237,7 @@ final class RealmArchiveCoverageRepository:
                     )
                     throw ArchiveCoverageRepositoryError.missingPersistedMessages
                 }
+                var accountedCursors = Set<ArchiveCursor>()
                 for message in persistedRows {
                     guard message.owner == request.conversation.owner,
                           message.opponent == request.conversation.jid,
@@ -201,7 +253,8 @@ final class RealmArchiveCoverageRepository:
                         throw ArchiveCoverageRepositoryError.persistedMessageIdentityMismatch
                     }
                     guard let cursor = Self.archiveCursor(for: message),
-                          segment.contains(cursor) else {
+                          segment.contains(cursor),
+                          accountedCursors.insert(cursor).inserted else {
                         Self.logCommitRejection(
                             .malformedPersistedArchiveID,
                             page: page,
@@ -215,15 +268,29 @@ final class RealmArchiveCoverageRepository:
                 }
             }
 
-            let generation: UInt64 = try realm.write {
+            return try realm.write {
+                let chat = try Self.validateFirstPageSyncClaim(request, in: realm)
                 let storage = ConversationArchiveCoverageStorageItem.ensure(
                     key: request.conversation,
                     in: realm
                 )
-                let currentSessionSegments =
+                var currentSessionSegments =
                     storage.archiveFreshnessFingerprint == freshnessToken.fingerprint
                     ? storage.segments
                     : []
+                if chat?.archiveSyncHead?.awaitsFirstPage == true,
+                   Self.startsFirstPage(request.locator) {
+                    // A newer version of latest can retract former rows. An
+                    // older live-edge proof must not append its stale suffix
+                    // or keep a conflicting ledger alive in the new page.
+                    currentSessionSegments = currentSessionSegments.filter { existing in
+                        guard !ArchiveCoverageReducer.hasConflictingOverlap(segment, with: [existing]) else {
+                            return false
+                        }
+                        guard let newest = existing.index(of: segment.newest) else { return true }
+                        return newest == existing.orderedArchiveIDs.count - 1
+                    }
+                }
                 guard !ArchiveCoverageReducer.hasConflictingOverlap(segment, with: currentSessionSegments) else {
                     throw ArchiveCoverageRepositoryError.persistedMessageIdentityMismatch
                 }
@@ -235,92 +302,91 @@ final class RealmArchiveCoverageRepository:
                 storage.archiveFreshnessFingerprint = freshnessToken.fingerprint
                 storage.coverageGeneration += 1
                 storage.updatedAt = Date()
-                storage.projectCompatibility(in: realm)
-                return UInt64(max(0, storage.coverageGeneration))
-            }
-            guard let storage = realm.object(
-                ofType: ConversationArchiveCoverageStorageItem.self,
-                forPrimaryKey: ConversationArchiveCoverageStorageItem.genPrimary(
-                    owner: request.conversation.owner,
-                    jid: request.conversation.jid,
-                    conversationType: request.conversation.conversationType
+                if case .gap = request.locator,
+                   !page.requestComplete,
+                   let nextBoundary = page.segment?.oldest {
+                    storage.projectCompatibility(in: realm)
+                    return .coverageAdvanced(nextGapBoundary: nextBoundary)
+                }
+                let presentationLocator = Self.firstPagePresentationLocator(for: request)
+                let intent = ArchiveWindowIntent(
+                    conversation: request.conversation,
+                    locator: presentationLocator,
+                    contextBefore: request.contextBefore,
+                    contextAfter: request.contextAfter,
+                    priority: .visibleIntegrity
                 )
-            ) else {
-                Self.logCommitRejection(
-                    .coverageStorageMissing,
-                    page: page,
-                    request: request
-                )
-                throw ArchiveCoverageRepositoryError.storageFailure
-            }
-            if case .gap = request.locator,
-               !page.requestComplete,
-               let nextBoundary = page.segment?.oldest {
-                return .coverageAdvanced(nextGapBoundary: nextBoundary)
-            }
-            let intent = ArchiveWindowIntent(
-                conversation: request.conversation,
-                locator: request.locator,
-                contextBefore: request.contextBefore,
-                contextAfter: request.contextAfter,
-                priority: .visibleIntegrity
-            )
-            let verifiedSegments = storage.segments.filter {
-                $0.isVerified && $0.fingerprint == freshnessToken.fingerprint
-            }
-            guard let admittedSegment = Self.admittingSegment(
-                for: request.locator,
-                segments: verifiedSegments,
-                realm: realm,
-                conversation: request.conversation
-            ) else {
-                Self.logCommitRejection(
-                    .admittedSegmentMissing,
-                    page: page,
-                    request: request,
-                    fields: [
-                        ("verifiedSegmentCount", verifiedSegments.count),
-                        ("storedSegmentCount", storage.segments.count)
-                    ]
-                )
-                throw ArchiveCoverageRepositoryError.storageFailure
-            }
-            let orderedPrimaryIDs = Self.messagePrimaryIDs(
-                for: intent,
-                segment: admittedSegment,
-                realm: realm,
-                batchObserver: self.materializationBatchObserver
-            )
-            guard orderedPrimaryIDs.isNotEmpty || isConsumedOnlyPage else {
-                let rowDiagnostics = Self.visibleRowDiagnostics(
+                let verifiedSegments = storage.segments.filter {
+                    $0.isVerified && $0.fingerprint == freshnessToken.fingerprint
+                }
+                guard let admittedSegment = Self.admittingSegment(
+                    for: presentationLocator,
+                    segments: verifiedSegments,
                     realm: realm,
-                    messagePrimaryIDs: page.messagePrimaryIDs,
-                    segment: admittedSegment
+                    conversation: request.conversation
+                ) else {
+                    Self.logCommitRejection(
+                        .admittedSegmentMissing,
+                        page: page,
+                        request: request,
+                        fields: [
+                            ("verifiedSegmentCount", verifiedSegments.count),
+                            ("storedSegmentCount", storage.segments.count)
+                        ]
+                    )
+                    throw ArchiveCoverageRepositoryError.storageFailure
+                }
+                if case .older(let boundary) = request.locator,
+                   request.firstPageSyncClaim != nil {
+                    // A background or foreground latest continuation may
+                    // close only the live ledger it actually extends.
+                    guard admittedSegment.contains(segment.oldest),
+                          admittedSegment.isBefore(segment.newest, boundary) else {
+                        throw ArchiveCoverageRepositoryError.storageFailure
+                    }
+                }
+                let orderedPrimaryIDs = Self.messagePrimaryIDs(
+                    for: intent,
+                    segment: admittedSegment,
+                    realm: realm,
+                    batchObserver: self.materializationBatchObserver
                 )
-                Self.logCommitRejection(
-                    .visibleWindowEmpty,
-                    page: page,
-                    request: request,
-                    fields: [
-                        ("pagePersistedRowCount", rowDiagnostics.total),
-                        ("pageDeletedRowCount", rowDiagnostics.deleted),
-                        ("pageHiddenRowCount", rowDiagnostics.hidden),
-                        ("pageMalformedCursorRowCount", rowDiagnostics.malformedCursor),
-                        ("pageVisibleRowsInsideSegment", rowDiagnostics.visibleInsideSegment),
-                        ("verifiedSegmentCount", verifiedSegments.count)
-                    ]
+                guard orderedPrimaryIDs.isNotEmpty || isConsumedOnlyPage else {
+                    let rowDiagnostics = Self.visibleRowDiagnostics(
+                        realm: realm,
+                        messagePrimaryIDs: page.messagePrimaryIDs,
+                        segment: admittedSegment
+                    )
+                    Self.logCommitRejection(
+                        .visibleWindowEmpty,
+                        page: page,
+                        request: request,
+                        fields: [
+                            ("pagePersistedRowCount", rowDiagnostics.total),
+                            ("pageDeletedRowCount", rowDiagnostics.deleted),
+                            ("pageHiddenRowCount", rowDiagnostics.hidden),
+                            ("pageMalformedCursorRowCount", rowDiagnostics.malformedCursor),
+                            ("pageVisibleRowsInsideSegment", rowDiagnostics.visibleInsideSegment),
+                            ("verifiedSegmentCount", verifiedSegments.count)
+                        ]
+                    )
+                    throw ArchiveCoverageRepositoryError.missingPersistedMessages
+                }
+                let provesFirstPage = Self.completesFirstPage(admittedSegment, for: request)
+                if provesFirstPage {
+                    Self.resolveFirstPageSyncHead(on: chat)
+                }
+                storage.projectCompatibility(in: realm, provesFirstPage: provesFirstPage)
+                return .verified(
+                    ArchiveWindowSnapshot(
+                        messagePrimaryIDs: orderedPrimaryIDs,
+                        target: request.locator,
+                        verifiedSegment: admittedSegment,
+                        coverageGeneration: UInt64(max(0, storage.coverageGeneration)),
+                        freshnessToken: freshnessToken
+                    )
                 )
-                throw ArchiveCoverageRepositoryError.missingPersistedMessages
             }
-            return .verified(
-                ArchiveWindowSnapshot(
-                    messagePrimaryIDs: orderedPrimaryIDs,
-                    target: request.locator,
-                    verifiedSegment: admittedSegment,
-                    coverageGeneration: generation,
-                    freshnessToken: freshnessToken
-                )
-            )
         }
     }
 
@@ -426,7 +492,7 @@ final class RealmArchiveCoverageRepository:
 
         let intent = ArchiveWindowIntent(
             conversation: request.conversation,
-            locator: request.locator,
+            locator: firstPagePresentationLocator(for: request),
             contextBefore: request.contextBefore,
             contextAfter: request.contextAfter,
             priority: .visibleIntegrity
@@ -450,14 +516,19 @@ final class RealmArchiveCoverageRepository:
                 realm: realm, batchObserver: batchObserver)
             if primaryIDs.count > 1 { primaryIDs = Array(primaryIDs.prefix(1)) }
         }
-        guard primaryIDs.isNotEmpty else {
+        guard primaryIDs.isNotEmpty || request.firstPageSyncClaim != nil && updatedSegment.reachesLiveEdge else {
             throw ArchiveCoverageRepositoryError.missingPersistedMessages
         }
         let generation: UInt64 = try realm.write {
+            let chat = try validateFirstPageSyncClaim(request, in: realm)
             storage.segments = segments
             storage.coverageGeneration += 1
             storage.updatedAt = Date()
-            storage.projectCompatibility(in: realm)
+            let provesFirstPage = completesFirstPage(updatedSegment, for: request)
+            if provesFirstPage {
+                resolveFirstPageSyncHead(on: chat)
+            }
+            storage.projectCompatibility(in: realm, provesFirstPage: provesFirstPage)
             return UInt64(max(0, storage.coverageGeneration))
         }
         return .verified(
@@ -694,6 +765,9 @@ final class RealmArchiveCoverageRepository:
         freshnessToken: ArchiveFreshnessToken
     ) async throws -> ArchiveWindowSnapshot? {
         try await perform { realm in
+            guard Self.syncChat(intent.conversation, in: realm)?.archiveSyncHead?.awaitsFirstPage != true else {
+                return nil
+            }
             guard let message = realm.object(
                 ofType: MessageStorageItem.self,
                 forPrimaryKey: primaryID
@@ -753,6 +827,9 @@ final class RealmArchiveCoverageRepository:
             }
 
             let generation: UInt64 = try realm.write {
+                guard Self.syncChat(intent.conversation, in: realm)?.archiveSyncHead?.awaitsFirstPage != true else {
+                    throw ArchiveCoverageRepositoryError.staleSyncHead
+                }
                 storage.segments = ArchiveCoverageReducer.adding(
                     expanded,
                     to: storage.segments,
@@ -942,6 +1019,73 @@ final class RealmArchiveCoverageRepository:
               message.effectiveAutoDeleteExpiresAt <= 0 ||
                 message.effectiveAutoDeleteExpiresAt > Date().timeIntervalSince1970 else { return nil }
         return message
+    }
+
+    private static func syncChat(_ conversation: ArchiveConversationKey, in realm: Realm) -> LastChatsStorageItem? {
+        let primary = LastChatsStorageItem.genPrimary(jid: conversation.jid, owner: conversation.owner,
+            conversationType: conversation.conversationType)
+        return realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary)
+    }
+
+    /// A previously proved window can avoid unnecessarily hiding cached
+    /// history. It does not grant current-connection archive admission.
+    static func hasProvenFirstPage(for conversation: ArchiveConversationKey,
+        matching head: ChatArchiveSyncHead, in realm: Realm) -> Bool {
+        let primary = ConversationArchiveCoverageStorageItem.genPrimary(owner: conversation.owner,
+            jid: conversation.jid, conversationType: conversation.conversationType)
+        guard let storage = realm.object(ofType: ConversationArchiveCoverageStorageItem.self, forPrimaryKey: primary),
+              let fingerprint = storage.archiveFreshnessFingerprint,
+              let segment = storage.segments.last(where: {
+                  $0.isVerified && $0.reachesLiveEdge && $0.fingerprint == fingerprint
+              }), segment.reachesArchiveStart || segment.orderedArchiveIDs.count >= ArchivePageSizing.initial else {
+            return false
+        }
+
+        let rows = realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND mamArchiveId == %@ AND isDeleted == false AND isLocallyHiddenByReport == false",
+            conversation.owner, conversation.jid, conversation.conversationType.rawValue, segment.newest.rawValue)
+        let now = Date().timeIntervalSince1970
+        return rows.contains { row in
+            archiveCursor(for: row) == segment.newest && row.deleteState == .visible &&
+                (row.effectiveAutoDeleteExpiresAt <= 0 || row.effectiveAutoDeleteExpiresAt > now) && head.matches(row)
+        }
+    }
+
+    private static func startsFirstPage(_ locator: ArchiveWindowLocator) -> Bool {
+        switch locator {
+        case .latest, .firstUnread(.none): return true
+        default: return false
+        }
+    }
+
+    private static func firstPagePresentationLocator(for request: ArchiveTransportRequest) -> ArchiveWindowLocator {
+        if case .older = request.locator, request.firstPageSyncClaim != nil { return .latest }
+        return request.locator
+    }
+
+    private static func validateFirstPageSyncClaim(
+        _ request: ArchiveTransportRequest, in realm: Realm
+    ) throws -> LastChatsStorageItem? {
+        guard startsFirstPage(request.locator) || request.firstPageSyncClaim != nil else { return nil }
+        let chat = syncChat(request.conversation, in: realm)
+        let head = chat?.archiveSyncHead
+        if let claim = request.firstPageSyncClaim {
+            guard claim.revision == head?.revision else { throw ArchiveCoverageRepositoryError.staleSyncHead }
+        } else if head?.awaitsFirstPage == true {
+            throw ArchiveCoverageRepositoryError.staleSyncHead
+        }
+        return chat
+    }
+
+    private static func completesFirstPage(_ segment: ArchiveCoverageSegment, for request: ArchiveTransportRequest) -> Bool {
+        (startsFirstPage(request.locator) || request.firstPageSyncClaim != nil) && segment.reachesLiveEdge &&
+            (segment.reachesArchiveStart || segment.orderedArchiveIDs.count >= ArchivePageSizing.initial)
+    }
+
+    private static func resolveFirstPageSyncHead(on chat: LastChatsStorageItem?) {
+        guard let chat, var head = chat.archiveSyncHead, head.awaitsFirstPage else { return }
+        head.awaitsFirstPage = false
+        chat.archiveSyncHead = head
     }
 
     private static func hasCurrentLiveTailWithoutMAMIdentity(

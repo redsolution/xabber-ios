@@ -2724,17 +2724,23 @@ class ChatViewController: MessagesViewController {
     var archiveOpeningWaitDescriptor: ArchiveIntentDescriptor?
     var archiveOpeningWaitToken: UUID?
     var archiveOpeningWaitExpired = false
+    var archiveOpeningSkeletonSuppressedForConversation: ChatTimelineConversationKey?
+    var archiveExplicitLatestIntentID: UUID?
+    var archiveDeferredLatestViewportApplyGeneration: UInt64?
     var archiveHistoryFailureFallbackRequestID: UUID?
     var archiveHistoryFailureFallbackIsVisible = false
     var savedPositionCachePresentationContext: ChatSavedPositionCachePresentationContext?
     var archiveReferenceResolutionID: UUID?
     var archiveReferenceResolutionTask: Task<Void, Never>?
+    var archiveReferenceFailureGeneration: UInt64?
+    var archiveAutomaticallyRetriedReferenceID: UUID?
+    var archiveReferenceRecoveryInteractionID: UUID?
+    var archiveAutomaticRecoveryTask: (id: UUID, intentID: UUID, task: Task<Void, Never>)?
+    var archiveAutomaticRecoveryTarget: (demandID: UUID, target: ChatArchiveAutomaticRecoveryTarget)?
+    var archiveAutomaticRecoveryAttempt = 0
     var archiveWindowTargetOpenRequest: ChatOpenMessageRequest?
     var archiveUnavailableTargetFirstFrameContext: ChatInitialTargetFirstFrameContext?
-    var archiveHistoryRecoveryStatusConstraints: [NSLayoutConstraint] = []
-    var archiveHistoryRecoveryBannerHeight: CGFloat = 0
-    var archiveHistoryRecoveryCollectionTopConstraint: NSLayoutConstraint?
-    var isApplyingArchiveHistoryRecoveryViewport = false
+    private var ordinaryStackedFirstFramePreparation: (conversation: ChatTimelineConversationKey, completion: () -> Void)?
     var archiveSkeletonBeganAt: Date?
     var archiveInteractiveGate: AccountInteractiveChatOpenGate?
     var archiveInteractiveGateToken: AccountInteractiveChatOpenGate.Token?
@@ -2808,7 +2814,7 @@ class ChatViewController: MessagesViewController {
     var isInSelectionMode: BehaviorRelay<Bool> = BehaviorRelay(value: false)
     
 // skeleton
-    var showSkeletonObserver: BehaviorRelay<Bool> = BehaviorRelay(value: true)
+    var showSkeletonObserver: BehaviorRelay<Bool> = BehaviorRelay(value: false)
     /// True only while UIKit owns an asynchronous structural batch update.
     /// Navigation preparation must never start a nested reload in this interval.
     var isChatDatasourceStructuralTransactionActive: Bool = false
@@ -3203,6 +3209,16 @@ class ChatViewController: MessagesViewController {
 
     internal func setSkeletonVisible(_ isVisible: Bool) {
         self.performOnMain {
+            if isVisible, !self.shouldPresentArchiveOpeningSkeleton {
+                if self.showSkeletonObserver.value {
+                    self.showSkeletonObserver.accept(false)
+                    self.recordArchiveSkeletonTerminalIfNeeded()
+                }
+                self.removeArchiveOpeningPlaceholderRowsIfNeeded()
+                if self.isViewLoaded, self.restoreArchiveHistoryFailurePresentationIfNeeded() { return }
+                self.refreshArchiveHistoryRecoveryPresentation()
+                return
+            }
             if isVisible, self.archiveOpeningWaitExpired,
                self.archiveOpeningWaitDescriptor == self.archiveWindowIntent?.semanticDescriptor,
                self.isArchiveHistoryUnavailable,
@@ -3234,7 +3250,10 @@ class ChatViewController: MessagesViewController {
                ) {
                 return
             }
-            self.showSkeletonObserver.accept(isVisible)
+            if isVisible { self.archiveSkeletonBeganAt = self.archiveSkeletonBeganAt ?? Date() }
+            if self.showSkeletonObserver.value != isVisible {
+                self.showSkeletonObserver.accept(isVisible)
+            }
             if !isVisible {
                 self.archiveHistoryFailureFallbackIsVisible = false
                 self.retainArchiveHistoryVisibleMessages()
@@ -4360,28 +4379,6 @@ class ChatViewController: MessagesViewController {
         return label
     }()
 
-    internal lazy var archiveHistoryRecoveryStatusView: UIStackView = {
-        let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        label.textColor = .secondaryLabel
-        label.isAccessibilityElement = true
-
-        let stack = UIStackView(arrangedSubviews: [label])
-        stack.axis = .vertical
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        stack.backgroundColor = .secondarySystemBackground
-        stack.layer.cornerRadius = 12
-        stack.isUserInteractionEnabled = false
-        stack.isHidden = true
-        stack.accessibilityIdentifier = "chat.archiveHistory.recoveryStatus"
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        return stack
-    }()
-
     internal let chatViewLoadingOverlay: UIView = {
         let view = UIView()
         
@@ -4429,6 +4426,8 @@ class ChatViewController: MessagesViewController {
     internal var claimedUnreadMentionBadgeNotificationPrimary: String? = nil
     internal var visibleUnreadMentionReconciliationWorkItem: DispatchWorkItem? = nil
     internal var readVisibleStableLayoutRetryWorkItem: DispatchWorkItem? = nil
+    private var pendingVisibleLastReadPrimary: String?
+    private var readVisibleLayoutWakeupGeneration: UInt64?
     internal let readVisiblePresentationCoordinator =
         ChatReadVisiblePresentationCoordinator()
     // Main-owned state for bounded, exact reads of late live rows.
@@ -5038,8 +5037,13 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func scrollToLatestTimeline(animated: Bool) {
-        _ = animated
-        _ = self.submitArchiveEngineLatestTarget()
+        if !self.hasDirtyArchiveSyncHead,
+           self.committedTimelineScope() != nil,
+           self.timelineSession?.snapshot.state.isResidentAtLiveTail == true {
+            self.finishLatestBottomScroll(animated: animated, consumePendingForceLatest: true)
+        } else {
+            _ = self.submitArchiveEngineLatestTarget()
+        }
         self.pendingForceLatestOpen = false
         self.pendingForceLatestOpenAnimated = false
     }
@@ -5065,6 +5069,13 @@ class ChatViewController: MessagesViewController {
               self.pendingForceLatestOpen,
               self.isViewLoaded else {
             return
+        }
+        if !self.datasource.contains(where: { !$0.isFakeMessage }) {
+            // Opening a loaded destination still belongs to its initial latest
+            // intent. A second submission would turn it into a runtime jump.
+            if self.archiveWindowStateTask == nil { return }
+            if case .skeleton(_, .latest)? = self.archiveWindowState,
+               self.archiveWindowIntent?.locator == .latest { return }
         }
 
         let animated = self.pendingForceLatestOpenAnimated
@@ -5639,7 +5650,6 @@ class ChatViewController: MessagesViewController {
         updateFloatingControlsFrames(animated: false, ensureComposerLayout: false)
         updateInitialMessageOverlayFrame()
         updateFloatingBubblesVisibility(animated: false)
-        reconcileArchiveHistoryRecoveryViewport()
         recordChatOpenTimingFirstMessagesVisibleIfPossible(
             reason: "viewDidLayoutSubviews",
             modeDescription: "layout"
@@ -6420,7 +6430,12 @@ class ChatViewController: MessagesViewController {
         self.unreadMentionsState = .empty
         if isConversationReplacement {
             self.loadViewIfNeeded()
-            self.setSkeletonVisible(true)
+            self.archiveOpeningSkeletonSuppressedForConversation = nil
+            self.archiveExplicitLatestIntentID = nil
+            self.showSkeletonObserver.accept(false)
+            self.recordArchiveSkeletonTerminalIfNeeded()
+            self.applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
+                suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
             self.setDatasourceLoadingEnabled(false)
         }
     }
@@ -6918,7 +6933,7 @@ class ChatViewController: MessagesViewController {
         let viewportTop = messagesCollectionView.superview === view
             ? messagesCollectionView.frame.minY - view.bounds.minY : 0
         let navigationHeight = max(0,
-            currentNavigationVisualHeight() + archiveHistoryRecoveryBannerHeight - viewportTop)
+            currentNavigationVisualHeight() - viewportTop)
         let indicatorInsets = ChatFloatingHeaderLayoutPolicy.scrollIndicatorInsets(
             composerHeight: composerHeight,
             navigationVisualHeight: navigationHeight,
@@ -8062,6 +8077,22 @@ class ChatViewController: MessagesViewController {
             .invalidateUnstartedFlushesForGeometryChange()
         if scheduleStableRetry {
             self.scheduleReadVisibleStableLayoutRetryIfNeeded()
+            let visibleRows = self.scrollResidentMetadata.capture(
+                indexPaths: self.messagesCollectionView.indexPathsForVisibleItems
+            ).rows
+            if visibleRows.contains(where: { $0.isRead && !$0.isOutgoing && !$0.isFakeMessage }),
+               self.canAdvanceReadStateFromVisiblePresentation() {
+                let generation = self.readVisiblePresentationCoordinator.generation
+                if self.readVisibleLayoutWakeupGeneration != generation {
+                    self.readVisibleLayoutWakeupGeneration = generation
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.readVisibleLayoutWakeupGeneration == generation else { return }
+                        self.readVisibleLayoutWakeupGeneration = nil
+                        guard self.readVisiblePresentationCoordinator.generation == generation else { return }
+                        self.scheduleReadStateAfterPresentationReady()
+                    }
+                }
+            }
         }
     }
 
@@ -8310,6 +8341,9 @@ class ChatViewController: MessagesViewController {
             self.meaningfullyVisibleRealMessagePrimariesForRead(
                 indexPaths: indexPaths
             )
+        if reconcileVisibleLastMessage(visible.rows, visiblePrimaries: meaningfullyVisiblePrimaries) {
+            return true
+        }
         let request = ChatScrollWorkRequest(
             contentOffsetY: self.messagesCollectionView.contentOffset.y,
             gestureTranslationY: 0,
@@ -8326,6 +8360,74 @@ class ChatViewController: MessagesViewController {
         self.scheduleExactVisibleReads(decision.visibleUnreadForExactRead)
         guard let target = decision.readTarget else { return false }
         return self.advanceReadBoundaryIfStillMeaningfullyVisible(to: target)
+    }
+
+    private func reconcileVisibleLastMessage(
+        _ rows: [ChatScrollVisibleRow], visiblePrimaries: Set<String>
+    ) -> Bool {
+        guard self.canAdvanceReadStateFromVisiblePresentation(),
+              let account = AccountManager.shared.find(for: self.owner),
+              let realm = try? WRealm.safe(),
+              let chat = realm.object(ofType: LastChatsStorageItem.self,
+                  forPrimaryKey: LastChatsStorageItem.genPrimary(
+                    jid: self.jid, owner: self.owner, conversationType: self.conversationType
+                  )),
+              chat.isSynced, chat.unread > 0,
+              let lastPrimary = chat.lastMessage?.primary,
+              self.pendingVisibleLastReadPrimary != lastPrimary else {
+            return false
+        }
+        guard let target = rows.first(where: { row in
+            row.primary == lastPrimary && row.isRead && !row.isOutgoing && !row.isFakeMessage && row.rowKind == .message &&
+                visiblePrimaries.contains(row.primary)
+        }), self.isReadTargetCurrentlyMeaningfullyVisible(target),
+              self.canAdvanceReadStateFromVisiblePresentation() else {
+            return false
+        }
+        let owner = self.owner
+        let jid = self.jid
+        let conversationType = self.conversationType
+        let presentationGeneration = self.readVisiblePresentationCoordinator.generation
+        self.pendingVisibleLastReadPrimary = lastPrimary
+        account.action { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard self.pendingVisibleLastReadPrimary == lastPrimary,
+                      self.readVisiblePresentationCoordinator.generation == presentationGeneration,
+                      self.canAdvanceReadStateFromVisiblePresentation(),
+                      self.isReadTargetCurrentlyMeaningfullyVisible(target),
+                      AccountManager.shared.find(for: owner) === account else {
+                    if self.pendingVisibleLastReadPrimary == lastPrimary {
+                        self.pendingVisibleLastReadPrimary = nil
+                    }
+                    return
+                }
+                account.action { [weak self] user, stream in
+                    defer {
+                        DispatchQueue.main.async { [weak self] in
+                            if self?.pendingVisibleLastReadPrimary == lastPrimary {
+                                self?.pendingVisibleLastReadPrimary = nil
+                            }
+                        }
+                    }
+                    guard self?.readVisiblePresentationCoordinator.generation == presentationGeneration,
+                          self?.readVisiblePresentationCoordinator.hasPresentationReceipt == true,
+                          AccountManager.shared.find(for: owner) === user,
+                          let realm = try? WRealm.safe(),
+                          let current = realm.object(ofType: LastChatsStorageItem.self,
+                            forPrimaryKey: LastChatsStorageItem.genPrimary(
+                                jid: jid, owner: owner, conversationType: conversationType
+                            )),
+                          current.isSynced, current.unread > 0,
+                          current.lastMessage?.primary == lastPrimary else { return }
+                    guard user.chatMarkers.displayed(stream, message: lastPrimary,
+                        requireConnected: true, acceptUnresolvedForVisibleLast: true) else { return }
+                    _ = user.messages.readMessage(lastPrimary, last: true,
+                        sendsDisplayed: false, expectedLastMessagePrimary: lastPrimary)
+                }
+            }
+        }
+        return true
     }
 
     /// Late or membership-unresolved live rows require an exact visible read.
@@ -8692,6 +8794,7 @@ class ChatViewController: MessagesViewController {
             guard let self else {
                 return
             }
+            self.scheduleArchiveAutomaticRecoveryIfNeeded()
             _ = self.readVisiblePresentationCoordinator
                 .resumeAfterApplicationForeground(
                     snapshot: self.readVisiblePresentationSnapshot()
@@ -8752,6 +8855,13 @@ class ChatViewController: MessagesViewController {
         }
     }
 
+    internal func scheduleReadStateAfterPresentationReady() {
+        guard self.readVisiblePresentationCoordinator.hasPresentationReceipt else { return }
+        self.enqueuePendingReadStateRetry(for: ChatReadVisiblePresentationReceiptHandoff(
+            presentationGeneration: self.readVisiblePresentationCoordinator.generation
+        ))
+    }
+
     private func enqueuePendingNavigationTransitionReadStateRetryIfNeeded() {
         guard let handoff =
                 self.pendingNavigationTransitionReadStateHandoff else {
@@ -8791,6 +8901,7 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func handleApplicationDidEnterBackground() {
+        self.pauseArchiveAutomaticRecovery()
         self.sendCanonicalGroupChatPresence(.inactive)
         self.composerFirstFocusRecoveryState.noteEditingEnded()
         self.composerFirstFocusRecoveryWorkItem?.cancel()
@@ -9113,6 +9224,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        self.scheduleArchiveAutomaticRecoveryIfNeeded()
         ChatComposerFirstFocusDiagnostics.shared.noteChatViewDidAppear()
         if self.isHandlingCancelledInteractiveReappearance {
             self.isHandlingCancelledInteractiveReappearance = false
@@ -9195,6 +9307,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        self.pauseArchiveAutomaticRecovery()
         self.didCancelNavigationDisappearanceTransition = false
         self.beginNavigationTransitionDeferralIfNeeded(
             forceActiveWithoutCoordinator: animated
@@ -9307,6 +9420,7 @@ class ChatViewController: MessagesViewController {
         self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
         self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
+        self.ordinaryStackedFirstFramePreparation = nil
         self.claimedUnreadMentionBadgeNotificationPrimary = nil
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionBadgeOpenResolutionObserverForTests = nil
@@ -9725,6 +9839,8 @@ extension ChatViewController {
 }
 
 extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStackedNavigationPresentationPreparing {
+    var requiresCommittedStackedNavigationFirstFrame: Bool { true }
+
     func prepareForStackedNavigationPresentation(targetBounds: CGRect?) {
         self.prepareForStackedNavigationPresentation(
             targetBounds: targetBounds,
@@ -9761,12 +9877,12 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
             self.configureNavbar()
             self.updateChatCollectionInsets()
             self.setFloatingDateVisible(false)
-            self.setSkeletonVisible(true)
         }
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
         self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
         self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
+        self.ordinaryStackedFirstFramePreparation = nil
         if ChatInitialTargetFirstFramePolicy.owns(
             request: self.pendingOpenMessageRequest,
             owner: self.owner,
@@ -9778,13 +9894,51 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
                     request: request,
                     completion: completion
                 )
+        } else {
+            self.ordinaryStackedFirstFramePreparation = (self.chatTimelineConversationKey, completion)
         }
         self.loadInitialDatasource(performPendingOpenMessageRequest: false)
-        guard self.initialTargetFirstFrameContext == nil else {
-            return
+        if self.ordinaryStackedFirstFramePreparation != nil {
+            self.commitCachedLatestOpeningFrameIfAvailable()
         }
+        self.finishOrdinaryStackedPreparationIfReady()
+    }
+
+    internal func finishOrdinaryStackedPreparationIfReady(allowsUnavailableFrame: Bool = false) {
+        guard self.isPreparingStackedNavigationPresentation,
+              !self.isStackedNavigationPresentationPreparationCancelled,
+              let preparation = self.ordinaryStackedFirstFramePreparation,
+              preparation.conversation == self.chatTimelineConversationKey,
+              self.isViewLoaded,
+              self.messagesCollectionView.numberOfSections == self.datasource.count else { return }
+
+        let hasReadyFrame: Bool
+        if self.showSkeletonObserver.value {
+            hasReadyFrame = self.shouldPresentArchiveOpeningSkeleton &&
+                self.datasource.map(\.primary) == ChatSkeletonTemplate.descriptors.map(\.primary)
+        } else if !self.datasource.isEmpty {
+            hasReadyFrame = self.datasource.contains(where: { !$0.isFakeMessage }) &&
+                self.datasource.allSatisfy { $0.owner == self.owner && $0.jid == self.jid }
+        } else if case .authoritativeEmpty? = self.archiveWindowState,
+                  self.archiveWindowCommittedCoverageGeneration == 0 {
+            hasReadyFrame = true
+        } else if allowsUnavailableFrame {
+            // A terminal network/storage status can explain a chat with no
+            // displayable rows. A loading state without such a status cannot.
+            switch self.archiveWindowState {
+            case .retryableFailure?, .skeleton(reason: .offline, target: _)?:
+                hasReadyFrame = self.archiveHistoryPendingLabel.superview != nil && !self.archiveHistoryPendingLabel.isHidden
+            default:
+                hasReadyFrame = false
+            }
+        } else {
+            hasReadyFrame = false
+        }
+        guard hasReadyFrame else { return }
+
+        self.ordinaryStackedFirstFramePreparation = nil
         self.isPreparingStackedNavigationPresentation = false
-        completion()
+        preparation.completion()
     }
 
     internal func completeInitialTargetFirstFrameIfNeeded(
@@ -9861,12 +10015,14 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
     }
 
     func cancelStackedNavigationPresentationPreparation() {
+        self.pauseArchiveAutomaticRecovery()
         if self.archivePreparedOpenIntent != nil {
             self.detachArchiveEnginePresentationDemand()
         }
         self.isStackedNavigationPresentationPreparationCancelled = true
         self.isPreparingStackedNavigationPresentation = false
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = false
+        self.ordinaryStackedFirstFramePreparation = nil
         self.initialTargetFirstFrameContext?.releasePreparationCompletion()
         self.initialTargetFirstFrameContext = nil
         self.archiveUnavailableTargetFirstFrameContext?.releasePreparationCompletion()
@@ -10078,6 +10234,9 @@ extension ChatViewController {
             xabberInputView?.botStartEnabled = false
             xabberInputView?.botStartAction = nil
             xabberInputView?.botReplyPanelEnabled = false
+            xabberInputView?.botReplyKeyboardAvailable = false
+            xabberInputView?.botReplyKeyboardAction = nil
+            xabberInputView?.botReplyPanel.resetExpansion()
             xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
         }
     }
@@ -10223,10 +10382,12 @@ extension ChatViewController {
             let allowed = self.botCommandSnapshot?.isBot == true &&
                 realm.object(ofType: BlockStorageItem.self, forPrimaryKey: receiptKey) == nil
             let snapshot = allowed ? BotReplyChatProjection.current(in: realm, owner: owner, peer: bare) : nil
+            self.xabberInputView?.botReplyKeyboardAvailable = snapshot != nil
             guard snapshot != self.botReplySnapshot || self.xabberInputView?.botReplyPanelEnabled != (snapshot != nil) else { return }
             self.botReplySnapshot = snapshot
             guard let snapshot else {
                 self.xabberInputView?.botReplyPanelEnabled = false
+                self.xabberInputView?.botReplyPanel.resetExpansion()
                 self.xabberInputView?.configureBotReplyPanel(rows: [], placeholder: nil, onSelect: { _ in })
                 return
             }
@@ -10258,6 +10419,21 @@ extension ChatViewController {
                 }
             }
             self.xabberInputView?.botReplyPanelEnabled = true
+        }
+        xabberInputView?.botReplyKeyboardAction = { [weak self, weak account] forceShow in
+            guard let self, let account, self.botCommandObservationGeneration == generation,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == bare,
+                  self.conversationType == .regular,
+                  AccountManager.shared.find(for: owner) === account,
+                  let scene = self.viewIfLoaded?.window?.windowScene,
+                  scene.activationState == .foregroundActive else { return }
+            // Re-read the authoritative reply before toggling. It may have
+            // expired, been retracted, or become blocked before observation.
+            refreshReply()
+            guard self.xabberInputView?.botReplyPanelEnabled == true else { return }
+            if !forceShow || self.xabberInputView?.botReplyPanel.isExpanded == false {
+                self.xabberInputView?.botReplyPanel.toggleExpanded()
+            }
         }
         botReplyMessageToken = BotReplyChatProjection.candidates(in: realm, owner: owner, peer: bare)
             .observe { _ in refreshReply() }

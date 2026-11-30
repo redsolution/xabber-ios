@@ -1160,10 +1160,6 @@ class MessageArchiveManager: AbstractXMPPManager {
             guard envelope.from == nil || envelope.from?.bare == archiveAuthority,
                   envelope.to == nil || envelope.to?.bare == conversation.owner,
                   let message = getArchivedMessageContainer(envelope),
-                  let from = message.from?.bare,
-                  let to = message.to?.bare,
-                  (from == conversation.owner && to == conversation.jid)
-                    || (from == conversation.jid && to == conversation.owner),
                   let resultID,
                   let cursor = ArchiveCursor(rawValue: resultID) else {
                 rejectedResult = true
@@ -1173,14 +1169,32 @@ class MessageArchiveManager: AbstractXMPPManager {
                 of: message, named: "stanza-id", xmlns: "urn:xmpp:sid:0"
             ).filter { $0.attributeStringValue(forName: "by") == archiveAuthority }
             let encrypted = message.elements(forName: "encrypted")
-            let typeMatches = conversationTypeByMessage(message) == conversation.conversationType
-                && (conversation.conversationType.isEncrypted
+            let from = message.from?.bare
+            let to = message.to?.bare
+            let matchesPeers = (from == conversation.owner && to == conversation.jid)
+                || (from == conversation.jid && to == conversation.owner)
+            let matchesConversation: Bool
+            if matchesPeers && conversationTypeByMessage(message) == conversation.conversationType {
+                matchesConversation = conversation.conversationType.isEncrypted
                     ? encrypted.count == 1 && encrypted.first?.xmlns == conversation.conversationTypeRaw
-                    : encrypted.isEmpty)
+                    : encrypted.isEmpty
+            } else if conversation.conversationType == .group,
+               envelope.from?.bare == conversation.jid,
+               envelope.to?.bare == conversation.owner,
+               to == nil || to == conversation.jid || to == conversation.owner,
+               case .message(let groupMessage)? = try? GroupStanzaRouter.route(envelope) {
+                // The forwarded copy can address the group or omit its
+                // recipient. The outer delivery identifies the requesting account.
+                matchesConversation = groupMessage.groupJID == conversation.jid
+                    && groupMessage.source == .mam(queryID: request.queryID, resultID: resultID)
+                    && encrypted.isEmpty
+            } else {
+                matchesConversation = false
+            }
             guard identities.count == 1,
                   identities.first?.attributeStringValue(forName: "id").flatMap(ArchiveCursor.init(rawValue:))
                     == ArchiveCursor(rawValue: request.reference),
-                  typeMatches else {
+                  matchesConversation else {
                 rejectedResult = true
                 return
             }

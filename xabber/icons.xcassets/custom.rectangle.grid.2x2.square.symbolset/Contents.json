@@ -1,0 +1,15 @@
+{
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  },
+  "properties" : {
+    "symbol-rendering-intent" : "template"
+  },
+  "symbols" : [
+    {
+      "filename" : "custom.rectangle.grid.2x2.square.svg",
+      "idiom" : "universal"
+    }
+  ]
+}

@@ -1289,6 +1289,61 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
     }
 
+    func testSyncOnlyDirtiesArchiveWhenTheLastMessageIdentityChanges() throws {
+        prepareManagedAccount()
+        prepareCompletedSyncBaseline()
+        let jid = "archive-head@example.com"
+        let realm = try WRealm.safe()
+        let manager = makeManager()
+        let primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)
+
+        func accept(_ conversation: String, step: Int) throws {
+            let iq = try makeIQ("""
+            <iq type='set' id='archive-head-\(step)'>
+              <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='179240596861424\(step)'>
+                \(conversation)
+              </synchronization>
+            </iq>
+            """)
+            XCTAssertTrue(manager.read(withIQ: iq))
+        }
+
+        // Last-message is independent of the unread aggregate.
+        let first = conversationXML(jid: jid, messageId: "one", archiveId: "wire-one", stamp: "1792405968614241")
+            .replacingOccurrences(of: "<unread count='0'/>", with: "")
+        try accept(first, step: 1)
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary))
+        let firstHead = try XCTUnwrap(chat.archiveSyncHead)
+        XCTAssertEqual(firstHead.stanzaID, "wire-one")
+        XCTAssertEqual(firstHead.messageID, "one")
+        XCTAssertTrue(firstHead.awaitsFirstPage)
+        XCTAssertFalse(chat.isSynced)
+
+        try realm.write {
+            var resolved = firstHead
+            resolved.awaitsFirstPage = false
+            chat.archiveSyncHead = resolved
+            chat.isSynced = true
+            // A locally admitted live message can advance the list preview
+            // without changing the last accepted sync identity.
+            chat.lastMessageId = "live-preview"
+        }
+        try accept(unreadConversationXML(jid: jid, unread: 3, after: "wire-one", stamp: "1792405968614242"), step: 2)
+        XCTAssertEqual(chat.archiveSyncHead?.revision, firstHead.revision)
+        XCTAssertEqual(chat.archiveSyncHead?.awaitsFirstPage, false)
+        XCTAssertTrue(chat.isSynced)
+
+        try accept(conversationXML(jid: jid, messageId: "one", archiveId: "wire-one", stamp: "1792405968614243", body: "Edited preview"), step: 3)
+        XCTAssertEqual(chat.archiveSyncHead?.revision, firstHead.revision)
+        XCTAssertTrue(chat.isSynced)
+
+        try accept(conversationXML(jid: jid, messageId: "two", archiveId: "wire-two", stamp: "1792405968614244"), step: 4)
+        XCTAssertNotEqual(chat.archiveSyncHead?.revision, firstHead.revision)
+        XCTAssertEqual(chat.archiveSyncHead?.stanzaID, "wire-two")
+        XCTAssertEqual(chat.archiveSyncHead?.awaitsFirstPage, true)
+        XCTAssertFalse(chat.isSynced)
+    }
+
     func testSyncMessageDateUsesFirstQualifiedTimeRegardlessOfBy() throws {
         prepareManagedAccount()
         prepareCompletedSyncBaseline()

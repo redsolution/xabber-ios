@@ -239,6 +239,7 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if scrollView === messagesCollectionView { preserveArchivePresentationDuringInteraction() }
         self.retainedMessageAnchor = nil
         self.scrollFramePlanner.invalidateFloatingDate()
     }
@@ -378,12 +379,14 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         self.flushPendingScrollWork()
+        if scrollView === messagesCollectionView { resumeDeferredLatestViewportApplyIfNeeded() }
         self.requestTimelineBoundaryAfterDragIfNeeded(scrollView)
     }
     
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         self.flushPendingScrollWork()
         guard !decelerate else { return }
+        if scrollView === messagesCollectionView { resumeDeferredLatestViewportApplyIfNeeded() }
         self.requestTimelineBoundaryAfterDragIfNeeded(scrollView)
     }
     

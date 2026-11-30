@@ -54,7 +54,7 @@ final class ArchiveSessionFreshnessHardCutTests: XCTestCase {
         )
 
         XCTAssertTrue(
-            accountSource.contains("ArchiveConnectionGenerationAllocator.take()"),
+            accountSource.contains("ready(allocate: ArchiveConnectionGenerationAllocator.take)"),
             "Each ready connection must receive a process-wide generation instead of reusing session:1"
         )
         XCTAssertFalse(

@@ -722,7 +722,8 @@ class MessageManager: AbstractXMPPManager {
     }
 
     @discardableResult
-    func readMessage(_ primary: String, last: Bool) -> RangeReadResult {
+    func readMessage(_ primary: String, last: Bool, sendsDisplayed: Bool = true,
+        expectedLastMessagePrimary: String? = nil) -> RangeReadResult {
         do {
             let realm = try WRealm.safe()
             guard !realm.isInWriteTransaction,
@@ -731,7 +732,7 @@ class MessageManager: AbstractXMPPManager {
             let peer = message.opponent
             let type = message.conversationType
             let stanzaID = message.archivedId
-            let shouldSendDisplayed = SavedMessageStatePolicy.shouldSendDisplayedMarker(for: message)
+            let shouldSendDisplayed = sendsDisplayed && SavedMessageStatePolicy.shouldSendDisplayedMarker(for: message)
             let requiresDurableReadTransition = !message.outgoing && !message.isRead
 #if DEBUG || CHAT_PERFORMANCE_LAB
             if requiresDurableReadTransition {
@@ -744,7 +745,12 @@ class MessageManager: AbstractXMPPManager {
             try realm.write {
                 guard !message.isInvalidated, message.owner == owner,
                       message.opponent == peer, message.conversationType == type else { return }
-                if type == .regular,
+                if let expectedLastMessagePrimary {
+                    guard let current = realm.object(ofType: LastChatsStorageItem.self,
+                        forPrimaryKey: LastChatsStorageItem.genPrimary(jid: peer, owner: owner, conversationType: type)),
+                          current.isSynced, current.lastMessage?.primary == expectedLastMessagePrimary else { return }
+                }
+                if type == .regular, expectedLastMessagePrimary == nil,
                    realm.objects(MessageStorageItem.self).filter(
                     "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND liveUnreadMembershipUnknown == true",
                     owner, peer, type.rawValue

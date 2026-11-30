@@ -46,36 +46,52 @@ enum BotMiniAppPresenter {
                         appID: String? = nil, requiresConfirmation: Bool, isCurrent: @escaping () -> Bool,
                         accessApproved: Bool? = nil,
                         completion: @escaping (Result) -> Void) {
+        let scopeIsCurrent: () -> Bool = { [weak chat] in
+            guard let chat else { return false }
+            return chat.owner == owner && XMPPJID(string: chat.jid)?.bare == bot &&
+                chat.conversationType == .regular && isCurrent()
+        }
+        present(descriptor, from: chat as UIViewController, account: account, owner: owner,
+                bot: bot, sceneID: sceneID, appID: appID, requiresConfirmation: requiresConfirmation,
+                displayName: chat.titleLabel.text, isCurrent: scopeIsCurrent,
+                accessApproved: accessApproved, completion: completion)
+    }
+
+    static func present(_ descriptor: BotWebAppLaunch.Descriptor, from presenter: UIViewController,
+                        account: Account, owner: String, bot: String, sceneID: String,
+                        appID: String? = nil, requiresConfirmation: Bool, displayName: String?,
+                        isCurrent: @escaping () -> Bool, accessApproved: Bool? = nil,
+                        completion: @escaping (Result) -> Void) {
         guard Thread.isMainThread, let url = descriptor.request.url,
               let bare = XMPPJID(string: bot)?.bare, bare == bot,
-              chat.owner == owner, XMPPJID(string: chat.jid)?.bare == bot,
-              chat.conversationType == .regular, let realm = try? WRealm.safe() else {
+              let realm = try? WRealm.safe() else {
             completion(.unavailable)
             return
         }
-        let scene = chat.viewIfLoaded?.window?.windowScene
+        let scene = presenter.viewIfLoaded?.window?.windowScene
         let botEligible = realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bot, owner].prp()) == nil &&
             BotCatalogStore(owner: owner).snapshot(jid: bot, realm: realm)?.isBot == true
         let context = BotMiniAppPresentationPolicy.Context(
             expectedScene: sceneID, actualScene: scene?.session.persistentIdentifier,
             isForeground: scene?.activationState == .foregroundActive,
             accountMatches: AccountManager.shared.find(for: owner) === account,
-            botEligible: botEligible, isCurrent: isCurrent(), isPresenting: chat.presentedViewController != nil)
+            botEligible: botEligible, isCurrent: isCurrent(), isPresenting: presenter.presentedViewController != nil)
         guard BotMiniAppPresentationPolicy.canPresent(context),
               let identity = BotMiniAppSession.Identity(owner: owner, bot: bot, appID: requiresConfirmation ? nil : appID, url: url, sceneID: sceneID) else {
             completion(.unavailable)
             return
         }
         if requiresConfirmation {
-            YesNoPresenter().present(in: chat,
+            YesNoPresenter().present(in: presenter,
                 title: L10n.text("open_this_link", fallback: "Open this link?"),
                 message: identity.origin.host,
                 yesText: L10n.text("common__action__open", fallback: "Open"),
                 noText: L10n.text("common__action__cancel", fallback: "Cancel"),
                 animated: true, confirmAfterDismissal: true) { approved in
                     guard approved else { completion(.unavailable); return }
-                    present(descriptor, from: chat, account: account, owner: owner, bot: bot,
-                            sceneID: sceneID, appID: nil, requiresConfirmation: false, isCurrent: isCurrent,
+                    present(descriptor, from: presenter, account: account, owner: owner, bot: bot,
+                            sceneID: sceneID, appID: nil, requiresConfirmation: false,
+                            displayName: displayName, isCurrent: isCurrent,
                             accessApproved: false, completion: completion)
                 }
             return
@@ -86,17 +102,17 @@ enum BotMiniAppPresenter {
                 arguments: [bot, identity.origin.host])
             let alert = UIAlertController(title: L10n.text("mini_app_access_title", fallback: "Mini app access"),
                                           message: message, preferredStyle: .alert)
-            let resolve: (Bool) -> Void = { [weak alert, weak chat, weak account] approved in
-                guard let alert, let chat, let account else { completion(.unavailable); return }
+            let resolve: (Bool) -> Void = { [weak alert, weak presenter, weak account] approved in
+                guard let alert, let presenter, let account else { completion(.unavailable); return }
                 alert.dismiss(animated: true) {
-                    present(descriptor, from: chat, account: account, owner: owner, bot: bot,
+                    present(descriptor, from: presenter, account: account, owner: owner, bot: bot,
                             sceneID: sceneID, appID: appID, requiresConfirmation: false,
-                            isCurrent: isCurrent, accessApproved: approved, completion: completion)
+                            displayName: displayName, isCurrent: isCurrent, accessApproved: approved, completion: completion)
                 }
             }
             alert.addAction(UIAlertAction(title: L10n.text("mini_app_access_deny", fallback: "Open without access"), style: .cancel) { _ in resolve(false) })
             alert.addAction(UIAlertAction(title: L10n.text("mini_app_access_allow", fallback: "Allow"), style: .default) { _ in resolve(true) })
-            chat.present(alert, animated: true)
+            presenter.present(alert, animated: true)
             return
         }
         let approved = accessApproved == true
@@ -111,7 +127,7 @@ enum BotMiniAppPresenter {
                 botBlocked: realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [bot, owner].prp()) != nil,
                 botEligible: BotCatalogStore(owner: owner).snapshot(jid: bot, realm: realm)?.isBot == true)
         }
-        let contactName = chat.titleLabel.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let contactName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let appName = descriptor.displayName ?? BotMiniAppCommandSelection.localizedName(
             in: BotCatalogStore(owner: owner).snapshot(jid: bot, realm: realm),
             appID: identity.appID, languageTag: LocalizationRuntime.shared.context.locale.identifier)
@@ -174,7 +190,7 @@ enum BotMiniAppPresenter {
                     UIApplication.shared.open(url, options: [:])
                 }
         }
-        chat.present(navigation, animated: true) { navigation.presentationController?.delegate = controller }
+        presenter.present(navigation, animated: true) { navigation.presentationController?.delegate = controller }
         completion(.presented)
     }
 }
@@ -191,7 +207,7 @@ final class BotMiniAppMinimizedBar: UIView {
 
     init(title: String) {
         super.init(frame: .zero)
-        backgroundColor = .secondarySystemBackground
+        backgroundColor = .clear
         layer.cornerRadius = 30
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         layer.cornerCurve = .continuous

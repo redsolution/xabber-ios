@@ -224,6 +224,7 @@ protocol StackedNavigationPresentationPreparing: AnyObject {
 }
 
 protocol AsyncStackedNavigationPresentationPreparing: AnyObject {
+    var requiresCommittedStackedNavigationFirstFrame: Bool { get }
     func prepareForStackedNavigationPresentation(
         targetBounds: CGRect?,
         completion: @escaping () -> Void
@@ -255,6 +256,7 @@ protocol StackedNavigationNativeTransitionCompletionRegistering: AnyObject {
 }
 
 extension AsyncStackedNavigationPresentationPreparing {
+    var requiresCommittedStackedNavigationFirstFrame: Bool { false }
     func cancelStackedNavigationPresentationPreparation() {}
     func stackedNavigationPresentationPreparationDidTimeOut() {}
 }
@@ -264,6 +266,7 @@ enum StackedNavigationPresentationTimingPolicy {
     /// responsiveness window. Persistence/teardown contention must not keep a
     /// valid navigation token in `.preparing` until the outer 10-second guard.
     static let asynchronousPreparationFallbackDelay: TimeInterval = 0.45
+    static let committedFirstFramePreparationDeadline: TimeInterval = 5
 }
 
 /// Owns the interval between asynchronous destination preparation and the
@@ -292,6 +295,10 @@ public final class StackedNavigationPresentationPreparationHandle {
     }
 
     public func cancel() {
+        cancel(onCancelled: nil)
+    }
+
+    private func cancel(onCancelled: (() -> Void)?) {
         let cancellation: (() -> Void)?
         let retainedCompletion: (() -> Void)?
         let fallbackWorkItem: DispatchWorkItem?
@@ -316,14 +323,30 @@ public final class StackedNavigationPresentationPreparationHandle {
         withExtendedLifetime(retainedCompletion) {
             cancellation?()
         }
+        onCancelled?()
     }
 
     func scheduleFallback(
         after delay: TimeInterval,
         beforeCompletion: @escaping () -> Void
     ) {
+        scheduleDeadline(after: delay) { handle in
+            handle.finish(beforeCompletion: beforeCompletion)
+        }
+    }
+
+    func scheduleCancellation(after delay: TimeInterval, onCancelled: @escaping () -> Void) {
+        scheduleDeadline(after: delay) { handle in
+            handle.cancel(onCancelled: onCancelled)
+        }
+    }
+
+    private func scheduleDeadline(
+        after delay: TimeInterval,
+        action: @escaping (StackedNavigationPresentationPreparationHandle) -> Void
+    ) {
         let workItem = DispatchWorkItem { [weak self] in
-            self?.finish(beforeCompletion: beforeCompletion)
+            if let self { action(self) }
         }
         lock.lock()
         guard state == .active else {
@@ -641,6 +664,7 @@ private func currentNavigationController(for presenter: UIViewController) -> UIN
 private func prepareStackedDestination(
     _ vc: UIViewController,
     targetBounds: CGRect?,
+    onPreparationDeadline: @escaping () -> Void,
     completion: @escaping () -> Void
 ) -> StackedNavigationPresentationPreparationHandle {
     if let controller =
@@ -669,14 +693,21 @@ private func prepareStackedDestination(
             targetBounds: targetBounds,
             completion: { handle.finish() }
         )
-        handle.scheduleFallback(
-            after: StackedNavigationPresentationTimingPolicy
-                .asynchronousPreparationFallbackDelay,
-            beforeCompletion: { [weak asyncDestination] in
-                asyncDestination?
-                    .stackedNavigationPresentationPreparationDidTimeOut()
-            }
-        )
+        if asyncDestination.requiresCommittedStackedNavigationFirstFrame {
+            // A missed deadline must leave the current screen in place. The
+            // destination completion is reserved for a committed first frame.
+            handle.scheduleCancellation(
+                after: StackedNavigationPresentationTimingPolicy.committedFirstFramePreparationDeadline,
+                onCancelled: onPreparationDeadline
+            )
+        } else {
+            handle.scheduleFallback(
+                after: StackedNavigationPresentationTimingPolicy.asynchronousPreparationFallbackDelay,
+                beforeCompletion: { [weak asyncDestination] in
+                    asyncDestination?.stackedNavigationPresentationPreparationDidTimeOut()
+                }
+            )
+        }
         return handle
     }
     (vc as? StackedNavigationPresentationPreparing)?
@@ -885,6 +916,7 @@ private func showStackedImplementation(
             preparationHandle = prepareStackedDestination(
                 vc,
                 targetBounds: targetBounds,
+                onPreparationDeadline: { completion?(false) },
                 completion: present
             )
         } else {
@@ -930,6 +962,7 @@ private func showStackedImplementation(
                         splitViewController: splitViewController,
                         presenter: presenter
                     ),
+                    onPreparationDeadline: { completion?(false) },
                     completion: present
                 )
             }
@@ -961,6 +994,7 @@ private func showStackedImplementation(
                     vc,
                     targetBounds: navigationController?.view.bounds
                         ?? presenter.view.bounds,
+                    onPreparationDeadline: { completion?(false) },
                     completion: present
                 )
             }

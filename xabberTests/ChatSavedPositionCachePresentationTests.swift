@@ -95,7 +95,6 @@ final class ChatSavedPositionCachePresentationTests: XCTestCase {
             self?.loadedPositioningCalls += 1
             completion(true)
         }
-        controller.showSkeletonObserver.accept(true)
         _ = controller.commitArchiveEngineOpeningSkeletonSynchronously()
     }
 
@@ -134,17 +133,9 @@ final class ChatSavedPositionCachePresentationTests: XCTestCase {
     }
 
     private func assertAtomicSavedCachePresentation() async throws {
-        let revealed = expectation(description: "saved target visible only after atomic positioning")
-        var revealCount = 0
-        var alignmentErrors: [CGFloat] = []
-        let subscription = controller.showSkeletonObserver.asObservable().subscribe(onNext: { [weak self] hidden in
-            guard !hidden, let self else { return }
-            revealCount += 1
-            if let frame = self.frame(primary: self.cached.anchorPrimary) {
-                let expected = max(0, (self.controller.messagesCollectionView.bounds.height - frame.height) / 2)
-                alignmentErrors.append(abs(frame.minY - self.controller.messagesCollectionView.contentOffset.y - expected))
-            }
-            revealed.fulfill()
+        var displayedSkeleton = false
+        let subscription = controller.showSkeletonObserver.asObservable().subscribe(onNext: {
+            displayedSkeleton = displayedSkeleton || $0
         })
         defer { subscription.dispose() }
         let state = controller.archiveWindowState
@@ -152,12 +143,12 @@ final class ChatSavedPositionCachePresentationTests: XCTestCase {
         let accepted = presentCache()
         XCTAssertTrue(accepted, "A durable exact saved window can render while current-session MAM repairs authority")
         guard accepted else { return }
-        await fulfillment(of: [revealed], timeout: 3)
         try await waitForNavigationCompletion()
 
-        XCTAssertEqual(revealCount, 1)
-        XCTAssertEqual(alignmentErrors.count, 1)
-        XCTAssertLessThanOrEqual(try XCTUnwrap(alignmentErrors.first), 1)
+        XCTAssertFalse(displayedSkeleton)
+        let targetFrame = try XCTUnwrap(frame(primary: cached.anchorPrimary))
+        let expected = max(0, (controller.messagesCollectionView.bounds.height - targetFrame.height) / 2)
+        XCTAssertLessThanOrEqual(abs(targetFrame.minY - controller.messagesCollectionView.contentOffset.y - expected), 1)
         XCTAssertEqual(controller.archiveWindowState, state)
         XCTAssertNil(controller.timelineSession?.verifiedScope)
         XCTAssertTrue(controller.timelineSession?.snapshot.items.isEmpty == true)
@@ -310,8 +301,8 @@ final class ChatSavedPositionCachePresentationTests: XCTestCase {
         gate.signal()
         await fulfillment(of: [drained], timeout: 3)
 
-        XCTAssertTrue(controller.showSkeletonObserver.value)
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.isEmpty)
         XCTAssertEqual(controller.pendingOpenMessageRequest, explicit)
         XCTAssertNil(controller.savedPositionCachePresentationContext)
         XCTAssertEqual(navigationCompletions, 0)
@@ -332,8 +323,8 @@ final class ChatSavedPositionCachePresentationTests: XCTestCase {
         gate.signal()
         await fulfillment(of: [drained], timeout: 3)
 
-        XCTAssertTrue(controller.showSkeletonObserver.value)
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.isEmpty)
         XCTAssertEqual(controller.pendingOpenMessageRequest, request)
         XCTAssertNil(controller.timelineSession?.verifiedScope)
         XCTAssertNil(controller.savedPositionCachePresentationContext)
@@ -353,8 +344,8 @@ final class ChatSavedPositionCachePresentationTests: XCTestCase {
 
         XCTAssertFalse(controller.presentSavedPositionCacheWindow(cached,
             expectedIntentID: oldIntentID, expectedApplyGeneration: oldGeneration))
-        XCTAssertTrue(controller.showSkeletonObserver.value)
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.isEmpty)
         XCTAssertEqual(controller.pendingOpenMessageRequest, explicit)
         XCTAssertEqual(navigationCompletions, 0)
     }

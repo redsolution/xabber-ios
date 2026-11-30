@@ -57,6 +57,7 @@ extension ChatViewController: XabberInputBarDelegate {
 
     func composerTextViewDidBeginEditing(_ textView: InputTextView) {
         guard textView === self.xabberInputView?.textField else { return }
+        self.preserveArchivePresentationDuringInteraction()
         self.composerFirstFocusRecoveryState.noteEditingBegan()
     }
 
@@ -845,6 +846,7 @@ extension ChatViewController: XabberInputBarDelegate {
     }
     
     func attachmentButtonTouchUp() {
+        self.preserveArchivePresentationDuringInteraction()
         NSLog("ATTACHMENT_TAP event=delegate_entry")
         self.showImagePicker()
     }

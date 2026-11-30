@@ -45,6 +45,19 @@ final class BotReplyVerifiedLedgerProjectionTests: XCTestCase {
                        .active(id: "new", revision: 1))
     }
 
+    func testSynchronizedHeadProofUsesCurrentConnectionAndVerifiedLedger() {
+        let original = snapshot(["z", "a"])
+        let token = ArchiveFreshnessToken.synchronizedHead(connectionGeneration: 7,
+            revision: UUID(), fingerprint: original.freshnessToken.fingerprint)
+        let proof = ArchiveWindowSnapshot(messagePrimaryIDs: original.messagePrimaryIDs,
+            target: original.target, verifiedSegment: original.verifiedSegment,
+            coverageGeneration: original.coverageGeneration, freshnessToken: token)
+        let items = [record("z", source: "old", state: .ordinary, revision: 0),
+                     record("a", source: "new", state: .reply(dismissed: false))]
+        XCTAssertEqual(resolve(proof, records: items), .active(id: "new", revision: 1))
+        XCTAssertEqual(resolve(proof, records: items, currentGeneration: 8), .unknown)
+    }
+
     func testMissingDuplicateOrForeignMaterializationIsUnknown() {
         let proof = snapshot(["first", "last"])
         let first = record("first", source: "old", state: .reply(dismissed: false))

@@ -118,6 +118,443 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         XCTAssertEqual(chat.lastReadId, "200")
     }
 
+    @MainActor
+    func testVisibleAlreadyReadSnapshotHeadReconcilesServerUnread() throws {
+        let queue = DispatchQueue(label: "read.visible-snapshot-head")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        let actionStarted = DispatchSemaphore(value: 0)
+        let releaseAction = DispatchSemaphore(value: 0)
+        queue.async {
+            actionStarted.signal()
+            releaseAction.wait()
+        }
+        XCTAssertEqual(actionStarted.wait(timeout: .now() + 2), .success)
+        defer { releaseAction.signal() }
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            chat.syncSnapshotLastArchiveId = target.archivedId
+            target.isRead = true
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ))
+        XCTAssertEqual(try storedChat().unread, 1, "Read state waits for displayed to be sent")
+        releaseAction.signal()
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
+        queue.sync {}
+        realm.refresh()
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertEqual(try storedChat().unread, 0)
+        XCTAssertEqual(try storedChat().lastReadId, "200")
+        XCTAssertEqual(wire.displayedIDs, ["incoming-last"])
+    }
+
+    @MainActor
+    func testPostAtomicFrameReconcilesVisibleAlreadyReadSnapshotHead() throws {
+        let queue = DispatchQueue(label: "read.post-atomic-snapshot-head")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        let actionStarted = DispatchSemaphore(value: 0)
+        let releaseAction = DispatchSemaphore(value: 0)
+        queue.async {
+            actionStarted.signal()
+            releaseAction.wait()
+        }
+        XCTAssertEqual(actionStarted.wait(timeout: .now() + 2), .success)
+        defer { releaseAction.signal() }
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            chat.syncSnapshotLastArchiveId = target.archivedId
+            target.isRead = true
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        controller.enqueuePostAtomicInitialFrameReceiptScrollWorkResample()
+        drainMainQueue(description: "post-atomic visible snapshot head")
+        releaseAction.signal()
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
+        queue.sync {}
+        realm.refresh()
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertEqual(wire.displayedIDs, ["incoming-last"])
+    }
+
+    @MainActor
+    func testLayoutAfterPresentationReceiptReconcilesVisibleAlreadyReadSnapshotHead() throws {
+        let queue = DispatchQueue(label: "read.layout-snapshot-head")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        let actionStarted = DispatchSemaphore(value: 0)
+        let releaseAction = DispatchSemaphore(value: 0)
+        queue.async {
+            actionStarted.signal()
+            releaseAction.wait()
+        }
+        XCTAssertEqual(actionStarted.wait(timeout: .now() + 2), .success)
+        defer { releaseAction.signal() }
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            chat.syncSnapshotLastArchiveId = target.archivedId
+            target.isRead = true
+        }
+        let controller = makeController()
+        let layout = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        controller.synchronizeReadVisibleGeometryEpoch(scheduleStableRetry: false)
+        authorizeReadVisiblePresentation(controller)
+        // The production chat reserves space for its navigation header and
+        // composer. Give the fixture enough height for both adjusted insets
+        // and position the row inside the remaining visible viewport.
+        controller.messagesCollectionView.frame = CGRect(x: 0, y: 0, width: 320, height: 800)
+        controller.messagesCollectionView.bounds = CGRect(x: 0, y: 0, width: 320, height: 800)
+        layout.frames[IndexPath(item: 0, section: 0)] = CGRect(x: 0, y: 200, width: 320, height: 80)
+        layout.invalidateLayout()
+        controller.messagesCollectionView.layoutIfNeeded()
+
+        controller.viewDidLayoutSubviews()
+        XCTAssertTrue(controller.canAdvanceReadStateFromVisiblePresentation())
+        XCTAssertEqual(controller.messagesCollectionView.indexPathsForVisibleItems, [IndexPath(item: 0, section: 0)])
+        XCTAssertTrue(controller.meaningfullyVisibleRealMessagePrimariesForRead().contains("incoming-last"),
+            "\(String(describing: controller.readVisibleRowGeometryDiagnosticsForTesting(at: IndexPath(item: 0, section: 0))))")
+        XCTAssertTrue(controller.scrollResidentMetadata.capture(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ).rows.contains { $0.primary == "incoming-last" && $0.isRead })
+        drainMainQueue(description: "layout schedules visible read")
+        drainMainQueue(description: "layout reconciles visible snapshot head")
+        releaseAction.signal()
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
+        queue.sync {}
+        realm.refresh()
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertEqual(wire.displayedIDs, ["incoming-last"])
+    }
+
+    @MainActor
+    func testVisibleAlreadyReadOlderMessageDoesNotClearNewerSnapshotUnread() throws {
+        let account = Account(jid: owner, queue: DispatchQueue(label: "read.visible-older"))
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        let newer = makeMessage(primary: "newer", archivedId: "opaque-newer",
+            date: Date(timeIntervalSince1970: 300))
+        try realm.write {
+            realm.add(newer, update: .modified)
+            chat.lastMessage = newer
+            chat.lastMessageId = newer.messageId
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            chat.syncSnapshotLastArchiveId = "different-opaque-head"
+            target.isRead = true
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        XCTAssertFalse(controller.advanceReadBoundaryFromVisibleMessages(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ))
+        XCTAssertEqual(try storedChat().syncUnreadCount, 1)
+    }
+
+    @MainActor
+    func testVisibleAlreadyReadSnapshotHeadSendsDisplayedWithoutSavedStanza() throws {
+        let queue = DispatchQueue(label: "read.missing-stanza")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        let sentState = expectation(description: "displayed sent before unread is cleared")
+        var unreadWhenSent: Int?
+        wire.onSend = {
+            let reader = try? WRealm.safe()
+            unreadWhenSent = reader?.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(
+                    jid: self.jid, owner: self.owner, conversationType: .regular
+                ))?.unread
+            sentState.fulfill()
+        }
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        let earlier = try storedMessage(primary: "incoming-old")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 1
+            chat.unread = 2
+            chat.syncSnapshotLastArchiveId = nil
+            target.isRead = true
+            earlier.isRead = true
+            earlier.liveUnreadMembershipUnknown = true
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ))
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
+        wait(for: [sentState], timeout: 2)
+        queue.sync {}
+        realm.refresh()
+        XCTAssertEqual(unreadWhenSent, 2)
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertEqual(try storedChat().runtimeUnreadCount, 0)
+        XCTAssertEqual(try storedChat().unread, 0)
+        XCTAssertEqual(try storedChat().lastReadId, "200")
+        XCTAssertEqual(wire.displayedIDs, ["incoming-last"])
+    }
+
+    @MainActor
+    func testVisibleLastMessageDoesNotClearUnreadWhenStreamIsDisconnected() throws {
+        let queue = DispatchQueue(label: "read.disconnected-last")
+        let account = Account(jid: owner, queue: queue)
+        account.xmppStream = DisconnectedReadMarkerStream()
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            target.isRead = true
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ))
+        queue.sync {}
+        drainMainQueue(description: "validate disconnected presentation")
+        queue.sync {}
+        realm.refresh()
+        XCTAssertEqual(try storedChat().unread, 1)
+    }
+
+    @MainActor
+    func testVisibleLastMessageDoesNotSendAfterChatIsCovered() throws {
+        let queue = DispatchQueue(label: "read.covered-last")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            target.isRead = true
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ))
+        queue.sync {}
+        controller.readVisiblePresentationSnapshotProvider = {
+            self.readVisiblePresentationSnapshot(
+                isTopNavigationDestination: true, hasCoveringPresentation: true
+            )
+        }
+        drainMainQueue(description: "covered presentation revokes displayed")
+        queue.sync {}
+        realm.refresh()
+        XCTAssertTrue(wire.displayedIDs.isEmpty)
+        XCTAssertEqual(try storedChat().unread, 1)
+    }
+
+    @MainActor
+    func testDisplayedMarkerStartsAfterburnOnlyForMatchingConversationType() throws {
+        let queue = DispatchQueue(label: "read.afterburn-conversation")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        let realm = try WRealm.safe()
+        let regular = makeMessage(primary: "regular-before", archivedId: "100",
+            date: Date(timeIntervalSince1970: 100))
+        let group = makeMessage(primary: "group-before", archivedId: "101",
+            date: Date(timeIntervalSince1970: 101))
+        group.conversationType = .group
+        let target = makeMessage(primary: "regular-last", archivedId: "200",
+            date: Date(timeIntervalSince1970: 200))
+        regular.afterburnInterval = 60
+        group.afterburnInterval = 60
+        try realm.write { realm.add([regular, group, target], update: .modified) }
+
+        XCTAssertTrue(account.chatMarkers.displayed(wire, message: target.primary,
+            requireConnected: true, acceptUnresolvedForVisibleLast: true))
+
+        XCTAssertGreaterThan(regular.burnDate, 0)
+        XCTAssertLessThan(group.burnDate, 0)
+    }
+
+    @MainActor
+    func testVisibleLastMessageDoesNotClearMessageArrivingDuringDisplayedSend() throws {
+        let queue = DispatchQueue(label: "read.racing-new-message")
+        let account = Account(jid: owner, queue: queue)
+        let wire = ReadMarkerCapturingStream()
+        account.xmppStream = wire
+        account.chatMarkers = ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true)
+        account.sendReadiness.onReadinessChanged = nil
+        account.sendReadiness.markStreamManagementEnabled()
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let realm = try WRealm.safe()
+        let chat = try storedChat()
+        let target = try storedMessage(primary: "incoming-last")
+        try realm.write {
+            chat.syncUnreadCount = 1
+            chat.runtimeUnreadCount = 0
+            chat.unread = 1
+            target.isRead = true
+        }
+        wire.onSend = {
+            guard let writer = try? WRealm.safe(),
+                  let current = writer.object(ofType: LastChatsStorageItem.self,
+                    forPrimaryKey: LastChatsStorageItem.genPrimary(
+                        jid: self.jid, owner: self.owner, conversationType: .regular
+                    )) else { return }
+            let newer = self.makeMessage(primary: "newer-arrival", archivedId: "300",
+                date: Date(timeIntervalSince1970: 300), unreadCounterBucket: .runtime)
+            try? writer.write {
+                writer.add(newer, update: .modified)
+                current.lastMessage = newer
+                current.lastMessageId = newer.messageId
+                current.runtimeUnreadCount = 1
+                current.unread = 2
+            }
+        }
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        controller.datasource[0].isRead = true
+        controller.rebuildScrollResidentMetadata()
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+
+        XCTAssertTrue(controller.advanceReadBoundaryFromVisibleMessages(
+            indexPaths: [IndexPath(item: 0, section: 0)]
+        ))
+        queue.sync {}
+        drainMainQueue(description: "validate visible presentation")
+        queue.sync {}
+        realm.refresh()
+        XCTAssertEqual(wire.displayedIDs, ["incoming-last"])
+        XCTAssertEqual(try storedChat().unread, 2)
+        XCTAssertFalse(try storedMessage(primary: "newer-arrival").isRead)
+    }
+
     func testArchiveErrorFallbackCannotFlushDisplayedReadStateDespiteActivePresentationReceipt() throws {
         let account = Account(jid: owner, queue: DispatchQueue(label: "ChatViewportReadBoundaryTests.archive-failure"))
         AccountManager.shared.users.append(account)
@@ -354,6 +791,59 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         controller.enqueuePendingReadStateRetry(for: handoff)
         drainMainQueue(description: "duplicate ordinary receipt resample")
         XCTAssertEqual(committedMutationCount, 1)
+    }
+
+    @MainActor
+    func testArchiveCommitResamplesVisibleUnreadAfterOpeningRetryWasBlocked() throws {
+        let account = Account(jid: owner, queue: DispatchQueue(label: "read.archive-commit"))
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+        controller.archiveWindowState = .skeleton(reason: .opening, target: .latest)
+        let handoff = controller.recordReadVisiblePresentationReceiptHandoff()
+        controller.enqueuePendingReadStateRetry(for: handoff)
+        drainMainQueue(description: "opening retry blocked")
+        try assertUnreadLastMessageRemainsUnchanged()
+
+        // The committed timeline has become available to the presentation.
+        controller.archiveWindowState = nil
+        controller.isChatDatasourceStructuralTransactionActive = true
+        controller.finishChatDatasourceStructuralTransaction()
+        drainMainQueue(description: "verified archive read retry")
+
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertTrue(try storedMessage(primary: "incoming-last").isRead)
+    }
+
+    @MainActor
+    func testEndingAnchorNavigationResamplesVisibleUnread() throws {
+        let account = Account(jid: owner, queue: DispatchQueue(label: "read.anchor-terminal"))
+        AccountManager.shared.users.append(account)
+        try seedUnreadChat()
+        let controller = makeController()
+        _ = configureReadGeometry(for: controller, primary: "incoming-last",
+            frame: CGRect(x: 0, y: 20, width: 320, height: 80),
+            archivedId: "200", sentDate: Date(timeIntervalSince1970: 200),
+            usesDetachedTimeline: false)
+        _ = try openReadTargetInProductionTimelineSession(for: controller, primary: "incoming-last")
+        authorizeReadVisiblePresentation(controller)
+        controller.pendingOpenMessageRequest = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "100")
+        let handoff = controller.recordReadVisiblePresentationReceiptHandoff()
+        controller.enqueuePendingReadStateRetry(for: handoff)
+        drainMainQueue(description: "anchor retry blocked")
+        try assertUnreadLastMessageRemainsUnchanged()
+
+        controller.clearSuppressedOpenMessageRequestState()
+        drainMainQueue(description: "anchor terminal read retry")
+
+        XCTAssertEqual(try storedChat().syncUnreadCount, 0)
+        XCTAssertTrue(try storedMessage(primary: "incoming-last").isRead)
     }
 
     @MainActor
@@ -3678,14 +4168,21 @@ private final class ChatReadGeometryLayout: UICollectionViewLayout {
 private final class ReadMarkerCapturingStream: XMPPStream {
     private let lock = NSLock()
     private var storedDisplayedIDs: [String] = []
+    var onSend: (() -> Void)?
     override var isAuthenticated: Bool { true }
     override var isConnected: Bool { true }
     override func send(_ element: DDXMLElement) {
         guard let marker = element.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0"),
               let id = marker.attributeStringValue(forName: "id") else { return }
         lock.lock(); storedDisplayedIDs.append(id); lock.unlock()
+        onSend?()
     }
     var displayedIDs: [String] {
         lock.lock(); defer { lock.unlock() }; return storedDisplayedIDs
     }
+}
+
+private final class DisconnectedReadMarkerStream: XMPPStream {
+    override var isAuthenticated: Bool { false }
+    override var isConnected: Bool { false }
 }

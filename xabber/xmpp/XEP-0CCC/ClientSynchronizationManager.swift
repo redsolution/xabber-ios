@@ -1168,6 +1168,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     private func applySyncPayload(
         conversations: [ClientSyncConversationValue],
         expectedGeneration: UInt64,
+        isAccountServer: Bool,
         isInitialServerSnapshot: Bool = false
     ) throws -> SyncPayloadApplyResult {
         try beforeApplyingSyncPayload?()
@@ -1182,8 +1183,9 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         guard materializedConversations.count == conversations.count else {
             throw SyncSessionApplyError.invalidated
         }
+        let authorityPrefix = isAccountServer ? "server:" : "unverified:"
         let fingerprints = Dictionary(uniqueKeysWithValues: materializedConversations.map {
-            (ObjectIdentifier($0), Self.syncFingerprint($0.xmlString))
+            (ObjectIdentifier($0), authorityPrefix + Self.syncFingerprint($0.xmlString))
         })
         let encryptedPrimaries = Set(zip(materializedConversations, conversations).compactMap { element, value -> String? in
             guard value.containsEncryptedWire || Self.isEncryptedSyncConversation(element) || value.lastMessageEncryption != .plaintext else { return nil }
@@ -1204,6 +1206,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         var completedBatch = false
         defer { if !completedBatch { ClientSyncPageBatch.shared.cancel(batch) } }
         var committedFingerprints: [String: String] = [:]
+        var changedArchiveHeads: Set<ArchiveConversationKey> = []
         let result = try ClientSyncPageApplier.apply(
             owner: owner,
             realm: realm,
@@ -1223,7 +1226,11 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 committedFingerprints[primary] = fingerprint
                 return true
             },
-            applyConversationState: self.applyListConversationState(_:realm:),
+            applyConversationState: { conversation, realm in
+                self.applyListConversationState(conversation, realm: realm, isAccountServer: isAccountServer) { key in
+                    changedArchiveHeads.insert(key)
+                }
+            },
             commitTransaction: { realm in
                 try self.commitSyncPageTransaction(
                     realm,
@@ -1308,6 +1315,16 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         }
         ClientSyncPageBatch.shared.commit(batch, changedConversationPrimaries: result.changedConversationPrimaries)
         completedBatch = true
+        if !changedArchiveHeads.isEmpty, let account = AccountManager.shared.find(for: owner) {
+            let changedHeads = changedArchiveHeads
+            Task { [weak self, weak account] in
+                guard let self, let account,
+                      self.isCurrentSyncSessionGeneration(expectedGeneration) else { return }
+                for key in changedHeads {
+                    await account.archiveEngine.syncHeadDidChange(for: key)
+                }
+            }
+        }
         if didBecomeRecentsReady { notifyStartupRecentsReadinessDidChange() }
         return SyncPayloadApplyResult(
             applySummary: result.summary
@@ -1593,6 +1610,11 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         return value
     }
 
+    private func syncMessageStanzaID(_ message: XMPPMessage, jid: String) -> String? {
+        Self.normalizedArchiveId(getStanzaId(message, owner: owner) ??
+            getStanzaId(message, owner: GroupStorageKey.bareJID(jid)))
+    }
+
     private func unreadState(from conversation: DDXMLElement) -> SyncUnreadState? {
         guard let metadata = Self.syncMetadata(from: conversation),
               let unreadElement = metadata.element(forName: "unread") else {
@@ -1601,13 +1623,8 @@ class ClientSynchronizationManager: AbstractXMPPManager {
 
         let lastMessageArchiveId = Self.syncLastMessage(from: metadata)
             .flatMap { messageElement in
-                let message = XMPPMessage(from: messageElement)
-                let conversationJID = conversation
-                    .attributeStringValue(forName: "jid")
-                    .map { GroupStorageKey.bareJID($0) }
-                let archiveId = getStanzaId(message, owner: self.owner) ??
-                    conversationJID.flatMap { getStanzaId(message, owner: $0) }
-                return Self.normalizedArchiveId(archiveId)
+                syncMessageStanzaID(XMPPMessage(from: messageElement),
+                                    jid: conversation.attributeStringValue(forName: "jid") ?? "")
             }
 
         return SyncUnreadState(
@@ -2017,11 +2034,13 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         }
 
         let expectedGeneration = currentSyncSessionGeneration()
-        let conversations = prepareSyncConversations(query, serverContext: syncServerContext(for: iq))
+        let serverContext = syncServerContext(for: iq)
+        let conversations = prepareSyncConversations(query, serverContext: serverContext)
         do {
             let applyResult = try applySyncPayload(
                 conversations: conversations,
-                expectedGeneration: expectedGeneration
+                expectedGeneration: expectedGeneration,
+                isAccountServer: serverContext == .accountServer
             )
             guard isCurrentSyncSessionGeneration(expectedGeneration) else {
                 return true
@@ -2055,7 +2074,9 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     
     private final func applyListConversationState(
         _ conversation: DDXMLElement,
-        realm: Realm
+        realm: Realm,
+        isAccountServer: Bool,
+        archiveHeadChanged: (ArchiveConversationKey) -> Void
     ) -> Bool {
         guard let jid = conversation.attributeStringValue(forName: "jid"),
               jid.isNotEmpty else {
@@ -2188,8 +2209,33 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         if let messageElement {
             let message = XMPPMessage(from: messageElement)
             let previousLastMessageID = instance.lastMessageId
-            instance.lastMessageId = getOriginId(message) ??
-                message.elementID ??
+            let originID = Self.normalizedArchiveId(getOriginId(message)) ??
+                Self.normalizedArchiveId(message.elementID)
+            let stanzaID = syncMessageStanzaID(message, jid: jid)
+            if isAccountServer, stanzaID != nil || originID != nil {
+                let previousHead = instance.archiveSyncHead
+                if let previousHead, previousHead.refersToSameMessage(stanzaID: stanzaID, messageID: originID) {
+                    let head = ChatArchiveSyncHead(stanzaID: stanzaID ?? previousHead.stanzaID,
+                        messageID: originID ?? previousHead.messageID,
+                        awaitsFirstPage: previousHead.awaitsFirstPage, revision: previousHead.revision)
+                    if head != previousHead { instance.archiveSyncHead = head }
+                } else {
+                    let key = ArchiveConversationKey(owner: owner, jid: jid, conversationType: conversationType)
+                    var head = ChatArchiveSyncHead(stanzaID: stanzaID, messageID: originID,
+                        awaitsFirstPage: true)
+                    // Live MAM may already have proved this exact head. This
+                    // check decides readiness only; it cannot grant a scope.
+                    head.awaitsFirstPage = !RealmArchiveCoverageRepository.hasProvenFirstPage(
+                        for: key, matching: head, in: realm)
+                    instance.archiveSyncHead = head
+                    instance.isSynced = !head.awaitsFirstPage
+                    instance.isInitialArchiveLoaded = !head.awaitsFirstPage
+                    if head.awaitsFirstPage {
+                        archiveHeadChanged(key)
+                    }
+                }
+            }
+            instance.lastMessageId = originID ??
                 getStanzaId(message, owner: owner) ??
                 ""
             if let messageDate = Self.archivedMessageDate(
@@ -2478,6 +2524,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 let applyResult = try self.applySyncPayload(
                     conversations: page.conversations,
                     expectedGeneration: expectedGeneration,
+                    isAccountServer: serverContext == .accountServer,
                     isInitialServerSnapshot: trackedRequest.diagnostics.after == nil && serverContext == .accountServer
                 )
                 guard self.isCurrentSyncSessionGeneration(expectedGeneration) else {

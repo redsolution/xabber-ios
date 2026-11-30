@@ -1135,16 +1135,21 @@ class ChatMarkersManager: AbstractXMPPManager {
         xmppStream.send(message)
     }
     
-    func displayed(_ xmppStream: XMPPStream, message primaryKey: String) {
+    @discardableResult
+    func displayed(_ xmppStream: XMPPStream, message primaryKey: String,
+        requireConnected: Bool = false, acceptUnresolvedForVisibleLast: Bool = false) -> Bool {
+        var sent = false
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primaryKey) {
                 if instance.outgoing {
-                    return
+                    return false
                 }
-                guard DeferredDisplayedMarkerStore.allowsNormalDisplayed(owner: self.owner, jid: instance.opponent,
-                    conversationType: instance.conversationType, in: realm) else { return }
-                let elementId = "ChatMarkers: \(NanoID.new(8))"
+                guard acceptUnresolvedForVisibleLast ||
+                    DeferredDisplayedMarkerStore.allowsNormalDisplayed(owner: self.owner, jid: instance.opponent,
+                        conversationType: instance.conversationType, in: realm) else { return false }
+                let elementId = acceptUnresolvedForVisibleLast
+                    ? "VisibleRead: \(NanoID.new(8))" : "ChatMarkers: \(NanoID.new(8))"
                 let displayed: DDXMLElement
                 if instance.conversationType == .group {
                     guard let groupDisplayed = GroupDisplayedMarkerCodec.make(
@@ -1152,7 +1157,7 @@ class ChatMarkersManager: AbstractXMPPManager {
                         groupStanzaID: instance.archivedId,
                         groupJID: instance.opponent
                     ) else {
-                        return
+                        return false
                     }
                     displayed = groupDisplayed
                 } else {
@@ -1176,7 +1181,13 @@ class ChatMarkersManager: AbstractXMPPManager {
                 conversation.addAttribute(withName: "type", stringValue: conversationType.rawValue)
                 conversation.addAttribute(withName: "jid", stringValue: instance.opponent)
                 response.addChild(conversation)
-                if conversationType == .regular,
+                if acceptUnresolvedForVisibleLast {
+                    guard let account = AccountManager.shared.find(for: self.owner),
+                          account.xmppStream === xmppStream,
+                          xmppStream.isConnected,
+                          case .sent? = account.sendPrimaryDisplayedWithoutQueue(response) else { return false }
+                    sent = true
+                } else if conversationType == .regular,
                    let account = AccountManager.shared.find(for: self.owner),
                    account.xmppStream === xmppStream {
                     var prepared = false
@@ -1189,20 +1200,28 @@ class ChatMarkersManager: AbstractXMPPManager {
                             markerTargetID: instance.messageId, stanzaID: elementId, owner: self.owner, in: realm)
                     }
                     if realm.isInWriteTransaction { prepare() } else { try realm.write(prepare) }
-                    guard allowed else { return }
+                    guard allowed else { return false }
                     if prepared {
-                        _ = account.sendPrimaryDisplayedWithoutQueue(response)
+                        if case .sent? = account.sendPrimaryDisplayedWithoutQueue(response) {
+                            sent = true
+                        }
                     } else {
+                        if requireConnected && (!xmppStream.isConnected || !xmppStream.isAuthenticated) { return false }
                         xmppStream.send(response)
+                        sent = true
                     }
                 } else {
+                    if requireConnected && (!xmppStream.isConnected || !xmppStream.isAuthenticated) { return false }
                     xmppStream.send(response)
+                    sent = true
                 }
+                if requireConnected && !sent { return false }
                 let collection = realm
                     .objects(MessageStorageItem.self)
-                    .filter("owner == %@ AND opponent == %@ AND date < %@ AND burnDate < 0",
+                    .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@ AND date < %@ AND burnDate < 0",
                             self.owner,
                             instance.opponent,
+                            instance.conversationType.rawValue,
                             instance.date)
                 try realm.write {
                     if instance.isInvalidated { return }
@@ -1226,5 +1245,6 @@ class ChatMarkersManager: AbstractXMPPManager {
         } catch {
             DDLogDebug("ChatMarkersManager: \(#function). \(error.localizedDescription)")
         }
+        return sent
     }
 }

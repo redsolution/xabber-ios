@@ -114,4 +114,45 @@ final class BotReplyArchiveAdapterTests: XCTestCase {
             state: state, currentGeneration: 7, committedCoverageGeneration: 4, in: realm), .unknown)
     }
 
+    func testSynchronizedHeadProofResolvesKeyboardOnlyWhileRevisionIsCurrent() throws {
+        let (realm, intent, state) = try fixture()
+        guard case .verified(let original) = state else { return XCTFail("Expected fixture proof") }
+        let revision = UUID()
+        let token = ArchiveFreshnessToken.synchronizedHead(connectionGeneration: 7,
+            revision: revision, fingerprint: original.freshnessToken.fingerprint)
+        let proof = ArchiveWindowState.verified(ArchiveWindowSnapshot(
+            messagePrimaryIDs: original.messagePrimaryIDs, target: original.target,
+            verifiedSegment: original.verifiedSegment, coverageGeneration: original.coverageGeneration,
+            freshnessToken: token))
+        try realm.write {
+            let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: "new")!
+            message.archivedId = "a"
+            message.messageId = "last"
+            let chat = LastChatsStorageItem()
+            chat.owner = conversation.owner
+            chat.jid = conversation.jid
+            chat.conversationType = .regular
+            chat.primary = LastChatsStorageItem.genPrimary(jid: conversation.jid,
+                owner: conversation.owner, conversationType: .regular)
+            chat.isSynced = true
+            chat.isInitialArchiveLoaded = true
+            chat.archiveSyncHead = ChatArchiveSyncHead(stanzaID: "a", messageID: "last",
+                awaitsFirstPage: false, revision: revision)
+            realm.add(chat)
+        }
+
+        XCTAssertEqual(BotReplyArchiveAdapter.resolve(conversation: conversation, proofIntent: intent,
+            state: proof, currentGeneration: 7, committedCoverageGeneration: 4, in: realm),
+            .active(id: "new", revision: 1))
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversation.jid,
+                owner: conversation.owner, conversationType: .regular)))
+        try realm.write {
+            chat.archiveSyncHead = ChatArchiveSyncHead(stanzaID: "a", messageID: "last", awaitsFirstPage: true)
+            chat.isSynced = false
+        }
+        XCTAssertEqual(BotReplyArchiveAdapter.resolve(conversation: conversation, proofIntent: intent,
+            state: proof, currentGeneration: 7, committedCoverageGeneration: 4, in: realm), .unknown)
+    }
+
 }

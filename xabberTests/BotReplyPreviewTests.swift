@@ -4,29 +4,24 @@ import XCTest
 
 @MainActor
 final class BotReplyPreviewTests: XCTestCase {
-    func testReplyKeyboardToggleUsesComposerGlassWhenCollapsedAndExpanded() throws {
+    func testReplyPanelTogglesWithoutRenderingAnInternalHeader() {
         let panel = BotReplyKeyboardPanel()
+        panel.configure(rows: [[.init(id: "a", label: "A")]], placeholder: nil, onSelect: { _ in })
         panel.frame = CGRect(x: 0, y: 0, width: 280, height: 180)
         panel.layoutIfNeeded()
-        let surface = try XCTUnwrap(panel.toggleButton.subviews.compactMap { $0 as? UIVisualEffectView }.first)
-        XCTAssertEqual(panel.backgroundColor, .clear)
-        XCTAssertEqual(surface.layer.cornerRadius, XabberGlassStyle.cornerRadius)
-        XCTAssertFalse(surface.isUserInteractionEnabled)
-        if #available(iOS 26.0, *) {
-            let effect = try XCTUnwrap(surface.effect as? UIGlassEffect)
-            XCTAssertTrue(effect.isInteractive)
-        } else {
-            XCTAssertTrue(surface.effect is UIBlurEffect)
-        }
-        panel.toggleButton.sendActions(for: .touchUpInside)
-        XCTAssertFalse(panel.isExpanded)
-        XCTAssertFalse(panel.toggleButton.isHidden)
-        XCTAssertEqual(surface.layer.cornerRadius, XabberGlassStyle.cornerRadius)
-        panel.toggleButton.sendActions(for: .touchUpInside)
+
         XCTAssertTrue(panel.isExpanded)
+        XCTAssertEqual(panel.scrollView.frame.minY, 0, accuracy: 0.5)
+        panel.toggleExpanded()
+        XCTAssertFalse(panel.isExpanded)
+        XCTAssertTrue(panel.scrollView.isHidden)
+        XCTAssertEqual(panel.sizeThatFits(CGSize(width: 280, height: 180)).height, 0)
+        panel.toggleExpanded()
+        XCTAssertTrue(panel.isExpanded)
+        XCTAssertFalse(panel.scrollView.isHidden)
     }
 
-    func testReplyPanelScrollsCollapsesAndUsesStableButtonID() {
+    func testReplyPanelPreservesSelectionAndResetRestoresExpansion() {
         let panel = BotReplyKeyboardPanel()
         var selected: [String] = []
         let rows = (0..<12).map { [BotKeyboardGridView.Item(id: "id-\($0)", label: "Row \($0)")] }
@@ -37,13 +32,12 @@ final class BotReplyPreviewTests: XCTestCase {
         XCTAssertGreaterThan(panel.scrollView.contentSize.height, panel.scrollView.bounds.height)
         panel.grid.buttons[0].sendActions(for: .touchUpInside)
         XCTAssertEqual(selected, ["id-0"])
-        panel.toggleButton.sendActions(for: .touchUpInside)
+
+        panel.toggleExpanded()
+        panel.configure(rows: rows, placeholder: nil, onSelect: { _ in })
         XCTAssertFalse(panel.isExpanded)
-        XCTAssertTrue(panel.scrollView.isHidden)
-        XCTAssertEqual(panel.sizeThatFits(CGSize(width: 280, height: 180)).height, 44)
-        panel.toggleButton.sendActions(for: .touchUpInside)
+        panel.resetExpansion()
         XCTAssertTrue(panel.isExpanded)
-        XCTAssertFalse(panel.scrollView.isHidden)
     }
 
     func testDefaultOffReplyPanelKeepsDraftAndRestoresPlaceholder() {
@@ -126,7 +120,7 @@ final class BotReplyPreviewTests: XCTestCase {
         XCTAssertFalse(composer.botReplyPanel.isHidden)
         composer.botStartAction = {}
         composer.botStartVisible = true
-        XCTAssertTrue(composer.botReplyPanel.isHidden)
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
         XCTAssertEqual(composer.textField.text, "draft")
         composer.botStartVisible = false
         XCTAssertFalse(composer.botReplyPanel.isHidden)

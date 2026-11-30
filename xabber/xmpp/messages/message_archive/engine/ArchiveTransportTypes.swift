@@ -1,5 +1,12 @@
 import Foundation
 
+/// Captures the sync head before a latest query is sent. A nil revision means
+/// the query started before the conversation had an observed sync head.
+struct ArchiveFirstPageSyncClaim: Hashable, Sendable {
+    let revision: UUID?
+    var awaitsFirstPage = false
+}
+
 struct ArchiveTransportRequest: Hashable, Sendable {
     let queryID: String
     let conversation: ArchiveConversationKey
@@ -13,6 +20,7 @@ struct ArchiveTransportRequest: Hashable, Sendable {
     let producesContinuousCoverage: Bool
     /// Correlates ordering with the query actually sent; ordinary MAM is chronological.
     var usesFlippedPage: Bool = false
+    var firstPageSyncClaim: ArchiveFirstPageSyncClaim? = nil
 }
 
 /// A raw protocol reference is a lookup input, never an archive cursor.
@@ -378,6 +386,9 @@ enum ArchiveRepositoryAdmission: Hashable, Sendable {
 }
 
 protocol ArchiveCoverageRepository: Sendable {
+    func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
+        connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken?
+    func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim
     func firstIncomingAnchor(
         conversation: ArchiveConversationKey,
         after boundary: ArchiveCursor,
@@ -413,6 +424,14 @@ protocol ArchiveCoverageRepository: Sendable {
 }
 
 extension ArchiveCoverageRepository {
+    func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
+        connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken? {
+        nil
+    }
+    func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim {
+        ArchiveFirstPageSyncClaim(revision: nil)
+    }
+
     func firstIncomingAnchor(
         conversation: ArchiveConversationKey,
         after boundary: ArchiveCursor,

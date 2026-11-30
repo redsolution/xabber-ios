@@ -107,6 +107,27 @@ final class ChatImmediateNavigationControlsTests: XCTestCase {
         )
     }
 
+    func testBotAvatarKeepsIdentityAccessibleWithoutOverlayingAvatarImage() throws {
+        let item = ChatNavigationAvatarItemFactory.makeItem(
+            image: nil,
+            target: self,
+            action: #selector(dummyAction)
+        )
+        let button = try XCTUnwrap(item.customView as? RoundedAvatarButton)
+
+        ChatNavigationAvatarItemFactory.updateBotAccessibility(true, on: item)
+
+        XCTAssertFalse(button.subviews.contains { $0 is RoundedStatusView })
+        XCTAssertEqual(button.accessibilityLabel, item.accessibilityLabel)
+        XCTAssertTrue(button.accessibilityLabel?.contains("Bot".localizeString(id: "chat_resource_bot", arguments: [])) == true)
+
+        ChatNavigationAvatarItemFactory.updateBotAccessibility(false, on: item)
+
+        XCTAssertFalse(button.subviews.contains { $0 is RoundedStatusView })
+        XCTAssertEqual(button.accessibilityLabel, item.accessibilityLabel)
+        XCTAssertEqual(button.accessibilityLabel, "Chat info".localizeString(id: "chat_info", arguments: []))
+    }
+
     private func imageHasVisiblePixels(_ image: UIImage) -> Bool {
         guard let cgImage = image.cgImage,
               let data = cgImage.dataProvider?.data,

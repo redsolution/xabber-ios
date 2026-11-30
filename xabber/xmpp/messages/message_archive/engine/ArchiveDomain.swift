@@ -309,6 +309,14 @@ enum ArchiveConnectionGenerationAllocator {
 
 enum ArchiveFreshnessToken: Hashable, Codable, Sendable {
     case sessionMAM(connectionGeneration: UInt64, queryID: String)
+    case synchronizedHead(connectionGeneration: UInt64, revision: UUID, fingerprint: String)
+
+    var connectionGeneration: UInt64 {
+        switch self {
+        case .sessionMAM(let generation, _), .synchronizedHead(let generation, _, _):
+            return generation
+        }
+    }
 
     var fingerprint: String {
         switch self {
@@ -320,6 +328,8 @@ enum ArchiveFreshnessToken: Hashable, Codable, Sendable {
             // randomized high launch seed makes reuse across processes
             // negligibly likely and cannot reproduce the legacy `session:1`.
             return "session:\(generation)"
+        case .synchronizedHead(_, _, let fingerprint):
+            return fingerprint
         }
     }
 }

@@ -937,14 +937,61 @@ final class ArchiveTransportReceiptTests: XCTestCase {
         XCTAssertNil(try result.get())
     }
 
+    func testGroupStanzaReferenceResolvesCanonicalAndDirectlyAddressedArchiveMessages() throws {
+        let group = "reference-peer@example.org"
+        let owner = "reference-owner@example.org"
+        let addresses: [(String, String?)] = [(group, group), (group, nil), (group, owner), (owner, group)]
+        for (sender, recipient) in addresses {
+            let result = try stanzaReferenceResolutionFixture(
+                innerPeer: sender,
+                qualifiedBy: group,
+                archiveOwner: group,
+                conversationType: .group,
+                innerRecipient: recipient
+            )
+
+            XCTAssertEqual(try result.get()?.rawValue, "2002")
+        }
+    }
+
+    func testGroupStanzaReferenceRejectsWrongArchiveSenderRecipientGroupAndIssuer() throws {
+        let group = "reference-peer@example.org"
+        let recipient = "reference-owner@example.org/archive-test"
+        let foreign = "foreign@example.org"
+        for (archiveOwner, outerRecipient, innerPeer, innerRecipient, qualifiedBy) in [
+            (foreign, recipient, group, group, group),
+            (group, foreign, group, group, group),
+            (group, recipient, foreign, group, group),
+            (group, recipient, group, foreign, group),
+            (group, recipient, group, group, foreign)
+        ] {
+            let result = try stanzaReferenceResolutionFixture(
+                innerPeer: "\(innerPeer)/Group",
+                qualifiedBy: qualifiedBy,
+                archiveOwner: archiveOwner,
+                conversationType: .group,
+                innerRecipient: innerRecipient,
+                outerRecipient: outerRecipient
+            )
+
+            XCTAssertThrowsError(try result.get()) {
+                XCTAssertEqual($0 as? ArchiveTransportError, .protocolViolation)
+            }
+        }
+    }
+
     private func stanzaReferenceResolutionFixture(
         innerReference: String = "7002",
         innerPeer: String = "reference-peer@example.org",
         qualifiedBy: String = "reference-owner@example.org",
         archiveOwner: String = "reference-owner@example.org",
-        hasResult: Bool = true
+        hasResult: Bool = true,
+        conversationType: ClientSynchronizationManager.ConversationType = .regular,
+        innerRecipient: String? = "reference-owner@example.org",
+        outerRecipient: String = "reference-owner@example.org/archive-test"
     ) throws -> Result<ArchiveCursor?, Error> {
         let owner = "reference-owner@example.org"
+        let peer = "reference-peer@example.org"
         let queryID = "reference-fixture-\(UUID().uuidString)"
         let previousConfiguration = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = makeRealmMigrationConfiguration(
@@ -975,7 +1022,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
         let request = ArchiveStanzaReferenceResolutionRequest(
             queryID: queryID,
             conversation: ArchiveConversationKey(
-                owner: owner, jid: "reference-peer@example.org", conversationType: .regular
+                owner: owner, jid: peer, conversationType: conversationType
             ),
             reference: "7002",
             connectionGeneration: 1
@@ -1000,6 +1047,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
             return try XCTUnwrap(resultBox.results.first)
         }
         XCTAssertTrue(account.mam.callbackQueueContains { $0.elementId == queryID })
+        XCTAssertEqual(iq.attributeStringValue(forName: "to"), conversationType == .group ? peer : nil)
         let query = try XCTUnwrap(iq.element(forName: "query", xmlns: "urn:xmpp:mam:2"))
         let form = try XCTUnwrap(query.element(forName: "x", xmlns: "jabber:x:data"))
         let ids = form.elements(forName: "field").first { $0.attributeStringValue(forName: "var") == "ids" }
@@ -1010,12 +1058,20 @@ final class ArchiveTransportReceiptTests: XCTestCase {
         let rsm = try XCTUnwrap(query.element(forName: "set", xmlns: "http://jabber.org/protocol/rsm"))
         XCTAssertEqual(rsm.element(forName: "max")?.stringValue, "1")
         if hasResult {
+            let innerAddress = innerRecipient.map { " to='\($0)'" } ?? ""
+            let groupMetadata = conversationType == .group
+                ? """
+                  <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='account-copy'/>
+                  <x xmlns='https://xabber.com/protocol/groups'><user id='member-9'><nickname>Benvolio</nickname></user></x>
+                  """
+                : ""
             let message = try XMPPMessage(from: XCTUnwrap(DDXMLDocument(xmlString: """
-            <message from='\(archiveOwner)' to='\(owner)/archive-test'>
+            <message from='\(archiveOwner)' to='\(outerRecipient)'>
               <result xmlns='urn:xmpp:mam:2' queryid='\(queryID)' id='2002'>
                 <forwarded xmlns='urn:xmpp:forward:0'>
-                  <message xmlns='jabber:client' from='\(innerPeer)' to='\(owner)' type='chat'>
+                  <message xmlns='jabber:client' from='\(innerPeer)'\(innerAddress) type='chat'>
                     <stanza-id xmlns='urn:xmpp:sid:0' by='\(qualifiedBy)' id='\(innerReference)'/>
+                    \(groupMetadata)
                   </message>
                   <delay xmlns='urn:xmpp:delay' stamp='2026-10-19T10:32:48.614Z'/>
                 </forwarded>
