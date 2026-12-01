@@ -24,6 +24,10 @@ import RxSwift
 import XMPPFramework
 import Network
 
+extension Notification.Name {
+    static let botIdentityDidChange = Notification.Name("botIdentityDidChange")
+}
+
 /// Coalesces inbound contact presence before persistence. Ordinary status for
 /// a full JID is last-value-wins, while device-bearing and unavailable stanzas
 /// retain a separate lifecycle lane so reconciliation events are not dropped.
@@ -56,6 +60,7 @@ final class PresenceBatchAccumulator {
     private let flushInterval: TimeInterval
     private let batchSize: Int
     private let capacity: Int
+    private let acceptBareJIDs: Bool
     private let deliveryQueue: DispatchQueue
     private let handler: (UInt64, [XMPPPresence]) -> Void
     private let timerQueue = DispatchQueue(
@@ -76,6 +81,7 @@ final class PresenceBatchAccumulator {
         flushInterval: TimeInterval = PresenceBatchAccumulator.defaultFlushInterval,
         batchSize: Int = PresenceBatchAccumulator.defaultBatchSize,
         capacity: Int = PresenceBatchAccumulator.defaultCapacity,
+        acceptBareJIDs: Bool = false,
         deliveryQueue: DispatchQueue = DispatchQueue(
             label: "com.xabber.presence-batch.delivery",
             qos: .utility,
@@ -86,6 +92,7 @@ final class PresenceBatchAccumulator {
         self.flushInterval = max(0, flushInterval)
         self.batchSize = max(1, batchSize)
         self.capacity = min(max(1, capacity), Self.defaultCapacity)
+        self.acceptBareJIDs = acceptBareJIDs
         self.deliveryQueue = deliveryQueue
         self.handler = handler
     }
@@ -98,11 +105,11 @@ final class PresenceBatchAccumulator {
 
     @discardableResult
     func enqueue(_ presence: XMPPPresence) -> Bool {
-        guard let from = presence.from,
-              let resource = from.resource,
-              !resource.isEmpty else {
+        guard let from = presence.from else {
             return false
         }
+        let resource = from.resource ?? ""
+        guard !resource.isEmpty || acceptBareJIDs else { return false }
 
         let isDeviceLifecycle = presence.presenceType == .unavailable
             || presence.element(
@@ -190,10 +197,51 @@ final class PresenceBatchAccumulator {
 
 class PresenceManager: AbstractXMPPManager {
 
+    /// Positive evidence is retained across temporary presence and disco failures.
+    /// Each PresenceManager belongs to a single account.
+    func isKnownBot(jid: String) -> Bool {
+        guard let realm = try? WRealm.safe() else { return false }
+        return BotCatalogStore(owner: owner).snapshot(jid: jid, realm: realm)?.isBot == true
+    }
+
+    func confirmBot(jid: String) {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner,
+              let generation = activePresencePersistenceGeneration() else { return }
+        do {
+            let realm = try WRealm.safe()
+            let store = BotCatalogStore(owner: owner)
+            var changed = false
+            try realm.write {
+                guard isPresencePersistenceActive(generation: generation) else { return }
+                changed = store.snapshot(jid: bare, realm: realm)?.isBot != true
+                if changed { try store.confirmBot(jid: bare, realm: realm) }
+            }
+            if changed {
+                NotificationCenter.default.post(name: .botIdentityDidChange, object: nil,
+                                                userInfo: ["owner": owner, "jid": bare])
+            }
+        } catch {
+            DDLogDebug("PresenceManager: failed to persist bot identity")
+        }
+    }
+
+    func observeBotPresence(_ presence: XMPPPresence) {
+        guard presence.type == nil || presence.type == "available",
+              let from = presence.from,
+              from.bare != owner,
+              presence.element(forName: "group", xmlns: GroupProtocolNamespace.groups) == nil,
+              presence.element(forName: "x", xmlns: "https://xabber.com/protocol/bot") != nil else {
+            return
+        }
+        confirmBot(jid: from.bare)
+    }
+
     private struct PresencePersistenceBatch {
+        enum Kind { case contact, canonicalGroup }
         let id: UInt64
         let generation: UInt64
         let presences: [XMPPPresence]
+        let kind: Kind
     }
 
     private enum PresencePersistenceResult {
@@ -209,6 +257,7 @@ class PresenceManager: AbstractXMPPManager {
     
     internal var bag: DisposeBag = DisposeBag()
     private var batchAccumulator: PresenceBatchAccumulator?
+    private var canonicalGroupPresenceAccumulator: PresenceBatchAccumulator?
     private let presencePersistenceQueue = DispatchQueue(
         label: "com.xabber.presence-processing",
         qos: .utility,
@@ -252,8 +301,16 @@ class PresenceManager: AbstractXMPPManager {
             }
             self.enqueuePresencePersistenceBatch(
                 presences,
-                generation: generation
+                generation: generation,
+                kind: .contact
             )
+        }
+        canonicalGroupPresenceAccumulator = PresenceBatchAccumulator(
+            acceptBareJIDs: true, deliveryQueue: presencePersistenceQueue
+        ) { [weak self] generation, presences in
+            guard let self,
+                  self.isPresencePersistenceActive(generation: generation) else { return }
+            self.enqueuePresencePersistenceBatch(presences, generation: generation, kind: .canonicalGroup)
         }
     }
     
@@ -274,7 +331,8 @@ class PresenceManager: AbstractXMPPManager {
 
     private func enqueuePresencePersistenceBatch(
         _ presences: [XMPPPresence],
-        generation: UInt64
+        generation: UInt64,
+        kind: PresencePersistenceBatch.Kind
     ) {
         guard presences.isNotEmpty,
               isPresencePersistenceActive(generation: generation) else {
@@ -285,7 +343,8 @@ class PresenceManager: AbstractXMPPManager {
             PresencePersistenceBatch(
                 id: nextPresencePersistenceBatchID,
                 generation: generation,
-                presences: presences
+                presences: presences,
+                kind: kind
             )
         )
         startNextPresencePersistenceBatchIfNeeded()
@@ -382,8 +441,13 @@ class PresenceManager: AbstractXMPPManager {
                           account.presences === self else {
                         return
                     }
-                    batch.presences.forEach { self.parse(contact: $0, realm: realm) }
-                    account.devices.readBatch(batch.presences, commitTransaction: false)
+                    switch batch.kind {
+                    case .contact:
+                        batch.presences.forEach { self.parse(contact: $0, realm: realm) }
+                        account.devices.readBatch(batch.presences, commitTransaction: false)
+                    case .canonicalGroup:
+                        batch.presences.forEach { self.parse(canonicalGroup: $0, realm: realm) }
+                    }
                     didPersist = true
                 }
                 completion(didPersist ? .persisted : .discarded)
@@ -407,6 +471,10 @@ class PresenceManager: AbstractXMPPManager {
         return !isPresencePersistenceInvalidated && presencePersistenceGeneration == generation
     }
 
+    var canPersistBotCatalog: Bool {
+        activePresencePersistenceGeneration() != nil
+    }
+
     private func cancelPendingPresencePersistence(permanently: Bool) {
         presencePersistenceStateLock.lock()
         presencePersistenceGeneration &+= 1
@@ -415,6 +483,7 @@ class PresenceManager: AbstractXMPPManager {
         }
         presencePersistenceStateLock.unlock()
         batchAccumulator?.cancel()
+        canonicalGroupPresenceAccumulator?.cancel()
         presencePersistenceQueue.async { [weak self] in
             guard let self else { return }
             let activeGeneration = self.activePresencePersistenceGeneration()
@@ -738,6 +807,12 @@ class PresenceManager: AbstractXMPPManager {
 
                 if instance.isInvalidated { return }
 
+                // A genuine contact presence can share its full JID with a
+                // provisional group marker. Do not keep it hidden as pending.
+                if instance.statusExt == ResourceStorageItem.pendingGroupStatusExt {
+                    instance.entity = .contact
+                }
+
                 instance.status = PresenceManager.parseStatusValue(from: presence)
                 instance.statusMessage = PresenceManager.parseStatusMessage(from: presence)
                 instance.priority = presence.priority
@@ -762,6 +837,74 @@ class PresenceManager: AbstractXMPPManager {
                 forPrimaryKey: [fromJid.bare, owner].prp()
             )?.isContact = true
         }
+    }
+
+    /// Persist an already routed group presence without creating contact/roster state.
+    /// Membership is checked again inside the write to prevent a queued stanza
+    /// from recreating a resource after a leave or deletion.
+    private func parse(canonicalGroup presence: XMPPPresence, realm: Realm) {
+        guard realm.isInWriteTransaction, let from = presence.from else { return }
+        let groupJID = GroupStorageKey.bareJID(from.bare)
+        let groupPrimary = GroupStorageKey.groupPrimary(owner: owner, groupJID: groupJID)
+        if let membership = realm.object(ofType: GroupSelfMembershipStorageItem.self, forPrimaryKey: groupPrimary),
+           membership.stateRaw == GroupSelfMembershipState.none.rawValue { return }
+        let resources = realm.objects(ResourceStorageItem.self).filter(
+            "owner ==[c] %@ AND jid ==[c] %@ AND statusExt IN %@", owner, groupJID,
+            [RosterItemEntity.groupchat.rawValue, RosterItemEntity.privateChat.rawValue,
+             RosterItemEntity.incognitoChat.rawValue, ResourceStorageItem.pendingGroupStatusExt]
+        )
+        let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: groupPrimary)
+        if snapshot?.lifecycleStateRaw == GroupLifecycleState.inactive.rawValue && presence.type != "unavailable" { return }
+        let hasSnapshot = snapshot != nil
+        let hasConversation = !GroupConversationProjectionStore.conversations(
+            owner: owner, groupJID: groupJID, conversationType: .group, in: realm
+        ).isEmpty
+        guard hasSnapshot || hasConversation || !resources.isEmpty else { return }
+        let hasActiveGroup = !hasConversation &&
+            (try? GroupRepository(realm: realm).activeGroup(owner: owner, groupJID: groupJID)) != nil
+        let isConfirmedGroup = hasConversation || hasActiveGroup
+
+        if presence.type == "unavailable" {
+            let resourceName = from.resource
+            for resource in resources where resourceName == nil || resource.resource == resourceName {
+                resource.status = .offline
+                resource.timestamp = presence.delayedDeliveryDate ?? Date()
+                if presence.element(forName: "status") != nil {
+                    resource.statusMessage = PresenceManager.parseStatusMessage(from: presence)
+                }
+            }
+            return
+        }
+        guard let resourceName = from.resource, !resourceName.isEmpty else { return }
+        let primary = ResourceStorageItem.genPrimary(jid: groupJID, owner: owner, resource: resourceName)
+        let existing = realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary) ??
+            realm.objects(ResourceStorageItem.self).filter(
+                "owner ==[c] %@ AND jid ==[c] %@ AND resource == %@", owner, groupJID, resourceName
+            ).first
+        let groupResourceTypes = [RosterItemEntity.groupchat.rawValue, RosterItemEntity.privateChat.rawValue,
+                                  RosterItemEntity.incognitoChat.rawValue, ResourceStorageItem.pendingGroupStatusExt]
+        if let existing, !groupResourceTypes.contains(existing.statusExt), !isConfirmedGroup {
+            return
+        }
+        let resource = existing ?? ResourceStorageItem()
+        if existing == nil {
+            resource.primary = primary
+            resource.owner = owner
+            resource.jid = groupJID
+            resource.resource = resourceName
+        }
+        if let existing,
+           [RosterItemEntity.privateChat.rawValue, RosterItemEntity.incognitoChat.rawValue].contains(existing.statusExt) {
+            resource.statusExt = existing.statusExt
+        } else {
+            resource.statusExt = isConfirmedGroup ? RosterItemEntity.groupchat.rawValue : ResourceStorageItem.pendingGroupStatusExt
+        }
+        resource.status = PresenceManager.parseStatusValue(from: presence)
+        resource.statusMessage = PresenceManager.parseStatusMessage(from: presence)
+        resource.priority = presence.priority
+        resource.timestamp = presence.delayedDeliveryDate ?? Date()
+        resource.isTemporary = false
+        if existing == nil { realm.add(resource, update: .error) }
     }
     
     internal func didReceiveMyPresence(_ presence: XMPPPresence) -> Bool {
@@ -818,6 +961,14 @@ class PresenceManager: AbstractXMPPManager {
         _ = batchAccumulator?.enqueue(presence)
         
         return true
+    }
+
+    /// Only called after the canonical group router has accepted the stanza.
+    func enqueueCanonicalGroupPresence(_ presence: XMPPPresence) {
+        guard let from = presence.from, from.bare != owner,
+              presence.type == nil || presence.type == "available" || presence.type == "unavailable",
+              presence.type == "unavailable" || !(from.resource ?? "").isEmpty else { return }
+        _ = canonicalGroupPresenceAccumulator?.enqueue(presence)
     }
     
     internal func didReceiveUnsubscribedRequest(_ presence: XMPPPresence) -> Bool {
@@ -964,8 +1115,10 @@ class PresenceManager: AbstractXMPPManager {
         do {
             let realm = try WRealm.safe()
             let staleResources = realm.objects(ResourceStorageItem.self).filter(
-                "owner == %@ AND statusExt == %@ AND (jid != %@ OR resource != %@)",
-                owner, RosterItemEntity.contact.rawValue, owner, resource
+                "owner == %@ AND statusExt IN %@ AND (jid != %@ OR resource != %@)",
+                owner, [RosterItemEntity.contact.rawValue, RosterItemEntity.groupchat.rawValue,
+                        RosterItemEntity.privateChat.rawValue, RosterItemEntity.incognitoChat.rawValue,
+                        ResourceStorageItem.pendingGroupStatusExt], owner, resource
             )
             guard !staleResources.isEmpty else { return }
             try realm.write {
@@ -1006,6 +1159,7 @@ class PresenceManager: AbstractXMPPManager {
         presencePersistenceGeneration &+= 1
         presencePersistenceStateLock.unlock()
         batchAccumulator?.cancel()
+        canonicalGroupPresenceAccumulator?.cancel()
     }
     
 }

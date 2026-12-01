@@ -30,6 +30,41 @@ final class ForwardSendPlannerTests: XCTestCase {
         try assertFlat(units)
     }
 
+    func testForwardRepairsUnboundLanguagePrefixWithoutChangingTextOrBoundExtensions() throws {
+        let source = try stanza("""
+            <message xmlns='jabber:client' from='alice@example.test' to='bob@example.test' id='legacy' default:lang='ru'>
+              <body>literal default:lang</body><extension xmlns='urn:test' xmlns:default='urn:custom' default:lang='custom'/>
+            </message>
+            """)
+
+        let units = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: source, date: older, selectionID: "legacy")], comment: "reply", intent: .reply)
+
+        let entry = try XCTUnwrap(try entries(try XCTUnwrap(units.first)).first)
+        XCTAssertNil(entry.attribute(forName: "default:lang"))
+        XCTAssertEqual(entry.attributeStringValue(forName: "xml:lang"), "ru")
+        XCTAssertEqual(body(entry), "literal default:lang")
+        XCTAssertEqual(entry.element(forName: "extension", xmlns: "urn:test")?.attributeStringValue(forName: "default:lang"), "custom")
+    }
+
+    func testReplyToForwardWithLanguageKeepsOriginalAndComment() throws {
+        let source = try stanza("<message xmlns='jabber:client' from='alice@example.test' to='bob@example.test' id='original' default:lang='ru'><body>W</body></message>")
+        let first = try XCTUnwrap(ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: source, date: older, selectionID: "original")], comment: "first", intent: .reply).first)
+        let carrier = rendered(first)
+        carrier.addAttribute(withName: "from", stringValue: "alice@example.test")
+        carrier.addAttribute(withName: "to", stringValue: "bob@example.test")
+        carrier.addAttribute(withName: "id", stringValue: "first-reply")
+
+        let packets = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "first-reply")], comment: "second", intent: .reply)
+
+        XCTAssertEqual(packets.count, 2)
+        let original = try XCTUnwrap(try entries(packets[0]).first)
+        XCTAssertEqual(original.attributeStringValue(forName: "xml:lang"), "ru")
+        XCTAssertEqual(body(original), "W")
+        let comment = try XCTUnwrap(try entries(packets[1]).first)
+        XCTAssertEqual(body(comment), "first")
+        XCTAssertTrue(packets[1].body.hasSuffix("second"))
+    }
+
     func testSnapshotDoesNotChangeWhenOriginalMessageIsMutated() throws {
         let original = try message(id: "immutable", body: "captured content")
         let source = ForwardSourceSnapshot(message: original, date: older, selectionID: "selected")
@@ -59,20 +94,225 @@ final class ForwardSendPlannerTests: XCTestCase {
             .attributeStringValue(forName: "token"), "kept")
     }
 
-    func testPureForwardDonatesOneEnvelopeAndTypedCommentIsTrailingPlainMessage() throws {
+    func testPureForwardWithOneOriginalIncludesNewCommentInSameEnvelope() throws {
         let original = try message(id: "original", body: "original")
         let carrier = try quotedCarrier(id: "carrier", original: original, ownText: "")
         let source = ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")
 
         let units = try ForwardSendPlanner.plan(sources: [source], comment: "new comment")
 
-        XCTAssertEqual(units.count, 2)
+        XCTAssertEqual(units.count, 1)
         XCTAssertEqual((try requiredUnit(units, at: 0)).kind, .forwardEnvelope)
-        XCTAssertEqual((try requiredUnit(units, at: 1)).kind, .plain)
-        XCTAssertEqual((try requiredUnit(units, at: 1)).body, "new comment")
+        XCTAssertTrue((try requiredUnit(units, at: 0)).body.hasSuffix("new comment"))
         XCTAssertEqual(try entries((try requiredUnit(units, at: 0))).map { $0.attributeStringValue(forName: "id") }, ["original"])
         XCTAssertEqual(try XCTUnwrap(try entries((try requiredUnit(units, at: 0))).first).xmlString, original.xmlString)
         try assertFlat(units)
+    }
+
+    func testPureForwardWithTwoOriginalsKeepsCommentInSeparatePlainMessage() throws {
+        let source = try forwardedCarrier(ids: ["a", "b"], text: "original", ownText: "")
+
+        let units = try ForwardSendPlanner.plan(sources: [source], comment: "new comment")
+
+        XCTAssertEqual(units.count, 2)
+        XCTAssertEqual(try entries(requiredUnit(units, at: 0)).compactMap { $0.attributeStringValue(forName: "id") }, ["a", "b"])
+        XCTAssertEqual(try requiredUnit(units, at: 1).kind, .plain)
+        XCTAssertEqual(try requiredUnit(units, at: 1).body, "new comment")
+    }
+
+    func testSingleDonatedOriginalAndCommentMustFitInSamePacket() throws {
+        let source = try forwardedCarrier(ids: ["a"], text: "original", ownText: "")
+        let donorOnly = try XCTUnwrap(ForwardSendPlanner.plan(sources: [source], comment: "").first)
+
+        XCTAssertThrowsError(try ForwardSendPlanner.plan(sources: [source], comment: "extra comment",
+                                                          byteBudget: donorOnly.serializedByteCount)) { error in
+            XCTAssertEqual(error as? ForwardPreparationError, .oversizedContent)
+        }
+    }
+
+    func testReplySplitsNewLevelAtSameBoundariesAsForward() throws {
+        let text = String(repeating: "🙂", count: 100)
+        let sources = try [snapshot(id: "a", body: text, date: older),
+                           snapshot(id: "b", body: text, date: newer),
+                           snapshot(id: "c", body: text, date: newer)]
+        let forward = try ForwardSendPlanner.plan(sources: sources, comment: "comment", byteBudget: 1_500)
+        let reply = try ForwardSendPlanner.plan(sources: sources, comment: "comment", intent: .reply, byteBudget: 1_500)
+
+        XCTAssertGreaterThan(forward.count, 1)
+        XCTAssertEqual(reply.map(\.body), forward.map(\.body))
+        XCTAssertEqual(reply.map { $0.refs.map(\.xmlString) }, forward.map { $0.refs.map(\.xmlString) })
+    }
+
+    func testDonatedPacketSplitsAtEntryBoundariesAndKeepsSeparateComment() throws {
+        let source = try forwardedCarrier(ids: ["a", "b", "c"], text: String(repeating: "🙂", count: 100), ownText: "")
+        let units = try ForwardSendPlanner.plan(sources: [source], comment: "new comment", byteBudget: 1_500)
+
+        XCTAssertGreaterThan(units.count, 2)
+        XCTAssertEqual(try units.flatMap { try entries($0).compactMap { $0.attributeStringValue(forName: "id") } }, ["a", "b", "c"])
+        XCTAssertTrue(units.allSatisfy { $0.serializedByteCount <= 1_500 })
+        XCTAssertEqual(try XCTUnwrap(units.last).kind, .plain)
+        XCTAssertEqual(try XCTUnwrap(units.last).body, "new comment")
+        try assertFlat(units)
+    }
+
+    func testReplyToSeveralOverlappingOlderRepliesKeepsEachDonatedPacketSeparate() throws {
+        let w = try snapshot(id: "w", body: "W", date: older)
+        let r = try snapshot(id: "r", body: "R", date: older.addingTimeInterval(1))
+        let t = try snapshot(id: "t", body: "T", date: older.addingTimeInterval(2))
+        func oldReply(_ id: String, originals: [ForwardSourceSnapshot], comment: String, time: TimeInterval) throws -> ForwardSourceSnapshot {
+            let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: originals, comment: comment).first)
+            let message = rendered(unit)
+            message.addAttribute(withName: "from", stringValue: "alice@example.test")
+            message.addAttribute(withName: "to", stringValue: "bob@example.test")
+            message.addAttribute(withName: "id", stringValue: id)
+            return ForwardSourceSnapshot(message: message, date: older.addingTimeInterval(time), selectionID: id)
+        }
+        let replyR = try oldReply("reply-r", originals: [w], comment: "R", time: 10)
+        let replyT = try oldReply("reply-t", originals: [w, r], comment: "T", time: 11)
+        let replyY = try oldReply("reply-y", originals: [w, r, t], comment: "Y", time: 12)
+
+        let units = try ForwardSendPlanner.plan(sources: [replyR, replyT, replyY], comment: "I", intent: .reply)
+
+        XCTAssertEqual(units.count, 4)
+        XCTAssertEqual(try units.map { try entries($0).compactMap { $0.attributeStringValue(forName: "id") } },
+                       [["w"], ["w", "r"], ["w", "r", "t"], ["reply-r", "reply-t", "reply-y"]])
+        XCTAssertTrue(try XCTUnwrap(units.last).body.hasSuffix("I"))
+        try assertFlat(units)
+    }
+
+    func testMultipleDonorPacketsPrecedeNewLevelAndRetainSelectionOrderForTiedDates() throws {
+        let first = try forwardedCarrier(ids: ["a", "b"], text: "original", ownText: "")
+        let second = try forwardedCarrier(ids: ["c"], text: "original", ownText: "")
+        let own = try snapshot(id: "d", body: "current", date: newer)
+
+        let units = try ForwardSendPlanner.plan(sources: [second, first, own], comment: "end")
+
+        XCTAssertEqual(units.count, 3)
+        XCTAssertEqual(try units.map { try entries($0).compactMap { $0.attributeStringValue(forName: "id") } }, [["c"], ["a", "b"], ["d"]])
+        XCTAssertTrue(try XCTUnwrap(units.last).body.hasSuffix("end"))
+    }
+
+    func testSplitDonatedPacketsKeepOnlyEachChunkAuthorsCard() throws {
+        let ids = ["alice", "charlie"]
+        let originals = try ids.map { id -> ForwardSourceSnapshot in
+            let author = "\(id)@example.test"
+            let message = try stanza("<message xmlns='jabber:client' from='\(author)' to='bob@example.test' id='\(id)'><body>\(String(repeating: "x", count: 300))</body></message>")
+            let card = ForwardContactCard(jid: author, name: id.capitalized, nickname: nil, kind: .individual, privacy: nil, avatarURI: nil)
+            return ForwardSourceSnapshot(message: message, date: older, selectionID: id, attributionCard: card)
+        }
+        let combined = try XCTUnwrap(ForwardSendPlanner.plan(sources: originals, comment: "").first)
+        let singleSizes = try originals.map { try XCTUnwrap(ForwardSendPlanner.plan(sources: [$0], comment: "").first).serializedByteCount }
+        let carrier = rendered(combined)
+        carrier.addAttribute(withName: "from", stringValue: "relay@example.test")
+        carrier.addAttribute(withName: "to", stringValue: "bob@example.test")
+        let source = ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")
+
+        let units = try ForwardSendPlanner.plan(sources: [source], comment: "", byteBudget: try XCTUnwrap(singleSizes.max()) + 10)
+
+        XCTAssertEqual(units.count, 2)
+        XCTAssertEqual(units.map { ForwardContactDataCodec.cards(in: rendered($0)).map(\.jid) },
+                       [["alice@example.test"], ["charlie@example.test"]])
+    }
+
+    func testDonatedEntriesFollowReferenceOrderEvenWhenRangesAreReordered() throws {
+        let source = try forwardedCarrier(ids: ["a", "b"], text: "original", ownText: "")
+        let carrier = source.message
+        let refs = admittedInlineForwardReferences(in: carrier)
+        let first = try XCTUnwrap(refs.first)
+        first.detach()
+        carrier.addChild(first)
+
+        let units = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "reordered")], comment: "")
+
+        XCTAssertEqual(try entries(requiredUnit(units, at: 0)).compactMap { $0.attributeStringValue(forName: "id") }, ["b", "a"])
+    }
+
+    func testForwardedCarrierWithStickerAndNoOwnTextKeepsStickerAsCurrentLevel() throws {
+        let sticker = """
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='0'>
+              <sticker xmlns='https://xabber.com/protocol/stickers' name='Party'>
+                <file-sharing xmlns='https://xabber.com/protocol/files'><file><name>party.webp</name><media-type>image/webp</media-type></file>
+                  <sources><uri>https://files.example.test/party.webp</uri></sources></file-sharing>
+              </sticker>
+            </reference>
+            """
+        let original = try message(id: "original", body: "original")
+        let carrier = try quotedCarrier(id: "carrier", original: original, ownText: "", additionalXML: sticker)
+        let source = ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")
+
+        let units = try ForwardSendPlanner.plan(sources: [source], comment: "new")
+
+        XCTAssertEqual(units.count, 2)
+        let own = try XCTUnwrap(try entries(requiredUnit(units, at: 1)).first)
+        XCTAssertEqual(own.attributeStringValue(forName: "id"), "carrier")
+        XCTAssertNotNil(children(own, named: "reference", namespace: referencesNS).first { getReferenceType($0) == "sticker" })
+        XCTAssertTrue(try requiredUnit(units, at: 1).body.hasSuffix("new"))
+    }
+
+    func testQuoteDecorationOnCarrierOwnTextIsRebasedAndPreserved() throws {
+        let original = try message(id: "original", body: "original")
+        let quote = "<reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='26' end='32'><quote xmlns='https://xabber.com/protocol/markup'/></reference>"
+        let carrier = try quotedCarrier(id: "carrier", original: original, ownText: "quoted", additionalXML: quote)
+        let units = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")], comment: "")
+
+        let own = try XCTUnwrap(try entries(requiredUnit(units, at: 1)).first)
+        let reference = try XCTUnwrap(children(own, named: "reference", namespace: referencesNS).first { getReferenceType($0) == "quote" })
+        XCTAssertEqual(body(own), "quoted")
+        XCTAssertEqual(reference.attributeIntegerValue(forName: "begin"), 0)
+        XCTAssertEqual(reference.attributeIntegerValue(forName: "end"), 6)
+    }
+
+    func testZeroLengthAttachmentFallbacksRemainCurrentLevelContent() throws {
+        let file = "<file-sharing xmlns='https://xabber.com/protocol/files'><file><name>image.png</name><media-type>image/png</media-type></file><sources><uri>https://files.example.test/image.png</uri></sources></file-sharing>"
+        let cases = [
+            ("media", file),
+            ("voice", "<voice-message xmlns='https://xabber.com/protocol/voice-messages'>\(file)</voice-message>"),
+            ("geoloc", "<geoloc xmlns='http://jabber.org/protocol/geoloc'><lat>10</lat><lon>20</lon></geoloc>"),
+            ("contact", "<contact xmlns='https://xabber.com/protocol/contact-sharing' jid='alice@example.test'/>")
+        ]
+        for (kind, payload) in cases {
+            let reference = "<reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='0'>\(payload)</reference>"
+            let original = try message(id: "original", body: "original")
+            let carrier = try quotedCarrier(id: "carrier", original: original, ownText: "", additionalXML: reference)
+            let source = ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")
+
+            let units = try ForwardSendPlanner.plan(sources: [source], comment: "new")
+
+            XCTAssertEqual(units.count, 2, kind)
+            let own = try XCTUnwrap(try entries(requiredUnit(units, at: 1)).first)
+            let retained = try XCTUnwrap(children(own, named: "reference", namespace: referencesNS).first { getReferenceType($0) == kind })
+            XCTAssertEqual(retained.attributeIntegerValue(forName: "begin"), 0, kind)
+            XCTAssertEqual(retained.attributeIntegerValue(forName: "end"), 0, kind)
+            XCTAssertTrue(try requiredUnit(units, at: 1).body.hasSuffix("new"), kind)
+        }
+    }
+
+    func testIndependentSystemReferenceWithoutTextRemainsCurrentLevelContent() throws {
+        let system = "<reference xmlns='https://xabber.com/protocol/references' type='data'><system-message xmlns='https://xabber.com/protocol/system-message'><ephemeral xmlns='urn:xmpp:ephemeral:0' timer='60'/></system-message></reference>"
+        let carrier = try quotedCarrier(id: "carrier", original: message(id: "original", body: "original"), ownText: "", additionalXML: system)
+        let units = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")], comment: "")
+
+        XCTAssertEqual(units.count, 2)
+        let own = try XCTUnwrap(try entries(requiredUnit(units, at: 1)).first)
+        XCTAssertNotNil(children(own, named: "reference", namespace: referencesNS).first { getReferenceType($0) == "system-message" })
+    }
+
+    func testOutOfBoundsStickerRangeIsResetWithoutScanningIt() throws {
+        let sticker = """
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='\(Int.max)'>
+              <sticker xmlns='https://xabber.com/protocol/stickers' name='Party'>
+                <file-sharing xmlns='https://xabber.com/protocol/files'><file><name>party.webp</name><media-type>image/webp</media-type></file>
+                  <sources><uri>https://files.example.test/party.webp</uri></sources></file-sharing>
+              </sticker>
+            </reference>
+            """
+        let carrier = try quotedCarrier(id: "carrier", original: message(id: "original", body: "original"), ownText: "", additionalXML: sticker)
+        let units = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")], comment: "")
+
+        let own = try XCTUnwrap(try entries(requiredUnit(units, at: 1)).first)
+        let reference = try XCTUnwrap(children(own, named: "reference", namespace: referencesNS).first { getReferenceType($0) == "sticker" })
+        XCTAssertEqual(reference.attributeIntegerValue(forName: "begin"), 0)
+        XCTAssertEqual(reference.attributeIntegerValue(forName: "end"), 0)
     }
 
     func testDonatedEnvelopePrecedesSeparateCurrentLevelCommentEnvelope() throws {
@@ -267,17 +507,17 @@ final class ForwardSendPlannerTests: XCTestCase {
             .element(forName: "role")?.stringValue, "keep this")
     }
 
-    func testReplyIsOneFlatUnsplittableEnvelopeWithSelectedOwnComment() throws {
+    func testReplyUsesSamePacketsAsForwardForSelectedOwnComment() throws {
         let original = try message(id: "original", body: "original")
         let carrier = try quotedCarrier(id: "carrier", original: original, ownText: "carrier comment")
         let source = ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")
 
         let units = try ForwardSendPlanner.plan(sources: [source], comment: "reply", intent: .reply)
 
-        XCTAssertEqual(units.count, 1)
-        XCTAssertEqual((try requiredUnit(units, at: 0)).kind, .forwardEnvelope)
-        XCTAssertEqual(try entries((try requiredUnit(units, at: 0))).map(body), ["original", "carrier comment"])
-        XCTAssertTrue((try requiredUnit(units, at: 0)).body.hasSuffix("reply"))
+        XCTAssertEqual(units.count, 2)
+        XCTAssertEqual(try entries((try requiredUnit(units, at: 0))).map(body), ["original"])
+        XCTAssertEqual(try entries((try requiredUnit(units, at: 1))).map(body), ["carrier comment"])
+        XCTAssertTrue((try requiredUnit(units, at: 1)).body.hasSuffix("reply"))
         try assertFlat(units)
     }
 
@@ -310,16 +550,15 @@ final class ForwardSendPlannerTests: XCTestCase {
         try assertFlat(units)
     }
 
-    func testPreviouslyDeliverableDonatedEnvelopeIsNotSplitByNewEnvelopeBudget() throws {
+    func testSingleOversizedDonatedEntryIsRejectedWithoutTruncation() throws {
         let original = try message(id: "original", body: String(repeating: "🙂", count: 1_000))
         let carrier = try quotedCarrier(id: "carrier", original: original, ownText: "")
         let source = ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier")
 
-        let units = try ForwardSendPlanner.plan(sources: [source], comment: "", byteBudget: 1_024)
-
-        XCTAssertEqual(units.count, 1)
-        XCTAssertGreaterThan(renderedContentByteCount((try requiredUnit(units, at: 0))), 1_024)
-        XCTAssertEqual(try XCTUnwrap(try entries((try requiredUnit(units, at: 0))).first).xmlString, original.xmlString)
+        XCTAssertThrowsError(try ForwardSendPlanner.plan(sources: [source], comment: "", byteBudget: 1_024)) { error in
+            XCTAssertEqual(error as? ForwardPreparationError, .oversizedContent)
+        }
+        XCTAssertTrue(original.body?.contains("🙂") == true)
     }
 
     func testOversizedNewSingleEntryThrowsWithoutTruncatingSource() throws {
@@ -454,7 +693,7 @@ final class ForwardSendPlannerTests: XCTestCase {
         XCTAssertEqual(units.map(\.body), ["old own text", "forwarded text", "new own text", "last"])
     }
 
-    func testReplySortsMixedOwnAndDonatedContentChronologicallyInOneCarrier() throws {
+    func testReplyKeepsDonatedBeforeChronologicalCurrentLevelEntries() throws {
         let oldest = try snapshot(id: "oldest", body: "old own text", date: older.addingTimeInterval(-100))
         let carrier = try quotedCarrier(id: "new-carrier", original: message(id: "child", body: "forwarded text"),
                                         ownText: "new own text")
@@ -462,10 +701,10 @@ final class ForwardSendPlannerTests: XCTestCase {
 
         let units = try ForwardSendPlanner.plan(sources: [newest, oldest], comment: "last", intent: .reply)
 
-        XCTAssertEqual(units.count, 1)
-        XCTAssertEqual(try entries(requiredUnit(units, at: 0)).map { body($0) },
-                       ["old own text", "forwarded text", "new own text"])
-        XCTAssertTrue(try requiredUnit(units, at: 0).body.hasSuffix("last"))
+        XCTAssertEqual(units.count, 2)
+        XCTAssertEqual(try entries(requiredUnit(units, at: 0)).map { body($0) }, ["forwarded text"])
+        XCTAssertEqual(try entries(requiredUnit(units, at: 1)).map { body($0) }, ["old own text", "new own text"])
+        XCTAssertTrue(try requiredUnit(units, at: 1).body.hasSuffix("last"))
     }
 
     func testEmptySelectionAndCommentProduceNoMessage() throws {
@@ -515,6 +754,16 @@ final class ForwardSendPlannerTests: XCTestCase {
               <body>\(escape(body))</body>\(additionalXML)
             </message>
             """)
+    }
+
+    private func forwardedCarrier(ids: [String], text: String, ownText: String) throws -> ForwardSourceSnapshot {
+        let originals = try ids.map { try snapshot(id: $0, body: text, date: older) }
+        let initial = try XCTUnwrap(ForwardSendPlanner.plan(sources: originals, comment: ownText).first)
+        let carrier = rendered(initial)
+        carrier.addAttribute(withName: "from", stringValue: "relay@example.test/phone")
+        carrier.addAttribute(withName: "to", stringValue: "bob@example.test")
+        carrier.addAttribute(withName: "id", stringValue: "carrier-" + ids.joined(separator: "-"))
+        return ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "carrier-" + ids.joined(separator: "-"))
     }
 
     private func quotedCarrier(id: String, original: XMPPMessage, ownText: String,

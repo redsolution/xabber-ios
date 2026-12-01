@@ -171,13 +171,44 @@ extension ChatViewController {
             return
         }
         NSLog("ATTACHMENT_TAP event=coordinator_create")
+        let context = self.makeAttachmentFlowContext()
         let coordinator = ChatAttachmentFlowCoordinator(
             presentingViewController: self,
-            context: self.makeAttachmentFlowContext()
+            context: context,
+            scheduledMode: .schedule(
+                canSchedule: { [weak self] in
+                    guard let self, self.isCurrentScheduleAttachmentContext(context) else { return false }
+                    return self.scheduledMessageService.validateScheduledAttachmentRoute(
+                        owner: context.owner, conversation: context.jid, conversationType: context.conversationType
+                    ) == nil
+                },
+                submit: { [weak self] references, caption, date, completion in
+                    guard let self, self.isCurrentScheduleAttachmentContext(context) else {
+                        completion(.failure(.sendRejected))
+                        return
+                    }
+                    ChatScheduledMessageSendCoordinator(service: self.scheduledMessageService).scheduleAttachments(
+                        references, caption: caption, context: context, deliverAt: date, completion: completion
+                    )
+                },
+                didSchedule: { [weak self] in
+                    guard let self, self.isCurrentScheduleAttachmentContext(context) else { return }
+                    self.refreshScheduledMessagesComposerButtonState()
+                    self.presentScheduledMessagesIfVisible()
+                },
+                review: { [weak self] presenter in
+                    guard let self, self.isCurrentScheduleAttachmentContext(context) else { return }
+                    self.openScheduledMessagesModal(from: presenter)
+                }
+            )
         )
         coordinator.delegate = self
         self.chatAttachmentFlowCoordinator = coordinator
         coordinator.start()
+    }
+
+    private func isCurrentScheduleAttachmentContext(_ context: ChatAttachmentFlowContext) -> Bool {
+        self.owner == context.owner && self.jid == context.jid && self.conversationType == context.conversationType
     }
 
     private func presentChatAttachmentError(_ message: String) {
@@ -187,6 +218,175 @@ extension ChatViewController {
             image: imageLiteral("exclamationmark.circle"),
             danger: true
         )
+    }
+
+    var inlineStickerPanelContentHeight: CGFloat {
+        let measurement = lastDockedStickerPanelKeyboard
+        return ChatStickerPanelLayout.contentHeight(
+            viewHeight: view.bounds.height,
+            topSafeAreaHeight: view.safeAreaInsets.top,
+            bottomSafeAreaHeight: view.safeAreaInsets.bottom,
+            dockedKeyboardHeight: measurement?.viewSize == view.bounds.size ? measurement?.height : nil,
+            composerHeight: chatComposerVisualHeight
+        )
+    }
+
+    var isShowingStickerPackSettings: Bool {
+        guard let settings = stickerPackSettingsController,
+              let stack = navigationController?.viewControllers,
+              let chatIndex = stack.firstIndex(where: { $0 === self }),
+              let settingsIndex = stack.firstIndex(where: { $0 === settings }) else {
+            return false
+        }
+        return settingsIndex == chatIndex + 1
+    }
+
+    func installInlineStickerPanel(_ panel: ChatStickerPickerViewController) {
+        inlineStickerPanel = panel
+        attachStickerPanelToChat(panel)
+    }
+
+    private func attachStickerPanelToChat(_ panel: ChatStickerPickerViewController) {
+        addChild(panel)
+        let panelView = panel.view!
+        panelView.isHidden = true
+        panelView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panelView)
+        let height = panelView.heightAnchor.constraint(
+            equalToConstant: inlineStickerPanelContentHeight + view.safeAreaInsets.bottom
+        )
+        NSLayoutConstraint.activate([
+            panelView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panelView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panelView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            height
+        ])
+        inlineStickerPanelHeightConstraint = height
+        panel.didMove(toParent: self)
+        UIView.performWithoutAnimation {
+            view.layoutIfNeeded()
+            panelView.layoutIfNeeded()
+        }
+    }
+
+    func setInlineStickerPanelVisible(
+        _ visible: Bool,
+        focusComposer: Bool = false,
+        animated: Bool = true
+    ) {
+        guard let panel = inlineStickerPanel, let panelView = panel.viewIfLoaded,
+              let inputView = xabberInputView,
+              isInlineStickerPanelVisible != visible else { return }
+        cancelFallbackStickerPanelInteractiveDismissal()
+        if visible {
+            // UIKit can report accessibilityElementsHidden as true while the
+            // composer itself is hidden, so capture its state before hiding.
+            fallbackStickerPanelComposerAccessibilityHidden = inputView.accessibilityElementsHidden
+        }
+        let wasNearBottom = isNearBottom()
+        let historyAnchor = wasNearBottom ? nil : capturePagingAnchorIfNeeded(direction: .older)
+        let height = inlineStickerPanelContentHeight + view.safeAreaInsets.bottom
+        let offscreen = CGAffineTransform(translationX: 0, y: height)
+        inlineStickerPanelHeightConstraint?.constant = height
+        isInlineStickerPanelVisible = visible
+        panelView.isUserInteractionEnabled = visible
+        panelView.accessibilityElementsHidden = !visible
+        if visible {
+            composerFirstFocusRecoveryWorkItem?.cancel()
+            composerFirstFocusRecoveryWorkItem = nil
+            lastAppliedChatKeyboardLayoutSignature = nil
+            currentChatKeyboardVisibleHeight = 0
+            if panelView.isHidden {
+                UIView.performWithoutAnimation {
+                    panelView.transform = .identity
+                    view.layoutIfNeeded()
+                    panelView.layoutIfNeeded()
+                    panelView.transform = offscreen
+                    panelView.isHidden = false
+                }
+            }
+            view.endEditing(true)
+        }
+        messagesCollectionView.keyboardDismissMode = .interactive
+        inputView.isHidden = visible
+        if !visible {
+            inputView.accessibilityElementsHidden = fallbackStickerPanelComposerAccessibilityHidden
+        }
+        if !visible, focusComposer {
+            let selection = inputView.textField.selectedRange
+            if inputView.textField.becomeFirstResponder() {
+                inputView.textField.selectedRange = selection
+            }
+        }
+
+        let updates = {
+            panelView.transform = visible ? .identity : offscreen
+            self.applyChatComposerFrameUpdate(
+                inputHeight: self.currentChatComposerKeyboardLayoutMetrics().collectionObstructionHeight,
+                source: .stickerPanel,
+                wasNearBottom: wasNearBottom,
+                visibleAnchor: historyAnchor
+            )
+            self.view.layoutIfNeeded()
+        }
+        let completion: (Bool) -> Void = { [weak self, weak panelView] _ in
+            guard let self, let panelView, self.inlineStickerPanel?.viewIfLoaded === panelView,
+                  self.isInlineStickerPanelVisible == visible else { return }
+            panelView.isHidden = !visible
+            if visible, UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .layoutChanged, argument: panelView)
+            }
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.25,
+                delay: 0,
+                options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction],
+                animations: updates,
+                completion: completion
+            )
+        } else {
+            UIView.performWithoutAnimation(updates)
+            completion(true)
+        }
+    }
+
+    func updateInlineStickerPanelLayout() {
+        guard isInlineStickerPanelVisible else { return }
+        let bottomInset = view.safeAreaInsets.bottom
+        let obstruction = inlineStickerPanelContentHeight + bottomInset
+        let previousHeight = inlineStickerPanelHeightConstraint?.constant
+        guard let previousHeight, abs(previousHeight - obstruction) > 0.5 else { return }
+        let wasNearBottom = isNearBottom()
+        let historyAnchor = wasNearBottom ? nil : capturePagingAnchorIfNeeded(direction: .older)
+        inlineStickerPanelHeightConstraint?.constant = obstruction
+        applyChatComposerFrameUpdate(
+            inputHeight: obstruction,
+            source: .stickerPanel,
+            wasNearBottom: wasNearBottom,
+            visibleAnchor: historyAnchor
+        )
+    }
+
+    func removeInlineStickerPanel() {
+        guard let panel = inlineStickerPanel else { return }
+        let wasVisible = isInlineStickerPanelVisible
+        cancelFallbackStickerPanelInteractiveDismissal()
+        isInlineStickerPanelVisible = false
+        panel.willMove(toParent: nil)
+        panel.viewIfLoaded?.removeFromSuperview()
+        panel.removeFromParent()
+        inlineStickerPanel = nil
+        inlineStickerPanelHeightConstraint = nil
+        stickerPackSettingsController = nil
+        messagesCollectionView.keyboardDismissMode = .interactive
+        xabberInputView?.isHidden = false
+        if wasVisible {
+            xabberInputView?.accessibilityElementsHidden = fallbackStickerPanelComposerAccessibilityHidden
+        }
+        if wasVisible {
+            updateChatCollectionInsets()
+        }
     }
     
     @objc
@@ -205,6 +405,8 @@ extension ChatViewController {
 
     @objc
     func keyboardDidShowNotification(_ notification: Notification) {
+        self.view.layoutIfNeeded()
+        self.xabberInputView?.updateBotOverlayLayout()
         self.composerFirstFocusRecoveryState.noteKeyboardDidShow(
             isComposerFirstResponder:
                 self.xabberInputView?.textField.isFirstResponder == true
@@ -240,6 +442,7 @@ extension ChatViewController {
             navigationController?.transitionCoordinator == nil &&
             self.presentedViewController == nil &&
             navigationController?.presentedViewController == nil &&
+            !self.isInlineStickerPanelVisible &&
             !self.inSearchMode.value &&
             self.xabberInputView?.state == .normal
         let isInteractiveDismissalActive =
@@ -302,14 +505,6 @@ extension ChatViewController {
         return max(0, intersection.height)
     }
 
-    internal func keyboardOverlapHeight(from keyboardFrameInScreenCoordinates: CGRect) -> CGFloat {
-        let keyboardFrameInView = self.view.convert(keyboardFrameInScreenCoordinates, from: self.view.window)
-        return Self.keyboardOverlapHeight(
-            viewBounds: self.view.bounds,
-            keyboardFrameInView: keyboardFrameInView
-        )
-    }
-
     private func handleKeyboardFrameChange(_ notification: Notification) {
         let diagnostics = ChatComposerFirstFocusDiagnostics.shared
         let diagnosticSpan = diagnostics.beginSpan(
@@ -321,13 +516,23 @@ extension ChatViewController {
                 stage: .appFrameHandlerEnd
             )
         }
-        guard let userInfo = notification.userInfo,
+        guard !self.isInlineStickerPanelVisible,
+              let userInfo = notification.userInfo,
               let frameValue = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue,
               self.xabberInputView != nil else {
             return
         }
 
-        let keyboardVisibleHeight = self.keyboardOverlapHeight(from: frameValue.cgRectValue)
+        let keyboardFrame = view.convert(frameValue.cgRectValue, from: view.window)
+        let keyboardVisibleHeight = Self.keyboardOverlapHeight(
+            viewBounds: view.bounds, keyboardFrameInView: keyboardFrame
+        )
+        if !self.isChatSearchInputKeyboardOwned, self.xabberInputView.textField.isFirstResponder,
+           let dockedHeight = ChatStickerPanelLayout.dockedKeyboardHeight(
+               in: view.bounds, keyboardFrame: keyboardFrame
+           ) {
+            self.lastDockedStickerPanelKeyboard = (dockedHeight, view.bounds.size)
+        }
         let layoutSignature = ChatKeyboardLayoutUpdateSignature(
             visibleHeight: keyboardVisibleHeight,
             viewSize: self.view.bounds.size,
@@ -365,6 +570,7 @@ extension ChatViewController {
                 wasNearBottom: wasNearBottom,
                 visibleAnchor: visibleAnchor
             )
+            self.xabberInputView?.updateBotOverlayLayout()
         }
 
         let usesInteractiveDismissMode =

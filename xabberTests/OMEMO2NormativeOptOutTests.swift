@@ -167,7 +167,7 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let peer = f.sender.owner
         let wrappers = [
-            "<replace xmlns='https://xabber.com/protocol/rewrite' id='old' type='urn:xmpp:omemo:2'><message to='\(peer)' from='\(f.receiver.owner)'><body>Edited</body></message></replace>",
+            "<replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(peer)'><stanza-id xmlns='urn:xmpp:sid:0' by='\(f.receiver.owner)' id='old'/><replacement><message xmlns='jabber:client' from='\(f.receiver.owner)'><body>Edited</body></message></replacement></replace>",
             "<schedule xmlns='https://xabber.com/protocol/schedule' conversation='\(peer)' type='urn:xabber:chat' deliver-at='2030-01-01T00:00:00Z'><message xmlns='jabber:client' to='\(peer)'><body>Scheduled</body></message></schedule>",
             "<notify xmlns='urn:xabber:xen:0'><notification><forwarded xmlns='urn:xmpp:forward:0'><message xmlns='jabber:client' to='\(peer)'><trust xmlns='urn:xmpp:trust:0'/></message></forwarded></notification><addresses xmlns='http://jabber.org/protocol/address'><address type='to' jid='\(peer)'/></addresses></notify>"
         ]
@@ -215,14 +215,12 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
     func testGeneratedRewriteAndGenericOneShotMessageCannotBypassPendingGate() throws {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
-        let inner = DDXMLElement(name: "message", xmlns: "https://xabber.com/protocol/rewrite")
-        inner.addAttribute(withName: "to", stringValue: f.sender.owner)
-        let body = DDXMLElement(name: "body", xmlns: "https://xabber.com/protocol/rewrite")
-        body.stringValue = "Edited"
-        inner.addChild(body)
-        let replace = DDXMLElement(name: "replace", xmlns: "https://xabber.com/protocol/rewrite")
-        replace.addAttribute(withName: "id", stringValue: "archived")
-        replace.addChild(inner)
+        let replace = try DDXMLElement(xmlString: """
+        <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(f.sender.owner)'>
+          <stanza-id xmlns='urn:xmpp:sid:0' id='archived' by='\(f.receiver.owner)'/>
+          <replacement><message xmlns='jabber:client' to='\(f.sender.owner)'><body>Edited</body></message></replacement>
+        </replace>
+        """)
         let iq = XMPPIQ(iqType: .set, to: XMPPJID(string: f.receiver.owner), elementID: "rewrite-builder", child: replace)
         let generic = DDXMLElement(name: "message")
         generic.addAttribute(withName: "to", stringValue: f.sender.owner)
@@ -422,12 +420,25 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let item = try storedOutgoing(f)
+        let original = MessageStanzaStorageItem()
+        original.set(item.messageId, for: item.owner, with: """
+        <message xmlns='jabber:client' from='\(item.owner)' to='\(item.opponent)' id='\(item.messageId)'>
+          <body>Original body</body>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(item.owner)' id='\(item.archivedId)'/>
+        </message>
+        """, at: item.date, primary: item.primary)
+        let realm = try WRealm.safe()
+        try realm.write {
+            item.outgoing = true
+            realm.add(original)
+        }
         let sender = MessageManager(withOwner: f.receiver.owner, activeStream: false)
         sender.omemo2OptOutStorage = f.receiver.omemo2Storage
         let manager = MessageDeleteManager(withOwner: f.receiver.owner)
         manager.omemo2OptOutStorage = f.receiver.omemo2Storage
         let stream = CapturingStream()
-        let edit = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(f.receiver.owner)' to='\(f.sender.owner)'><body>Changed draft</body></message>")
+        stream.myJID = XMPPJID(string: item.owner + "/test")
+        let edit = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(item.owner)' to='\(item.opponent)' id='\(item.messageId)'><body>Changed draft</body></message>")
 
         sender.editSimpleMessage("Changed local body", primary: item.primary)
         manager.editMessage(stream, primary: item.primary, editedMessage: edit, conversationType: .regular)

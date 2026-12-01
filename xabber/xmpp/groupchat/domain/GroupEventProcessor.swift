@@ -63,7 +63,8 @@ final class GroupEventProcessor {
 
         case let .reducer(input):
             let repository = try repositoryProvider()
-            try apply(input.events, groupJID: input.groupJID, repository: repository)
+            try apply(input.events, groupJID: input.groupJID, repository: repository,
+                      allowCreateForAvailablePresence: input.availablePresence)
             if let reply = input.requiredReply {
                 try presenceReplySender(input.groupJID, reply)
             }
@@ -81,17 +82,20 @@ private extension GroupEventProcessor {
     func apply(
         _ events: [GroupDomainEvent],
         groupJID: String,
-        repository: GroupRepository
+        repository: GroupRepository,
+        allowCreateForAvailablePresence: Bool = false
     ) throws {
         for event in events {
-            try apply(event, groupJID: groupJID, repository: repository)
+            try apply(event, groupJID: groupJID, repository: repository,
+                      allowCreateForAvailablePresence: allowCreateForAvailablePresence)
         }
     }
 
     func apply(
         _ event: GroupDomainEvent,
         groupJID: String,
-        repository: GroupRepository
+        repository: GroupRepository,
+        allowCreateForAvailablePresence: Bool
     ) throws {
         switch event {
         case let .created(snapshot):
@@ -102,7 +106,8 @@ private extension GroupEventProcessor {
             try repository.applySnapshot(snapshot, owner: owner, groupJID: groupJID)
 
         case let .patch(patch):
-            try repository.applyPatch(patch, owner: owner, groupJID: groupJID)
+            try repository.applyPatch(patch, owner: owner, groupJID: groupJID,
+                                      allowCreateForAvailablePresence: allowCreateForAvailablePresence)
 
         case let .replaceMembers(members):
             let projection = try repository.projection(

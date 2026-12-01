@@ -59,23 +59,28 @@ extension LastCallsViewController {
     }
     
     internal func onDelete(_ item: Datasource) {
-        AccountManager.shared.find(for: item.owner)?.action({ user, stream in
-            user.msgDeleteManager.deleteMessage(stream, primary: item.messagePrimary, symmetric: false, callback: nil)
-        })
         do {
             let realm = try WRealm.safe()
-            if !realm.isInWriteTransaction {
+            try MessageDeleteManager.hideLocally(primaries: [item.messagePrimary], owner: item.owner,
+                                                  in: realm, symmetric: false)
+            if let referencePrimary = item.referencePrimary,
+               referencePrimary.hasPrefix(item.owner + "_") {
+                let callId = String(referencePrimary.dropFirst(item.owner.count + 1))
                 try realm.write {
-                    realm.object(ofType: MessageStorageItem.self, forPrimaryKey: item.messagePrimary)?.markDeleted()
-                    if let referencePrimary = item.referencePrimary,
-                       referencePrimary.hasPrefix(item.owner + "_") {
-                        let callId = String(referencePrimary.dropFirst(item.owner.count + 1))
-                        realm.object(ofType: CallMetadataStorageItem.self, forPrimaryKey: callId)?.isDeleted = true
-                    }
+                    realm.object(ofType: CallMetadataStorageItem.self, forPrimaryKey: callId)?.isDeleted = true
+                }
+            }
+            applyCallDatasource(datasource.filter {
+                $0.owner != item.owner || $0.messagePrimary != item.messagePrimary
+            })
+            AccountManager.shared.find(for: item.owner)?.action { user, stream in
+                guard stream.isAuthenticated else { return }
+                user.msgDeleteManager.deleteMessage(stream, primary: item.messagePrimary, symmetric: false) { error, _ in
+                    if let error { DispatchQueue.main.async { ToastPresenter().presentError(message: error) } }
                 }
             }
         } catch {
-            DDLogDebug("cant delete call")
+            ToastPresenter().presentError(message: MessageDeleteManager.rewriteUnavailable)
         }
     }
 }

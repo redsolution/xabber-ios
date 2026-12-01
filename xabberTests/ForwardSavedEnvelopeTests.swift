@@ -42,6 +42,43 @@ final class ForwardSavedEnvelopeTests: XCTestCase {
         XCTAssertEqual(envelope.sentDate, Date(timeIntervalSince1970: 1))
     }
 
+    func testSavedCarrierWithStickerAndNoOwnTextIsNotUnwrapped() throws {
+        let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: [original("a")], comment: "").first)
+        let message = carrier(unit)
+        message.addChild(try stickerReference())
+
+        let envelope = try XCTUnwrap(SavedMessageParser.parse(messageContainer: message, owner: owner, favoritesNode: service))
+
+        XCTAssertFalse(envelope.isForwardedSaved)
+        XCTAssertEqual(envelope.storageMessage.elementID, "carrier")
+        XCTAssertNotNil(SCEReceivePolicy.children(of: envelope.storageMessage, named: "reference", xmlns: "https://xabber.com/protocol/references")
+            .first { getReferenceType($0) == "sticker" })
+    }
+
+    func testSavedLoaderDoesNotUnwrapCarrierWithStickerAndNoOwnText() throws {
+        let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: [original("a")], comment: "").first)
+        let message = carrier(unit)
+        message.addChild(try stickerReference())
+        let realm = try Realm(configuration: Realm.Configuration(inMemoryIdentifier: name))
+        let row = MessageStorageItem()
+        row.owner = owner
+        row.opponent = service
+        row.conversationType = .saved
+        row.outgoing = true
+        row.messageId = "carrier"
+        row.primary = MessageStorageItem.genPrimary(messageId: row.messageId, owner: owner)
+        row.date = Date(timeIntervalSince1970: 2)
+        row.sentDate = row.date
+        row.originalStanza = message
+        try realm.write { realm.add(row); row.storeStanza(in: realm) }
+
+        let source = try XCTUnwrap(ForwardSourceLoader.load(ids: [row.primary], owner: owner, realm: realm).first)
+
+        XCTAssertEqual(source.message.elementID, "carrier")
+        let units = try ForwardSendPlanner.plan(sources: [source], comment: "")
+        XCTAssertEqual(units.count, 2)
+    }
+
     func testOverlappingCanonicalForwardPreventsSingleSaveWrapperUnwrap() throws {
         let message = try malformedCarrier(mixedPayload: false)
 
@@ -144,6 +181,17 @@ final class ForwardSavedEnvelopeTests: XCTestCase {
         let loaded = try XCTUnwrap(ForwardSourceLoader.load(ids: [stored.primary], owner: owner, realm: realm).first)
         XCTAssertEqual(loaded.attributionCard, card)
         XCTAssertEqual(loaded.message.elementID, "a")
+    }
+
+    private func stickerReference() throws -> DDXMLElement {
+        try DDXMLElement(xmlString: """
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='0'>
+              <sticker xmlns='https://xabber.com/protocol/stickers' name='Party'>
+                <file-sharing xmlns='https://xabber.com/protocol/files'><file><name>party.webp</name><media-type>image/webp</media-type></file>
+                  <sources><uri>https://files.example.test/party.webp</uri></sources></file-sharing>
+              </sticker>
+            </reference>
+            """)
     }
 
     private func original(_ id: String) throws -> ForwardSourceSnapshot {

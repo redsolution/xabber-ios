@@ -353,9 +353,8 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
 
     private func mamCompletionRoutingId(for iq: XMPPIQ) -> String? {
         if iq.iqType == .result,
-           let fin = MessageArchiveManager.mamFinalElement(in: iq),
-           let queryId = fin.attributeStringValue(forName: "queryid") {
-            return queryId
+           let fin = MessageArchiveManager.mamFinalElement(in: iq) {
+            return fin.attributeStringValue(forName: "queryid") ?? iq.elementID
         }
 
         if iq.iqType == .error,
@@ -381,7 +380,20 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
             self.logReceivedIQ(iq)
         }
         let mamPresent = self.mam != nil
-        let handledByMam = self.mam?.read(sender, withIQ: iq) ?? false
+        var handledByMam = self.mam?.read(sender, withIQ: iq) ?? false
+        if !handledByMam, let owner = self.currentJid,
+           let elementID = iq.elementID,
+           let primary = AccountManager.shared.find(for: owner)?.mam,
+           primary !== self.mam,
+           primary.callbackQueueContains(where: {
+               $0.elementId == elementID && $0.task.purpose == .engineSearchPage
+           }) {
+            // Search requests are owned by the account MAM manager even when
+            // sent over this stream. It validates the IQ's archive sender.
+            // Do not let the generic fallback publish a rejected search IQ.
+            handledByMam = primary.read(sender, withIQ: iq)
+            if !handledByMam { return true }
+        }
         var fallbackDelivered = false
         if !handledByMam,
            let owner = self.currentJid {
@@ -462,7 +474,7 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
         case (self.vcardManager?.read(withIQ: iq) ?? false): return true
         case (self.avatarUploader?.read(withIQ: iq) ?? false): return true
         case (self.blocked?.read(withIQ: iq) ?? false): return true
-        case (self.retract?.read(withIQ: iq) ?? false): return true
+        case (self.retract?.read(withIQ: iq, sourceStream: sender) ?? false): return true
 //        case (self.xtokens?.read(withIQ: iq) ?? false): return true
         case (self.devices?.read(withIQ: iq) ?? false): return true
 
@@ -545,7 +557,7 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
         }
         let archiveManager = self.mam
         let archiveDisposition = archiveManager?.observeOriginalArchiveResult(message, from: sender) ?? .untracked
-        if case .excludedRegularProjection = archiveDisposition { return }
+        if archiveDisposition == .excludedRegularProjection || archiveDisposition == .rejectedSearchResult { return }
         let didObserveArchiveResult: Bool
         if case .tracked = archiveDisposition { didObserveArchiveResult = true }
         else { didObserveArchiveResult = false }
@@ -574,15 +586,26 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
             didIntentionallyConsumeArchiveResult = true
             return
         }
+        if context == .archive, let leaf = getArchivedMessageContainer(message),
+           SCEReceivePolicy.hasRewriteControl(leaf) {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        if message.type != "headline", SCEReceivePolicy.hasRewriteControl(message) { return }
         let encryption = prepared.provenance
         let authenticatedSender = prepared.authenticatedSender
         if case .failed = prepared {
+            if context == .live, (AccountManager.shared.find(for: sender.myJID?.bare ?? currentJid ?? "")?.msgDeleteManager ?? self.retract)?.read(headline: message,
+                    encryption: encryption, sourceStream: sender) == true {
+                return
+            }
             if self.mam?.readMessage(message, encryption: encryption, authenticatedSender: authenticatedSender) ?? false {
                 didIntentionallyConsumeArchiveResult = true
             } else if isArchivedMessage(message) {
                 if let messages = self.messages {
                     didRouteArchiveResultToPersistence = true
-                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? archiveManager?.verifiedRewriteArchive(for: message, on: sender) : nil)
                 }
             } else if isCarbonCopy(message) {
                 self.messages?.receiveCarbon(message, encryption: encryption, authenticatedSender: authenticatedSender)
@@ -637,7 +660,8 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
                 }
                 if let messages = self.messages {
                     didRouteArchiveResultToPersistence = true
-                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? archiveManager?.verifiedRewriteArchive(for: message, on: sender) : nil)
                 }
             } else {
                 if VoIPManager.shared.onReceiveMessage(message, owner: sender.myJID!.bare, archivedDate: nil, runtime: true) {
@@ -657,7 +681,9 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
             break
         case .headline:
             _ = self.deliveryManager?.read(headline: message)
-            _ = self.retract?.read(headline: message, encryption: encryption, authenticatedSender: authenticatedSender)
+            let corrections = AccountManager.shared.find(for: sender.myJID?.bare ?? currentJid ?? "")?.msgDeleteManager ?? self.retract
+            _ = corrections?.read(headline: message, encryption: encryption,
+                                  authenticatedSender: authenticatedSender, sourceStream: sender)
         case .error:
             _ = self.deliveryManager?.read(error: message)
         }
@@ -720,6 +746,7 @@ extension XMPPUIActionManager: XMPPStreamDelegate {
     
     func xmppStreamDidDisconnect(_ sender: XMPPStream, withError error: Error?) {
         guard self.isCurrentStream(sender, callback: "didDisconnect") else { return }
+        self.retract?.clearSession()
         let disconnectError = self.disconnectErrorDescription(error)
         let pendingMamQueryIds = self.mam?.pendingArchiveRequestQueryIds() ?? []
         self.logConnectionDiagnostics(

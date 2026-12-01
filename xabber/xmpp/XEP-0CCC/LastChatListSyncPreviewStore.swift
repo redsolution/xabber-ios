@@ -30,6 +30,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
     let isAttachment: Bool
     let groupchatNickname: String?
     let groupchatAuthorColorKey: String?
+    let stickerThumbnail: Data?
 
     init(
         owner: String,
@@ -39,7 +40,8 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
         isSystemMessage: Bool = false,
         isAttachment: Bool = false,
         groupchatNickname: String? = nil,
-        groupchatAuthorColorKey: String? = nil
+        groupchatAuthorColorKey: String? = nil,
+        stickerThumbnail: Data? = nil
     ) {
         self.owner = owner
         self.conversationPrimary = conversationPrimary
@@ -49,6 +51,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
         self.isAttachment = isAttachment
         self.groupchatNickname = groupchatNickname
         self.groupchatAuthorColorKey = groupchatAuthorColorKey
+        self.stickerThumbnail = stickerThumbnail
     }
 }
 
@@ -510,7 +513,8 @@ enum LastChatListSyncPreviewParser {
     ) -> LastChatListSyncPreviewProjection? {
         guard owner.isNotEmpty,
               conversationPrimary.isNotEmpty,
-              lastMessageID.isNotEmpty else {
+              lastMessageID.isNotEmpty,
+              !SCEReceivePolicy.hasRewriteControl(messageElement) else {
             return nil
         }
 
@@ -559,7 +563,8 @@ enum LastChatListSyncPreviewParser {
         let hasContact = presentationRoots.containsElement {
             SCEReceivePolicy.matches($0, name: "contact", namespace: "https://xabber.com/protocol/contact-sharing")
         }
-        let hasSticker = presentationRoots.containsElement {
+        let sticker = ChatStickerWireCodec.sticker(in: messageElement)
+        let hasSticker = sticker != nil || presentationRoots.containsElement {
             SCEReceivePolicy.matches($0, name: "media-type", namespace: "https://xabber.com/protocol/files") &&
                 $0.stringValue?.lowercased() == "image/sticker"
         }
@@ -646,7 +651,8 @@ enum LastChatListSyncPreviewParser {
             isSystemMessage: isSystemMessage,
             isAttachment: hasAttachment,
             groupchatNickname: groupAuthor?.nickname,
-            groupchatAuthorColorKey: groupAuthor?.colorKey
+            groupchatAuthorColorKey: groupAuthor?.colorKey,
+            stickerThumbnail: sticker?.inlineThumbnail
         )
     }
 
@@ -680,8 +686,6 @@ enum LastChatListSyncPreviewParser {
             ("system-message", "https://xabber.com/protocol/groups"),
             ("system-message", "https://xabber.com/protocol/groups#system-message"),
             ("system-message", "https://xabber.com/protocol/system-message"),
-            ("retract", "https://xabber.com/protocol/rewrite"),
-            ("replace", "https://xabber.com/protocol/rewrite"),
             ("apply-to", "urn:xmpp:fasten:0")
         ]
         return pairs.contains { name, namespace in

@@ -65,6 +65,7 @@ struct ChatSearchPresentationState: Equatable {
         case debounceElapsed(generation: Int)
         case resultsReceived(count: Int, generation: Int)
         case resultsAppended(count: Int, generation: Int)
+        case residentSelectionUpdated(count: Int, index: Int, generation: Int)
         case emptyReceived(generation: Int)
         case failed(generation: Int)
         case resultCommitted(index: Int, generation: Int)
@@ -217,6 +218,12 @@ struct ChatSearchPresentationState: Equatable {
             positioningPhase = .idle
             resultPhase = resultCount > 0 ? .results : .empty
             enforceListInvariant()
+
+        case .residentSelectionUpdated(let count, let index, let eventGeneration):
+            guard accepts(eventGeneration), (0..<count).contains(index) else { return }
+            resultCount = count
+            resultPhase = .results
+            if committedResultIndex != nil { committedResultIndex = index }
 
         case .resultsAppended(let count, let eventGeneration):
             guard accepts(eventGeneration),

@@ -493,6 +493,8 @@ enum LeftMenuSplitColumnInstaller {
         }
         splitViewController.setViewController(supplementaryNavigationController, for: .supplementary)
         splitViewController.setViewController(secondary, for: .secondary)
+        (splitViewController.view.window?.windowScene?.delegate as? SceneDelegate)?
+            .rootCoordinator?.refreshMinimizedBotAppBarAfterNavigation()
     }
 
     static func applyAccessibilityContainment(
@@ -513,7 +515,165 @@ enum LeftMenuSplitColumnInstaller {
     }
 }
 
+/// Returns from a compact split root, which has no previous navigation-stack item.
+final class LeftMenuRootBackGestureCoordinator: NSObject, UIGestureRecognizerDelegate {
+    private weak var navigationController: UINavigationController?
+    private weak var rootController: UIViewController?
+    private let isActive: () -> Bool
+    private let returnToChats: () -> Bool
+    private var didReturn = false
+
+    private(set) var leadingEdge: UIRectEdge = .left
+
+    lazy var gestureRecognizer: UIPanGestureRecognizer = {
+        let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+        recognizer.delegate = self
+        recognizer.maximumNumberOfTouches = 1
+        return recognizer
+    }()
+
+    init(
+        navigationController: UINavigationController,
+        rootController: UIViewController,
+        isActive: @escaping () -> Bool = { true },
+        returnToChats: @escaping () -> Bool
+    ) {
+        self.navigationController = navigationController
+        self.rootController = rootController
+        self.isActive = isActive
+        self.returnToChats = returnToChats
+        super.init()
+    }
+
+    static func shouldInstall(isPhone: Bool, isSplit: Bool, isChatsRoot: Bool) -> Bool {
+        isPhone && isSplit && !isChatsRoot
+    }
+
+    func install() {
+        guard let view = navigationController?.view else { return }
+        leadingEdge = layoutDirection(for: view) == .rightToLeft ? .right : .left
+        if gestureRecognizer.view !== view {
+            view.addGestureRecognizer(gestureRecognizer)
+        }
+    }
+
+    private func layoutDirection(for view: UIView) -> UIUserInterfaceLayoutDirection {
+        var ancestor: UIView? = view
+        while let current = ancestor {
+            switch current.semanticContentAttribute {
+            case .forceLeftToRight: return .leftToRight
+            case .forceRightToLeft: return .rightToLeft
+            default: ancestor = current.superview
+            }
+        }
+        return view.effectiveUserInterfaceLayoutDirection
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === self.gestureRecognizer,
+              canReturnToChats(), other is UIPanGestureRecognizer,
+              let ourView = navigationController?.view,
+              let otherView = other.view, !(otherView is UIWindow) else { return false }
+        return otherView === ourView || otherView.isDescendant(of: ourView) || ourView.isDescendant(of: otherView)
+    }
+
+    static func shouldReceiveTouch(x: CGFloat, width: CGFloat, edge: UIRectEdge) -> Bool {
+        guard width > 0, x >= 0, x <= width else { return false }
+        let edgeDistance = edge == .right ? width - x : x
+        return edgeDistance <= 30
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === self.gestureRecognizer,
+              canReturnToChats(), let view = navigationController?.view else { return false }
+        return Self.shouldReceiveTouch(x: touch.location(in: view).x, width: view.bounds.width, edge: leadingEdge)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === self.gestureRecognizer,
+              canReturnToChats(),
+              let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              let view = navigationController?.view else { return false }
+        return Self.isBackDirection(velocity: pan.velocity(in: view), edge: leadingEdge)
+    }
+
+    static func isBackDirection(velocity: CGPoint, edge: UIRectEdge) -> Bool {
+        let horizontalVelocity = edge == .right ? -velocity.x : velocity.x
+        return (velocity.x == 0 && velocity.y == 0) ||
+            (horizontalVelocity > 0 && horizontalVelocity > abs(velocity.y))
+    }
+
+    func finishSwipe(translation: CGFloat, velocity: CGFloat, state: UIGestureRecognizer.State) {
+        guard state == .ended, canReturnToChats() else { return }
+        let direction: CGFloat = leadingEdge == .right ? -1 : 1
+        let distance = direction * translation
+        let speed = direction * velocity
+        guard speed > -250,
+              distance >= 60 || (distance >= 15 && speed >= 500) else { return }
+        didReturn = true
+        if !returnToChats() {
+            didReturn = false
+        }
+    }
+
+    private func canReturnToChats() -> Bool {
+        guard !didReturn, isActive(),
+              let navigationController, let rootController,
+              navigationController.viewIfLoaded?.window != nil,
+              navigationController.viewControllers.count == 1,
+              navigationController.topViewController === rootController,
+              navigationController.visibleViewController === rootController,
+              navigationController.transitionCoordinator == nil,
+              navigationController.presentedViewController == nil,
+              rootController.presentedViewController == nil else { return false }
+        return true
+    }
+
+    @objc private func handleSwipe(_ recognizer: UIPanGestureRecognizer) {
+        guard let view = navigationController?.view else { return }
+        finishSwipe(
+            translation: recognizer.translation(in: view).x,
+            velocity: recognizer.velocity(in: view).x,
+            state: recognizer.state
+        )
+    }
+}
+
 class LeftMenuViewController: UIViewController {
+    private var rootBackGestureCoordinator: LeftMenuRootBackGestureCoordinator?
+
+    private func configureRootBackGesture(
+        navigationController: UINavigationController,
+        rootController: UIViewController,
+        splitViewController: UISplitViewController
+    ) {
+        guard LeftMenuRootBackGestureCoordinator.shouldInstall(
+            isPhone: UIDevice.current.userInterfaceIdiom == .phone,
+            isSplit: CommonConfigManager.shared.interfaceType == .split,
+            isChatsRoot: rootController === chatsVc
+        ) else {
+            rootBackGestureCoordinator = nil
+            return
+        }
+        let coordinator = LeftMenuRootBackGestureCoordinator(
+            navigationController: navigationController,
+            rootController: rootController,
+            isActive: { [weak self, weak navigationController, weak splitViewController] in
+                guard let self, let navigationController, let splitViewController else { return false }
+                return self.splitViewController === splitViewController &&
+                    splitViewController.viewController(for: .supplementary) === navigationController &&
+                    splitViewController.viewIfLoaded?.window?.isKeyWindow == true &&
+                    splitViewController.transitionCoordinator == nil &&
+                    splitViewController.presentedViewController == nil
+            },
+            returnToChats: { [weak self] in
+                self?.selectRootScreenAndCategory(screen: "chat", category: nil) ?? false
+            }
+        )
+        rootBackGestureCoordinator = coordinator
+        coordinator.install()
+    }
+
     internal var chatNavigationRouteResolver: (UIViewController) -> StackedNavigationRoute = {
         stackedNavigationRoute(for: $0)
     }
@@ -1808,6 +1968,11 @@ extension LeftMenuViewController: UITableViewDelegate {
                 in: splitVC
             )
             applySelectionPresentation(to: splitVC)
+            configureRootBackGesture(
+                navigationController: nvc,
+                rootController: vc,
+                splitViewController: splitVC
+            )
             return true
         }
 
@@ -1832,6 +1997,11 @@ extension LeftMenuViewController: UITableViewDelegate {
         LeftMenuSplitDestinationPreparer.prepareAttached(nvc, targetBounds: supplementaryTargetBounds)
         LeftMenuSplitDestinationPreparer.prepareAttached(svc, targetBounds: secondaryTargetBounds)
         applySelectionPresentation(to: splitVC)
+        configureRootBackGesture(
+            navigationController: nvc,
+            rootController: vc,
+            splitViewController: splitVC
+        )
         return true
     }
     
@@ -1897,6 +2067,11 @@ extension LeftMenuViewController: UITableViewDelegate {
                 in: splitVC
             )
             applySelectionPresentation(to: splitVC)
+            configureRootBackGesture(
+                navigationController: nvc,
+                rootController: vc,
+                splitViewController: splitVC
+            )
             return true
         }
 
@@ -1921,6 +2096,11 @@ extension LeftMenuViewController: UITableViewDelegate {
         LeftMenuSplitDestinationPreparer.prepareAttached(nvc, targetBounds: supplementaryTargetBounds)
         LeftMenuSplitDestinationPreparer.prepareAttached(svc, targetBounds: secondaryTargetBounds)
         applySelectionPresentation(to: splitVC)
+        configureRootBackGesture(
+            navigationController: nvc,
+            rootController: vc,
+            splitViewController: splitVC
+        )
         return true
     }
     

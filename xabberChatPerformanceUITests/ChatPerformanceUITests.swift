@@ -33,6 +33,43 @@ private enum ChatPerformanceArtifactRouteEnvironment {
 }
 
 final class ChatPerformanceUITests: XCTestCase {
+    func testMockChatSearchFindsLocalMessagesAndDisplaysResultsList() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_SEARCH_MOCK_UI_TEST": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let entry = app.buttons["chat.fixture.open_search"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        let input = app.textFields["chat_search_input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("mockneedle\n")
+
+        let count = app.descendants(matching: .any)["chat_search_results_count"]
+        XCTAssertTrue(count.waitForExistence(timeout: 15))
+        let mode = app.descendants(matching: .any)["chat_search_view_mode_control"]
+        let foundMode = mode.waitForExistence(timeout: 10)
+        if !foundMode {
+            XCTFail("Search mode control unavailable after searching for mock messages")
+            return
+        }
+        XCTAssertTrue(mode.isHittable)
+        mode.tap()
+        let list = app.descendants(matching: .any)["chat_search_results_list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        let rows = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat_search_result_row."))
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 10))
+        let labels = [rows.element(boundBy: 0).label, rows.element(boundBy: 1).label]
+        XCTAssertTrue(labels.contains(where: { $0.contains("mockneedle later message") }))
+        XCTAssertTrue(labels.contains(where: { $0.contains("mockneedle earlier message") }))
+    }
     private enum SkeletonAcknowledgementIPC {
         static let tokenLaunchArgument =
             "--xabber-chat-open-skeleton-ack-token"
@@ -69,6 +106,136 @@ final class ChatPerformanceUITests: XCTestCase {
             ])
         XCTAssertThrowsError(try ChatPerformanceArtifactRouteEnvironment
             .routeBoundValues(matrixRouteCode: "N01-r5"))
+    }
+
+    func testOfflineBotCatalogShowsBadgeAndInsertsCommand() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let avatar = app.buttons["chat_navigation_avatar_button"]
+        XCTAssertTrue(avatar.waitForExistence(timeout: 10))
+        XCTAssertTrue(NSPredicate(format: "label CONTAINS[cd] %@", "Bot")
+            .evaluate(with: avatar), "The bot identity is exposed to VoiceOver")
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let commands = app.buttons["chat-bot-commands"]
+        XCTAssertTrue(commands.waitForExistence(timeout: 5))
+        commands.tap()
+        let help = app.cells.containing(.staticText, identifier: "/help — Help").firstMatch
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        commands.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: help)
+        waitForExpectations(timeout: 5)
+        commands.tap()
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        composer.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: help)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        composer.typeText("x")
+        XCTAssertTrue((composer.value as? String ?? "").contains("x"))
+        composer.typeText(XCUIKeyboardKey.delete.rawValue)
+        commands.tap()
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        help.tap()
+        XCTAssertTrue((composer.value as? String ?? "").contains("/help"))
+    }
+
+    func testOfflineBotKeyboardActionsUsePersistedMessagesAndPreserveDraft() {
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_KEYBOARD_UI_FIXTURE": "1"
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("draft to keep")
+
+        let inline = app.buttons["Fixture inline button"]
+        XCTAssertTrue(inline.waitForExistence(timeout: 10))
+        let secondInline = app.buttons["Fixture second inline button"]
+        XCTAssertTrue(secondInline.waitForExistence(timeout: 5))
+        XCTAssertEqual(inline.frame.minY, secondInline.frame.minY, accuracy: 1)
+        XCTAssertFalse(inline.frame.intersects(secondInline.frame))
+        XCTAssertTrue(inline.isHittable)
+        inline.tap()
+
+        let state = app.staticTexts["chat.bot.fixture.persistence"]
+        XCTAssertTrue(state.waitForExistence(timeout: 5))
+        XCTAssertTrue(waitForLabel(state, containing: "inline=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+
+        if !secondInline.isHittable {
+            app.collectionViews["chat.performance.timeline"].swipeDown()
+        }
+        XCTAssertTrue(secondInline.isHittable)
+        secondInline.tap()
+        XCTAssertTrue(waitForLabel(state, containing: "second=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+
+        let reply = app.buttons["Fixture one-time reply"]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        XCTAssertTrue(reply.isHittable)
+        reply.tap()
+        XCTAssertTrue(waitForLabel(state, containing: "reply=1 receipt=1"), state.label)
+        XCTAssertTrue((composer.value as? String ?? "").contains("draft to keep"))
+        XCTAssertFalse(reply.exists && reply.isHittable)
+    }
+
+    func testMiniAppPresenterOpensSDKPageAndReturnsToChat() throws {
+        let fixtureURL = ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_FIXTURE_URL"] ?? "https://127.0.0.1:18443/app"
+        let health = expectation(description: "HTTPS fixture is available")
+        var fixtureAvailable = false
+        URLSession.shared.dataTask(with: URL(string: "https://127.0.0.1:18443/health")!) { _, response, _ in
+            fixtureAvailable = (response as? HTTPURLResponse)?.statusCode == 200
+            health.fulfill()
+        }.resume()
+        wait(for: [health], timeout: 5)
+        guard fixtureAvailable else {
+            throw XCTSkip("Disposable HTTPS mini-app fixture not available")
+        }
+        app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small"]
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_FIXTURE_URL": fixtureURL
+        ]
+        app.launch()
+        _ = waitForReady(timeout: 20)
+        let open = app.buttons["chat.bot.fixture.open-mini-app"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        let close = app.buttons["bot-mini-app-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 15))
+        let menu = app.buttons["bot-mini-app-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let minimize = app.buttons["bot-mini-app-minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 5))
+        minimize.tap()
+        let resume = app.buttons["bot-mini-app-continue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        resume.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 10))
+        close.tap()
+        XCTAssertTrue(app.textViews["chat.composer.text_field"].waitForExistence(timeout: 10))
     }
 
     func testSmallHistoryOpensWithBoundedFirstFrame() {
@@ -1759,5 +1926,95 @@ final class ChatPerformanceUITests: XCTestCase {
         let predicate = NSPredicate(format: "label CONTAINS %@", text)
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+}
+
+final class GlobalSearchMockUITests: XCTestCase {
+    func testGlobalSearchLoadsMissingMessageFromMockArchive() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture", "--xabber-global-search-native-route", "--xabber-global-search-remote-load"]
+        app.launchEnvironment["XABBER_CHAT_PERFORMANCE_UI_TEST"] = "1"
+        app.launchEnvironment["XABBER_SEARCH_MOCK_UI_TEST"] = "1"
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.staticTexts["fixture.global.native.target-absent"].waitForExistence(timeout: 20), "Target must be absent in Realm before selecting the search result")
+        let searchButton = app.buttons["bottom_search_button"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 15))
+        searchButton.tap()
+        let search = app.textFields["bottom_search_text_field"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("garden")
+        let hit = app.cells["fixture.global.native.result.archive-1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["fixture.global.native.target-loaded"].exists, "The mock archive must not load the target before selection")
+        hit.tap()
+        XCTAssertTrue(app.staticTexts["fixture.global.native.target-loaded"].waitForExistence(timeout: 25), "The mock archive must persist the requested target")
+        let messageID = "global-native-message-42"
+        let primary = "\(messageID)_chat-performance-owner@invalid"
+        let identifier = "chat.message.\(Data(messageID.utf8).base64EncodedString()).\(Data(primary.utf8).base64EncodedString())"
+        let message = app.cells[identifier]
+        XCTAssertTrue(message.waitForExistence(timeout: 20))
+        XCTAssertTrue(message.isHittable, "The exact downloaded message must be visible in the native chat")
+    }
+
+    func testGlobalSearchOpensExactMessageInNativeChat() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture", "--xabber-global-search-native-route"]
+        app.launchEnvironment["XABBER_CHAT_PERFORMANCE_UI_TEST"] = "1"
+        app.launchEnvironment["XABBER_SEARCH_MOCK_UI_TEST"] = "1"
+        app.launch()
+        defer { app.terminate() }
+
+        let searchButton = app.buttons["bottom_search_button"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 20))
+        searchButton.tap()
+        let search = app.textFields["bottom_search_text_field"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("garden")
+        let hit = app.cells["fixture.global.native.result.archive-1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 15))
+        hit.tap()
+        let messageID = "global-native-message-42"
+        let primary = "\(messageID)_chat-performance-owner@invalid"
+        let identifier = "chat.message.\(Data(messageID.utf8).base64EncodedString()).\(Data(primary.utf8).base64EncodedString())"
+        let message = app.cells[identifier]
+        XCTAssertTrue(message.waitForExistence(timeout: 20))
+        XCTAssertTrue(message.isHittable, "The exact selected message must be visible in the native chat")
+    }
+
+    func testGlobalSearchShowsMockArchiveHitAndClearsResults() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--xabber-chat-performance-fixture", "small", "--xabber-global-search-ui-fixture"]
+        app.launchEnvironment["XABBER_CHAT_PERFORMANCE_UI_TEST"] = "1"
+        app.launchEnvironment["XABBER_SEARCH_MOCK_UI_TEST"] = "1"
+        app.launch()
+        defer { app.terminate() }
+
+        let search = app.searchFields["fixture.global.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText("garden")
+        let hit = app.cells["fixture.global.result.archive-1"]
+        XCTAssertTrue(hit.waitForExistence(timeout: 10))
+        hit.tap()
+        let timeline = app.collectionViews["chat.performance.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 15))
+        let target = Data("chat-performance-exact-target".utf8).base64EncodedString()
+        let message = app.cells["chat.message.\(target).\(target)"]
+        let positioned = app.staticTexts["fixture.global.chat.positioned.archive-1"]
+        XCTAssertTrue(positioned.waitForExistence(timeout: 15))
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertTrue(message.isHittable, "The selected message must be visible in the chat")
+        XCTAssertTrue(timeline.frame.intersects(message.frame))
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        let clear = app.buttons["fixture.global.clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        XCTAssertFalse(hit.exists)
     }
 }

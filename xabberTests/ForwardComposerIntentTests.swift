@@ -51,6 +51,20 @@ final class ForwardComposerIntentTests: XCTestCase {
         XCTAssertEqual(chat.composerForwardIntent, .forward)
     }
 
+    func testSelectionReplyUsesDisplayedOrderForEqualTimestampMessages() throws {
+        let chat = try makeController()
+        var first = makeSwipeRow(in: chat)
+        first.primary = "displayed-first"
+        var second = makeSwipeRow(in: chat)
+        second.primary = "displayed-second"
+        chat.datasource = [first, second]
+        chat.forwardedIds.accept(["displayed-second", "displayed-first"])
+
+        chat.selectionPanel(onReply: chat.xabberInputView.selectionPanel)
+
+        XCTAssertEqual(chat.attachedMessagesIds.value, ["displayed-first", "displayed-second"])
+    }
+
     func testOwnMentionCombiningCharactersRoundTripScalarWireAndUTF16ComposerRanges() throws {
         try assertOwnMentionRange(
             body: "e\u{301} & @A\u{301}", mention: "@A\u{301}",

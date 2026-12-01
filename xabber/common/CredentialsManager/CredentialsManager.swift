@@ -87,14 +87,34 @@ class CredentialsManager: NSObject {
 
     static let hostedXCTestServiceSuffix = ".hosted-xctest"
 
+    #if DEBUG || CHAT_PERFORMANCE_LAB
+    static func isSearchMockFixture(environment: [String: String], arguments: [String]) -> Bool {
+        guard environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1",
+              environment["XABBER_CHAT_PERFORMANCE_UI_TEST"] == "1",
+              environment["XABBER_DISABLE_ACCOUNT_AUTOCONNECT"] == nil,
+              environment["XABBER_ISOLATED_STORAGE"] == nil,
+              arguments.filter({ $0 == "--xabber-chat-performance-fixture" }).count == 1,
+              let index = arguments.firstIndex(of: "--xabber-chat-performance-fixture"),
+              arguments.indices.contains(index + 1), arguments[index + 1] == "small" else { return false }
+        return true
+    }
+    #endif
+
     static func resolvedCredentialsStore(
         base: CredentialsStore,
         environment: [String: String] = ProcessInfo.processInfo.environment,
+        arguments: [String] = ProcessInfo.processInfo.arguments,
         processIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier
     ) -> CredentialsStore {
         // The test-only service must be stable between hosted test processes so
         // their cleanup can reach prior test data without ever reaching the app service.
         _ = processIdentifier
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if isSearchMockFixture(environment: environment, arguments: arguments) {
+            return CredentialsStore(uniqueServiceName: base.uniqueServiceName + ".search-mock-ui",
+                                    uniqueAccessGroup: "xabber.search.mock-ui.preferences")
+        }
+        #endif
         guard HostedXCTestIsolationPolicy.isEnabled(environment: environment) else {
             return base
         }
@@ -146,7 +166,15 @@ class CredentialsManager: NSObject {
     }
 
     static func uniqueKeychainAccessGroup() -> String {
-        resolvedKeychainAccessGroup(
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if isSearchMockFixture(environment: ProcessInfo.processInfo.environment, arguments: ProcessInfo.processInfo.arguments),
+           let configured = Bundle.main.object(forInfoDictionaryKey: keychainAccessGroupInfoKey) as? String,
+           let prefix = configured.split(separator: ".").first,
+           let bundleID = Bundle.main.bundleIdentifier {
+            return "\(prefix).\(bundleID)"
+        }
+        #endif
+        return resolvedKeychainAccessGroup(
             infoDictionary: Bundle.main.infoDictionary ?? [:],
             legacyAccessGroup: uniqueAccessGroup()
         )
@@ -764,6 +792,7 @@ class CredentialsManager: NSObject {
     /// Independent from the retired backend's `state-v1` item: equal-sized
     /// private scalars are never reinterpreted as native Ed25519 seeds.
     static let omemo2StateNamespace = "xabbercryptoswift-state-v2"
+    private static let scheduledOMEMO2PreviewNamespace = "scheduled-preview-key-v1"
 
     private func omemo2StateQuery(for jid: String, namespace: String = CredentialsManager.omemo2StateNamespace) -> [String: Any] {
         var query: [String: Any] = [
@@ -817,11 +846,29 @@ class CredentialsManager: NSObject {
         guard status == errSecSuccess else { throw OMEMO2KeychainError.operationFailed(status) }
     }
 
+    final func scheduledOMEMO2PreviewKey(for jid: String, create: Bool) throws -> Data? {
+        let namespace = Self.scheduledOMEMO2PreviewNamespace
+        if let existing = try loadOMEMO2State(for: jid, namespace: namespace) { return existing }
+        guard create else { return nil }
+        var data = Data(count: 32)
+        let randomStatus = data.withUnsafeMutableBytes { bytes in
+            SecRandomCopyBytes(kSecRandomDefault, bytes.count, bytes.baseAddress!)
+        }
+        guard randomStatus == errSecSuccess else { throw OMEMO2KeychainError.operationFailed(randomStatus) }
+        var item = omemo2StateQuery(for: jid, namespace: namespace)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem { return try loadOMEMO2State(for: jid, namespace: namespace) }
+        guard status == errSecSuccess else { throw OMEMO2KeychainError.operationFailed(status) }
+        return data
+    }
+
     public final func removeOMEMO2State(for jid: String) throws {
         // Account teardown revokes both generations, while routine reads and
         // writes remain exclusively in the native backend namespace.
         var firstFailure: OSStatus?
-        for namespace in [Self.omemo2StateNamespace, "state-v1"] {
+        for namespace in [Self.omemo2StateNamespace, "state-v1", Self.scheduledOMEMO2PreviewNamespace] {
             let status = SecItemDelete(omemo2StateQuery(for: jid, namespace: namespace) as CFDictionary)
             if status != errSecSuccess && status != errSecItemNotFound && firstFailure == nil {
                 firstFailure = status

@@ -28,7 +28,219 @@ extension Notification.Name {
     static let privacyProxyAvailabilityDidChange = Notification.Name("privacyProxyAvailabilityDidChange")
 }
 
+
+/// Persist only authoritative archive disco snapshots. The shared lock covers
+/// read-modify-write of the owner dictionary across manager instances.
+final class ArchiveDiscoSnapshotCache {
+    static let key = "archiveDiscoSnapshots"
+    static let searchFeature = "urn:xmpp:mam:2:search"
+    private static let lock = NSLock()
+    private let defaults: UserDefaults?
+    private struct Snapshot: Codable {
+        let features: [String]
+        let fetchedAt: Date
+    }
+
+    init(defaults: UserDefaults? = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())) {
+        self.defaults = defaults
+    }
+
+    private func storageKey(owner: String) -> String {
+        [SettingManager.KeyScope.messageArchive.rawValue, Self.key, owner].prp()
+    }
+
+    private func snapshots(owner: String) -> [String: Snapshot] {
+        guard let string = defaults?.string(forKey: storageKey(owner: owner)),
+              let data = string.data(using: .utf8),
+              let result = try? JSONDecoder().decode([String: Snapshot].self, from: data) else {
+            return [:]
+        }
+        return result
+    }
+
+    func support(owner: String, archive: String, now: Date = Date()) -> Bool? {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        guard let snapshot = snapshots(owner: owner)[archive] else { return nil }
+        let age = now.timeIntervalSince(snapshot.fetchedAt)
+        guard age >= 0, age < 30 * 24 * 60 * 60 else { return nil }
+        return snapshot.features.contains(Self.searchFeature)
+    }
+
+    func store(owner: String, archive: String, features: [String], now: Date = Date()) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        var values = snapshots(owner: owner)
+        values[archive] = Snapshot(features: Array(Set(features)).sorted(), fetchedAt: now)
+        guard let data = try? JSONEncoder().encode(values),
+              let value = String(data: data, encoding: .utf8) else { return }
+        defaults?.set(value, forKey: storageKey(owner: owner))
+    }
+
+    func remove(owner: String, archive: String) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        var values = snapshots(owner: owner)
+        values.removeValue(forKey: archive)
+        guard let data = try? JSONEncoder().encode(values),
+              let value = String(data: data, encoding: .utf8) else { return }
+        defaults?.set(value, forKey: storageKey(owner: owner))
+    }
+}
+
 class ServerDiscoManager: AbstractXMPPManager {
+
+    private struct ArchiveSearchDiscovery {
+        let archive: String
+        var completions: [(Bool?) -> Void]
+    }
+    private let archiveDiscoveryLock = NSRecursiveLock()
+    private let archiveDiscoCache = ArchiveDiscoSnapshotCache()
+    private var archiveSearchDiscovery: [String: ArchiveSearchDiscovery] = [:]
+    private var archiveSearchDiscoveryClosed = false
+
+    /// A nil result denotes a temporary discovery failure, not absence.
+    func resolveArchiveSearchSupport(stream: XMPPStream, archive: String,
+                                     completion: @escaping (Bool?) -> Void) {
+        guard let address = XMPPJID(string: archive)?.bareJID,
+              stream.isAuthenticated else {
+            completion(nil)
+            return
+        }
+        let bare = address.bare
+        archiveDiscoveryLock.lock()
+        guard !archiveSearchDiscoveryClosed else {
+            archiveDiscoveryLock.unlock()
+            completion(nil)
+            return
+        }
+        if let cached = archiveDiscoCache.support(owner: owner, archive: bare) {
+            archiveDiscoveryLock.unlock()
+            completion(cached)
+            return
+        }
+        if let existingID = archiveSearchDiscovery.first(where: { $0.value.archive == bare })?.key {
+            archiveSearchDiscovery[existingID]?.completions.append(completion)
+            archiveDiscoveryLock.unlock()
+            return
+        }
+        let id = stream.generateUUID
+        archiveSearchDiscovery[id] = ArchiveSearchDiscovery(archive: bare, completions: [completion])
+        archiveDiscoveryLock.unlock()
+        stream.send(XMPPIQ(iqType: .get, to: address, elementID: id,
+                           child: DDXMLElement(name: "query", xmlns: "http://jabber.org/protocol/disco#info")))
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15) { [weak self] in
+            self?.finishArchiveSearchDiscovery(id: id, support: nil)
+        }
+    }
+
+    func invalidateArchiveSearchSupport(archive: String) {
+        guard let bare = XMPPJID(string: archive)?.bare else { return }
+        archiveDiscoveryLock.lock()
+        let ids = archiveSearchDiscovery.filter { $0.value.archive == bare }.map { $0.key }
+        let callbacks = ids.flatMap { archiveSearchDiscovery.removeValue(forKey: $0)?.completions ?? [] }
+        archiveDiscoCache.remove(owner: owner, archive: bare)
+        archiveDiscoveryLock.unlock()
+        callbacks.forEach { $0(nil) }
+    }
+
+    private func finishArchiveSearchDiscovery(id: String, support: Bool?) {
+        archiveDiscoveryLock.lock()
+        let callbacks = archiveSearchDiscovery.removeValue(forKey: id)?.completions ?? []
+        archiveDiscoveryLock.unlock()
+        callbacks.forEach { $0(support) }
+    }
+
+    private func readArchiveSearchDiscovery(_ iq: XMPPIQ) -> Bool {
+        guard let id = iq.elementID else { return false }
+        archiveDiscoveryLock.lock()
+        guard let pending = archiveSearchDiscovery[id] else {
+            archiveDiscoveryLock.unlock()
+            return false
+        }
+        guard iq.from?.bare == pending.archive else {
+            archiveDiscoveryLock.unlock()
+            return false
+        }
+        if iq.iqType == .error {
+            let callbacks = archiveSearchDiscovery.removeValue(forKey: id)?.completions ?? []
+            archiveDiscoveryLock.unlock()
+            callbacks.forEach { $0(nil) }
+            return true
+        }
+        guard iq.iqType == .result,
+              let query = iq.element(forName: "query", xmlns: "http://jabber.org/protocol/disco#info"),
+              query.attributeStringValue(forName: "node") == nil else {
+            archiveDiscoveryLock.unlock()
+            return false
+        }
+        let features = query.elements(forName: "feature").compactMap {
+            $0.attributeStringValue(forName: "var")
+        }
+        archiveDiscoCache.store(owner: owner, archive: pending.archive, features: features)
+        let callbacks = archiveSearchDiscovery.removeValue(forKey: id)?.completions ?? []
+        archiveDiscoveryLock.unlock()
+        let supported = features.contains(ArchiveDiscoSnapshotCache.searchFeature)
+        callbacks.forEach { $0(supported) }
+        return true
+    }
+
+    func closeArchiveSearchDiscovery() {
+        archiveDiscoveryLock.lock()
+        archiveSearchDiscoveryClosed = true
+        let callbacks = archiveSearchDiscovery.values.flatMap { $0.completions }
+        archiveSearchDiscovery.removeAll()
+        archiveDiscoveryLock.unlock()
+        callbacks.forEach { $0(nil) }
+    }
+
+    func cancelArchiveSearchDiscovery() {
+        archiveDiscoveryLock.lock()
+        let callbacks = archiveSearchDiscovery.values.flatMap { $0.completions }
+        archiveSearchDiscovery.removeAll()
+        archiveDiscoveryLock.unlock()
+        callbacks.forEach { $0(nil) }
+    }
+
+    private let botDiscoveryLock = NSLock()
+    private var botDiscoveryRequests: [String: String] = [:]
+    var botDiscoveryTimeoutScheduler: (@escaping () -> Void) -> Void = { callback in
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 15,
+                                                        execute: DispatchWorkItem(block: callback))
+    }
+
+    private func scheduleBotDiscoveryTimeout(id: String) {
+        botDiscoveryTimeoutScheduler { [weak self] in
+            guard let self else { return }
+            self.botDiscoveryLock.lock()
+            self.botDiscoveryRequests.removeValue(forKey: id)
+            self.botDiscoveryLock.unlock()
+        }
+    }
+
+    static func containsBotIdentity(_ iq: XMPPIQ) -> Bool {
+        guard iq.iqType == .result,
+              let query = iq.element(forName: "query", xmlns: "http://jabber.org/protocol/disco#info") else {
+            return false
+        }
+        return query.elements(forName: "identity").contains {
+            ($0.xmlns() ?? query.xmlns()) == "http://jabber.org/protocol/disco#info" &&
+            $0.attributeStringValue(forName: "category") == "client" &&
+            $0.attributeStringValue(forName: "type") == "bot"
+        }
+    }
+
+    func observeBotIdentity(_ iq: XMPPIQ) {
+        guard iq.iqType == .result || iq.iqType == .error,
+              let id = iq.elementID, let from = iq.from else { return }
+        botDiscoveryLock.lock()
+        let expected = botDiscoveryRequests[id]
+        let matches = expected == from.full
+        if matches { botDiscoveryRequests.removeValue(forKey: id) }
+        botDiscoveryLock.unlock()
+        guard matches, Self.containsBotIdentity(iq) else { return }
+        AccountManager.shared.find(for: owner)?.presences.confirmBot(jid: from.bare)
+    }
 
     enum PrivacyProxyDiscovery: Equatable {
         case unknown
@@ -109,6 +321,7 @@ class ServerDiscoManager: AbstractXMPPManager {
     private var accountOwnerCapabilityGeneration: UInt64 = 0
     private var accountOwnerCapabilityDiscovery: AccountOwnerCapabilityDiscovery?
     private weak var accountOwnerCapabilityStream: XMPPStream?
+    private var isDeinitializing = false
 
     var accountOwnerCapabilityGraceInterval = ServerDiscoManager.defaultAccountOwnerCapabilityGraceInterval
 
@@ -144,6 +357,10 @@ class ServerDiscoManager: AbstractXMPPManager {
     }
 
     deinit {
+        isDeinitializing = true
+        // Publish an owner-only snapshot before the base deinitializer skips
+        // clearSession; the notification closure does not retain this manager.
+        resetGroupServiceDiscovery()
         cloudDiscoveryLock.lock()
         let timeoutWorkItem = activeCloudDiscoveryQuery?.timeoutWorkItem
         let graceWorkItem = accountOwnerCapabilityDiscovery?.graceWorkItem
@@ -156,10 +373,17 @@ class ServerDiscoManager: AbstractXMPPManager {
 
     open func register(_ module: AbstractXMPPManager) {
         module.namespaces().forEach { feature in
-            if !features.contains(feature) {
-                clientFeatures.append(feature)
-            }
+            registerClientFeature(feature)
         }
+    }
+
+    func registerClientFeature(_ feature: String) {
+        guard !feature.isEmpty, !clientFeatures.contains(feature) else { return }
+        clientFeatures.append(feature)
+    }
+
+    func registerBotWebAppFeature(enabled: Bool) {
+        if enabled { registerClientFeature(BotWebAppLaunch.namespace) }
     }
 
     open func configure(_ xmppStream: XMPPStream) {
@@ -348,6 +572,7 @@ class ServerDiscoManager: AbstractXMPPManager {
 
     override func read(withIQ iq: XMPPIQ) -> Bool {
         switch true {
+        case readArchiveSearchDiscovery(iq): return true
         case readIdentityRequest(withIQ: iq): return true
         case readFeatureError(withIQ: iq): return true
         case readFeatures(withIQ: iq): return true
@@ -1175,7 +1400,11 @@ class ServerDiscoManager: AbstractXMPPManager {
         } else if authoritative {
             XMPPMessageScheduleManager.saveAvailability(owner: owner, isAvailable: false)
         }
-        AccountManager.shared.find(for: owner)?.messageSchedule.checkAvailability()
+        AccountManager.shared.find(for: owner)?.action { account, _ in
+            account.messageSchedule.checkAvailability()
+            account.messageSchedule.requestSessionRefresh()
+            account.refreshScheduledMessagesIfReady()
+        }
     }
 
     private func saveReliableMessageDeliverySettings(_ node: String) {
@@ -1208,9 +1437,10 @@ class ServerDiscoManager: AbstractXMPPManager {
     }
 
 //    Identity block
-    open func sendIdentity(_ xmppStream: XMPPStream, to jid: XMPPJID?, for elementId: String) {
+    open func sendIdentity(_ xmppStream: XMPPStream, to jid: XMPPJID?, for elementId: String,
+                           node: String? = nil) {
         let query = DDXMLElement(name: "query", xmlns: "http://jabber.org/protocol/disco#info")
-        query.addAttribute(withName: "node", stringValue: "https://www.xabber.com/clients/xabber/ios")
+        if let node { query.addAttribute(withName: "node", stringValue: node) }
         let identity = DDXMLElement.element(withName: "identity") as! DDXMLElement
         identity.addAttribute(withName: "category", stringValue: "client")
         identity.addAttribute(withName: "name", stringValue: ServerDiscoManager.clientName)
@@ -1230,8 +1460,9 @@ class ServerDiscoManager: AbstractXMPPManager {
             if iq.element(forName: "query")?.xmlns() == "http://jabber.org/protocol/disco#info" {
                 guard let from = iq.from else { return false }
                 guard let elementId = iq.elementID else { return false }
+                let requestedNode = iq.element(forName: "query")?.attributeStringValue(forName: "node")
                 AccountManager.shared.find(for: self.owner)?.action({ user, stream in
-                    user.disco.sendIdentity(stream, to: from, for: elementId)
+                    user.disco.sendIdentity(stream, to: from, for: elementId, node: requestedNode)
                 })
                 return true
             }
@@ -1261,6 +1492,30 @@ class ServerDiscoManager: AbstractXMPPManager {
         requestIdentity(xmppStream, for: jid, node: [node, ver].joined(separator: "#"))
     }
 
+    /// Probe the bare JID even before subscription or resource presence exists.
+    func requestBotIdentity(_ stream: XMPPStream, jid: String) {
+        guard stream.isAuthenticated, let bare = XMPPJID(string: jid)?.bare,
+              let target = XMPPJID(string: bare) else { return }
+        let id = stream.generateUUID
+        botDiscoveryLock.lock()
+        guard !botDiscoveryRequests.values.contains(target.full) else {
+            botDiscoveryLock.unlock()
+            return
+        }
+        botDiscoveryRequests[id] = target.full
+        botDiscoveryLock.unlock()
+        let query = DDXMLElement(name: "query", xmlns: "http://jabber.org/protocol/disco#info")
+        queryIds.insert(id)
+        stream.send(XMPPIQ(iqType: .get, to: target, elementID: id, child: query))
+        scheduleBotDiscoveryTimeout(id: id)
+    }
+
+    func clearBotDiscoveryRequests() {
+        botDiscoveryLock.lock()
+        botDiscoveryRequests.removeAll()
+        botDiscoveryLock.unlock()
+    }
+
     func requestIdentity(_ xmppStream: XMPPStream, for jid: XMPPJID, node: String? = nil) {
         if isResourseCached(for: jid) { return }
         let elementId = xmppStream.generateUUID
@@ -1270,14 +1525,20 @@ class ServerDiscoManager: AbstractXMPPManager {
             query.addAttribute(withName: "node", stringValue: node)
         }
         let iq = XMPPIQ(iqType: .get, to: jid, elementID: elementId, child: query)
+        botDiscoveryLock.lock()
+        botDiscoveryRequests[elementId] = jid.full
+        botDiscoveryLock.unlock()
         xmppStream.send(iq)
         self.queryIds.insert(elementId)
+        scheduleBotDiscoveryTimeout(id: elementId)
     }
 
     func requestIdentityForAllResources(_ xmppStream: XMPPStream, for jid: String) {
         do {
             let realm = try WRealm.safe()
-            realm.objects(ResourceStorageItem.self).filter("owner == %@ AND jid == %@", self.owner, jid).forEach {
+            realm.objects(ResourceStorageItem.self).filter(
+                "owner == %@ AND jid == %@ AND statusExt != %@", self.owner, jid, ResourceStorageItem.pendingGroupStatusExt
+            ).forEach {
                 if let jid = XMPPJID(string: jid, resource: $0.resource) {
                     requestIdentity(xmppStream, for: jid) // fail when resources not found
                 }
@@ -1288,7 +1549,12 @@ class ServerDiscoManager: AbstractXMPPManager {
     }
 
     override func clearSession() {
+        // The base deinitializer reaches this override after teardown has started.
+        // Scheduling disconnect work here would form a weak reference to a deallocating object.
+        guard !isDeinitializing else { return }
         cancelCloudDiscoveryForDisconnect()
+        cancelArchiveSearchDiscovery()
+        clearBotDiscoveryRequests()
         queryIds.removeAll()
     }
 

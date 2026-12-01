@@ -367,9 +367,9 @@ final class ForwardReceiveRouteIntegrationTests: XCTestCase {
             "<replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-10-08T11:00:00Z'/>"))
         let notification = try XMPPMessage(xmlString: """
         <message xmlns='jabber:client' from='\(owner)' to='\(owner)' type='headline'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(peer)'
-                   type='urn:xabber:chat' id='carrier-archive' version='2'>
-            \(replacement.xmlString)
+          <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(peer)' version='2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='carrier-archive'/>
+            <replacement>\(replacement.xmlString)</replacement>
           </replace>
         </message>
         """)

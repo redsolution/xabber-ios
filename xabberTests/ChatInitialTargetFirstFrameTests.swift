@@ -113,7 +113,7 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
     }
 
     @MainActor
-    func testTimeoutReinstallsTheActualSkeletonDatasource() {
+    func testExactTargetTimeoutRetainsOwnershipWithoutInstallingPlaceholders() {
         let controller = ChatViewController()
         controller.owner = owner
         controller.jid = jid
@@ -123,28 +123,19 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
             targetBounds: CGRect(x: 0, y: 0, width: 390, height: 844),
             completion: {}
         )
-        controller.datasource[0].isFakeMessage = false
-        controller.showSkeletonObserver.accept(false)
-
         controller.stackedNavigationPresentationPreparationDidTimeOut()
 
-        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
         XCTAssertFalse(controller.canLoadDatasource)
-        XCTAssertEqual(
-            controller.datasource.map(\.primary),
-            ChatSkeletonTemplate.descriptors.map(\.primary)
-        )
-        XCTAssertTrue(
-            controller.datasource.allSatisfy(\.isFakeMessage),
-            "A timeout must restore fake rows, not only flip the skeleton relay"
-        )
+        XCTAssertTrue(controller.datasource.isEmpty)
+        XCTAssertNotNil(controller.initialTargetFirstFrameContext)
     }
 
     @MainActor
     func testTimeoutPreservesCurrentGenerationAlignedFrame() {
         let controller = makePreparingController(archivedID: "200")
         let request = try! XCTUnwrap(controller.pendingOpenMessageRequest)
-        controller.datasource[0].isFakeMessage = false
+        controller.datasource = [makeDatasource()]
         controller.showSkeletonObserver.accept(false)
         controller.canLoadDatasource = true
         controller.initialTargetFirstFrameContext?.markAlignedFrameCommitted(
@@ -165,7 +156,7 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
     func testTimeoutRejectsAlignedFrameFromStaleApplyGeneration() {
         let controller = makePreparingController(archivedID: "200")
         let request = try! XCTUnwrap(controller.pendingOpenMessageRequest)
-        controller.datasource[0].isFakeMessage = false
+        controller.datasource = [makeDatasource()]
         controller.showSkeletonObserver.accept(false)
         controller.canLoadDatasource = true
         controller.initialTargetFirstFrameContext?.markAlignedFrameCommitted(
@@ -178,13 +169,10 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
 
         controller.stackedNavigationPresentationPreparationDidTimeOut()
 
-        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
         XCTAssertFalse(controller.canLoadDatasource)
-        XCTAssertEqual(
-            controller.datasource.map(\.primary),
-            ChatSkeletonTemplate.descriptors.map(\.primary)
-        )
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+        XCTAssertNil(controller.committedTimelineScope())
+        XCTAssertEqual(controller.datasource.map(\.primary), ["target-primary"])
     }
 
     func testRetargetPreservesPreparationCompletion() {
@@ -464,6 +452,53 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
             offsetBeforeCompletion,
             accuracy: 0.001
         )
+    }
+
+    @MainActor
+    func testLateAtomicCommitRearmsFirstFrameReceiptAfterEarlyOuterReceipt() throws {
+        let controller = ChatViewController()
+        controller.owner = owner
+        controller.jid = jid
+        controller.conversationType = conversationType
+        controller.ownerSender = Sender(id: owner, displayName: owner)
+        controller.opponentSender = Sender(id: jid, displayName: jid)
+        controller.loadViewIfNeeded()
+        controller.cancelStackedNavigationPresentationPreparation()
+        controller.isStackedNavigationPresentationPreparationCancelled = false
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.datasource = [makeDatasource()]
+        controller.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: controller.datasource)
+        controller.showSkeletonObserver.accept(false)
+        controller.loadDatasourceObserver.accept(true)
+        controller.messagesCollectionView.reloadData()
+        controller.view.layoutIfNeeded()
+        let request = makeRequest(archivedID: "200")
+        var preparationCount = 0
+        controller.pendingOpenMessageRequest = request
+        controller.initialTargetFirstFrameContext = ChatInitialTargetFirstFrameContext(request: request) {
+            preparationCount += 1
+        }
+        controller.isPreparingStackedNavigationPresentation = true
+        let generation = controller.archiveWindowApplyGeneration
+
+        // The outer presentation completion arrives before the async
+        // collection transaction has published its aligned viewport.
+        controller.completeInitialTargetFirstFrameIfNeeded(request: request, applyGeneration: generation)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        controller.initialTargetFirstFrameContext?.markAlignedFrameCommitted(
+            request: request, positionedPrimary: "target-primary",
+            applyGeneration: generation, datasourceGeneration: controller.scrollResidentMetadataGeneration)
+        var receipt: (() -> Void)?
+        controller.scheduleCommittedInitialTargetFirstFrameReceipt(request: request, applyGeneration: generation) {
+            receipt = $0
+        }
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+
+        try XCTUnwrap(receipt)()
+        XCTAssertNil(controller.pendingOpenMessageRequest)
+        XCTAssertEqual(preparationCount, 1)
+        receipt?()
+        XCTAssertEqual(preparationCount, 1)
     }
 
     @MainActor
@@ -784,12 +819,171 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
         XCTAssertEqual(
             controller.initialTargetFirstFrameContext?.request,
             request,
-            "Timeout may release navigation, but the skeleton must retain target ownership until a correct frame commits"
+            "Timeout may release navigation, but the pending target still owns the next aligned frame"
         )
         XCTAssertFalse(
             controller.initialTargetFirstFrameContext?
                 .isAwaitingPreparationCompletion ?? true
         )
+    }
+
+    @MainActor
+    func testUnreadBoundaryStackedPreparationKeepsPendingTargetInsteadOfCachedLatestTail() async throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: "UnreadBoundaryCachedTail-\(UUID())")
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let previousUsers = AccountManager.shared.users
+        let accountOwner = "unread-tail-\(UUID().uuidString.lowercased())@example.org"
+        let account = Account(jid: accountOwner, queue: DispatchQueue(label: "UnreadBoundaryCachedTail-account"))
+        AccountManager.shared.users = previousUsers + [account]
+        defer {
+            account.messages.updateSendingMessagesTimer?.invalidate()
+            account.messages.updateSendingMessagesTimer = nil
+            AccountManager.shared.users = previousUsers
+        }
+        let realm = try WRealm.safe()
+        let rows: [MessageStorageItem] = (0..<12).map { index in
+            let row = MessageStorageItem()
+            row.owner = accountOwner
+            row.opponent = jid
+            row.conversationType = conversationType
+            row.messageId = "unread-tail-\(index)"
+            row.primary = MessageStorageItem.genPrimary(messageId: row.messageId, owner: accountOwner)
+            row.archivedId = "stanza-\(index)"
+            row.mamArchiveId = "cursor-\(index)"
+            row.historyPositionOrdinal = Int64(index + 1)
+            row.date = Date(timeIntervalSince1970: 1_700_000_000 + Double(index))
+            row.sentDate = row.date
+            row.outgoing = index != 9 && index != 11
+            row.body = "Cached unread context \(index)"
+            row.legacyBody = row.body
+            row.state = .deliver
+            return row
+        }
+        let boundary = rows[8]
+        let newest = try XCTUnwrap(rows.last)
+        let chat = LastChatsStorageItem()
+        chat.primary = LastChatsStorageItem.genPrimary(jid: jid, owner: accountOwner,
+            conversationType: conversationType)
+        chat.owner = accountOwner
+        chat.jid = jid
+        chat.conversationType = conversationType
+        chat.lastMessage = newest
+        chat.lastMessageId = newest.messageId
+        chat.messageDate = newest.date
+        chat.isInitialArchiveLoaded = true
+        chat.archiveSyncHead = .init(stanzaID: newest.archivedId, messageID: newest.messageId,
+            awaitsFirstPage: false)
+        try realm.write {
+            realm.add(rows)
+            realm.add(chat)
+        }
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+
+        // Control: without a pending request the same clean sync head and local
+        // rows paint the bounded latest tail synchronously during preparation,
+        // so the fixture itself is proven able to produce the end-of-chat frame.
+        let control = ChatViewController()
+        control.owner = accountOwner
+        control.jid = jid
+        control.conversationType = conversationType
+        var controlCompletionCount = 0
+        control.prepareForStackedNavigationPresentation(targetBounds: bounds) {
+            controlCompletionCount += 1
+        }
+        XCTAssertEqual(
+            controlCompletionCount,
+            1,
+            "The clean-head fixture must paint the cached latest frame when no request is pending"
+        )
+        XCTAssertEqual(
+            control.datasource.filter { !$0.isFakeMessage }.map(\.primary),
+            rows.map(\.primary)
+        )
+        XCTAssertEqual(
+            control.datasource.last(where: { !$0.isFakeMessage })?.primary,
+            newest.primary
+        )
+        XCTAssertFalse(control.showSkeletonObserver.value)
+        control.stopArchiveEnginePresentationSubscription()
+
+        // Regression: a real initial-unread-boundary request owns the first
+        // frame. The exact proof stays unavailable (no verified window ever
+        // arrives), so the cached tail must neither paint nor complete.
+        let controller = ChatViewController()
+        controller.owner = accountOwner
+        controller.jid = jid
+        controller.conversationType = conversationType
+        defer { controller.stopArchiveEnginePresentationSubscription() }
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: boundary.archivedId)
+        XCTAssertEqual(request.source, .initialUnreadBoundary)
+        let boundaryCursor = try XCTUnwrap(ArchiveCursor(rawValue: boundary.mamArchiveId))
+        XCTAssertEqual(request.anchor.archiveCursor, boundaryCursor)
+        controller.pendingOpenMessageRequest = request
+
+        let barrierEntered = expectation(description: "the local mapping queue is held before preparation")
+        let releaseMapping = DispatchSemaphore(value: 0)
+        controller.datasetMappingQueue.async(flags: .barrier) {
+            barrierEntered.fulfill()
+            _ = releaseMapping.wait(timeout: .now() + 5)
+        }
+        defer { releaseMapping.signal() }
+        await fulfillment(of: [barrierEntered], timeout: 3)
+
+        var completionCount = 0
+        controller.prepareForStackedNavigationPresentation(targetBounds: bounds) {
+            completionCount += 1
+        }
+
+        XCTAssertEqual(
+            completionCount,
+            0,
+            "Navigation must wait for the verified unread target, not the cached tail"
+        )
+        XCTAssertTrue(controller.isPreparingStackedNavigationPresentation)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
+        XCTAssertTrue(
+            controller.initialTargetFirstFrameContext?.isAwaitingPreparationCompletion ?? false
+        )
+        XCTAssertEqual(controller.archiveWindowIntent?.locator, .firstUnread(after: boundaryCursor))
+        XCTAssertEqual(controller.archiveWindowTargetOpenRequest, request)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.canLoadDatasource)
+        XCTAssertTrue(
+            controller.datasource.isEmpty,
+            "The pending unread target forbids painting the end-of-chat frame"
+        )
+        XCTAssertNil(controller.committedTimelineScope())
+
+        controller.commitCachedLatestOpeningFrameIfAvailable()
+
+        XCTAssertEqual(completionCount, 0)
+        XCTAssertTrue(
+            controller.datasource.isEmpty,
+            "The cached-latest fast path must reject a pending exact request"
+        )
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
+
+        let drained = expectation(description: "the held mapping and its main-queue callbacks have drained")
+        controller.datasetMappingQueue.async(flags: .barrier) {
+            DispatchQueue.main.async { drained.fulfill() }
+        }
+        releaseMapping.signal()
+        await fulfillment(of: [drained], timeout: 5)
+
+        XCTAssertEqual(
+            completionCount,
+            0,
+            "No delayed cache read may complete the unread boundary preparation"
+        )
+        XCTAssertTrue(controller.datasource.isEmpty)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request)
+        XCTAssertEqual(controller.archiveWindowTargetOpenRequest, request)
+        XCTAssertTrue(controller.isPreparingStackedNavigationPresentation)
     }
 
     @MainActor
@@ -848,8 +1042,8 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
 
         controller.stackedNavigationPresentationPreparationDidTimeOut()
         controller.completeNavigationTransitionDeferral(cancelled: false)
-        XCTAssertTrue(controller.showSkeletonObserver.value)
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.isEmpty)
         XCTAssertNotNil(controller.initialTargetFirstFrameContext)
         var duplicateLoadedPositionCount = 0
         controller.loadedAnchorPositioningDriverForTests = { completion in
@@ -1047,8 +1241,8 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertGreaterThan(controller.archiveWindowAtomicApplyRetryCount, 0, "The actual stale page must reach the target-publication guard")
-        XCTAssertTrue(controller.showSkeletonObserver.value)
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.contains { $0.primary == a.primary && !$0.isFakeMessage })
         XCTAssertEqual(controller.pendingOpenMessageRequest, requestB)
         XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, requestB)
         XCTAssertEqual(completedB, 0)
@@ -1240,8 +1434,9 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
         XCTAssertNotEqual(controller.archiveWindowIntent?.id, oldIntent.id, "A new owned latest request must revalidate the outgrown cache")
         XCTAssertEqual(controller.archiveWindowIntent?.locator, .latest)
         XCTAssertEqual(controller.archiveWindowTargetOpenRequest, request)
-        XCTAssertTrue(controller.showSkeletonObserver.value, "Old verified A cannot be presented as successful B navigation")
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.contains { $0.primary == a.primary && !$0.isFakeMessage })
+        XCTAssertFalse(controller.datasource.contains { $0.primary == b.primary })
         XCTAssertNotNil(controller.anchorTransactionGate.snapshot.activeToken)
         XCTAssertGreaterThan(controller.anchorTransactionGate.snapshot.transactionBeginCount, previousTransactionCount)
         XCTAssertEqual(b.mamArchiveId, "", "A raw stanza reference must never be promoted to an archive cursor")
@@ -1260,7 +1455,10 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertGreaterThan(controller.archiveWindowAtomicApplyRetryCount, 0)
-        XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage), "Old A cannot stand in for B")
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.datasource.contains { $0.primary == a.primary && !$0.isFakeMessage })
+        XCTAssertFalse(controller.datasource.contains { $0.primary == b.primary })
+        XCTAssertNil(controller.committedTimelineScope(), "The retained viewport cannot satisfy B's pending request")
         XCTAssertEqual(controller.pendingOpenMessageRequest, request)
 
         // Only a subsequent owned MAM materialization can grant B a cursor.
@@ -1395,7 +1593,8 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
         XCTAssertNotEqual(controller.archiveWindowIntent?.id, oldIntentID)
         XCTAssertGreaterThan(controller.anchorTransactionGate.snapshot.transactionBeginCount, transactionCount)
         XCTAssertEqual(b.archivedId, "opaque-live-reference", "Raw stanza reference is not the MAM cursor")
-        XCTAssertTrue(controller.showSkeletonObserver.value, "Old A is not proof that B has been positioned")
+        XCTAssertFalse(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.datasource.contains { $0.primary == b.primary })
         let freshTarget = controller.archiveWindowIntent?.locator ?? .latest
 
         let freshToken = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: "fresh-media-window")
@@ -1539,8 +1738,8 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
                 XCTAssertEqual(controller.initialTargetFirstFrameContext?.request, request,
                     "Normal primary-only reference handoff must protect B before the first real frame")
                 XCTAssertNil(controller.timelineSession?.verifiedScope)
-                XCTAssertTrue(controller.showSkeletonObserver.value)
-                XCTAssertTrue(controller.datasource.allSatisfy(\.isFakeMessage))
+                XCTAssertFalse(controller.showSkeletonObserver.value)
+                XCTAssertFalse(controller.datasource.contains { $0.primary == b.primary })
                 XCTAssertEqual(b.mamArchiveId, "")
                 XCTAssertFalse(b.isRead)
 
@@ -1549,7 +1748,8 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
                     resolutionID: resolutionID, expectedIntentID: resolvingIntent.id))
                 XCTAssertEqual(ownedIntent.locator, .archiveID(cursor))
                 XCTAssertEqual(controller.pendingOpenMessageRequest, request)
-                XCTAssertTrue(controller.showSkeletonObserver.value, "Resolution alone must not publish cached A or live C")
+                XCTAssertFalse(controller.showSkeletonObserver.value)
+                XCTAssertFalse(controller.datasource.contains { $0.primary == b.primary || $0.primary == c.primary })
                 XCTAssertFalse(b.isRead)
 
                 try realm.write { b.mamArchiveId = cursor.rawValue; c.mamArchiveId = "400" }
@@ -1595,7 +1795,8 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
             XCTAssertNil(controller.archiveReferenceResolutionID,
                 "An owned MAM cursor winning this race must not strand the opaque-reference operation")
             XCTAssertEqual(controller.pendingOpenMessageRequest, request)
-            XCTAssertTrue(controller.showSkeletonObserver.value, "Cursor identity still needs owned window materialization")
+            XCTAssertFalse(controller.showSkeletonObserver.value)
+            XCTAssertFalse(controller.datasource.contains { $0.primary == b.primary })
             XCTAssertNil(controller.timelineSession?.verifiedScope)
             XCTAssertFalse(b.isRead)
         }

@@ -88,7 +88,8 @@ class vCardInfoViewController: SimpleBaseViewController {
             
             resources = realm
                 .objects(ResourceStorageItem.self)
-                .filter("owner == %@ AND jid == %@", owner, jid)
+                .filter("owner == %@ AND jid == %@ AND statusExt != %@", owner, jid,
+                        ResourceStorageItem.pendingGroupStatusExt)
                 .sorted(byKeyPath: "timestamp", ascending: false)
             
             Observable

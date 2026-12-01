@@ -1102,6 +1102,51 @@ final class ChatPerformanceLabTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testOpeningFixtureRequiresSyncHeadChangeToShowLatestSkeleton() throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = makeRealmMigrationConfiguration(
+            scheme: XabberRealmSchema.current,
+            inMemoryIdentifier: "ChatPerformanceLabTests-sync-head-\(UUID().uuidString)"
+        )
+        defer { Realm.Configuration.defaultConfiguration = previousConfiguration }
+
+        let cases: [(ChatOpenRealPipelineFixtureScenario, Bool)] = [
+            (.bootstrapStaleLocalToContent, true),
+            (.bootstrapHeldOverWatchdog, true),
+            (.bootstrapTerminalFailureRetry, true),
+            (.bootstrapEmptyToContent, false),
+            (.bootstrapEmptyToTrustedEmpty, false),
+            (.confirmedEmpty, false),
+            (.preloadedLatest, false)
+        ]
+        for (scenario, expectsSkeleton) in cases {
+            let controller = ChatPerformanceFixtureViewController(descriptor: .init(
+                scale: .small,
+                openScenario: scenario
+            ))
+            defer { controller.performOpenScenarioTerminalResourceTeardown() }
+            controller.archiveWindowState = .skeleton(reason: .opening, target: .latest)
+
+            let realm = try WRealm.safe()
+            let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: controller.jid,
+                    owner: controller.owner, conversationType: controller.conversationType)))
+            if expectsSkeleton {
+                let head = try XCTUnwrap(chat.archiveSyncHead)
+                XCTAssertEqual(chat.lastMessageId, head.messageID, scenario.rawValue)
+                let remoteMessageID = try XCTUnwrap(head.messageID)
+                XCTAssertNil(realm.object(ofType: MessageStorageItem.self,
+                    forPrimaryKey: MessageStorageItem.genPrimary(messageId: remoteMessageID,
+                        owner: controller.owner)), scenario.rawValue)
+            } else {
+                XCTAssertNil(chat.archiveSyncHead, scenario.rawValue)
+            }
+            XCTAssertEqual(controller.shouldPresentArchiveOpeningSkeleton,
+                           expectsSkeleton, scenario.rawValue)
+        }
+    }
+
     func testE04UnsyncedStaleLocalPlanSeedsRowsButRequiresBlockingSkeleton() {
         let plan = ChatOpenRealPipelineFixturePlan(
             scenario: .bootstrapStaleLocalToContent

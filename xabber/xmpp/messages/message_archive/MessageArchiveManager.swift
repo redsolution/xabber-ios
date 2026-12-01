@@ -1160,10 +1160,6 @@ class MessageArchiveManager: AbstractXMPPManager {
             guard envelope.from == nil || envelope.from?.bare == archiveAuthority,
                   envelope.to == nil || envelope.to?.bare == conversation.owner,
                   let message = getArchivedMessageContainer(envelope),
-                  let from = message.from?.bare,
-                  let to = message.to?.bare,
-                  (from == conversation.owner && to == conversation.jid)
-                    || (from == conversation.jid && to == conversation.owner),
                   let resultID,
                   let cursor = ArchiveCursor(rawValue: resultID) else {
                 rejectedResult = true
@@ -1173,14 +1169,32 @@ class MessageArchiveManager: AbstractXMPPManager {
                 of: message, named: "stanza-id", xmlns: "urn:xmpp:sid:0"
             ).filter { $0.attributeStringValue(forName: "by") == archiveAuthority }
             let encrypted = message.elements(forName: "encrypted")
-            let typeMatches = conversationTypeByMessage(message) == conversation.conversationType
-                && (conversation.conversationType.isEncrypted
+            let from = message.from?.bare
+            let to = message.to?.bare
+            let matchesPeers = (from == conversation.owner && to == conversation.jid)
+                || (from == conversation.jid && to == conversation.owner)
+            let matchesConversation: Bool
+            if matchesPeers && conversationTypeByMessage(message) == conversation.conversationType {
+                matchesConversation = conversation.conversationType.isEncrypted
                     ? encrypted.count == 1 && encrypted.first?.xmlns == conversation.conversationTypeRaw
-                    : encrypted.isEmpty)
+                    : encrypted.isEmpty
+            } else if conversation.conversationType == .group,
+               envelope.from?.bare == conversation.jid,
+               envelope.to?.bare == conversation.owner,
+               to == nil || to == conversation.jid || to == conversation.owner,
+               case .message(let groupMessage)? = try? GroupStanzaRouter.route(envelope) {
+                // The forwarded copy can address the group or omit its
+                // recipient. The outer delivery identifies the requesting account.
+                matchesConversation = groupMessage.groupJID == conversation.jid
+                    && groupMessage.source == .mam(queryID: request.queryID, resultID: resultID)
+                    && encrypted.isEmpty
+            } else {
+                matchesConversation = false
+            }
             guard identities.count == 1,
                   identities.first?.attributeStringValue(forName: "id").flatMap(ArchiveCursor.init(rawValue:))
                     == ArchiveCursor(rawValue: request.reference),
-                  typeMatches else {
+                  matchesConversation else {
                 rejectedResult = true
                 return
             }
@@ -1253,6 +1267,7 @@ class MessageArchiveManager: AbstractXMPPManager {
         case untracked
         case tracked
         case excludedRegularProjection
+        case rejectedSearchResult
     }
 
     fileprivate struct RegularProjectionLease {
@@ -2469,6 +2484,15 @@ class MessageArchiveManager: AbstractXMPPManager {
         }
         if iq.iqType == .error,
            let elementId = iq.elementID {
+            if let item = firstCallbackQueueItem(where: {
+                $0.elementId == elementId && $0.task.purpose == .engineSearchPage
+            }) {
+                let isGroup = [.group, .channel].contains(item.task.conversationType)
+                let expectedArchive = isGroup ? (item.task.jid ?? owner) : owner
+                guard iq.from?.bare == expectedArchive, iq.from?.resource == nil else {
+                    return false
+                }
+            }
             let localCallbackRegistered = self.callbackQueueContains { $0.elementId == elementId }
             let dispatcherRegistered = MessageArchiveEndPageDispatcher.hasHandler(owner: self.owner, queryId: elementId)
             let failureDispatcherRegistered = MessageArchiveRequestFailureDispatcher.hasHandler(
@@ -2563,9 +2587,28 @@ class MessageArchiveManager: AbstractXMPPManager {
 
         guard iq.iqType == .result,
               let elementId = iq.elementID,
-              let fin = Self.mamFinalElement(in: iq),
-              let queryId = fin.attributeStringValue(forName: "queryid") else {
+              let fin = Self.mamFinalElement(in: iq) else {
             return false
+        }
+        let searchItem = self.firstCallbackQueueItem {
+            $0.elementId == elementId && $0.task.purpose == .engineSearchPage
+        }
+        let queryId: String
+        if let searchItem {
+            let expectedQueryId = searchItem.task.queryId ?? elementId
+            guard fin.xmlns() == "urn:xmpp:mam:2",
+                  fin.attributeStringValue(forName: "queryid").map({ $0 == expectedQueryId }) ?? true else {
+                return false
+            }
+            let isGroup = [.group, .channel].contains(searchItem.task.conversationType)
+            let expectedArchive = isGroup ? (searchItem.task.jid ?? owner) : owner
+            guard iq.from?.bare == expectedArchive, iq.from?.resource == nil else { return false }
+            queryId = expectedQueryId
+        } else {
+            guard let finalQueryId = fin.attributeStringValue(forName: "queryid") else {
+                return false
+            }
+            queryId = finalQueryId
         }
         guard let set = fin.element(forName: "set", xmlns: "http://jabber.org/protocol/rsm") else {
             _ = ChatArchivePerformanceTraceRegistry.shared.terminate(
@@ -2914,6 +2957,21 @@ class MessageArchiveManager: AbstractXMPPManager {
         from stream: XMPPStream) -> OriginalArchiveResultDisposition {
         archiveRequestLifecycleLock.lock()
         defer { archiveRequestLifecycleLock.unlock() }
+        if let result = message.element(forName: "result"),
+           let queryID = result.attributeStringValue(forName: "queryid"),
+           isSearchResultQuery(queryID) || queryID.hasPrefix("archive.engine.search.") {
+            guard let item = firstCallbackQueueItem(where: {
+                $0.task.purpose == .engineSearchPage && ($0.task.queryId ?? $0.elementId) == queryID
+            }) else { return .rejectedSearchResult }
+            let isGroup = [.group, .channel].contains(item.task.conversationType)
+            let expectedArchive = isGroup ? (item.task.jid ?? owner) : owner
+            guard result.xmlns() == "urn:xmpp:mam:2",
+                  message.from?.bare == expectedArchive,
+                  message.from?.resource == nil,
+                  result.attributeStringValue(forName: "id")?.isNotEmpty == true else {
+                return .rejectedSearchResult
+            }
+        }
         let tracked = recordDeferredArchiveResultDelivery(message)
         guard let result = getMAMResultElement(message),
               let queryID = result.attributeStringValue(forName: "queryid"),
@@ -2957,6 +3015,31 @@ class MessageArchiveManager: AbstractXMPPManager {
             messages?.reconcileArchiveQueryBatchIngressExpectation(queryId: queryID, expectedReceivedCount: expected)
         }
         return excluded ? .excludedRegularProjection : .tracked
+    }
+
+    /// A replacement or outbox identity can only be repaired by a result of
+    /// a query sent on this same authenticated stream and scoped to the row.
+    func verifiedRewriteArchive(for message: XMPPMessage, on stream: XMPPStream) -> String? {
+        guard stream.isAuthenticated, let binding = stream.myJID, binding.bare == owner,
+              let envelopeFrom = message.from, let envelopeTo = message.to,
+              envelopeFrom.resource == nil, envelopeTo.bare == owner,
+              envelopeTo.resource == nil || envelopeTo.full == binding.full,
+              let queryID = getMAMQueryId(message), let cursor = getMAMResultID(message), !cursor.isEmpty,
+              let content = getArchivedMessageContainer(message),
+              let from = content.from?.bare, let to = content.to?.bare,
+              from == owner || to == owner else { return nil }
+        let peer = to == owner ? from : to
+        let type = conversationTypeByMessage(content)
+        let key = ArchiveConversationKey(owner: owner, jid: peer, conversationType: type)
+        guard RewriteArchiveFence.ownsResult(key, queryID: queryID, stream: ObjectIdentifier(stream)) else { return nil }
+        switch type {
+        case .group:
+            return envelopeFrom.bare == peer ? peer : nil
+        case .regular, .omemo, .omemo1, .axolotl:
+            return envelopeFrom.bare == owner || envelopeFrom.bare == binding.domain ? owner : nil
+        case .channel, .saved, .notifications:
+            return nil
+        }
     }
 
     private static func regularProjectionNamespace(_ message: XMPPMessage) -> RegularProjectionEncryptedNamespace? {
@@ -3165,12 +3248,13 @@ class MessageArchiveManager: AbstractXMPPManager {
         unregisterFallbackEndPageCallbacks(queryId: queryId)
     }
 
-    internal func requestArchive(_ stream: XMPPStream, jid: String?, isContinues: Bool, conversationType: ClientSynchronizationManager.ConversationType, purpose: RequestPurpose, queryId: String? = nil, searchText: String? = nil, ids: [String]? = nil, flipPage: Bool = true, before: String? = nil, beforeId: String? = nil, afterId: String? = nil, start: Date? = nil, end: Date? = nil, nextPage: String? = nil, prevPage: String? = nil, max: Int? = nil, tags: [Tags] = [], withCounter: Bool = false, retainSealedTransportProofUntilBarrier: Bool = false, omemo2CatchUpChainID: UUID? = nil, callback: (() -> Void)? = nil, regularProjectionBinding: RegularProjectionRequestBinding? = nil, requestCallbacks: RequestCallbacks = .none) {
+    internal func requestArchive(_ stream: XMPPStream, jid: String?, isContinues: Bool, conversationType: ClientSynchronizationManager.ConversationType, purpose: RequestPurpose, queryId: String? = nil, searchText: String? = nil, searchConversationType: String? = nil, searchUnfilteredAccount: Bool = false, ids: [String]? = nil, flipPage: Bool = true, before: String? = nil, beforeId: String? = nil, afterId: String? = nil, start: Date? = nil, end: Date? = nil, nextPage: String? = nil, prevPage: String? = nil, max: Int? = nil, tags: [Tags] = [], withCounter: Bool = false, retainSealedTransportProofUntilBarrier: Bool = false, omemo2CatchUpChainID: UUID? = nil, callback: (() -> Void)? = nil, regularProjectionBinding: RegularProjectionRequestBinding? = nil, requestCallbacks: RequestCallbacks = .none) {
         let isGroupchat = [.group, .channel].contains(conversationType)
+        let isSearch = purpose == .engineSearchPage
         // `rsm-counter=1` performs a full SQL COUNT on Xabber Server. Normal
         // archive orchestration only needs the cheap page count and must never
         // request the expensive counter implicitly.
-        let requestsAuthoritativeCounter = withCounter
+        let requestsAuthoritativeCounter = withCounter && !isSearch
         let elementId = queryId ?? "MAM: \(NanoID.new(8))"
         let shouldTrackSearchResults = searchText != nil || purpose == .media
         let dateConstraint = self.archiveDateConstraint(
@@ -3198,6 +3282,11 @@ class MessageArchiveManager: AbstractXMPPManager {
             )
             return
         }
+        let rewriteScope = jid.flatMap { XMPPJID(string: $0)?.bare }.map {
+            ArchiveConversationKey(owner: owner, jid: $0, conversationType: conversationType)
+        }
+        RewriteArchiveFence.register(owner: owner, queryID: elementId,
+                                     conversation: rewriteScope, stream: ObjectIdentifier(stream))
         archiveRequestLifecycleLock.lock()
         archiveRequestLifecycleGeneration &+= 1
         defer { archiveRequestLifecycleLock.unlock() }
@@ -3215,23 +3304,24 @@ class MessageArchiveManager: AbstractXMPPManager {
         )
         let effectiveStart = dateConstraint.start
         registerArchiveQueryId(elementId, purpose: purpose)
-        let query = DDXMLElement(name: "query", xmlns: getPrimaryNamespace())
+        let queryNamespace = isSearch ? "urn:xmpp:mam:2:search" : getPrimaryNamespace()
+        let query = DDXMLElement(name: "query", xmlns: queryNamespace)
         query.addAttribute(withName: "queryid", stringValue: elementId)
         let x = DDXMLElement(name: "x", xmlns: "jabber:x:data")
         x.addAttribute(withName: "type", stringValue: "submit")
         let formType = DDXMLElement(name: "field")
         formType.addAttribute(withName: "var", stringValue: "FORM_TYPE")
         formType.addAttribute(withName: "type", stringValue: "hidden")
-        formType.addChild(DDXMLElement(name: "value", stringValue: getPrimaryNamespace()))
+        formType.addChild(DDXMLElement(name: "value", stringValue: queryNamespace))
         x.addChild(formType)
-        if let beforeId = beforeId,
+        if !isSearch, let beforeId = beforeId,
            beforeId.isNotEmpty {
             let beforeIdElement = DDXMLElement(name: "field")
             beforeIdElement.addAttribute(withName: "var", stringValue: "before-id")
             beforeIdElement.addChild(DDXMLElement(name: "value", stringValue: beforeId))
             x.addChild(beforeIdElement)
         }
-        if let afterId = afterId,
+        if !isSearch, let afterId = afterId,
            afterId.isNotEmpty {
             let afterIdElement = DDXMLElement(name: "field")
             afterIdElement.addAttribute(withName: "var", stringValue: "after-id")
@@ -3265,7 +3355,7 @@ class MessageArchiveManager: AbstractXMPPManager {
             }
         }
         let extendedArchiveAvailableForRequest = self.isExtendedArchiveAvailable
-        let includesConversationTypeField = Self.ConversationTypeFilterPolicy.shouldIncludeConversationTypeField(
+        let includesConversationTypeField = isSearch ? !searchUnfilteredAccount && (searchConversationType != nil || jid?.isNotEmpty == true) : Self.ConversationTypeFilterPolicy.shouldIncludeConversationTypeField(
             conversationType: conversationType,
             purpose: purpose,
             isGroupchat: isGroupchat,
@@ -3275,10 +3365,10 @@ class MessageArchiveManager: AbstractXMPPManager {
         if includesConversationTypeField {
             let ctElement = DDXMLElement(name: "field")
             ctElement.addAttribute(withName: "var", stringValue: "conversation-type")
-            ctElement.addChild(DDXMLElement(name: "value", stringValue: conversationType.rawValue))
+            ctElement.addChild(DDXMLElement(name: "value", stringValue: isSearch ? (searchConversationType ?? conversationType.rawValue) : conversationType.rawValue))
             x.addChild(ctElement)
         }
-        if tags.isNotEmpty {
+        if !isSearch && tags.isNotEmpty {
             let tElement = DDXMLElement(name: "field")
             tElement.addAttribute(withName: "var", stringValue: "with-tags")
             tags.forEach {
@@ -3288,11 +3378,11 @@ class MessageArchiveManager: AbstractXMPPManager {
         }
         if let searchText = searchText {
             let stElement = DDXMLElement(name: "field")
-            stElement.addAttribute(withName: "var", stringValue: "withtext")
+            stElement.addAttribute(withName: "var", stringValue: "text")
             stElement.addChild(DDXMLElement(name: "value", stringValue: searchText))
             x.addChild(stElement)
         }
-        if let ids,
+        if !isSearch, let ids,
            ids.isNotEmpty {
             let idsElement = DDXMLElement(name: "field")
             idsElement.addAttribute(withName: "var", stringValue: "ids")
@@ -3322,7 +3412,7 @@ class MessageArchiveManager: AbstractXMPPManager {
             setElement.addChild(DDXMLElement(name: "after", stringValue: prevPage))
         }
         query.addChild(setElement)
-        if flipPage {
+        if flipPage && !isSearch {
             query.addChild(DDXMLElement(name: "flip-page"))
         }
         let requestCursorId = (before ?? nextPage).flatMap { cursor in
@@ -3404,7 +3494,10 @@ class MessageArchiveManager: AbstractXMPPManager {
             owner: self.owner,
             queryID: elementId
         )
-        if isGroupchat {
+        if isSearch {
+            let archiveJID = isGroupchat && !searchUnfilteredAccount ? (jid ?? owner) : owner
+            stream.send(XMPPIQ(iqType: .set, to: XMPPJID(string: archiveJID), elementID: elementId, child: query))
+        } else if isGroupchat {
             stream.send(XMPPIQ(iqType: .set, to: jid == nil ? nil : XMPPJID(string: jid ?? ""), elementID: elementId, child: query))
         } else {
             stream.send(XMPPIQ(iqType: .set, to: nil, elementID: elementId, child: query))
@@ -3693,6 +3786,23 @@ class MessageArchiveManager: AbstractXMPPManager {
             if instance.autoDeleteExpiresAt > 0,
                instance.autoDeleteExpiresAt <= Date().timeIntervalSince1970 {
                 instance.markAutoDeleted()
+            }
+
+            let key = ArchiveConversationKey(owner: owner, jid: instance.opponent,
+                conversationType: instance.conversationType)
+            guard RewriteArchiveFence.permits(key, queryIDs: [queryId]) else { return true }
+            if let realm = try? WRealm.safe() {
+                if let archive = MessageDeleteManager.archiveJID(for: instance),
+                   MessageDeleteManager.isHiddenByCorrection(owner: owner, conversation: key.jid,
+                       message: item.message, archive: archive, in: realm) {
+                    return true
+                }
+                if !realm.objects(MessageStorageItem.self)
+                    .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@ AND " +
+                            "isDeleted == true AND (mamArchiveId == %@ OR (primary == %@ AND mamArchiveId == ''))",
+                            key.owner, key.jid, key.conversationTypeRaw, mamResultID, instance.primary).isEmpty {
+                    return true
+                }
             }
 
             let requestCallbacks = self.firstCallbackQueueItem(where: {

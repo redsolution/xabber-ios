@@ -109,6 +109,7 @@ enum SavedMessageParser {
             [outerMessage.from?.bare, outerMessage.to?.bare].contains(configuredService)
         if addressedToService, canonicalForwardReferenceCount == 1, forwardReferences.count == 1,
            currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !ForwardSendPlanner.hasIndependentContentReference(in: outerMessage),
            let forwardedDate = deliveryDate(from: outerMessage),
            let payload = inlineForwardPayloadMessage(from: forwardReferences[0]) {
             storageMessage = XMPPMessage(from: payload.message.copy() as! DDXMLElement)
@@ -424,15 +425,16 @@ class XMPPFavoritesManager: AbstractXMPPManager {
         }
         let realm = try WRealm.safe()
         let sources = try ForwardSourceLoader.load(ids: forwardedIds, owner: owner, realm: realm)
-        let units = try ForwardSendPlanner.plan(sources: sources, comment: "")
+        let units = try ForwardSendPlanner.planSaved(sources: sources)
         guard !units.isEmpty else { throw ForwardPreparationError.missingSource("saved-selection") }
-        return units.map { unit in
+        return try units.map { unit in
             let id = UUID().uuidString
             let stanza = XMPPMessage(messageType: .chat, to: destination, elementID: id, child: nil)
             stanza.setXmlns("jabber:client")
             stanza.addAttribute(withName: "from", stringValue: owner)
             stanza.addOriginId(id)
             unit.appendContent(to: stanza)
+            try MessageManager.validatePreparedContentSize(stanza)
             return stanza
         }
     }

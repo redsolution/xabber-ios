@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import UserNotifications
+import RealmSwift
 
 let EULA_VERSION = "2026-05-04"
 
@@ -607,6 +608,43 @@ final class AppRootCoordinator: NSObject {
 
     private(set) var splitController: UISplitViewController?
     private(set) var tabController: UITabBarController?
+    var minimizedBotApp: BotMiniAppMinimizedHandle?
+    private var minimizedBotAppBarHost: MinimizedBotAppBarHost?
+
+    func installMinimizedBotAppBar(_ bar: UIView) {
+        if minimizedBotAppBarHost == nil {
+            minimizedBotAppBarHost = MinimizedBotAppBarHost(coordinator: self)
+        }
+        minimizedBotAppBarHost?.install(bar)
+    }
+
+    func removeMinimizedBotAppBar(_ bar: UIView) {
+        minimizedBotAppBarHost?.remove(bar)
+    }
+
+    func refreshMinimizedBotAppBar() {
+        minimizedBotAppBarHost?.refresh()
+    }
+
+    func refreshMinimizedBotAppBarAfterNavigation() {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshMinimizedBotAppBar()
+        }
+    }
+
+    func minimizedBotAppAffects(_ view: UIView) -> Bool {
+        minimizedBotAppBarHost?.affects(view) == true
+    }
+
+    func minimizedBotAppPresenter() -> UIViewController? {
+        guard !PasscodeLockCoordinator.shared.isProtected,
+              let root = presentationRootViewController,
+              root.viewIfLoaded?.window === window else { return nil }
+        let presenter = MinimizedBotAppBarHost.visibleController(from: root)
+        guard !(presenter is UIAlertController), !(presenter is UIImagePickerController),
+              !(presenter.navigationController is UIImagePickerController) else { return nil }
+        return presenter
+    }
     var currentPresentedVc: UIViewController? {
         didSet {
             appDelegate?.currentPresentedVc = currentPresentedVc
@@ -658,7 +696,13 @@ final class AppRootCoordinator: NSObject {
            let descriptor = ChatPerformanceUITestLaunchPolicy.descriptor() {
             isDebugFixtureActive = true
             performanceFixtureDescriptor = descriptor
-            if ChatPerformanceManualNativeBackLaunchPolicy.isEnabled() {
+            if GlobalSearchNativeMockFixture.isEnabled {
+                window.rootViewController = GlobalSearchNativeMockFixture.makeRoot()
+                applyCompatibilityReferences()
+            } else if GlobalSearchMockFixture.isEnabled {
+                window.rootViewController = UINavigationController(rootViewController: GlobalSearchMockFixture())
+                applyCompatibilityReferences()
+            } else if ChatPerformanceManualNativeBackLaunchPolicy.isEnabled() {
                 startChatPerformanceManualNativeBackFixture(
                     descriptor: descriptor
                 )
@@ -772,10 +816,10 @@ final class AppRootCoordinator: NSObject {
             window.rootViewController = makeOnboardingRoot()
 
         case .split:
-            window.rootViewController = makeSplitRoot(userInfo: userInfo)
+            window.rootViewController = MinimizedBotAppRootContainer(content: makeSplitRoot(userInfo: userInfo))
 
         case .tabs:
-            window.rootViewController = makeTabRoot()
+            window.rootViewController = MinimizedBotAppRootContainer(content: makeTabRoot())
         }
 
         applyCompatibilityReferences()
@@ -783,6 +827,7 @@ final class AppRootCoordinator: NSObject {
             LocalizationRuntime.shared.context,
             to: window
         )
+        refreshMinimizedBotAppBar()
         retryPendingMessageNotificationChatRouteIfPossible()
         retryPendingNotificationRequestListIfPossible()
     }
@@ -807,6 +852,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func rebuildRootAfterAccountRemoval() {
+        minimizedBotApp?.finishIfInvalid()
         pendingRoute = nil
         pendingSceneNotificationRequest = nil
         pendingNotificationRequestList = nil
@@ -855,6 +901,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func discardProtectedContentForWipe() {
+        minimizedBotApp?.finish()
         splitController = nil
         tabController = nil
         currentPresentedVc = nil
@@ -963,6 +1010,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func sceneDidDisconnect() {
+        minimizedBotApp?.finish()
         ApplicationStateManager.shared.sceneDidDisconnect(mainWindow: window)
         blurEffectView?.removeFromSuperview()
         blurEffectView = nil
@@ -1374,7 +1422,7 @@ final class AppRootCoordinator: NSObject {
                 destination: destination
             )
         let root = makeTabRoot(chatsViewController: host)
-        window.rootViewController = root
+        window.rootViewController = MinimizedBotAppRootContainer(content: root)
         root.view.accessibilityIdentifier =
             ChatPerformanceManualNativeBackAccessibility.tabShell
         if let navigationController = root.viewControllers?.first
@@ -1460,7 +1508,7 @@ final class AppRootCoordinator: NSObject {
             chatsViewController: host,
             notificationsViewController: notificationsHost
         )
-        window.rootViewController = root
+        window.rootViewController = MinimizedBotAppRootContainer(content: root)
         if let notificationsHost {
             host.attachP13SourceHost(notificationsHost)
             notificationsHost.bind(
@@ -1629,6 +1677,337 @@ final class AppRootCoordinator: NSObject {
         appDelegate?.splitController = splitController
         appDelegate?.tabController = tabController
         appDelegate?.currentPresentedVc = currentPresentedVc
+    }
+}
+
+/// Holds the minimized bar in the current scene without owning the mini app.
+final class MinimizedBotAppRootContainer: UIViewController {
+    let content: UIViewController
+    private var contentBottom: NSLayoutConstraint?
+    private var originalCornerRadius: CGFloat?
+    private var originalMaskedCorners: CACornerMask = []
+    private var originalCornerCurve: CALayerCornerCurve = .circular
+    private var originalMasksToBounds = false
+
+    init(content: UIViewController) {
+        self.content = content
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override var childForStatusBarStyle: UIViewController? { content }
+    override var childForStatusBarHidden: UIViewController? { content }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { content }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { content.supportedInterfaceOrientations }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        addChild(content)
+        content.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(content.view)
+        let bottom = content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        contentBottom = bottom
+        NSLayoutConstraint.activate([
+            content.view.topAnchor.constraint(equalTo: view.topAnchor),
+            content.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottom
+        ])
+        content.didMove(toParent: self)
+    }
+
+    func reserveBottom(_ height: CGFloat) {
+        loadViewIfNeeded()
+        contentBottom?.constant = -max(0, height)
+        let layer = content.view.layer
+        if height > 0 {
+            if originalCornerRadius == nil {
+                originalCornerRadius = layer.cornerRadius
+                originalMaskedCorners = layer.maskedCorners
+                originalCornerCurve = layer.cornerCurve
+                originalMasksToBounds = layer.masksToBounds
+            }
+            layer.cornerRadius = 30
+            layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            layer.cornerCurve = .continuous
+            layer.masksToBounds = true
+        } else if let originalCornerRadius {
+            layer.cornerRadius = originalCornerRadius
+            layer.maskedCorners = originalMaskedCorners
+            layer.cornerCurve = originalCornerCurve
+            layer.masksToBounds = originalMasksToBounds
+            self.originalCornerRadius = nil
+        }
+    }
+}
+
+/// Draws the exposed background below a rounded content area in a split column.
+final class MinimizedBotAppSeparator: UIView {
+    private let shape = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        shape.fillColor = UIColor.black.cgColor
+        shape.fillRule = .evenOdd
+        layer.addSublayer(shape)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        shape.frame = bounds
+        let path = UIBezierPath(rect: bounds)
+        let content = CGRect(x: 0, y: -30, width: bounds.width, height: 60)
+        path.append(UIBezierPath(roundedRect: content,
+                                 byRoundingCorners: [.bottomLeft, .bottomRight],
+                                 cornerRadii: CGSize(width: 30, height: 30)))
+        shape.path = path.cgPath
+    }
+}
+
+private final class MinimizedBotAppLayoutObserver: UIView {
+    var onGeometryChange: (() -> Void)?
+    private var previousFrame: CGRect = .null
+    private var previousSafeArea: UIEdgeInsets = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let frame = superview?.convert(superview?.bounds ?? .zero, to: window) ?? .null
+        let safeArea = superview?.safeAreaInsets ?? .zero
+        guard frame != previousFrame || safeArea != previousSafeArea else { return }
+        previousFrame = frame
+        previousSafeArea = safeArea
+        onGeometryChange?()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+}
+
+final class MinimizedBotAppBarHost {
+    private weak var coordinator: AppRootCoordinator?
+    private weak var container: UIViewController?
+    private var bar: UIView?
+    private let fill = UIView()
+    private let separator = MinimizedBotAppSeparator()
+    private let layoutObserver = MinimizedBotAppLayoutObserver()
+    private var constraints: [NSLayoutConstraint] = []
+    private var layoutObserverConstraints: [NSLayoutConstraint] = []
+    private var keyboardObserver: NSObjectProtocol?
+    private var keyboardFrame: CGRect = .null
+    private var appliedInset: CGFloat = 0
+    private var lastBottom: CGFloat?
+    private var lastDockedKeyboard: Bool?
+    private var isRefreshing = false
+
+    init(coordinator: AppRootCoordinator) {
+        self.coordinator = coordinator
+        fill.backgroundColor = .secondarySystemBackground
+        fill.layer.cornerRadius = 30
+        fill.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        fill.layer.cornerCurve = .continuous
+        fill.clipsToBounds = true
+        fill.isUserInteractionEnabled = false
+        layoutObserver.isUserInteractionEnabled = false
+        layoutObserver.onGeometryChange = { [weak self] in self?.refresh() }
+        keyboardObserver = NotificationCenter.default.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let self else { return }
+            self.keyboardFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .null
+            self.refresh()
+            let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
+            let curve = (notification.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 0
+            let options = UIView.AnimationOptions(rawValue: curve << 16).union([.beginFromCurrentState, .allowUserInteraction])
+            UIView.animate(withDuration: duration, delay: 0, options: options) { [weak self] in
+                self?.container?.view.layoutIfNeeded()
+            }
+        }
+    }
+
+    deinit {
+        if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
+        detach()
+    }
+
+    func install(_ bar: UIView) {
+        if self.bar !== bar {
+            detach()
+            self.bar = bar
+        }
+        refresh()
+    }
+
+    func remove(_ bar: UIView) {
+        guard self.bar === bar else { return }
+        detach()
+        self.bar = nil
+        updateVisibleChat()
+    }
+
+    func affects(_ view: UIView) -> Bool {
+        guard let bar, let hostView = container?.viewIfLoaded,
+              !(container is MinimizedBotAppRootContainer),
+              bar.superview === hostView, !bar.isHidden,
+              view.window != nil, view.window === hostView.window,
+              view === hostView || view.isDescendant(of: hostView),
+              !keyboardFrame.isNull else { return false }
+        let keyboard = Self.keyboardFrame(keyboardFrame, in: hostView).intersection(hostView.bounds)
+        guard !keyboard.isNull, keyboard.width >= hostView.bounds.width - 1,
+              keyboard.maxY >= hostView.bounds.maxY - 1 else { return false }
+        let barFrame = hostView.convert(hostView.bounds, to: view.window)
+        let viewFrame = view.convert(view.bounds, to: view.window)
+        return barFrame.maxX > viewFrame.minX && viewFrame.maxX > barFrame.minX
+    }
+
+    static func keyboardFrame(_ frame: CGRect, in view: UIView) -> CGRect {
+        guard !frame.isNull, let window = view.window else { return .null }
+        let frameInWindow = window.convert(frame, from: window.screen.coordinateSpace)
+        return view.convert(frameInWindow, from: window)
+    }
+
+    private func updateVisibleChat() {
+        guard let root = coordinator?.presentationRootViewController,
+              let chat = Self.visibleController(from: root) as? ChatViewController else { return }
+        chat.updateChatInputKeyboardLayoutMode()
+    }
+
+    static func visibleController(from controller: UIViewController) -> UIViewController {
+        if let presented = controller.presentedViewController, !presented.isBeingDismissed {
+            return visibleController(from: presented)
+        }
+        if let navigation = controller as? UINavigationController, let visible = navigation.visibleViewController {
+            return visibleController(from: visible)
+        }
+        if let tab = controller as? UITabBarController, let selected = tab.selectedViewController {
+            return visibleController(from: selected)
+        }
+        if let container = controller as? MinimizedBotAppRootContainer {
+            return visibleController(from: container.content)
+        }
+        if let split = controller as? UISplitViewController {
+            let columns: [UISplitViewController.Column] = split.isCollapsed
+                ? [.compact, .supplementary, .secondary] : [.secondary, .supplementary, .primary]
+            if let visible = columns.compactMap({ split.viewController(for: $0) })
+                .first(where: { $0.viewIfLoaded?.window != nil }) {
+                return visibleController(from: visible)
+            }
+        }
+        return controller
+    }
+
+    func refresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        guard let coordinator, let bar, let root = coordinator.presentationRootViewController,
+              root.viewIfLoaded?.window === coordinator.window else { return }
+        var target: UIViewController = root
+        if let container = coordinator.window.rootViewController as? MinimizedBotAppRootContainer,
+           root.view.isDescendant(of: container.view) {
+            target = container
+        }
+        if UIDevice.current.userInterfaceIdiom == .pad,
+           let split = coordinator.splitController ?? (root as? UISplitViewController), !split.isCollapsed {
+            let columns: [UISplitViewController.Column] = [.primary, .supplementary, .secondary]
+            let candidates = columns.compactMap { split.viewController(for: $0) }
+                .filter { $0.viewIfLoaded?.window === coordinator.window && !$0.view.isHidden && $0.view.bounds.width > 0 }
+            target = candidates.max {
+                $0.view.convert($0.view.bounds, to: coordinator.window).maxX <
+                    $1.view.convert($1.view.bounds, to: coordinator.window).maxX
+            } ?? root
+        }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let visible = Self.visibleController(from: root)
+            if let navigation = visible.navigationController,
+               navigation.presentingViewController != nil,
+               !(navigation.viewControllers.first is BotMiniAppViewController),
+               navigation.viewIfLoaded?.window === coordinator.window {
+                target = navigation
+            }
+        }
+        if container !== target {
+            detach()
+            container = target
+            appliedInset = target is MinimizedBotAppRootContainer ? 0 :
+                BotMiniAppMinimizedBar.height + BotMiniAppMinimizedBar.contentSpacing
+            target.additionalSafeAreaInsets.bottom += appliedInset
+            target.view.addSubview(layoutObserver)
+            layoutObserver.translatesAutoresizingMaskIntoConstraints = false
+            layoutObserverConstraints = [
+                layoutObserver.leadingAnchor.constraint(equalTo: target.view.leadingAnchor),
+                layoutObserver.trailingAnchor.constraint(equalTo: target.view.trailingAnchor),
+                layoutObserver.topAnchor.constraint(equalTo: target.view.topAnchor),
+                layoutObserver.bottomAnchor.constraint(equalTo: target.view.bottomAnchor)
+            ]
+            NSLayoutConstraint.activate(layoutObserverConstraints)
+            target.view.addSubview(fill)
+            target.view.addSubview(separator)
+            target.view.addSubview(bar)
+            fill.translatesAutoresizingMaskIntoConstraints = false
+            separator.translatesAutoresizingMaskIntoConstraints = false
+            bar.translatesAutoresizingMaskIntoConstraints = false
+        }
+        target.view.bringSubviewToFront(fill)
+        target.view.bringSubviewToFront(separator)
+        target.view.bringSubviewToFront(bar)
+        let view = target.view!
+        let safeBottom = max(0, view.safeAreaInsets.bottom - appliedInset)
+        let overlap = Self.keyboardFrame(keyboardFrame, in: view).intersection(view.bounds)
+        let dockedKeyboard = !overlap.isNull && overlap.width >= view.bounds.width - 1 && overlap.maxY >= view.bounds.maxY - 1
+        let bottom = dockedKeyboard ? overlap.height : safeBottom
+        (target as? MinimizedBotAppRootContainer)?.reserveBottom(
+            BotMiniAppMinimizedBar.height + BotMiniAppMinimizedBar.contentSpacing + bottom)
+        separator.isHidden = target is MinimizedBotAppRootContainer
+        guard lastBottom != bottom || lastDockedKeyboard != dockedKeyboard || constraints.isEmpty else {
+            updateVisibleChat()
+            return
+        }
+        NSLayoutConstraint.deactivate(constraints)
+        lastBottom = bottom
+        lastDockedKeyboard = dockedKeyboard
+        constraints = [
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -bottom),
+            bar.heightAnchor.constraint(equalToConstant: BotMiniAppMinimizedBar.height),
+            separator.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 34),
+            fill.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+            fill.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
+            fill.topAnchor.constraint(equalTo: bar.topAnchor),
+            fill.bottomAnchor.constraint(equalTo: dockedKeyboard ? bar.bottomAnchor : view.bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(constraints)
+        updateVisibleChat()
+    }
+
+    private func detach() {
+        NSLayoutConstraint.deactivate(constraints)
+        constraints.removeAll()
+        NSLayoutConstraint.deactivate(layoutObserverConstraints)
+        layoutObserverConstraints.removeAll()
+        lastBottom = nil
+        lastDockedKeyboard = nil
+        bar?.removeFromSuperview()
+        fill.removeFromSuperview()
+        separator.removeFromSuperview()
+        layoutObserver.removeFromSuperview()
+        (container as? MinimizedBotAppRootContainer)?.reserveBottom(0)
+        if let container, appliedInset != 0 {
+            container.additionalSafeAreaInsets.bottom -= appliedInset
+        }
+        appliedInset = 0
+        container = nil
     }
 }
 
@@ -1806,3 +2185,231 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         completionHandler(false)
     }
 }
+
+#if DEBUG || CHAT_PERFORMANCE_LAB
+/// A real Recents screen and real chat, with only their storage and archive
+/// search response supplied by the isolated UI-test fixture.
+private enum GlobalSearchNativeMockFixture {
+    static var isEnabled: Bool {
+        GlobalSearchMockFixture.isEnabled &&
+            ProcessInfo.processInfo.arguments.contains("--xabber-global-search-native-route")
+    }
+
+    private static var realmLease: Realm?
+    static var requiresRemoteLoad: Bool {
+        isEnabled && ProcessInfo.processInfo.arguments.contains("--xabber-global-search-remote-load")
+    }
+
+    static func makeMessage(_ ordinal: Int, owner: String, peer: String) -> MessageStorageItem {
+        let message = MessageStorageItem()
+        message.messageId = "global-native-message-\(ordinal)"
+        message.primary = MessageStorageItem.genPrimary(messageId: message.messageId, owner: owner)
+        message.owner = owner
+        message.opponent = peer
+        message.conversationType = .regular
+        message.archivedId = ordinal == 42 ? "archive-1" : String(format: "archive-%@-%03d", ordinal < 42 ? "0" : "2", ordinal)
+        message.mamArchiveId = message.archivedId
+        message.date = Date(timeIntervalSince1970: TimeInterval(1_700_000_000 + ordinal * 60))
+        message.sentDate = message.date
+        message.body = ordinal == 42 ? "Meet me in the garden" : "Global native fixture message \(ordinal)"
+        message.outgoing = ordinal.isMultiple(of: 3)
+        message.isRead = true
+        message.state = .read
+        return message
+    }
+
+    static func makeRoot() -> UIViewController {
+        precondition(isEnabled)
+        do {
+            let realm = try WRealm.safe()
+            precondition(realm.configuration.inMemoryIdentifier != nil)
+            realmLease = realm
+            let owner = GlobalSearchMockFixture.owner
+            let peer = GlobalSearchMockFixture.peer
+            let type = ClientSynchronizationManager.ConversationType.regular
+            let generation: UInt64 = 42
+            let fingerprint = "session:\(generation)"
+            let remoteLoad = requiresRemoteLoad
+            let messages = (0..<100).map { makeMessage($0, owner: owner, peer: peer) }
+            try realm.write {
+                let account = AccountStorageItem()
+                account.jid = owner
+                account.enabled = true
+                account.savePassword = false
+                realm.add(account, update: .modified)
+                for (ordinal, message) in messages.enumerated() where !remoteLoad || ordinal != 42 {
+                    realm.add(message, update: .modified)
+                }
+                let chat = LastChatsStorageItem()
+                chat.primary = LastChatsStorageItem.genPrimary(jid: peer, owner: owner, conversationType: type)
+                chat.owner = owner
+                chat.jid = peer
+                chat.conversationType = type
+                chat.messageDate = messages[99].date
+                chat.lastMessageId = messages[99].messageId
+                chat.syncSnapshotLastArchiveId = messages[99].archivedId
+                realm.add(chat, update: .modified)
+                if !remoteLoad {
+                    let coverage = ConversationArchiveCoverageStorageItem.ensure(
+                        key: ArchiveConversationKey(owner: owner, jid: peer, conversationType: type), in: realm
+                    )
+                    let cursors = messages.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) }
+                    if cursors.count == messages.count,
+                       let segment = ArchiveCoverageSegment(orderedArchiveIDs: cursors,
+                           reachesArchiveStart: true, reachesLiveEdge: true,
+                           fingerprint: fingerprint, isVerified: true) {
+                        coverage.segments = [segment]
+                    }
+                    coverage.coverageGeneration = 1
+                    coverage.lastObservedXEPSYNCFingerprint = fingerprint
+                    coverage.updatedAt = Date()
+                }
+            }
+            if remoteLoad {
+                let target = messages[42]
+                precondition(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: target.primary) == nil)
+                precondition(realm.objects(MessageStorageItem.self).filter(
+                    "owner == %@ AND opponent == %@ AND mamArchiveId == %@", owner, peer, "archive-1"
+                ).isEmpty)
+            }
+            AccountManager.shared.add(withJid: owner, autoConnect: false)
+            AccountManager.shared.markAsConnected(jid: owner)
+            guard let account = AccountManager.shared.find(for: owner) else {
+                fatalError("Could not create isolated global-search account")
+            }
+            let navigation = UINavigationController(rootViewController: UIViewController())
+            let marker = UILabel(frame: CGRect(x: 2, y: 110, width: 2, height: 2))
+            if remoteLoad {
+                marker.text = "Target initially absent"
+                marker.textColor = .clear
+                marker.isAccessibilityElement = true
+                marker.accessibilityIdentifier = "fixture.global.native.target-absent"
+                navigation.view.addSubview(marker)
+            }
+            let engine = AccountArchiveEngine(
+                owner: owner, repository: RealmArchiveCoverageRepository(),
+                transport: GlobalSearchNativeArchiveTransport(remoteLoad: remoteLoad) { [weak navigation, weak marker] in
+                    DispatchQueue.main.async {
+                        guard let navigation, let marker else { return }
+                        marker.accessibilityIdentifier = "fixture.global.native.target-loaded"
+                        marker.text = "Target loaded from mock archive"
+                        if let window = navigation.view.window { window.addSubview(marker) }
+                        else { navigation.view.bringSubviewToFront(marker) }
+                    }
+                },
+                admissionProvider: GlobalSearchNativeAdmissionProvider()
+            )
+            account.archiveEngine = engine
+            Task { @MainActor in
+                await engine.connectionDidBecomeReady(generation: generation)
+                navigation.setViewControllers([LastChatsViewController()], animated: false)
+                if remoteLoad { navigation.view.bringSubviewToFront(marker) }
+            }
+            return navigation
+        } catch {
+            fatalError("Could not set up isolated global-search native fixture: \(error)")
+        }
+    }
+}
+
+/// Supplies page receipts and persists their messages without using the network.
+private actor GlobalSearchNativeArchiveTransport: ArchiveTransport {
+    private let remoteLoad: Bool
+    private let onTargetPersisted: () -> Void
+    private var targetPersisted = false
+
+    init(remoteLoad: Bool, onTargetPersisted: @escaping () -> Void) {
+        self.remoteLoad = remoteLoad
+        self.onTargetPersisted = onTargetPersisted
+    }
+
+    func request(_ request: ArchiveTransportRequest,
+                 priority: ArchiveIntentPriority) async throws -> ArchiveTransportReceipt {
+        guard remoteLoad,
+              request.conversation.owner == GlobalSearchMockFixture.owner,
+              request.conversation.jid == GlobalSearchMockFixture.peer,
+              request.conversation.conversationType == .regular else {
+            throw ArchiveTransportError.protocolViolation
+        }
+        let ids = (0..<100).map { ordinal in
+            ordinal == 42 ? "archive-1" : String(format: "archive-%@-%03d", ordinal < 42 ? "0" : "2", ordinal)
+        }
+        let matching: [Int]
+        let selected: [Int]
+        switch request.locator {
+        case .archiveID(let cursor):
+            matching = ids.indices.filter { ids[$0] == cursor.rawValue }
+            selected = matching
+        case .older(let cursor):
+            guard let index = ids.firstIndex(of: cursor.rawValue) else { throw ArchiveTransportError.malformedCursor }
+            matching = Array(0..<index)
+            selected = Array(matching.suffix(request.pageSize))
+        case .newer(let cursor):
+            guard let index = ids.firstIndex(of: cursor.rawValue) else { throw ArchiveTransportError.malformedCursor }
+            matching = Array((index + 1)..<ids.count)
+            selected = Array(matching.prefix(request.pageSize))
+        case .latest:
+            matching = Array(ids.indices)
+            selected = Array(matching.suffix(request.pageSize))
+        default:
+            throw ArchiveTransportError.protocolViolation
+        }
+        let isExactTarget: Bool
+        if case .archiveID(let cursor) = request.locator {
+            isExactTarget = cursor.rawValue == "archive-1"
+        } else {
+            isExactTarget = false
+        }
+        // A foreground/latest request must never prepopulate the searched row.
+        if !targetPersisted && selected.contains(42) && !isExactTarget {
+            throw ArchiveTransportError.protocolViolation
+        }
+        let realm = try WRealm.safe()
+        guard realm.configuration.inMemoryIdentifier != nil else { throw ArchiveTransportError.storage }
+        let owner = request.conversation.owner
+        let peer = request.conversation.jid
+        if isExactTarget && !targetPersisted {
+            let primary = MessageStorageItem.genPrimary(messageId: "global-native-message-42", owner: owner)
+            guard realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) == nil,
+                  realm.objects(MessageStorageItem.self).filter(
+                    "owner == %@ AND opponent == %@ AND mamArchiveId == %@", owner, peer, "archive-1"
+                  ).isEmpty else { throw ArchiveTransportError.protocolViolation }
+        }
+        let messages = selected.map { GlobalSearchNativeMockFixture.makeMessage($0, owner: owner, peer: peer) }
+        let primaries = messages.map(\.primary)
+        try realm.write { messages.forEach { realm.add($0, update: .modified) } }
+        if isExactTarget && !targetPersisted {
+            targetPersisted = true
+            onTargetPersisted()
+        }
+        let chronological = selected.map { ids[$0] }
+        let transmitted = request.usesFlippedPage ? Array(chronological.reversed()) : chronological
+        return ArchiveTransportReceipt(
+            queryID: request.queryID, connectionGeneration: request.connectionGeneration,
+            resultArchiveIDs: transmitted, messagePrimaryIDs: primaries,
+            first: transmitted.first ?? "", last: transmitted.last ?? "",
+            complete: selected.count == matching.count, cheapPageCount: matching.count,
+            deliveredResultCount: selected.count, persistedResultCount: selected.count,
+            intentionallyConsumedResultCount: 0, failedPersistenceCount: 0, finalReceived: true
+        )
+    }
+    func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64,
+                 to priority: ArchiveIntentPriority) async {}
+    func searchPage(_ request: ArchiveSearchTransportRequest,
+                    priority: ArchiveIntentPriority) async throws -> ArchiveSearchTransportReceipt {
+        throw ArchiveTransportError.protocolViolation
+    }
+}
+
+private struct GlobalSearchNativeAdmissionProvider: ArchiveConversationAdmissionProviding {
+    func connectionDidBecomeReady(generation: UInt64) async {}
+    func connectionDidDisconnect() async {}
+    func admit(_ conversation: ArchiveConversationKey,
+               connectionGeneration: UInt64) async throws -> ArchiveConversationAdmissionResult {
+        guard conversation.conversationType == .regular else {
+            throw ArchiveConversationAdmissionError.ownerMismatch
+        }
+        return .notRequired
+    }
+}
+#endif

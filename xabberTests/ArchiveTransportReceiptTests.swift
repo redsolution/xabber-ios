@@ -54,12 +54,12 @@ final class ArchiveRegularWireProjectionTests: XCTestCase {
 
     private func envelope(_ query: String, uid: String, payload: String,
         messageID: String? = nil, from: String? = nil, to: String? = nil,
-        outerFrom: String? = nil) throws -> XMPPMessage {
+        outerFrom: String? = nil, type: String = "chat") throws -> XMPPMessage {
         let xml = """
         <message xmlns='jabber:client' from='\(outerFrom ?? conversation.owner)' to='\(conversation.owner)/wire-test'>
           <result xmlns='urn:xmpp:mam:2' queryid='\(query)' id='\(uid)'>
             <forwarded xmlns='urn:xmpp:forward:0'>
-              <message xmlns='jabber:client' from='\(from ?? conversation.jid)' to='\(to ?? conversation.owner)' type='chat' id='\(messageID ?? uid)'>
+              <message xmlns='jabber:client' from='\(from ?? conversation.jid)' to='\(to ?? conversation.owner)' type='\(type)' id='\(messageID ?? uid)'>
                 <archived xmlns='urn:xmpp:mam:tmp' by='\(conversation.owner)' id='\(uid)'/>
                 <stanza-id xmlns='urn:xmpp:sid:0' by='\(conversation.owner)' id='\(uid)'/>
                 <time xmlns='https://xabber.com/protocol/delivery' by='\(conversation.owner)' stamp='2026-01-01T00:00:00Z'/>
@@ -159,6 +159,34 @@ final class ArchiveRegularWireProjectionTests: XCTestCase {
         XCTAssertThrowsError(try ArchiveTransportReceiptValidator.validate(receipt, for: request(query)), file: file, line: line) {
             XCTAssertEqual($0 as? ArchiveTransportValidationError, .persistenceFailure, file: file, line: line)
         }
+    }
+
+    func testArchivedBotControlIsConsumedWithoutPersistingAndFinCompletes() throws {
+        let query = "bot-control-projection"
+        let (account, stream) = account(query)
+        let req = request(query)
+        let (terminal, result) = try start(account, stream: stream, request: req)
+        let control = try envelope(query, uid: "control", payload: """
+        <body>Must not enter history</body>
+        <callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='source' text='Done'/>
+        """, type: "headline")
+        let normal = try envelope(query, uid: "normal", payload: """
+        <body>Ordinary message remains visible</body>
+        <wrapper><callback-answer xmlns='https://xabber.com/protocol/bot-ui' message='source' text='Done'/></wrapper>
+        """)
+        account.xmppStream(stream, didReceive: control)
+        account.xmppStream(stream, didReceive: normal)
+        try finish(account, stream: stream, query: query, ids: ["control", "normal"], complete: false)
+        wait(for: [terminal], timeout: 4)
+        let receipt = try XCTUnwrap(result.results.first).get()
+        XCTAssertEqual(receipt.deliveredResultCount, 2)
+        XCTAssertEqual(receipt.persistedResultCount, 1)
+        XCTAssertEqual(receipt.intentionallyConsumedResultCount, 1)
+        XCTAssertNoThrow(try ArchiveTransportReceiptValidator.validate(receipt, for: req))
+        anchor.refresh()
+        let messages = anchor.objects(MessageStorageItem.self)
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages.first?.body, "Ordinary message remains visible")
     }
 
     func testActualSubmittedRegularWireMixedPageExcludesOnlyOriginalLegacyWithoutMutatingCachedRow() throws {
@@ -909,14 +937,61 @@ final class ArchiveTransportReceiptTests: XCTestCase {
         XCTAssertNil(try result.get())
     }
 
+    func testGroupStanzaReferenceResolvesCanonicalAndDirectlyAddressedArchiveMessages() throws {
+        let group = "reference-peer@example.org"
+        let owner = "reference-owner@example.org"
+        let addresses: [(String, String?)] = [(group, group), (group, nil), (group, owner), (owner, group)]
+        for (sender, recipient) in addresses {
+            let result = try stanzaReferenceResolutionFixture(
+                innerPeer: sender,
+                qualifiedBy: group,
+                archiveOwner: group,
+                conversationType: .group,
+                innerRecipient: recipient
+            )
+
+            XCTAssertEqual(try result.get()?.rawValue, "2002")
+        }
+    }
+
+    func testGroupStanzaReferenceRejectsWrongArchiveSenderRecipientGroupAndIssuer() throws {
+        let group = "reference-peer@example.org"
+        let recipient = "reference-owner@example.org/archive-test"
+        let foreign = "foreign@example.org"
+        for (archiveOwner, outerRecipient, innerPeer, innerRecipient, qualifiedBy) in [
+            (foreign, recipient, group, group, group),
+            (group, foreign, group, group, group),
+            (group, recipient, foreign, group, group),
+            (group, recipient, group, foreign, group),
+            (group, recipient, group, group, foreign)
+        ] {
+            let result = try stanzaReferenceResolutionFixture(
+                innerPeer: "\(innerPeer)/Group",
+                qualifiedBy: qualifiedBy,
+                archiveOwner: archiveOwner,
+                conversationType: .group,
+                innerRecipient: innerRecipient,
+                outerRecipient: outerRecipient
+            )
+
+            XCTAssertThrowsError(try result.get()) {
+                XCTAssertEqual($0 as? ArchiveTransportError, .protocolViolation)
+            }
+        }
+    }
+
     private func stanzaReferenceResolutionFixture(
         innerReference: String = "7002",
         innerPeer: String = "reference-peer@example.org",
         qualifiedBy: String = "reference-owner@example.org",
         archiveOwner: String = "reference-owner@example.org",
-        hasResult: Bool = true
+        hasResult: Bool = true,
+        conversationType: ClientSynchronizationManager.ConversationType = .regular,
+        innerRecipient: String? = "reference-owner@example.org",
+        outerRecipient: String = "reference-owner@example.org/archive-test"
     ) throws -> Result<ArchiveCursor?, Error> {
         let owner = "reference-owner@example.org"
+        let peer = "reference-peer@example.org"
         let queryID = "reference-fixture-\(UUID().uuidString)"
         let previousConfiguration = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = makeRealmMigrationConfiguration(
@@ -947,7 +1022,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
         let request = ArchiveStanzaReferenceResolutionRequest(
             queryID: queryID,
             conversation: ArchiveConversationKey(
-                owner: owner, jid: "reference-peer@example.org", conversationType: .regular
+                owner: owner, jid: peer, conversationType: conversationType
             ),
             reference: "7002",
             connectionGeneration: 1
@@ -972,6 +1047,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
             return try XCTUnwrap(resultBox.results.first)
         }
         XCTAssertTrue(account.mam.callbackQueueContains { $0.elementId == queryID })
+        XCTAssertEqual(iq.attributeStringValue(forName: "to"), conversationType == .group ? peer : nil)
         let query = try XCTUnwrap(iq.element(forName: "query", xmlns: "urn:xmpp:mam:2"))
         let form = try XCTUnwrap(query.element(forName: "x", xmlns: "jabber:x:data"))
         let ids = form.elements(forName: "field").first { $0.attributeStringValue(forName: "var") == "ids" }
@@ -982,12 +1058,20 @@ final class ArchiveTransportReceiptTests: XCTestCase {
         let rsm = try XCTUnwrap(query.element(forName: "set", xmlns: "http://jabber.org/protocol/rsm"))
         XCTAssertEqual(rsm.element(forName: "max")?.stringValue, "1")
         if hasResult {
+            let innerAddress = innerRecipient.map { " to='\($0)'" } ?? ""
+            let groupMetadata = conversationType == .group
+                ? """
+                  <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='account-copy'/>
+                  <x xmlns='https://xabber.com/protocol/groups'><user id='member-9'><nickname>Benvolio</nickname></user></x>
+                  """
+                : ""
             let message = try XMPPMessage(from: XCTUnwrap(DDXMLDocument(xmlString: """
-            <message from='\(archiveOwner)' to='\(owner)/archive-test'>
+            <message from='\(archiveOwner)' to='\(outerRecipient)'>
               <result xmlns='urn:xmpp:mam:2' queryid='\(queryID)' id='2002'>
                 <forwarded xmlns='urn:xmpp:forward:0'>
-                  <message xmlns='jabber:client' from='\(innerPeer)' to='\(owner)' type='chat'>
+                  <message xmlns='jabber:client' from='\(innerPeer)'\(innerAddress) type='chat'>
                     <stanza-id xmlns='urn:xmpp:sid:0' by='\(qualifiedBy)' id='\(innerReference)'/>
+                    \(groupMetadata)
                   </message>
                   <delay xmlns='urn:xmpp:delay' stamp='2026-10-19T10:32:48.614Z'/>
                 </forwarded>
@@ -1698,6 +1782,9 @@ final class ArchiveTransportReceiptTests: XCTestCase {
     func testDuplicateSearchFinalDeliveryWaitsForPersistenceAndCompletesExactlyOnce() throws {
         let owner = "duplicate-search-final-owner@example.org"
         let queryID = "duplicate-search-final-page"
+        ArchiveDiscoSnapshotCache().store(owner: owner, archive: owner,
+            features: [ArchiveDiscoSnapshotCache.searchFeature])
+        defer { SettingManager.shared.removeItem(for: owner, scope: .messageArchive, key: ArchiveDiscoSnapshotCache.key) }
         let previousRealmConfiguration = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = Realm.Configuration(
             inMemoryIdentifier: "ArchiveTransportReceiptTests-duplicate-search-final"
@@ -1789,7 +1876,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
             from: XCTUnwrap(
                 DDXMLDocument(
                     xmlString: """
-                    <iq type='result' id='\(queryID)'>
+                    <iq type='result' from='\(owner)' id='\(queryID)'>
                       <fin xmlns='urn:xmpp:mam:2' complete='true' queryid='\(queryID)'>
                         <set xmlns='http://jabber.org/protocol/rsm'>
                           <count>0</count>
@@ -1829,6 +1916,9 @@ final class ArchiveTransportReceiptTests: XCTestCase {
     func testConflictingSearchMAMResultPrimaryFailsAfterPersistenceBarrier() throws {
         let owner = "conflicting-search-result-owner@example.org"
         let queryID = "conflicting-search-result-page"
+        ArchiveDiscoSnapshotCache().store(owner: owner, archive: owner,
+            features: [ArchiveDiscoSnapshotCache.searchFeature])
+        defer { SettingManager.shared.removeItem(for: owner, scope: .messageArchive, key: ArchiveDiscoSnapshotCache.key) }
         let previousRealmConfiguration = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = Realm.Configuration(
             inMemoryIdentifier: "ArchiveTransportReceiptTests-conflicting-search-result"
@@ -1932,7 +2022,7 @@ final class ArchiveTransportReceiptTests: XCTestCase {
             from: XCTUnwrap(
                 DDXMLDocument(
                     xmlString: """
-                    <iq type='result' id='\(queryID)'>
+                    <iq type='result' from='\(owner)' id='\(queryID)'>
                       <fin xmlns='urn:xmpp:mam:2' complete='true' queryid='\(queryID)'>
                         <set xmlns='http://jabber.org/protocol/rsm'>
                           <count>1</count>

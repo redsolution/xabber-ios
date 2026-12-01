@@ -1520,8 +1520,12 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertTrue(forwardedView.timeMarker.isHidden)
         XCTAssertGreaterThan(forwardedView.authorLabel.frame.height, 0)
         XCTAssertGreaterThan(forwardedView.messageLabel.frame.height, 0)
+        let bodyFrame = forwardedView.messageLabel.convert(
+            forwardedView.messageLabel.bounds,
+            to: forwardedView.containerView
+        )
         XCTAssertGreaterThanOrEqual(
-            forwardedView.messageLabel.frame.minY,
+            bodyFrame.minY,
             forwardedView.authorLabel.frame.maxY - 0.5
         )
         XCTAssertLessThanOrEqual(

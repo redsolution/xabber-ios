@@ -24,12 +24,12 @@ import MaterialComponents.MDCPalettes
 
 class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     let warningLabel = MessageContentCell.makeMessageWarningLabel()
+    let timeMarker = TimeMarkerView()
     private enum DeliveryState {
         case idle
         case loading
         case loaded
         case failed
-        case awaitingConsent
         case unavailable
     }
 
@@ -38,12 +38,11 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         view.contentMode = .scaleAspectFit
         view.clipsToBounds = true
         view.isUserInteractionEnabled = true
-        view.backgroundColor = ChatStickerPlaceholder.color
+        view.backgroundColor = .clear
         return view
     }()
 
     var thumbnailPipeline: ChatThumbnailServing = ChatMediaThumbnailPipeline.shared
-    private lazy var showExternalImageButton = ExternalImageConsentButton(in: imageView)
     private(set) var representedStickerPrimary: String?
     private var representedMessagePrimary: String?
     private var representedAttachment: ImageAttachment?
@@ -51,6 +50,7 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     private var representedThumbnailConsumer: ChatThumbnailConsumer?
     private var thumbnailSubscription: ChatThumbnailSubscription?
     private var deliveryState: DeliveryState = .idle
+    private var timeMarkerHasContent = false
     private let visibleConsumerID = UUID()
 
     override func didMoveToWindow() {
@@ -60,18 +60,16 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         guard window != nil else { return }
         center.addObserver(self, selector: #selector(proxyAvailabilityDidChange),
                            name: .privacyProxyAvailabilityDidChange, object: nil)
-        retryUnavailableStickerThroughProxy()
+        retryFailedSticker()
     }
 
     @objc private func proxyAvailabilityDidChange(_ notification: Notification) {
         guard notification.userInfo?["owner"] as? String == stickerOwner else { return }
-        retryUnavailableStickerThroughProxy()
+        retryFailedSticker()
     }
 
-    private func retryUnavailableStickerThroughProxy() {
-        guard deliveryState == .awaitingConsent || deliveryState == .failed,
-              PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: stickerOwner),
-              case .reachable = AccountManager.shared.find(for: stickerOwner)?.disco.privacyProxyAvailability else { return }
+    private func retryFailedSticker() {
+        guard deliveryState == .failed else { return }
         cancelOffscreenWork()
         refreshStickerBinding()
     }
@@ -81,9 +79,30 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if let attributes = layoutAttributes as? MessagesCollectionViewLayoutAttributes {
             let imageSize = attributes.imagesInlineViewSize == .zero
                 ? attributes.messageContainerSize : attributes.imagesInlineViewSize
-            imageView.frame = CGRect(origin: .zero, size: imageSize)
-            warningLabel.frame = CGRect(origin: CGPoint(x: 0, y: imageSize.height),
-                size: attributes.warningInlineViewSize)
+            func alignedX(for width: CGFloat) -> CGFloat {
+                attributes.side == .right ? attributes.messageContainerSize.width - width : 0
+            }
+            let markerSize = attributes.timeMarkerSize
+            let markerInsets = attributes.timeMarkerInsets
+            let stickerSize = ChatStickerLayoutPolicy.overlayArea(
+                imageSize: imageSize, markerSize: markerSize, insets: markerInsets
+            )
+            let stickerX = alignedX(for: stickerSize.width)
+            imageView.frame = CGRect(x: stickerX, y: 0,
+                                     width: imageSize.width, height: imageSize.height)
+            let warningSize = attributes.warningInlineViewSize
+            warningLabel.frame = CGRect(x: alignedX(for: warningSize.width), y: stickerSize.height,
+                                         width: warningSize.width, height: warningSize.height)
+            if markerSize.width > 0, markerSize.height > 0 {
+                let markerFrame = CGRect(x: stickerX + stickerSize.width - markerSize.width - markerInsets.right,
+                                         y: stickerSize.height - markerSize.height - markerInsets.bottom,
+                                         width: markerSize.width, height: markerSize.height)
+                timeMarker.updateImageStyle(frame: markerFrame, indicator: attributes.timeMarkerIndicator,
+                                            tail: attributes.tail, cornerRadius: attributes.cornerRadius)
+            } else {
+                timeMarker.frame = .zero
+            }
+            updateTimeMarkerVisibility()
             refreshStickerBinding()
         }
     }
@@ -98,9 +117,11 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         representedThumbnailConsumer = nil
         deliveryState = .idle
         imageView.image = nil
-        imageView.backgroundColor = ChatStickerPlaceholder.color
         warningLabel.text = nil
         warningLabel.isHidden = true
+        timeMarkerHasContent = false
+        timeMarker.configure(text: NSAttributedString(string: ""), indicator: .none, withBackplate: false)
+        updateTimeMarkerVisibility()
     }
 
     func cancelOffscreenWork() {
@@ -109,9 +130,7 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         representedThumbnailRequest = nil
         representedThumbnailConsumer = nil
         deliveryState = .idle
-        showExternalImageButton.reset()
         imageView.image = nil
-        imageView.backgroundColor = ChatStickerPlaceholder.color
     }
 
     func resumeOnscreenWork() {
@@ -120,36 +139,45 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
 
     override func setupSubviews() {
         super.setupSubviews()
+        messageContainerView.bubble.isHidden = true
         self.messageContainerView.addSubview(imageView)
         self.messageContainerView.addSubview(warningLabel)
+        timeMarker.setupSubviews()
+        timeMarker.isHidden = true
+        timeMarker.isUserInteractionEnabled = false
+        messageContainerView.addSubview(timeMarker)
     }
 
     override func configure(with message: MessageType, at indexPath: IndexPath, and messagesCollectionView: MessagesCollectionView) {
         super.configure(with: message, at: indexPath, and: messagesCollectionView)
-        updateWarning(with: message)
-        switch message.kind {
-        case .sticker(let attachment):
-            represent(attachment, messagePrimary: message.primary, owner: message.owner)
-            refreshStickerBinding()
-        default: break
-        }
+        updateStickerContent(with: message)
     }
 
     override func reconfigureContent(with message: MessageType, at indexPath: IndexPath,
         and messagesCollectionView: MessagesCollectionView) {
         super.reconfigureContent(with: message, at: indexPath, and: messagesCollectionView)
-        updateWarning(with: message)
+        updateStickerContent(with: message)
     }
 
     override func reconfigureContent(with message: MessageType, at indexPath: IndexPath,
         and messagesCollectionView: MessagesCollectionView, changeMask: ChatMessageChangeMask) {
         super.reconfigureContent(with: message, at: indexPath, and: messagesCollectionView, changeMask: changeMask)
-        updateWarning(with: message)
+        updateStickerContent(with: message)
     }
 
-    private func updateWarning(with message: MessageType) {
+    private func updateStickerContent(with message: MessageType) {
         warningLabel.text = message.messageWarningText
         warningLabel.isHidden = message.messageWarningText == nil
+        guard case .sticker(let attachment) = message.kind else { return }
+        timeMarkerHasContent = message.timeMarkerText.length > 0 || message.indicator != .none
+        timeMarker.configure(text: message.timeMarkerText, indicator: message.indicator, withBackplate: true)
+        updateTimeMarkerVisibility()
+        represent(attachment, messagePrimary: message.primary, owner: message.owner)
+        refreshStickerBinding()
+    }
+
+    private func updateTimeMarkerVisibility() {
+        timeMarker.isHidden = !timeMarkerHasContent || timeMarker.frame.isEmpty
     }
 
     func bindSticker(
@@ -179,6 +207,7 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if representedStickerPrimary != attachment.primary ||
             representedMessagePrimary != messagePrimary ||
             representedAttachment?.url != attachment.url ||
+            representedAttachment?.inlineThumbnail != attachment.inlineThumbnail ||
             representedAttachment?.encryptedAttachment != attachment.encryptedAttachment ||
             stickerOwner != owner {
             cancelOffscreenWork()
@@ -228,7 +257,8 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             scale: scale,
             traitStyle: traitStyle,
             encryptedAttachment: attachment.encryptedAttachment,
-            owner: stickerOwner
+            owner: stickerOwner,
+            isSticker: true
         )
         let consumer = ChatThumbnailConsumer(
             identity: ChatCollectionPrefetchIdentity(
@@ -248,9 +278,7 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         representedThumbnailRequest = request
         representedThumbnailConsumer = consumer
         deliveryState = .loading
-        showExternalImageButton.reset()
-        imageView.image = nil
-        imageView.backgroundColor = ChatStickerPlaceholder.color
+        imageView.image = attachment.inlineThumbnail.flatMap { UIImage(data: $0) }
         thumbnailSubscription = thumbnailPipeline.acquire(
             request,
             consumer: consumer
@@ -264,14 +292,9 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             case .success(let delivery):
                 self.deliveryState = .loaded
                 self.imageView.image = delivery.image
-                self.imageView.backgroundColor = .clear
             case .failure(let error):
-                if error == .loadFailed, PrivacyProxyMediaRouter.shared.canRequestDirectImage(url, owner: request.owner) {
-                    self.deliveryState = .awaitingConsent
-                    self.showExternalImageButton.isHidden = false
-                    self.showExternalImageButton.onTap = { [weak self] in
-                        self?.requestDirectSticker(request, consumer: consumer)
-                    }
+                if error == .loadFailed, self.imageView.image != nil {
+                    self.deliveryState = .loaded
                 } else {
                     self.deliveryState = error == .authenticationFailed ? .unavailable : .failed
                 }
@@ -279,31 +302,10 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         }
     }
 
-    private func requestDirectSticker(_ request: ChatThumbnailRequest, consumer: ChatThumbnailConsumer) {
-        ExternalImageConsent.present(for: request.url, owner: request.owner, from: imageView, shouldGrant: { [weak self] in
-            guard let self else { return false }
-            return self.representedThumbnailRequest == request &&
-                self.representedThumbnailConsumer == consumer &&
-                self.deliveryState == .awaitingConsent
-        }) { [weak self] in
-            guard let self else { return }
-            self.cancelOffscreenWork()
-            self.refreshStickerBinding()
-        }
-    }
-    
-    override func cellContentView(canHandle touchPoint: CGPoint) -> Bool {
-        guard deliveryState == .awaitingConsent, imageView.frame.contains(touchPoint) else { return false }
-        showExternalImageButton.onTap?()
-        return true
-    }
-    
     override func layoutMessageContainerView(with attributes: MessagesCollectionViewLayoutAttributes) {
         super.layoutMessageContainerView(with: attributes)
-        if attributes.warningInlineViewSize.height > 0 {
-            // Sticker content sizes already exclude the outer cell margins.
-            messageContainerView.frame.size = attributes.messageContainerSize
-        }
+        // The sticker, warning and time marker already exclude the outer cell margins.
+        messageContainerView.frame.size = attributes.messageContainerSize
     }
 
     override open func handleTapGesture(_ gesture: UIGestureRecognizer) {
@@ -312,7 +314,6 @@ class StickerMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         var isTapHandled: Bool = false
         switch true {
         case messageContainerView.frame.contains(touchLocation):
-            _ = cellContentView(canHandle: convert(touchLocation, to: messageContainerView))
             isTapHandled = true
         case messageTopLabel.frame.contains(touchLocation):
             delegate?.didTapMessageTopLabel(in: self)

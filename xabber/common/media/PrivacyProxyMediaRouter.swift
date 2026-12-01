@@ -141,6 +141,15 @@ final class PrivacyProxyMediaRouter {
         return url.user == nil && url.password == nil
     }
 
+    func resolveSticker(_ url: URL, owner: String) async throws -> URL {
+        try Task.checkCancellation()
+        guard let jid = XMPPJID(string: owner), jid.user != nil else { throw RoutingError.invalidOwner }
+        guard Self.isHTTPImageURL(url) else { throw RoutingError.invalidSource }
+        let current = context(jid.bare)
+        guard current.usesProxy else { return url }
+        return try await resolveUsingProxy(url, jid: jid, current: current, allowTrustedDirect: false)
+    }
+
     func resolveImage(_ url: URL, owner: String) async throws -> URL {
         try await resolveImage(url, owner: owner, allowsConsent: true)
     }
@@ -179,19 +188,23 @@ final class PrivacyProxyMediaRouter {
         return try await resolveUsingProxy(url, jid: jid, current: current)
     }
 
-    private func resolveUsingProxy(_ url: URL, jid: XMPPJID, current: Context) async throws -> URL {
+    private func resolveUsingProxy(
+        _ url: URL, jid: XMPPJID, current: Context, allowTrustedDirect: Bool = true
+    ) async throws -> URL {
         let owner = jid.bare
         if current.policy == .payed {
             pushRouting?.publishPremiumExpiration(current.premiumExpires, owner: owner)
         }
         pushRouting?.publish(endpoint: current.endpoint, trustedHosts: current.trustedHosts, owner: owner)
         let trustedHosts = current.trustedHosts + [jid.domain]
-        if PrivacyProxyPushRouting.matchesTrustedHost(url, trustedHosts: trustedHosts) {
+        if allowTrustedDirect, PrivacyProxyPushRouting.matchesTrustedHost(url, trustedHosts: trustedHosts) {
             return url
         }
         guard let endpoint = current.endpoint else { throw RoutingError.unavailable }
         if PrivacyProxyClient.isProxiedFileURL(url, endpoint: endpoint) { return url }
-        if let cached = pushRouting?.route(url, owner: owner, requiresPremium: current.policy == .payed) { return cached }
+        if let cached = pushRouting?.route(url, owner: owner, requiresPremium: current.policy == .payed,
+                                          allowTrustedDirect: allowTrustedDirect),
+           PrivacyProxyClient.isProxiedFileURL(cached, endpoint: endpoint) { return cached }
 
         let resolved = try await resolveExternal(url, owner)
         try Task.checkCancellation()
@@ -247,6 +260,16 @@ final class PrivacyProxyMediaRouter {
 
     func downloadAutomaticImage(_ url: URL, owner: String) async throws -> URL {
         let resolved = try await resolveAutomaticImage(url, owner: owner)
+        return try await download(from: resolved, originalURL: url)
+    }
+
+    func downloadImage(_ url: URL, owner: String) async throws -> URL {
+        let resolved = try await resolveImage(url, owner: owner)
+        return try await download(from: resolved, originalURL: url)
+    }
+
+    func downloadSticker(_ url: URL, owner: String) async throws -> URL {
+        let resolved = try await resolveSticker(url, owner: owner)
         return try await download(from: resolved, originalURL: url)
     }
 

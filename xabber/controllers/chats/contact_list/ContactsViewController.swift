@@ -358,6 +358,7 @@ enum ContactsListSupport {
         let ignoredJids: [String]
         let contactRosterItems: [RosterStorageItem]
         let joinedContactRosterItems: [RosterStorageItem]
+        let botPrimaryKeys: Set<String>
         let groupRosterItemsByKey: [String: RosterStorageItem]
         let joinedGroups: [CanonicalGroupListPresentation]
         let invites: [GroupInviteRecord]
@@ -414,6 +415,8 @@ enum ContactsListSupport {
             ignoredJids: ignoredJids,
             contactRosterItems: contactRosterItems,
             joinedContactRosterItems: joinedContactRosterItems,
+            botPrimaryKeys: Set(realm.objects(BotCatalogStorageItem.self)
+                .filter("owner IN %@ AND isBot == true", accountJids).map(\.primary)),
             groupRosterItemsByKey: groupRosterItemsByKey,
             joinedGroups: joinedGroups,
             invites: invites,
@@ -1326,7 +1329,13 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         conversationType: ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular,
                         isSubscribtionRequest: false,
                         status: resource?.status ?? .offline,
-                        entity: resource?.entity ?? .contact
+                        entity: BotBadgeProjection.entity(
+                            resource: resource?.entity,
+                            isBot: context.botPrimaryKeys.contains([contact.jid, contact.owner].prp()),
+                            conversationType: ClientSynchronizationManager.ConversationType(
+                                rawValue: CommonConfigManager.shared.config.locked_conversation_type
+                            ) ?? .regular
+                        )
                     )
                 }))
         }
@@ -1831,6 +1840,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                 Observable.collection(from: accountsCollection).map { _ in () },
                 Observable.collection(from: rosterCollection).map { _ in () },
                 Observable.collection(from: groupsCollection).map { _ in () },
+                Observable.collection(from: realm.objects(BotCatalogStorageItem.self)).map { _ in () },
                 Observable.collection(
                     from: contactResources,
                     keyPaths: ["status_", "statusExt", "timestamp", "priority"]
@@ -2002,7 +2012,8 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
     }()
 
     private lazy var contactsFilterButton: UIBarButtonItem = {
-        let button = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), style: .plain, target: self, action: nil)
+        let symbol = UIDevice.current.userInterfaceIdiom == .phone ? "line.3.horizontal.decrease" : "ellipsis.circle"
+        let button = UIBarButtonItem(image: UIImage(systemName: symbol), style: .plain, target: self, action: nil)
         button.accessibilityIdentifier = "\(contactsNavigationPrefix)_filter_menu_button"
         return button
     }()
@@ -2201,27 +2212,31 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         image: imageLiteral("person.2.fill"),
                         state: category == nil || category == "all" ? .on : .off,
                         handler: { [weak self] _ in
-                            self?.shouldFilterBy(category: "all")
+                            self?.selectCategoryFromFilterMenu("all")
                         }),
                     UIAction(
-                        title: L10n.text("groupchat_privacy_type_public", fallback: "Public"),
+                        title: UIDevice.current.userInterfaceIdiom == .phone
+                            ? L10n.text("contacts__list__public_groups", fallback: "Public Groups")
+                            : L10n.text("groupchat_privacy_type_public", fallback: "Public"),
                         image: imageLiteral("person.2"),
                         identifier: .none,
                         discoverabilityTitle: L10n.text("contacts__discoverability_title__show_all_contacts", fallback: "Show all contacts"),
                         attributes: [],
                         state: category == "public" ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: "public")
+                            self.selectCategoryFromFilterMenu("public")
                         }),
                     UIAction(
-                        title: L10n.text("groupchat_privacy_type_incognito", fallback: "Incognito"),
+                        title: UIDevice.current.userInterfaceIdiom == .phone
+                            ? L10n.text("contacts__list__incognito_groups", fallback: "Incognito Groups")
+                            : L10n.text("groupchat_privacy_type_incognito", fallback: "Incognito"),
                         image: imageLiteral("xabber.incognito.variant"),
                         identifier: .none,
                         discoverabilityTitle: L10n.text("contacts__discoverability_title__show_only_online", fallback: "Show only online"),
                         attributes: [],
                         state: category == "incognito" ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: "incognito")
+                            self.selectCategoryFromFilterMenu("incognito")
                         }),
                     UIAction(
                         title: L10n.text("contacts__list__private_chats", fallback: "Private Chats"),
@@ -2231,7 +2246,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         attributes: [],
                         state: category == "private" ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: "private")
+                            self.selectCategoryFromFilterMenu("private")
                         })
                 ]),
                 UIMenu(title: "", subtitle: nil, image: nil, identifier: nil, options: .displayInline, children: [
@@ -2243,7 +2258,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         attributes: [],
                         state: category == "invitations" ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: "invitations")
+                            self.selectCategoryFromFilterMenu("invitations")
                         })
                 ]),
             ]
@@ -2293,7 +2308,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         attributes: [],
                         state: filter.value == .all ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: Filter.all.rawValue)
+                            self.selectCategoryFromFilterMenu(Filter.all.rawValue)
                         }),
                     UIAction(
                         title: L10n.text("online", fallback: "Online"),
@@ -2303,7 +2318,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         attributes: [],
                         state: filter.value == .online ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: Filter.online.rawValue)
+                            self.selectCategoryFromFilterMenu(Filter.online.rawValue)
                         }),
                 ]),
                 UIMenu(title: "", subtitle: nil, image: nil, identifier: nil, options: .displayInline, children: [
@@ -2315,7 +2330,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         attributes: [],
                         state: filter.value == .subscribtions ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: Filter.subscribtions.rawValue)
+                            self.selectCategoryFromFilterMenu(Filter.subscribtions.rawValue)
                         }),
                     UIAction(
                         title: L10n.text("contacts__list__outgoing_requests", fallback: "Outgoing Requests"),
@@ -2325,7 +2340,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         attributes: [],
                         state: filter.value == .requests ? .on : .off,
                         handler: { action in
-                            self.shouldFilterBy(category: Filter.requests.rawValue)
+                            self.selectCategoryFromFilterMenu(Filter.requests.rawValue)
                         })
                 ]),
             ])
@@ -2339,7 +2354,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                     childs = []
                 }
         }
-        if !shouldUseContactsCompactBottomBar &&
+        if (UIDevice.current.userInterfaceIdiom == .phone || !shouldUseContactsCompactBottomBar) &&
             !(CommonConfigManager.shared.interfaceType == .split && UIDevice.current.userInterfaceIdiom == .pad) {
             do {
                 let realm = try WRealm.safe()
@@ -2353,11 +2368,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
                         state: filteredGroups.contains(group.name) ? .on : .off
                     ) { [weak self] _ in
                         guard let self else { return }
-                        var selected = self.filteredGroups
-                        if selected.remove(group.name) == nil {
-                            selected.insert(group.name)
-                        }
-                        self.shouldFilterBy(groups: Array(selected))
+                        self.toggleCircleFromFilterMenu(group.name)
                     }
                 }
                 childs.append(UIMenu(
@@ -2371,7 +2382,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
             }
         }
 
-        filterMenu = UIMenu(options: [.singleSelection], children: childs)
+        filterMenu = UIMenu(options: UIDevice.current.userInterfaceIdiom == .phone ? [] : [.singleSelection], children: childs)
         button.menu = filterMenu
 
         updateContactsCompactBottomBarState()
@@ -2379,7 +2390,7 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         if shouldUseContactsCompactBottomBar {
             if updateNavigationItems {
                 NavigationBarItemOwnership.setIfChanged(
-                    .none,
+                    UIDevice.current.userInterfaceIdiom == .phone ? .item(button) : .none,
                     on: navigationItem,
                     side: .right,
                     animated: animated
@@ -2413,6 +2424,29 @@ class ContactsViewController: BaseViewController, LeftMenuFirstPresentationQuiet
         }
     }
     
+    internal func selectCategoryFromFilterMenu(_ category: String) {
+        if UIDevice.current.userInterfaceIdiom == .phone, !filteredGroups.isEmpty {
+            shouldFilterBy(groups: [])
+        }
+        shouldFilterBy(category: category)
+    }
+
+    internal func toggleCircleFromFilterMenu(_ circle: String) {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let categoriesWithCircles: Set<String> = isGroup
+                ? ["all", "public", "incognito", "private"] : ["all"]
+            if !categoriesWithCircles.contains(category ?? "all") {
+                shouldFilterBy(category: "all")
+            }
+        }
+        var selected = filteredGroups
+        if selected.remove(circle) == nil {
+            selected.insert(circle)
+        }
+        shouldFilterBy(groups: Array(selected))
+        configureBars(animated: false)
+    }
+
     @objc
     internal func showOfflineSelector(_ sender: UIBarButtonItem) {
         let result = self.changeOfflineVisibilityState()

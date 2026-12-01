@@ -33,8 +33,8 @@ struct ChatTimelineVerifiedScope: Equatable, Sendable {
         coverageGeneration: UInt64,
         freshnessToken: ArchiveFreshnessToken
     ) {
-        guard case .sessionMAM(let connectionGeneration, _) = freshnessToken,
-              segment.isVerified,
+        let connectionGeneration = freshnessToken.connectionGeneration
+        guard segment.isVerified,
               segment.fingerprint == freshnessToken.fingerprint,
               conversationKey.owner.isNotEmpty,
               conversationKey.jid.isNotEmpty else {

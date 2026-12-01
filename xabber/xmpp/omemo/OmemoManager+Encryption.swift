@@ -386,7 +386,9 @@ extension OmemoManager {
         try encryptPreparedMessage(message: message, to: jid).element
     }
 
-    internal func encryptPreparedMessage(message: String, to jid: String) throws -> PreparedEncryptedMessage {
+    internal func encryptPreparedMessage(
+        message: String, to jid: String, authenticatedContentTime: Date? = nil
+    ) throws -> PreparedEncryptedMessage {
         try OMEMO2OptOutPolicy.requireAllowedMessage(owner: owner, jid: jid, storage: omemo2Storage)
         let storage = try ensureOMEMO2Prepared()
         let localBundle = try storage.localBundle()
@@ -403,7 +405,7 @@ extension OmemoManager {
         guard !recipients.isEmpty else { throw OmemoManagerError.noTrustedRecipientDevices }
         let reservation = try reserveOMEMO2Transport()
         defer { releaseOMEMO2TransportReservation(reservation) }
-        let prepared = try Omemo2PayloadCodec.prepareOutgoingPayload(message)
+        let prepared = try Omemo2PayloadCodec.prepareOutgoingPayload(message, encryptionTime: authenticatedContentTime ?? Date())
         let sealed = try Omemo2PayloadCodec.seal(prepared.xml)
         let encrypted = DDXMLElement(name: "encrypted", xmlns: Self.xmlns)
         let header = DDXMLElement(name: "header", xmlns: Self.xmlns)
@@ -730,8 +732,7 @@ extension OmemoManager {
                 guard !encrypted.isEmpty else { continue }
                 guard encrypted.count == 1, let encrypted = encrypted.first,
                       SCEReceivePolicy.matches(encrypted, name: "encrypted", namespace: Self.xmlns),
-                      let to = leaf.attributeStringValue(forName: "to"),
-                      try OMEMO2OptOutPolicy.bareJID(to) == to else { return false }
+                      let to = Self.outgoingOMEMO2Recipient(of: leaf, in: stanza) else { return false }
                 if let from = leaf.attributeStringValue(forName: "from"),
                    try OMEMO2OptOutPolicy.bareJID(from) != owner { return false }
                 let fingerprint = try Self.outgoingOMEMO2Fingerprint(encrypted)
@@ -882,8 +883,7 @@ extension OmemoManager {
             let declared = (message.children?.compactMap { $0 as? DDXMLElement } ?? []).filter { $0.localName == "encrypted" }
             guard declared.count == 1, let candidate = declared.first,
                   SCEReceivePolicy.matches(candidate, name: "encrypted", namespace: Self.xmlns) else { continue }
-            guard let peer = message.attributeStringValue(forName: "to"),
-                  (try? OMEMO2OptOutPolicy.bareJID(peer)) == peer else { continue }
+            guard let peer = Self.outgoingOMEMO2Recipient(of: message, in: stanza) else { continue }
             if let from = message.attributeStringValue(forName: "from"),
                (try? OMEMO2OptOutPolicy.bareJID(from)) != owner { continue }
             for encrypted in SCEReceivePolicy.children(of: message, named: "encrypted", xmlns: Self.xmlns) {
@@ -905,7 +905,7 @@ extension OmemoManager {
         return current + (parent.children?.compactMap { $0 as? DDXMLElement } ?? []).flatMap { allOutgoingOMEMO2Elements($0) }
     }
 
-    private static func outgoingOMEMO2Fingerprint(_ encrypted: DDXMLElement) throws -> Data {
+    internal static func outgoingOMEMO2Fingerprint(_ encrypted: DDXMLElement) throws -> Data {
         func only(_ parent: DDXMLElement, _ name: String) throws -> DDXMLElement {
             let values = SCEReceivePolicy.children(of: parent, named: name, xmlns: Self.xmlns)
             guard values.count == 1, let value = values.first else { throw OmemoManagerError.invalidEncryptedPayload }
@@ -958,6 +958,21 @@ extension OmemoManager {
         return Data(SHA256.hash(data: framed))
     }
 
+    private static func outgoingOMEMO2Recipient(of message: DDXMLElement, in stanza: DDXMLElement) -> String? {
+        guard let wireTo = message.attributeStringValue(forName: "to"),
+              let peer = try? OMEMO2OptOutPolicy.bareJID(wireTo) else { return nil }
+        // An edited stanza preserves the original full JID. The ciphertext
+        // remains bound to its bare JID and the rewrite conversation.
+        if let container = message.parent as? DDXMLElement,
+           SCEReceivePolicy.matches(container, name: "replacement", namespace: SCEReceivePolicy.rewrite),
+           let operation = container.parent as? DDXMLElement,
+           SCEReceivePolicy.matches(operation, name: "replace", namespace: SCEReceivePolicy.rewrite),
+           stanza.localName == "iq" {
+            return operation.attributeStringValue(forName: "conversation") == peer ? peer : nil
+        }
+        return wireTo == peer ? peer : nil
+    }
+
     private static func outgoingOMEMO2Messages(_ stanza: DDXMLElement) -> [DDXMLElement] {
         func children(_ parent: DDXMLElement, _ name: String, _ namespaces: [String]) -> [DDXMLElement] {
             (parent.children?.compactMap { $0 as? DDXMLElement } ?? []).filter { $0.localName == name && namespaces.contains($0.uri ?? "") }
@@ -965,8 +980,11 @@ extension OmemoManager {
         if stanza.localName == "message", ["", "jabber:client"].contains(stanza.uri ?? "") { return [stanza] }
         guard stanza.localName == "iq", ["", "jabber:client"].contains(stanza.uri ?? "") else { return [] }
         var result: [DDXMLElement] = []
-        for replace in children(stanza, "replace", ["https://xabber.com/protocol/rewrite"]) {
-            result += children(replace, "message", ["", "jabber:client", "https://xabber.com/protocol/rewrite"])
+        let replaces = children(stanza, "replace", [SCEReceivePolicy.rewrite])
+        if stanza.attributeStringValue(forName: "type") == "set", replaces.count == 1,
+           let replace = replaces.first,
+           let replacement = SCEReceivePolicy.rewriteReplacement(in: replace) {
+            result.append(replacement.message)
         }
         for schedule in children(stanza, "schedule", ["https://xabber.com/protocol/schedule"]) {
             result += children(schedule, "message", ["", "jabber:client"])

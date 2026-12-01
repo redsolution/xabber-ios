@@ -292,7 +292,8 @@ extension ChatViewController {
                 let realm = try WRealm.safe()
                 Observable.collection(from: realm
                     .objects(ResourceStorageItem.self)
-                    .filter("owner == %@ AND jid == %@", self.owner, self.jid)
+                    .filter("owner == %@ AND jid == %@ AND statusExt != %@", self.owner, self.jid,
+                            ResourceStorageItem.pendingGroupStatusExt)
                     .sorted(by: [
                         SortDescriptor(keyPath: "timestamp", ascending: false),
                         SortDescriptor(keyPath: "priority", ascending: false)
@@ -429,6 +430,14 @@ enum ChatNavigationAvatarItemFactory {
         item.accessibilityIdentifier = accessibilityIdentifier
         item.accessibilityLabel = button.accessibilityLabel
         return item
+    }
+
+    static func updateBotAccessibility(_ isBot: Bool, on item: UIBarButtonItem?) {
+        guard let button = item?.customView as? RoundedAvatarButton else { return }
+        let label = "Chat info".localizeString(id: "chat_info", arguments: [])
+        let bot = "Bot".localizeString(id: "chat_resource_bot", arguments: [])
+        button.accessibilityLabel = isBot ? "\(label), \(bot)" : label
+        item?.accessibilityLabel = button.accessibilityLabel
     }
 
     static func updateImage(_ image: UIImage?, on item: UIBarButtonItem?) {
@@ -638,6 +647,21 @@ extension ChatViewController {
 
         do {
             let realm = try WRealm.safe()
+            if conversationType == .regular {
+                let observedOwner = owner
+                let observedJID = jid
+                Observable.collection(from: realm.objects(BotCatalogStorageItem.self)
+                    .filter("owner == %@ AND jid == %@", observedOwner, observedJID))
+                    .observe(on: MainScheduler.asyncInstance)
+                    .subscribe(onNext: { [weak self] results in
+                        guard let self,
+                              self.owner == observedOwner, self.jid == observedJID,
+                              self.conversationType == .regular else { return }
+                        ChatNavigationAvatarItemFactory.updateBotAccessibility(results.first?.isBot == true,
+                                                                                on: self.navigationAvatarItem)
+                    })
+                    .disposed(by: navigationAvatarBag)
+            }
             if conversationType == .group {
                 let observation = try GroupRepository(realm: realm).observeProjection(
                     owner: owner,

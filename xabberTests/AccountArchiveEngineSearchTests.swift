@@ -2,6 +2,106 @@ import XCTest
 @testable import xabber
 
 final class AccountArchiveEngineSearchTests: XCTestCase {
+    func testAccountWideScopeHasNoConversationTypeFilter() {
+        let scope = ArchiveSearchScope.accountAll(owner: "romeo@example.org")
+        XCTAssertEqual(scope.owner, "romeo@example.org")
+        XCTAssertNil(scope.conversation)
+        XCTAssertNil(scope.searchConversationTypeRaw)
+        XCTAssertEqual(scope.archiveJID, "romeo@example.org")
+    }
+
+    func testConversationSearchUsesItsArchiveAndType() {
+        let scope = ArchiveSearchScope.conversation(conversation)
+        XCTAssertEqual(scope.archiveJID, conversation.owner)
+        XCTAssertEqual(scope.searchConversationTypeRaw, ClientSynchronizationManager.ConversationType.regular.rawValue)
+    }
+
+    func testSearchIntentPreservesInclusiveDateFilters() {
+        let start = Date(timeIntervalSince1970: 100)
+        let end = Date(timeIntervalSince1970: 200)
+        let intent = ArchiveSearchIntent(clientQueryID: "query", scope: .accountAll(owner: "romeo@example.org"), query: "garden", start: start, end: end)
+        XCTAssertEqual(intent.start, start)
+        XCTAssertEqual(intent.end, end)
+    }
+
+    func testDateFiltersSurviveNextPageAndReplacementIgnoresOldResponse() async throws {
+        let transport = ArchiveSearchTransportSpy()
+        let engine = makeEngine(transport: transport)
+        let stream = await engine.searchStates(for: conversation)
+        var states = stream.makeAsyncIterator()
+        await engine.connectionDidBecomeReady(generation: 1)
+        let start = Date(timeIntervalSince1970: 100)
+        let end = Date(timeIntervalSince1970: 200)
+        let intent = ArchiveSearchIntent(clientQueryID: "q", conversation: conversation, query: "garden", start: start, end: end)
+        _ = await engine.startSearch(intent)
+        guard case .loading = await states.next() else { return XCTFail("Expected loading") }
+        let firstReady = await waitForRequests(1, transport: transport)
+        XCTAssertTrue(firstReady)
+        let firstRecorded = await transport.request(at: 0)
+        let first = try XCTUnwrap(firstRecorded)
+        XCTAssertEqual(first.request.start, start)
+        XCTAssertEqual(first.request.end, end)
+        await transport.resolve(at: 0, with: .page(cursor: "opaque-cursor", complete: false, messageOrdinal: 1))
+        guard case .results = await states.next() else { return XCTFail("Expected first page") }
+        let accepted = await engine.requestNextSearchPage(conversation: conversation, clientQueryID: "q")
+        XCTAssertTrue(accepted)
+        guard case .loading = await states.next() else { return XCTFail("Expected page loading") }
+        let secondReady = await waitForRequests(2, transport: transport)
+        XCTAssertTrue(secondReady)
+        let secondRecorded = await transport.request(at: 1)
+        let second = try XCTUnwrap(secondRecorded)
+        XCTAssertEqual(second.request.start, start)
+        XCTAssertEqual(second.request.end, end)
+        XCTAssertEqual(second.request.pageCursor, "opaque-cursor")
+        let replacement = ArchiveSearchIntent(clientQueryID: "q", conversation: conversation, query: "garden", start: end, end: end)
+        _ = await engine.startSearch(replacement)
+        guard case .loading = await states.next() else { return XCTFail("Expected replacement loading") }
+        let replacementReady = await waitForRequests(3, transport: transport)
+        XCTAssertTrue(replacementReady)
+        let thirdRecorded = await transport.request(at: 2)
+        let third = try XCTUnwrap(thirdRecorded)
+        XCTAssertEqual(third.request.start, end)
+        XCTAssertNil(third.request.pageCursor)
+        await transport.resolve(at: 1, with: .page(cursor: nil, complete: true, messageOrdinal: 2))
+        await transport.resolve(at: 2, with: .page(cursor: nil, complete: true, messageOrdinal: 3))
+        guard case .results(let snapshot) = await states.next() else { return XCTFail("Expected replacement results") }
+        XCTAssertEqual(snapshot.residentMessages.map(\.archiveID), ["4"])
+    }
+
+    func testSearchWithReversedDatesDoesNotStart() async {
+        let transport = ArchiveSearchTransportSpy()
+        let engine = makeEngine(transport: transport)
+        await engine.connectionDidBecomeReady(generation: 1)
+        let intent = ArchiveSearchIntent(clientQueryID: "q", conversation: conversation,
+            query: "garden", start: Date(timeIntervalSince1970: 200), end: Date(timeIntervalSince1970: 100))
+        let generation = await engine.startSearch(intent)
+        let count = await transport.requestCount
+        XCTAssertEqual(generation, 0)
+        XCTAssertEqual(count, 0)
+    }
+
+    func testEmptyAndWrongOwnerSearchDoNotReachTransport() async {
+        let transport = ArchiveSearchTransportSpy()
+        let engine = makeEngine(transport: transport)
+        await engine.connectionDidBecomeReady(generation: 1)
+        let empty = await engine.startSearch(ArchiveSearchIntent(clientQueryID: "empty", conversation: conversation, query: "  \n"))
+        let wrongOwner = await engine.startSearch(ArchiveSearchIntent(clientQueryID: "wrong", scope: .accountAll(owner: "other@example.org"), query: "garden"))
+        let count = await transport.requestCount
+        XCTAssertEqual(empty, 0)
+        XCTAssertEqual(wrongOwner, 0)
+        XCTAssertEqual(count, 0)
+    }
+
+    func testEncryptedConversationDoesNotStartRemoteSearch() async {
+        let transport = ArchiveSearchTransportSpy()
+        let engine = makeEngine(transport: transport)
+        await engine.connectionDidBecomeReady(generation: 1)
+        let encrypted = ArchiveConversationKey(owner: conversation.owner, jid: conversation.jid, conversationType: .omemo)
+        let generation = await engine.startSearch(ArchiveSearchIntent(clientQueryID: "q", conversation: encrypted, query: "private"))
+        let count = await transport.requestCount
+        XCTAssertEqual(generation, 0)
+        XCTAssertEqual(count, 0)
+    }
     private let conversation = ArchiveConversationKey(
         owner: "romeo@example.org",
         jid: "juliet@example.org",

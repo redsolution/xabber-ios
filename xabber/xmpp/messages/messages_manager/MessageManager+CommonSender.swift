@@ -25,6 +25,50 @@ import RxRealm
 import RxSwift
 import CocoaLumberjack
 
+final class BotStartReceipt: Object {
+    static let commandText = "/start"
+    @objc dynamic var primary = ""
+    @objc dynamic var owner = ""
+    @objc dynamic var jid = ""
+    @objc dynamic var messageID = ""
+    @objc dynamic var subscriptionRequested = false
+    @objc dynamic var subscriptionSession = ""
+
+    override class func primaryKey() -> String? { "primary" }
+}
+
+/// Identifies a one-time reply and the outgoing message admitted with it.
+final class BotKeyboardReplyReceipt: Object {
+    @objc dynamic var primary = ""
+    @objc dynamic var owner = ""
+    @objc dynamic var jid = ""
+    @objc dynamic var sourcePrimary = ""
+    @objc dynamic var revision: Int64 = 0
+    @objc dynamic var messageID = ""
+
+    override class func primaryKey() -> String? { "primary" }
+
+    static func key(owner: String, peer: String, source: String, revision: Int64) -> String {
+        [owner, peer, source, String(revision)].map { "\($0.utf8.count):\($0)" }.joined()
+    }
+}
+
+/// Internal admission context for a previously selected keyboard reply.
+public struct BotKeyboardReplyAdmission {
+    let sourcePrimary: String
+    let revision: Int64
+    let keyboardIndex: Int
+    let buttonIndex: Int
+    let isCurrent: () -> Bool
+    let isInline: Bool
+}
+
+/// Revalidates a published mini-app command in the outgoing Realm transaction.
+public struct BotWebAppCommandAdmission {
+    let node: String
+    let isCurrent: () -> Bool
+}
+
 private enum MessageMediaUploadTrace {
     static func log(_ event: String, details: [(String, Any?)] = []) {
         let renderedDetails = details.compactMap { key, value -> String? in
@@ -54,6 +98,16 @@ extension MessageManager {
         let body: String
         let count: Int
         let date: Date
+    }
+
+    /// Shared by normal sending and the atomic bot-reply admission.
+    private static func completeStoredTextStanza(_ stanza: XMPPMessage, body: String,
+                                                  messageID: String, owner: String) {
+        let bodyElement = DDXMLElement(name: "body", xmlns: "jabber:client")
+        bodyElement.stringValue = body
+        stanza.addChild(bodyElement)
+        stanza.addOriginId(messageID)
+        stanza.addAttribute(withName: "from", stringValue: owner)
     }
 
     internal static func outboundDestinationJID(
@@ -213,7 +267,26 @@ extension MessageManager {
                 }
             }
         } catch {
+            markOversizedPreparedUploadFailed(error, primary: primary)
             DDLogDebug("MessageManager: \(#function). \(error.localizedDescription)")
+        }
+    }
+
+    private func markOversizedPreparedUploadFailed(_ error: Error, primary: String) {
+        guard let preparationError = error as? ForwardPreparationError,
+              preparationError == .oversizedContent,
+              let realm = try? WRealm.safe(),
+              let row = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+              row.owner == owner,
+              row.systemMetadata?["forwardUploadPending"] as? Bool == true else { return }
+        do {
+            try realm.write {
+                row.state = .error
+                row.messageErrorCode = "forward-preparation"
+            }
+            LastChats.updateErrorState(for: row.opponent, owner: owner, conversationType: row.conversationType)
+        } catch {
+            DDLogDebug("MessageManager: unable to mark oversized forward upload as failed")
         }
     }
     
@@ -332,9 +405,7 @@ extension MessageManager {
                 contentElements = forwardedItems.map(\.referenceElement) + mentions + shiftReferenceRanges(item.createReferences(), by: offset)
             }
             for element in contentElements { stanzaToSave.addChild(element.copy() as! DDXMLElement) }
-            let savedBody = DDXMLElement(name: "body", xmlns: "jabber:client")
-            savedBody.stringValue = contentBody
-            stanzaToSave.addChild(savedBody)
+            Self.completeStoredTextStanza(stanzaToSave, body: contentBody, messageID: item.messageId, owner: owner)
 
             var encryptedAuthoredTime: Omemo2PayloadCodec.AuthoredTime?
             switch conversationType {
@@ -365,10 +436,7 @@ extension MessageManager {
             }
 
             stanza.addOriginId(item.messageId)
-            stanzaToSave.addOriginId(item.messageId)
-            
             stanza.addAttribute(withName: "from", stringValue: owner)
-            stanzaToSave.addAttribute(withName: "from", stringValue: owner)
             let missRetryElementOnResend = item.messageErrorCode == "405"
             let isDeliveryReceiptTimeoutRetry = retry && item.messageErrorCode == AccountSendCoordinator.deliveryReceiptTimeoutErrorCode
             let shouldUseDurableRegularQueue = item.conversationType == .regular && item.displayAs == .text
@@ -750,144 +818,65 @@ extension MessageManager {
         references: [MessageReferenceStorageItem] = [],
         groupMentionIntent: GroupMessageMentionIntent? = nil,
         groupMentionSenderRole: GroupMemberRole? = nil,
-        groupMentionAllCapabilityGranted: Bool = false
+        groupMentionAllCapabilityGranted: Bool = false,
+        completion: ((String?, Bool) -> Void)? = nil
     ) -> Bool {
         do {
-            let realm = try  WRealm.safe()
-            if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                guard instance.owner == self.owner, instance.outgoing,
-                      optOutAllowsOutgoing(to: instance.opponent) else { return false }
-                let stanzaId = instance.archivedId
-                let conversationType = instance.conversationType
-                if let raw = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
-                   raw.owner != self.owner { return false }
-                let original = try Self.originalMessageForEdit(instance, in: realm)
-                let hasStoredForwards = !instance.inlineForwards.isEmpty || instance.references.contains { $0.kind == .forward }
-                let isPreparedUnit = instance.systemMetadata?["forwardPreparedVersion"] as? Int == 1
-                let directForwardMarkers = original.map { message in
-                    SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references").filter {
-                        ($0.children ?? []).compactMap { $0 as? DDXMLElement }.contains { $0.localName == "forwarded" }
-                    }
-                } ?? []
-                let preservesPreparedContent = isPreparedUnit || hasStoredForwards || !directForwardMarkers.isEmpty
-                if preservesPreparedContent {
-                    guard realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza") != nil,
-                          let original, original.from?.bare == self.owner, original.to?.bare == instance.opponent else { return false }
-                    if hasStoredForwards && directForwardMarkers.isEmpty { return false }
-                }
-                let editedReferences = references.map { reference -> MessageReferenceStorageItem in
-                    let detached = MessageReferenceStorageItem(value: reference)
-                    if reference.realm != nil { detached.primary = UUID().uuidString }
-                    detached.temporaryData = reference.temporaryData
-                    detached.pendingMediaAttachment = reference.pendingMediaAttachment
-                    return detached
-                }
-                editedReferences.forEach {
-                    $0.owner = self.owner
-                    $0.jid = instance.opponent
-                    $0.messageId = primary
-                    $0.conversationType = conversationType
-                    $0.sentDate = Date()
-                }
-                let preservedForwardEdit: XMPPMessage?
-                if preservesPreparedContent, let original {
-                    let projection = MessageStorageItem()
-                    projection.references.append(objectsIn: editedReferences)
-                    projection.groupMentionIntent = groupMentionIntent
-                    projection.groupMentionSenderRole = groupMentionSenderRole
-                    projection.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
-                    preservedForwardEdit = try Self.messageByEditingForwardComment(original, body: body,
-                        references: projection.createReferences(), mentions: projection.createMentionsElement())
-                } else {
-                    preservedForwardEdit = nil
-                }
-                try realm.write {
-                    instance.groupMentionIntent = groupMentionIntent
-                    instance.groupMentionSenderRole = groupMentionSenderRole
-                    instance.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
-                    if let preservedForwardEdit {
-                        let pending = instance.editMessage(preservedForwardEdit, editDate: Date())
-                        MessageStorageItem.persistPendingMediaAttachments(pending, forMessagePrimary: instance.primary, in: realm)
-                        instance.storeStanza(in: realm)
-                    } else {
-                    instance.legacyBody = body
-                    instance.body = body
-                    instance.references
-                        .filter { [.markup, .mention, .quote].contains($0.kind) }
-                        .compactMap { instance.references.index(of: $0) }
-                        .sorted(by: >)
-                        .forEach { instance.references.remove(at: $0) }
-                    instance.references.append(objectsIn: editedReferences)
-                    }
-                    instance.messageError = "Editing".localizeString(id: "editing", arguments: [])
-                    instance.editDate = Date()
-                }
-                let message = preservedForwardEdit ?? XMPPMessage(from: DDXMLElement(name: "message", xmlns: "jabber:client"))
-                if preservedForwardEdit == nil {
-                if let original {
-                    for name in ["type", "id", "from", "to"] {
-                        if let value = original.attributeStringValue(forName: name) {
-                            message.addAttribute(withName: name, stringValue: value)
-                        }
-                    }
-                    if let origin = SCEReceivePolicy.children(of: original, named: "origin-id", xmlns: "urn:xmpp:sid:0").first {
-                        message.addChild(origin.copy() as! DDXMLElement)
-                    }
-                } else if !conversationType.isEncrypted {
-                    // Preserve the existing ordinary-message fallback.
-                    message.addAttribute(withName: "type", stringValue: conversationType == .group ? "groupchat" : "chat")
-                    message.addAttribute(withName: "id", stringValue: instance.messageId)
-                    message.addAttribute(withName: "from", stringValue: self.owner)
-                    message.addAttribute(withName: "to", stringValue: instance.opponent)
-                    message.addOriginId(instance.messageId)
-                }
-                if conversationType.isEncrypted {
-                    // The server targets the archived stanza by replace.id and
-                    // retains its routing identifiers. Recover known bare
-                    // bindings when original XML is unavailable or incomplete;
-                    // do not synthesize an old XML id, resource or thread.
-                    if message.attributeStringValue(forName: "from") == nil {
-                        message.addAttribute(withName: "from", stringValue: self.owner)
-                    }
-                    if message.attributeStringValue(forName: "to") == nil {
-                        message.addAttribute(withName: "to", stringValue: instance.opponent)
-                    }
-                }
-                if let thread = original.flatMap({ SCEReceivePolicy.children(of: $0, named: "thread", xmlns: "jabber:client").first }) {
-                    message.addChild(thread.copy() as! DDXMLElement)
-                }
-                // KissXML's addBody creates a namespace-less DOM node even
-                // under a jabber:client message. Bind the QName explicitly for
-                // the common SCE sender's validation before serialization.
-                let editedBody = DDXMLElement(name: "body", xmlns: "jabber:client")
-                editedBody.stringValue = body
-                message.addChild(editedBody)
-                if let mentions = instance.createMentionsElement() {
-                    message.addChild(mentions)
-                }
-                instance.createReferences().forEach {
-                    message.addChild($0)
-                }
-                }
-                let stanzaIdElement = DDXMLElement(name: "stanza-id", xmlns: "urn:xmpp:sid:0")
-                stanzaIdElement.addAttribute(withName: "by",
-                                             stringValue: instance.groupchatMetadata != nil ? instance.opponent : self.owner)
-                stanzaIdElement.addAttribute(withName: "id",
-                                             stringValue: stanzaId)
-                message.addChild(stanzaIdElement)
-                XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
-                    session.retract?.editMessage(stream, primary: primary, editedMessage: message, conversationType: conversationType)
-                }, fail: {
-                    AccountManager.shared.find(for: self.owner)?.action({ (user, stream) in
-                        user.msgDeleteManager.editMessage(stream, primary: primary, editedMessage: message, conversationType: conversationType)
-                    })
-                })
-                return true
+            let realm = try WRealm.safe()
+            guard let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+                  instance.owner == self.owner, instance.outgoing, !instance.isDeleted,
+                  instance.displayAs != .sticker, optOutAllowsOutgoing(to: instance.opponent),
+                  let original = try Self.originalMessageForEdit(instance, in: realm),
+                  let archive = MessageDeleteManager.archiveJID(for: instance),
+                  RewriteV3.target(in: original, by: archive) != nil else { return false }
+            let conversationType = instance.conversationType
+            let projection = MessageStorageItem()
+            projection.groupMentionIntent = groupMentionIntent
+            projection.groupMentionSenderRole = groupMentionSenderRole
+            projection.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
+            for reference in references {
+                let detached = MessageReferenceStorageItem(value: reference)
+                detached.temporaryData = reference.temporaryData
+                detached.pendingMediaAttachment = reference.pendingMediaAttachment
+                detached.owner = self.owner
+                detached.jid = instance.opponent
+                detached.messageId = primary
+                detached.conversationType = conversationType
+                projection.references.append(detached)
             }
+            let draft = try Self.messageByEditingForwardComment(
+                original,
+                body: body,
+                references: projection.createReferences(),
+                mentions: projection.createMentionsElement()
+            )
+            SCEReceivePolicy.children(of: draft, named: "replaced", xmlns: MessageDeleteManager.namespace)
+                .forEach { $0.detach() }
+            if !instance.inlineForwards.isEmpty && admittedInlineForwardReferences(in: draft).isEmpty {
+                return false
+            }
+            XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
+                guard let manager = session.retract else {
+                    completion?(MessageDeleteManager.rewriteUnavailable, false)
+                    return
+                }
+                manager.editMessage(stream, primary: primary, editedMessage: draft,
+                                    conversationType: conversationType, callback: completion)
+            }, fail: {
+                guard let account = AccountManager.shared.find(for: self.owner) else {
+                    completion?(MessageDeleteManager.rewriteUnavailable, false)
+                    return
+                }
+                account.action { (user, stream) in
+                    user.msgDeleteManager.editMessage(stream, primary: primary, editedMessage: draft,
+                                                     conversationType: conversationType, callback: completion)
+                }
+            })
+            return true
         } catch {
             DDLogDebug("MessageManager: edit admission rejected: \(error.localizedDescription)")
+            return false
         }
-        return false
     }
 
     private static func originalMessageForEdit(_ instance: MessageStorageItem, in realm: Realm) throws -> XMPPMessage? {
@@ -895,7 +884,7 @@ extension MessageManager {
         let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: instance.primary + "_stanza")
         if let stored {
             guard stored.owner == instance.owner,
-                  let parsed = try? DDXMLElement(xmlString: stored.stanza) else { return nil }
+                  let parsed = try? ForwardStanzaCompatibility.detachedElement(xml: stored.stanza) else { return nil }
             original = parsed
         } else if let current = instance.originalStanza {
             original = current.copy() as! DDXMLElement
@@ -910,7 +899,7 @@ extension MessageManager {
             // for this local format; foreign namespaces are rejected above.
             original.addNamespace(DDXMLNode.namespace(withName: "", stringValue: "jabber:client") as! DDXMLNode)
         }
-        guard let parsed = try? DDXMLElement(xmlString: original.xmlString) else { return nil }
+        guard let parsed = try? ForwardStanzaCompatibility.detachedElement(xml: original.xmlString) else { return nil }
         let message = XMPPMessage(from: parsed)
         if SCEReceivePolicy.hasOMEMO2(message) {
             guard let stored,
@@ -1064,11 +1053,11 @@ extension MessageManager {
         return projection
     }
 
-    private static func validatePreparedContentSize(_ message: XMPPMessage) throws {
+    internal static func validatePreparedContentSize(_ message: XMPPMessage) throws {
         let bytes = (message.children ?? []).compactMap { $0 as? DDXMLElement }.filter {
             !SCEReceivePolicy.matches($0, name: "origin-id", namespace: "urn:xmpp:sid:0")
         }.reduce(0) { $0 + $1.xmlString.utf8.count }
-        guard bytes <= 32_768 else { throw ForwardPreparationError.oversizedContent }
+        guard bytes <= ForwardSendPlanner.contentByteLimit else { throw ForwardPreparationError.oversizedContent }
     }
 
     private func admitForwarding(
@@ -1086,14 +1075,7 @@ extension MessageManager {
         var units = try ForwardSendPlanner.plan(sources: sources, comment: legacyBody, intent: intent, options: options)
         // New local attachments need a final authored carrier even when there is
         // no typed comment or selected current-level content left.
-        let selectionHasOwnContent = sources.contains { source in
-            let message = source.message
-            let carried = admittedInlineForwardReferences(in: message)
-            return !((message.body ?? "").xmlEscaping(reverse: false).excludeFromBody(carried, groupchat: nil)
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ||
-                SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references")
-                    .contains { ["media", "voice", "geoloc", "contact"].contains(getReferenceType($0) ?? "") }
-        }
+        let selectionHasOwnContent = units.contains { $0.containsSelectedOwnContent }
         if !references.isEmpty, units.last?.kind != .plain, legacyBody.isEmpty, !selectionHasOwnContent {
             units.append(ForwardPreparedUnit(body: "", refs: [], kind: .plain))
         }
@@ -1157,7 +1139,7 @@ extension MessageManager {
             // The wire serializer supplies inherited QNames for file/source
             // descendants. Parse that exact serialized content before deriving
             // local ranges so display and receiver admission see the same XML.
-            let finalRaw = try XMPPMessage(xmlString: raw.xmlString)
+            let finalRaw = try ForwardStanzaCompatibility.message(xml: raw.xmlString)
             let primary = MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
             let projection = Self.preparedForwardProjection(finalRaw, primary: primary, jid: conversationJID, owner: owner,
                                                             conversationType: conversationType, ownReferences: ownReferences)
@@ -1277,9 +1259,27 @@ extension MessageManager {
         forwardOptions: ForwardSendOptions = .init(),
         groupMentionIntent: GroupMessageMentionIntent? = nil,
         groupMentionSenderRole: GroupMemberRole? = nil,
-        groupMentionAllCapabilityGranted: Bool = false
+        groupMentionAllCapabilityGranted: Bool = false,
+        preserveDraft: Bool = false,
+        botStartIsCurrent: (() -> Bool)? = nil,
+        botKeyboardAdmission: BotKeyboardReplyAdmission? = nil,
+        botWebAppAdmission: BotWebAppCommandAdmission? = nil
     ) -> String {
         guard optOutAllowsOutgoing(to: jid) else { return "" }
+        if let botStartIsCurrent {
+            guard botStartIsCurrent(), body == BotStartReceipt.commandText, conversationType == .regular,
+                  forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
+        }
+        if botKeyboardAdmission != nil {
+            guard botStartIsCurrent == nil, botWebAppAdmission == nil, conversationType == .regular, forwarded.isEmpty,
+                  references.isEmpty, childs.isEmpty, !isReport, preserveDraft else { return "" }
+        }
+        if let admission = botWebAppAdmission {
+            guard botStartIsCurrent == nil, botKeyboardAdmission == nil,
+                  admission.isCurrent(), body == "/" + admission.node,
+                  conversationType == .regular, forwarded.isEmpty, references.isEmpty,
+                  childs.isEmpty, !isReport, preserveDraft else { return "" }
+        }
         if !forwarded.isEmpty && !isReport {
             switch sendForwardingMessage(body, to: jid, forwarded: forwarded, conversationType: conversationType,
                     references: references, childs: childs, intent: forwardIntent, options: forwardOptions,
@@ -1342,7 +1342,7 @@ extension MessageManager {
             instance.updatePrimary()
             let prevMessageInstance = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))?.lastMessage
             let prevMessageId = prevMessageInstance?.messageId
-            if let prevMessageId = prevMessageId, isReport == false {
+            if let prevMessageId = prevMessageId, isReport == false, botStartIsCurrent == nil, botKeyboardAdmission == nil {
                 if !(prevMessageInstance?.outgoing ?? true) {
                     AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
                         user.chatMarkers.displayed(stream, message: prevMessageId)
@@ -1350,13 +1350,100 @@ extension MessageManager {
                 }
             }
             
+            var existingBotStartMessageID: String?
+            var existingKeyboardMessageID: String?
             try realm.write {
-                _ = instance.save(commitTransaction: false)
+                if let admission = botWebAppAdmission {
+                    guard admission.isCurrent(),
+                          realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [conversationJID, owner].prp()) == nil,
+                          BotMiniAppCommandSelection.firstNode(in: BotCatalogStore(owner: owner).snapshot(jid: conversationJID, realm: realm)) == admission.node else {
+                        throw NSError(domain: "MessageManager.BotWebApp", code: 1)
+                    }
+                }
+                if let botStartIsCurrent {
+                    guard botStartIsCurrent() else {
+                        throw NSError(domain: "MessageManager.BotStart", code: 1)
+                    }
+                    let receiptKey = [conversationJID, owner].prp()
+                    let receipt: BotStartReceipt
+                    if let existing = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: receiptKey) {
+                        receipt = existing
+                    } else {
+                        receipt = BotStartReceipt()
+                        receipt.primary = receiptKey
+                        receipt.owner = owner
+                        receipt.jid = conversationJID
+                        realm.add(receipt)
+                    }
+                    if !receipt.messageID.isEmpty {
+                        existingBotStartMessageID = receipt.messageID
+                        return
+                    }
+                    receipt.messageID = instance.messageId
+                }
+                if let admission = botKeyboardAdmission {
+                    guard admission.isCurrent(),
+                          let selected = Self.botKeyboardText(in: realm, owner: owner, peer: conversationJID, admission: admission),
+                          selected.body == body else {
+                        throw NSError(domain: "MessageManager.BotKeyboard", code: 1)
+                    }
+                    if selected.oneTime {
+                        let key = BotKeyboardReplyReceipt.key(owner: owner, peer: conversationJID,
+                                                              source: admission.sourcePrimary, revision: admission.revision)
+                        if let existing = realm.object(ofType: BotKeyboardReplyReceipt.self, forPrimaryKey: key),
+                           !existing.messageID.isEmpty {
+                            existingKeyboardMessageID = existing.messageID
+                            return
+                        }
+                        let receipt = BotKeyboardReplyReceipt()
+                        receipt.primary = key
+                        receipt.owner = owner
+                        receipt.jid = conversationJID
+                        receipt.sourcePrimary = admission.sourcePrimary
+                        receipt.revision = admission.revision
+                        receipt.messageID = instance.messageId
+                        realm.add(receipt, update: .modified)
+                    }
+                }
+                guard instance.save(commitTransaction: false) else {
+                    throw NSError(domain: "MessageManager.OutgoingAdmission", code: 1)
+                }
+                if botKeyboardAdmission != nil {
+                    guard let destination = Self.outboundDestinationJID(
+                        for: conversationJID, conversationType: .regular, resource: nil
+                    ) else { throw NSError(domain: "MessageManager.BotKeyboard", code: 2) }
+                    let stanza = XMPPMessage(messageType: .chat, to: destination,
+                                             elementID: instance.messageId, child: nil)
+                    stanza.setXmlns("jabber:client")
+                    Self.completeStoredTextStanza(stanza, body: body, messageID: instance.messageId, owner: owner)
+                    instance.originalStanza = stanza
+                    instance.storeStanza(in: realm)
+                    let queued = OutgoingMessageQueueItem()
+                    queued.configure(owner: owner, conversationJid: conversationJID,
+                                     conversationType: .regular, messagePrimary: instance.primary,
+                                     originId: instance.messageId, stanzaXML: stanza.xmlString,
+                                     createdAt: instance.date, replayRequired: false)
+                    realm.add(queued)
+                    instance.trustedSource = realm.object(
+                        ofType: LastChatsStorageItem.self,
+                        forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: owner, conversationType: .regular)
+                    )?.isSynced ?? false
+                }
                 if isReport {
                     instance.markDeleted()
                 }
                 let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))
-                chat?.draftMessage = nil
+                if !preserveDraft {
+                    chat?.draftMessage = nil
+                }
+            }
+            if let existingBotStartMessageID { return existingBotStartMessageID }
+            if let existingKeyboardMessageID { return existingKeyboardMessageID }
+            if let prevMessageId = prevMessageId, (botStartIsCurrent != nil || botKeyboardAdmission != nil),
+               !(prevMessageInstance?.outgoing ?? true) {
+                AccountManager.shared.find(for: self.owner)?.unsafeAction({ user, stream in
+                    user.chatMarkers.displayed(stream, message: prevMessageId)
+                })
             }
             if !isReport {
                 publishLocalOutgoingAdmission(
@@ -1365,6 +1452,11 @@ extension MessageManager {
                     conversationType: conversationType
                 )
             }
+            let admittedMessageID = instance.messageId
+            if botKeyboardAdmission != nil {
+                AccountManager.shared.find(for: self.owner)?.sendCoordinator.persistedRegularMessageAvailable()
+                return admittedMessageID
+            }
             self.processSender(
                 item: instance.primary,
                 childs: childs,
@@ -1372,11 +1464,175 @@ extension MessageManager {
                 groupMentionSenderRole: groupMentionSenderRole,
                 groupMentionAllCapabilityGranted: groupMentionAllCapabilityGranted
             )
+            return admittedMessageID
         } catch {
             DDLogDebug("cant store new message item")
             return ""
         }
-        return originalId
+    }
+
+    private static func botKeyboardText(in realm: Realm, owner: String, peer: String,
+                                         admission: BotKeyboardReplyAdmission) -> (body: String, oneTime: Bool)? {
+        guard !admission.sourcePrimary.isEmpty, admission.revision > 0,
+              let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: admission.sourcePrimary),
+              source.owner == owner, source.opponent == peer, source.conversationType == .regular,
+              !source.outgoing, !source.isDeleted, !source.isLocallyHiddenByReport,
+              source.deleteState == .visible,
+              source.effectiveAutoDeleteExpiresAt <= 0 || source.effectiveAutoDeleteExpiresAt > Date().timeIntervalSince1970,
+              source.botKeyboardRevision == admission.revision else { return nil }
+        guard let references = BotKeyboardReferenceAdmission.verifiedReferences(for: source, in: realm) else { return nil }
+        let keyboards = references.compactMap { $0.botKeyboard }
+        guard keyboards.indices.contains(admission.keyboardIndex),
+              admission.isInline || keyboards.count == 1 else { return nil }
+        let keyboard = keyboards[admission.keyboardIndex]
+        guard keyboard.kind == (admission.isInline ? .inline : .reply) else { return nil }
+        let buttons = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == admission.buttonIndex }
+        guard buttons.count == 1 else { return nil }
+        let body: String
+        switch buttons[0].action {
+        case .send(let text): body = text
+        case .command(let text) where admission.isInline: body = text
+        case .webapp(let text) where admission.isInline: body = text
+        default: return nil
+        }
+        guard !body.isEmpty else { return nil }
+        return (body, !admission.isInline && keyboard.oneTime)
+    }
+
+    func sendBotKeyboardReply(to jid: String, sourcePrimary: String, revision: Int64,
+                              keyboardIndex: Int, buttonIndex: Int,
+                              isCurrent: @escaping () -> Bool) -> String {
+        guard let peer = XMPPJID(string: jid)?.bare, peer != owner, isCurrent(),
+              let realm = try? WRealm.safe() else { return "" }
+        let admission = BotKeyboardReplyAdmission(sourcePrimary: sourcePrimary, revision: revision,
+                                                   keyboardIndex: keyboardIndex, buttonIndex: buttonIndex,
+                                                   isCurrent: isCurrent, isInline: false)
+        guard let reply = Self.botKeyboardText(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
+        return sendSimpleMessage(reply.body, to: peer, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botKeyboardAdmission: admission)
+    }
+
+    func sendBotKeyboardInline(to jid: String, sourcePrimary: String, revision: Int64,
+                               keyboardIndex: Int, buttonIndex: Int,
+                               isCurrent: @escaping () -> Bool) -> String {
+        guard let peer = XMPPJID(string: jid)?.bare, peer != owner, isCurrent(),
+              let realm = try? WRealm.safe() else { return "" }
+        let admission = BotKeyboardReplyAdmission(sourcePrimary: sourcePrimary, revision: revision,
+                                                   keyboardIndex: keyboardIndex, buttonIndex: buttonIndex,
+                                                   isCurrent: isCurrent, isInline: true)
+        guard let selected = Self.botKeyboardText(in: realm, owner: owner, peer: peer, admission: admission) else { return "" }
+        return sendSimpleMessage(selected.body, to: peer, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botKeyboardAdmission: admission)
+    }
+
+    func sendBotWebAppCommand(to jid: String, node: String, isCurrent: @escaping () -> Bool) -> String {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return "" }
+        return sendSimpleMessage("/" + node, to: bare, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true,
+                                 botWebAppAdmission: BotWebAppCommandAdmission(node: node, isCurrent: isCurrent))
+    }
+
+    func sendBotStart(to jid: String, isCurrent: @escaping () -> Bool) -> String {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return "" }
+        return sendSimpleMessage(BotStartReceipt.commandText, to: bare, forwarded: [], conversationType: .regular,
+                                 preserveDraft: true, botStartIsCurrent: isCurrent)
+    }
+
+    func recordBotSubscriptionRequest(to jid: String, allowRetry: Bool = false, session: String = "", isCurrent: () -> Bool) -> Bool {
+        guard let bare = XMPPJID(string: jid)?.bare, bare != owner else { return false }
+        do {
+            let realm = try WRealm.safe()
+            var recorded = false
+            try realm.write {
+                guard isCurrent() else { return }
+                let key = [bare, owner].prp()
+                let receipt: BotStartReceipt
+                if let existing = realm.object(ofType: BotStartReceipt.self, forPrimaryKey: key) {
+                    receipt = existing
+                } else {
+                    receipt = BotStartReceipt()
+                    receipt.primary = key
+                    receipt.owner = owner
+                    receipt.jid = bare
+                    realm.add(receipt)
+                }
+                guard (allowRetry || !receipt.subscriptionRequested), receipt.messageID.isEmpty else { return }
+                receipt.subscriptionRequested = true
+                receipt.subscriptionSession = session
+                recorded = true
+            }
+            return recorded
+        } catch { return false }
+    }
+
+    /// Admit the scheduled payload to the ordinary outgoing lane using a new
+    /// origin. Once the row is saved, ordinary retry owns any transport failure.
+    @discardableResult
+    internal func admitScheduledMessageForImmediateSend(
+        _ payload: XMPPMessage,
+        to jid: String,
+        conversationType: ClientSynchronizationManager.ConversationType
+    ) -> Bool {
+        let bodyElementName = "body"
+        guard [.regular, .group, .saved, .omemo].contains(conversationType),
+              !SCEReceivePolicy.containsOMEMO2(payload), optOutAllowsOutgoing(to: jid),
+              let destination = Self.outboundDestinationJID(for: jid, conversationType: conversationType, resource: nil),
+              let body = SCEReceivePolicy.children(of: payload, named: bodyElementName, xmlns: SCEReceivePolicy.client).first?.stringValue
+        else { return false }
+
+        let messageID = UUID().uuidString
+        let stanza = XMPPMessage(messageType: .chat, to: destination, elementID: messageID, child: nil)
+        stanza.setXmlns(SCEReceivePolicy.client)
+        stanza.addAttribute(withName: "from", stringValue: owner)
+        stanza.addOriginId(messageID)
+        let children = (payload.children ?? []).compactMap { $0 as? DDXMLElement }
+        for child in children {
+            let name = child.localName ?? ""
+            let namespace = child.uri ?? ""
+            let oldTransportMetadata = ["urn:xmpp:sid:0", "urn:xmpp:delay", "urn:xmpp:receipts",
+                                        "urn:xmpp:chat-markers:0", XMPPMessageScheduleManager.namespace].contains(namespace) ||
+                (namespace == "https://xabber.com/protocol/delivery" && ["time", "received", "retry"].contains(name))
+            if !oldTransportMetadata, let copy = child.copy() as? DDXMLElement {
+                stanza.addChild(copy)
+            }
+        }
+
+        do {
+            try Self.validatePreparedContentSize(stanza)
+            let realm = try WRealm.safe()
+            let raw = try ForwardStanzaCompatibility.message(xml: stanza.xmlString)
+            let primary = MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
+            let references = Self.preparedForwardProjection(
+                raw, primary: primary, jid: jid, owner: owner, conversationType: conversationType, ownReferences: []
+            )
+            let row = MessageStorageItem()
+            row.conversationType = conversationType
+            let projection = MessageStorageItem()
+            projection.references.append(objectsIn: references)
+            row.configureOutgoingMessage(
+                projection.normalizedIncomingTextBody(from: raw),
+                legacy: body, messageId: messageID, owner: owner, opponent: jid, references: references,
+                inlineForwards: parseInlineMessages(raw, parentId: primary, jid: jid, owner: owner)
+            )
+            row.state = conversationType == .regular ? .sending : .notSended
+            row.systemMetadata = ["forwardPreparedVersion": 1]
+            row.originalStanza = raw
+            try realm.write {
+                guard row.save(commitTransaction: false) else {
+                    throw ForwardOutgoingAdmissionError.persistenceFailed
+                }
+            }
+            publishLocalOutgoingAdmission(primaryID: row.primary, conversationJID: jid, conversationType: conversationType)
+            if !processSender(item: row.primary) {
+                try? realm.write {
+                    row.state = .error
+                }
+                LastChats.updateErrorState(for: jid, owner: owner, conversationType: conversationType)
+            }
+            return true
+        } catch {
+            return false
+        }
     }
     
     public func sendSystemMessage(_ body: String, attachments: [MessageReferenceStorageItem], to jid: String, childs: [DDXMLElement] = [], conversationType: ClientSynchronizationManager.ConversationType) {
@@ -1543,7 +1799,7 @@ extension MessageManager {
         projection.createReferences().forEach { original.addChild($0) }
         SCEReceivePolicy.children(of: original, named: "body", xmlns: "jabber:client").first?.stringValue = projection.legacyBody
         try validatePreparedContentSize(original)
-        let finalized = try XMPPMessage(xmlString: original.xmlString)
+        let finalized = try ForwardStanzaCompatibility.message(xml: original.xmlString)
         let projectedReferences = preparedForwardProjection(finalized, primary: row.primary, jid: row.opponent,
                                                             owner: row.owner, conversationType: row.conversationType,
                                                             ownReferences: own)
@@ -1693,6 +1949,7 @@ extension MessageManager {
                     }
                     self.processSender(item: primary, retry: retry)
                 } catch {
+                    self.markOversizedPreparedUploadFailed(error, primary: primary)
                     DDLogDebug("MessageManager: \(#function). \(error.localizedDescription)")
                 }
             }, failCallback: {

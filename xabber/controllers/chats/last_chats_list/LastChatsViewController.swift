@@ -270,12 +270,11 @@ enum LastChatsSelectionReturnPolicy {
 }
 
 struct LastChatsNavigationSingleFlightCoordinator {
-    /// The destination owns the 450-ms first-frame fallback. This outer guard
-    /// must run later; scheduling both at the same deadline lets the source
-    /// cancel the handle immediately before it commits skeleton and pushes.
+    /// Give the destination time to report a committed frame or cancel its own
+    /// preparation before the source retires the navigation token.
     static let defaultPreparationTimeout: TimeInterval =
         StackedNavigationPresentationTimingPolicy
-            .asynchronousPreparationFallbackDelay + 0.55
+            .committedFirstFramePreparationDeadline + 0.55
 
     struct Target: Equatable {
         let owner: String
@@ -1277,6 +1276,7 @@ enum LastChatMessagePreviewPolicy {
     struct Preview: Equatable {
         let text: String
         let isItalic: Bool
+        var stickerThumbnail: Data? = nil
     }
 
     /// A persisted freshness hint cannot replace content that is already
@@ -1301,7 +1301,8 @@ enum LastChatMessagePreviewPolicy {
                synchronizedProjection.text.isNotEmpty {
                 return Preview(
                     text: synchronizedProjection.text,
-                    isItalic: synchronizedProjection.isSystemMessage
+                    isItalic: synchronizedProjection.isSystemMessage,
+                    stickerThumbnail: synchronizedProjection.stickerThumbnail
                 )
             }
             return Preview(text: blankMessageText, isItalic: false)
@@ -1312,6 +1313,15 @@ enum LastChatMessagePreviewPolicy {
         }
 
         let visibleReferences = message.references.toArray().filter { !$0.isLocallyHiddenByReport }
+
+        if message.displayAs == .sticker,
+           let sticker = visibleReferences.first(where: { $0.kind == .sticker }) {
+            return Preview(
+                text: message.userVisibleBody.isEmpty ? message.displayedBody() : message.userVisibleBody,
+                isItalic: false,
+                stickerThumbnail: ChatStickerWireCodec.inlineThumbnail(metadata: sticker.metadata)
+            )
+        }
 
         if visibleReferences.contains(where: { $0.kind == .geoloc }) {
             return Preview(text: MessageStorageItem.locationDisplayText, isItalic: true)
@@ -1497,7 +1507,8 @@ final class LastChatsMaterializedPreviewCache {
         for chat in unresolved where entries[Key(chat)] != nil {
             counter.record(.candidateHit)
             if let primary = entries[Key(chat)]?.messagePrimary,
-               let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
+               let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+               !message.isDeleted, !message.isLocallyHiddenByReport {
                 out[chat.primary] = message
             }
         }
@@ -1686,12 +1697,15 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let status: ResourceStatus
         let entity: RosterItemEntity?
         let conversationType: ClientSynchronizationManager.ConversationType
+        var hasBotMiniApp: Bool = false
+        var botMiniAppColorKey: String = ""
         let unread: Int
         let unreadString: String?
         let hasUnreadMention: Bool
         let color: UIColor
         let isDraft: Bool
         let hasAttachment: Bool
+        var stickerThumbnail: Data? = nil
         let userNickname: String?
         var userColorKey: String? = nil
         let isSystemMessage: Bool
@@ -1720,12 +1734,15 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     && a.status == b.status
                     && a.entity == b.entity
                     && a.conversationType == b.conversationType
+                    && a.hasBotMiniApp == b.hasBotMiniApp
+                    && a.botMiniAppColorKey == b.botMiniAppColorKey
                     && a.unread == b.unread
                     && a.unreadString == b.unreadString
                     && a.hasUnreadMention == b.hasUnreadMention
                     && a.color == b.color
                     && a.isDraft == b.isDraft
                     && a.hasAttachment == b.hasAttachment
+                    && a.stickerThumbnail == b.stickerThumbnail
                     && a.userNickname == b.userNickname
                     && a.userColorKey == b.userColorKey
                     && a.isSystemMessage == b.isSystemMessage
@@ -1915,6 +1932,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     internal var isFirstLayout: Bool = false
     
     internal var isAppeared: Bool = false
+    internal let botMiniAppScopeLease = BotInlineScopeLease()
+    internal let botMiniAppLaunchTracker = BotMiniAppListLaunchTracker()
     private var rootChatActivationGeneration: UInt = 0
     private var rootChatActivationTarget: LastChatsNavigationSingleFlightCoordinator.Target?
     private var pendingRootChatActivation: (
@@ -3408,6 +3427,19 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
             let enabledOwners = Array(enabledAccounts.value)
             Observable
+                .collection(from: realm.objects(AccountStorageItem.self).filter("jid IN %@", enabledOwners))
+                .map { accounts in
+                    Dictionary(uniqueKeysWithValues: accounts.map { ($0.jid, $0.colorKey) })
+                }
+                .distinctUntilChanged()
+                .skip(1)
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.resource)
+                })
+                .disposed(by: datasetBag)
+
+            Observable
                 .collection(from: realm.objects(RosterStorageItem.self).filter("owner IN %@", enabledOwners))
                 .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
                 .skip(1)
@@ -3418,10 +3450,28 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
             Observable
                 .collection(from: realm.objects(ResourceStorageItem.self).filter("owner IN %@", enabledOwners))
-                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
                 .skip(1)
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
                 .subscribe(onNext: { _ in
                     self.scheduleProjectionRefresh(.resource)
+                })
+                .disposed(by: datasetBag)
+
+            Observable
+                .collection(from: realm.objects(BotCatalogStorageItem.self).filter("owner IN %@", enabledOwners))
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+                .skip(1)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.resource)
+                })
+                .disposed(by: datasetBag)
+
+            Observable
+                .collection(from: realm.objects(BlockStorageItem.self).filter("owner IN %@", enabledOwners))
+                .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+                .skip(1)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.resource)
                 })
                 .disposed(by: datasetBag)
 
@@ -3654,6 +3704,23 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     internal func sectionKind(at section: Int) -> DatasourceSectionKind? {
         guard datasourceSections.indices.contains(section) else { return nil }
         return datasourceSections[section].kind
+    }
+
+    internal func publishLocalRecentsRemoval(owner: String, jid: String,
+                                            conversationType: ClientSynchronizationManager.ConversationType) {
+        assert(Thread.isMainThread)
+        let remaining = datasource.filter {
+            $0.specialMessageKind != .none || $0.owner != owner || $0.jid != jid ||
+                $0.conversationType != conversationType
+        }
+        guard remaining.count != datasource.count else { return }
+        // Any in-flight map was calculated against the prior row offsets.
+        navigationDatasetMutationGeneration &+= 1
+        let sections = Self.makeDatasourceSections(from: remaining, showsSkeleton: datasourceShowsSkeleton)
+        UIView.performWithoutAnimation {
+            setDatasource(remaining, sections: sections, showsSkeleton: datasourceShowsSkeleton)
+            tableView.reloadData()
+        }
     }
 
     internal final func setDatasource(
@@ -4136,6 +4203,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
         h.combine(resource?.primary); h.combine(resource?.status_); h.combine(resource?.statusExt)
         h.combine(projection?.text); h.combine(projection?.isAttachment)
+        h.combine(projection?.stickerThumbnail)
         h.combine(projection?.isSystemMessage); h.combine(projection?.groupchatNickname)
         h.combine(projection?.groupchatAuthorColorKey)
         devices.forEach { h.combine($0.primary); h.combine($0.state_); h.combine($0.isTrustedByCertificate) }
@@ -4173,7 +4241,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     }
 
     private func cacheRender(_ row: Datasource, primary: String, fingerprint: Int) {
-        let bytes = row.message.utf8.count + row.username.utf8.count + 256
+        let bytes = row.message.utf8.count + row.username.utf8.count + (row.stickerThumbnail?.count ?? 0) + 256
         guard bytes <= 16 * 1024 else { return }
         if let old = rowRenderCache.removeValue(forKey: primary) {
             rowRenderBytes -= old.bytes
@@ -4457,8 +4525,18 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         synchronizedVCardTitlesByIdentity[presentationKey] = title
                     }
             }
-            let rosterJIDs = Array(Set(collectionItems.compactMap { $0.rosterItem?.jid }))
+            // Group presence is keyed directly by group JID and need not have
+            // a linked roster contact. Keep it in the batched resource lookup.
+            let rosterJIDs = Array(Set(collectionItems.flatMap { item -> [String] in
+                var jids = item.rosterItem.map { [$0.jid] } ?? []
+                if item.conversationType == .group { jids.append(GroupStorageKey.bareJID(item.jid)) }
+                return jids
+            }))
             var resourcesByIdentity: [String: ResourceStorageItem] = [:]
+            var groupResourcesByIdentity: [String: ResourceStorageItem] = [:]
+            let groupResourceTypes: Set<String> = [RosterItemEntity.groupchat.rawValue,
+                RosterItemEntity.privateChat.rawValue, RosterItemEntity.incognitoChat.rawValue,
+                ResourceStorageItem.pendingGroupStatusExt]
             if collectionOwners.isNotEmpty && rosterJIDs.isNotEmpty {
                 syncLatencyWorkCounter.record(.resourceQuery)
                 realm.objects(ResourceStorageItem.self)
@@ -4466,10 +4544,41 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     .sorted(by: [SortDescriptor(keyPath: "timestamp", ascending: false),
                         SortDescriptor(keyPath: "priority", ascending: false)])
                     .forEach { resource in
-                        let key = [resource.owner, resource.jid].prp()
-                        if resourcesByIdentity[key] == nil { resourcesByIdentity[key] = resource }
+                        if groupResourceTypes.contains(resource.statusExt) {
+                            let key = GroupStorageKey.groupPrimary(owner: resource.owner, groupJID: resource.jid)
+                            if let current = groupResourcesByIdentity[key] {
+                                // An offline resource must not hide another live one.
+                                if current.status == .offline && resource.status != .offline {
+                                    groupResourcesByIdentity[key] = resource
+                                }
+                            } else {
+                                groupResourcesByIdentity[key] = resource
+                            }
+                        } else {
+                            let key = [resource.owner, resource.jid].prp()
+                            if resourcesByIdentity[key] == nil { resourcesByIdentity[key] = resource }
+                        }
                     }
             }
+            let chatIdentityKeys = Set(collectionItems.map { [$0.jid, $0.owner].prp() })
+            let accountColorKeys = Dictionary(uniqueKeysWithValues: realm.objects(AccountStorageItem.self)
+                .filter("jid IN %@", collectionOwners).map { ($0.jid, $0.colorKey) })
+            var botPrimaryKeys = Set<String>()
+            var miniAppPrimaryKeys = Set<String>()
+            realm.objects(BotCatalogStorageItem.self)
+                .filter("owner IN %@ AND isBot == true", collectionOwners)
+                .forEach { bot in
+                    guard chatIdentityKeys.contains(bot.primary) else { return }
+                    botPrimaryKeys.insert(bot.primary)
+                    let snapshot = BotCatalogSnapshot(isBot: bot.isBot, itemID: bot.itemID,
+                                                      data: bot.accessDenied ? nil : bot.data,
+                                                      accessDenied: bot.accessDenied)
+                    if BotMiniAppCommandSelection.firstNode(in: snapshot) != nil {
+                        miniAppPrimaryKeys.insert(bot.primary)
+                    }
+                }
+            let blockedPrimaryKeys = Set(realm.objects(BlockStorageItem.self)
+                .filter("owner IN %@", collectionOwners).map(\.primary))
             let enabledAccountCount = max(enabledAccounts.value.count, AccountManager.shared.users.count)
             
             let invites = showsSpecialMessageBanners
@@ -4602,8 +4711,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 item in
                 let blankMessageText: String = "Start messaging here".localizeString(id: "chat_message_start_messaging", arguments: [])
                 let isSavedConversation = item.conversationType == .saved
-                let presentationLastMessage = item.lastMessage ??
-                    materializedPreviewMessagesByChatPrimary[item.primary]
+                let presentationLastMessage = [item.lastMessage, materializedPreviewMessagesByChatPrimary[item.primary]]
+                    .compactMap { $0 }.first { !$0.isDeleted && !$0.isLocallyHiddenByReport }
                 let synchronizedPreview = presentationLastMessage == nil
                     ? LastChatListSyncPreviewStore.shared.projection(
                         owner: item.owner,
@@ -4614,14 +4723,26 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 
                 let subscriptionRequest: Bool = item.rosterItem?.isThereSubscriptionRequest() ?? false
                 
-                let primaryResource = item.rosterItem.flatMap {
-                    resourcesByIdentity[[$0.owner, $0.jid].prp()]
+                let primaryResource: ResourceStorageItem?
+                if item.conversationType == .group {
+                    primaryResource = groupResourcesByIdentity[
+                        GroupStorageKey.groupPrimary(owner: item.owner, groupJID: item.jid)
+                    ]
+                } else {
+                    primaryResource = item.rosterItem.flatMap {
+                        resourcesByIdentity[[$0.owner, $0.jid].prp()]
+                    }
                 }
+                let isBot = botPrimaryKeys.contains([item.jid, item.owner].prp())
+                let hasBotMiniApp = item.conversationType == .regular && item.jid != item.owner &&
+                    miniAppPrimaryKeys.contains([item.jid, item.owner].prp()) &&
+                    !blockedPrimaryKeys.contains([item.jid, item.owner].prp())
+                let botMiniAppColorKey = hasBotMiniApp ? (accountColorKeys[item.owner] ?? "") : ""
                 let fingerprint = Self.rowFingerprint(chat: item, message: presentationLastMessage,
                     projection: synchronizedPreview, resource: primaryResource,
                     devices: signalDeviceStateByKey[self.datasourceKey(jid: item.jid, owner: item.owner)] ?? [],
                     requiresVerification: verificationRequiredKeys.contains(self.datasourceKey(jid: item.jid, owner: item.owner)),
-                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? ""))
+                    context: rowContext + "|" + (synchronizedVCardTitlesByIdentity[[item.jid, item.owner].prp()] ?? "") + "|bot:" + String(isBot) + "|miniapp:" + String(hasBotMiniApp) + "|miniapp-color:" + botMiniAppColorKey)
                 if let cached = self.rowRenderCache[item.primary], cached.fingerprint == fingerprint {
                     self.syncLatencyWorkCounter.record(.rowHit)
                     return cached.row
@@ -4631,6 +4752,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 
                 var message: String
                 var isAttachmentPreviewItalic: Bool = false
+                var stickerThumbnail: Data?
                 
                 if presentationLastMessage != nil || synchronizedPreview != nil {
                     let preview = LastChatMessagePreviewPolicy.preview(
@@ -4640,9 +4762,11 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     )
                     message = preview.text
                     isAttachmentPreviewItalic = preview.isItalic
+                    stickerThumbnail = preview.stickerThumbnail
                     if presentationLastMessage?.isDeleted == true {
                         message = blankMessageText
                         isAttachmentPreviewItalic = false
+                        stickerThumbnail = nil
                     }
                 } else if isSavedConversation {
                     message = SavedMessagesChatListPresentationPolicy.previewText(
@@ -4659,11 +4783,13 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     message = draft
                     isDraft = true
                     isAttachmentPreviewItalic = false
+                    stickerThumbnail = nil
                 }
                 if item.conversationType != .group && !isSavedConversation {
                     if let action = CommonChatStatesManager.shared.actionText(for: item.jid, owner: item.owner) {
                         message = action
                         isAttachmentPreviewItalic = false
+                        stickerThumbnail = nil
                     }
                 }
                 var isAttachment: Bool = [
@@ -4819,14 +4945,19 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     isMute: item.isMuted,
                     isSynced: item.isSynced,
                     status: isSavedConversation ? SavedMessagesChatListPresentationPolicy.status : primaryResource?.status ?? .offline,
-                    entity: isSavedConversation ? SavedMessagesChatListPresentationPolicy.entity : primaryResource?.entity ?? .contact,
+                    entity: isSavedConversation ? SavedMessagesChatListPresentationPolicy.entity : BotBadgeProjection.entity(
+                        resource: primaryResource?.entity, isBot: isBot, conversationType: item.conversationType
+                    ),
                     conversationType: item.conversationType,
+                    hasBotMiniApp: hasBotMiniApp,
+                    botMiniAppColorKey: botMiniAppColorKey,
                     unread: presentationLastMessage?.outgoing ?? false ? 0 : item.unread,
                     unreadString: nil,
                     hasUnreadMention: item.hasUnreadMention,
                     color: AccountManager.shared.users.count <= 1 ? .clear : AccountColorManager.shared.primaryColor(for: item.owner),
                     isDraft: isDraft,
                     hasAttachment: isAttachment,
+                    stickerThumbnail: stickerThumbnail,
                     userNickname: nickname,
                     userColorKey: userColorKey,
                     isSystemMessage: isSystemMessage,
@@ -6496,6 +6627,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        botMiniAppScopeLease.invalidate()
+        botMiniAppLaunchTracker.cancelAll()
         markChatNavigationPresenterWillDisappear()
         beginNavigationTransitionDeferralIfNeeded()
         NotifyManager.shared.setLastChats(displayed: false)

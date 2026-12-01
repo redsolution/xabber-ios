@@ -182,7 +182,7 @@ final class ChatOpenLatencyRemediationTests: XCTestCase {
         await transport.stop()
     }
 
-    func testActorSkeletonReplacesCancelledColdLatestCacheMappingBeforeFreshHistory() async throws {
+    func testActorLoadingRequeuesCancelledColdLatestCacheMappingWithoutShowingSkeleton() async throws {
         let primaries = try seedCachedMessages()
         let controller = try await makeHostedLatestController()
         let entered = expectation(description: "exclusive mapping barrier entered")
@@ -208,7 +208,7 @@ final class ChatOpenLatencyRemediationTests: XCTestCase {
         controller.receiveArchiveWindowState(.skeleton(reason: .unverifiedCoverage, target: .latest))
         XCTAssertGreaterThan(controller.datasetMappingGeneration, mappingGeneration,
             "The accepted actor state must actually cancel the first mapping")
-        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertFalse(controller.showSkeletonObserver.value)
         release.signal()
 
         await fulfillment(of: [published], timeout: 3)
@@ -382,7 +382,6 @@ final class ChatOpenLatencyRemediationTests: XCTestCase {
         controller.archiveWindowIntent = .init(conversation: conversation, locator: .latest,
             contextBefore: ArchivePageSizing.initial, contextAfter: 0, priority: .visibleIntegrity)
         controller.archiveWindowState = .skeleton(reason: .opening, target: .latest)
-        controller.showSkeletonObserver.accept(true)
         controller.applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
             suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
         hostedWindow.layoutIfNeeded()

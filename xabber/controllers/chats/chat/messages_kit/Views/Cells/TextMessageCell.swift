@@ -485,6 +485,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }()
 
     let warningLabel = MessageContentCell.makeMessageWarningLabel()
+    let botKeyboardGrid = BotKeyboardGridView(style: .inlineGlass)
 
     var avatarPipeline: ChatAvatarServing = ChatAvatarPipeline.shared
     private(set) var representedAvatarIdentity: TextMessageCellAvatarIdentity?
@@ -502,18 +503,27 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     
+    private var appliedLayoutPrimary: String?
+    private var pendingLayoutAttributes: MessagesCollectionViewLayoutAttributes?
+
     public override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
-        super.apply(layoutAttributes)
         guard let attributes = layoutAttributes as? MessagesCollectionViewLayoutAttributes else {
+            super.apply(layoutAttributes)
             return
         }
-        // During a structural collection update UIKit can briefly deliver the
-        // new row's attributes to the old visible cell at the same index path.
-        // Keep the base cell transition, but never apply another message's
-        // text/media geometry to the represented content.
-        guard messagePrimary.isEmpty || attributes.messagePrimary == messagePrimary else {
+        // Pair bubble and attachment geometry with their content. UIKit can
+        // deliver a replacement row's layout before reconfiguring this cell.
+        guard messagePrimary.isEmpty ||
+                (attributes.messagePrimary == messagePrimary &&
+                 attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount) else {
+            pendingLayoutAttributes = attributes.copy() as? MessagesCollectionViewLayoutAttributes
             return
         }
+        if pendingLayoutAttributes?.messagePrimary == attributes.messagePrimary {
+            pendingLayoutAttributes = nil
+        }
+        appliedLayoutPrimary = attributes.messagePrimary
+        super.apply(attributes)
         layoutAuthorView(with: attributes)
         layoutForwardsContainer(with: attributes)
         layoutImagesView(with: attributes)
@@ -524,6 +534,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         layoutFilesView(with: attributes)
         layoutLabelView(with: attributes)
         layoutWarningLabel(with: attributes)
+        layoutBotKeyboardGrid(with: attributes)
         layoutTimeMarker(with: attributes)
         ChatMessageFrameGeometryValidator.assertValid(
             frames: [
@@ -571,68 +582,12 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 size: attributes.timeMarkerSize
             )
         }
-        var radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-        switch attributes.tail {
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.noTail.rawValue:
-//                if attributes.isImageMessage {
-                    //radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.smooth.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubble.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubble.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubbles.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubbles.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.curvy.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.curvy.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.stripes.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.stripes.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.transparent.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.transparent.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.wedge.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.wedge.image.timestamp.getRadiusFor(index: attributes.cornerRadius)
-//                }
-                
-            default:
-                break
-        }
-        self.timeMarker.update(frame: frame, indicator: attributes.timeMarkerIndicator, radius: radius.leftBottom)
+        timeMarker.updateImageStyle(
+            frame: frame,
+            indicator: attributes.timeMarkerIndicator,
+            tail: attributes.tail,
+            cornerRadius: attributes.cornerRadius
+        )
     }
     
     func layoutForwardsContainer(with attributes: MessagesCollectionViewLayoutAttributes) {
@@ -911,6 +866,35 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             size: attributes.warningInlineViewSize
         )
     }
+
+    func layoutBotKeyboardGrid(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.botKeyboardInlineViewSize != .zero else {
+            botKeyboardGrid.frame = .zero
+            return
+        }
+        let body = ChatMessageBubbleGeometry.bodyFrame(in: messageContainerView.frame, side: attributes.side)
+        let width = min(body.width, attributes.botKeyboardInlineViewSize.width)
+        let x = attributes.side == .left ? body.minX : body.maxX - width
+        botKeyboardGrid.frame = CGRect(x: x, y: messageContainerView.frame.maxY + 4,
+                                       width: width, height: attributes.botKeyboardInlineViewSize.height)
+
+        // The bubble mask is mirrored horizontally for incoming messages and
+        // vertically when its avatar is at the top. Match its visible corners.
+        var topLeft = messageContainerView.radius1
+        var topRight = messageContainerView.radius2
+        var bottomRight = messageContainerView.radius3
+        var bottomLeft = messageContainerView.radius4
+        if messageContainerView.side == .left {
+            swap(&topLeft, &topRight)
+            swap(&bottomLeft, &bottomRight)
+        }
+        if messageContainerView.topCorner {
+            swap(&topLeft, &bottomLeft)
+            swap(&topRight, &bottomRight)
+        }
+        botKeyboardGrid.setInlineCornerRadii(topLeft: topLeft, topRight: topRight,
+                                            bottomLeft: bottomLeft, bottomRight: bottomRight)
+    }
     
     public override func prepareForReuse() {
         
@@ -922,6 +906,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         representedAvatarIdentity = nil
         avatarNeedsResume = false
         messagePrimary = ""
+        appliedLayoutPrimary = nil
+        pendingLayoutAttributes = nil
         avatarView.image = nil
         avatarView.isHidden = true
         messageLabel.attributedText = nil
@@ -931,6 +917,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
+        botKeyboardGrid.configure(rows: [], onTap: { _ in })
+        botKeyboardGrid.isHidden = true
     }
     
     
@@ -947,6 +935,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         
         containerView.addSubview(labelContainer)
         containerView.addSubview(warningLabel)
+        backgroundContentView.addSubview(botKeyboardGrid)
         containerView.addSubview(timeMarker)
         labelContainer.addSubview(messageLabel)
     }
@@ -974,7 +963,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         changeMask: ChatMessageChangeMask
     ) {
         let lightweightMask: ChatMessageChangeMask = [.chrome, .fileTransferState]
-        if changeMask.subtracting(lightweightMask).isEmpty {
+        if messagePrimary == message.primary, changeMask.subtracting(lightweightMask).isEmpty {
             if changeMask.contains(.chrome) {
                 applyChromeUpdate(with: message, at: indexPath, and: messagesCollectionView)
             }
@@ -1053,13 +1042,34 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     private func applyTextContent(with message: MessageType, at indexPath: IndexPath, and messagesCollectionView: MessagesCollectionView, reuseInlineViews: Bool) {
-        self.messagePrimary = message.primary
+        bindMessagePrimary(message.primary)
         super.configure(with: message, at: indexPath, and: messagesCollectionView)
         applyTextVisualContent(
             with: message,
             reuseInlineViews: reuseInlineViews,
             configuresInteractiveContent: true
         )
+        applyPendingLayout()
+    }
+
+    private func bindMessagePrimary(_ primary: String) {
+        guard messagePrimary != primary else { return }
+        messagePrimary = primary
+        if let appliedLayoutPrimary, appliedLayoutPrimary != primary {
+            forwardsContainer.resetState()
+            forwardsContainer.frame = .zero
+            self.appliedLayoutPrimary = nil
+        }
+        if pendingLayoutAttributes?.messagePrimary != primary {
+            pendingLayoutAttributes = nil
+        }
+    }
+
+    private func applyPendingLayout() {
+        guard let attributes = pendingLayoutAttributes,
+              attributes.messagePrimary == messagePrimary,
+              attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount else { return }
+        apply(attributes)
     }
 
     /// Binds the same text and inline-attachment presentation used by Chat,
@@ -1067,7 +1077,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     /// Appearance previews apply the normal production layout attributes after
     /// this call, so forwarded/reply content cannot drift into a parallel path.
     func configureForAppearancePreview(with message: MessageType) {
-        self.messagePrimary = message.primary
+        bindMessagePrimary(message.primary)
         contentView.backgroundColor = .clear
         avatarView.isHidden = true
         applyTextVisualContent(
@@ -1075,6 +1085,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             reuseInlineViews: false,
             configuresInteractiveContent: false
         )
+        applyPendingLayout()
         forwardsContainer.inlineViews.forEach { $0.timeMarker.isHidden = true }
     }
 
@@ -1083,6 +1094,29 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         reuseInlineViews: Bool,
         configuresInteractiveContent: Bool
     ) {
+        let previewButtons = message.botKeyboardInlinePreviewRows
+        var handles: [String: BotKeyboardInlineHandle] = [:]
+        let items: [[BotKeyboardGridView.Item]]
+        if previewButtons.isEmpty {
+            items = message.botKeyboardPreviewRows.enumerated().map { rowIndex, row in
+                row.enumerated().map { columnIndex, label in
+                    BotKeyboardGridView.Item(id: "\(rowIndex)-\(columnIndex)", label: label, enabled: false)
+                }
+            }
+        } else {
+            items = previewButtons.enumerated().map { rowIndex, row in
+                row.enumerated().map { columnIndex, button in
+                    let id = "\(rowIndex)-\(columnIndex)"
+                    handles[id] = button.handle
+                    return BotKeyboardGridView.Item(id: id, label: button.label, enabled: configuresInteractiveContent)
+                }
+            }
+        }
+        botKeyboardGrid.configure(rows: items, onTap: { [weak self] id in
+            guard let self, let handle = handles[id], self.messagePrimary == handle.sourcePrimary else { return }
+            self.delegate?.didTapBotKeyboard(handle)
+        })
+        botKeyboardGrid.isHidden = items.isEmpty
         messageLabel.configure {
             switch message.kind {
                 case .attributedText(let text):

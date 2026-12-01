@@ -309,6 +309,14 @@ enum ArchiveConnectionGenerationAllocator {
 
 enum ArchiveFreshnessToken: Hashable, Codable, Sendable {
     case sessionMAM(connectionGeneration: UInt64, queryID: String)
+    case synchronizedHead(connectionGeneration: UInt64, revision: UUID, fingerprint: String)
+
+    var connectionGeneration: UInt64 {
+        switch self {
+        case .sessionMAM(let generation, _), .synchronizedHead(let generation, _, _):
+            return generation
+        }
+    }
 
     var fingerprint: String {
         switch self {
@@ -320,6 +328,8 @@ enum ArchiveFreshnessToken: Hashable, Codable, Sendable {
             // randomized high launch seed makes reuse across processes
             // negligibly likely and cannot reproduce the legacy `session:1`.
             return "session:\(generation)"
+        case .synchronizedHead(_, _, let fingerprint):
+            return fingerprint
         }
     }
 }
@@ -652,12 +662,38 @@ struct ArchiveLiveEdgeAdmission: Hashable, Codable, Sendable {
     let presentationIntent: ArchiveIntentDescriptor
 }
 
-/// Presentation-only proof that an outgoing row was durably created by the
-/// local sender. Unlike `ArchiveLiveEdgeAdmission`, this value does not extend
-/// archive coverage; the later numeric receipt reconciles the same primary.
+/// Presents a committed outgoing row while the archive still lacks proof for it.
+/// A subsequent verified archive result promotes the same primary.
 struct ChatTimelineLocalOutgoingAdmission: Hashable, Sendable {
+    enum Source: Hashable, Sendable {
+        case localSend
+        case scheduledDelivery(id: String)
+    }
+
     let conversation: ArchiveConversationKey
     let primaryID: String
+    let source: Source
+
+    init(conversation: ArchiveConversationKey, primaryID: String, source: Source = .localSend) {
+        self.conversation = conversation
+        self.primaryID = primaryID
+        self.source = source
+    }
+}
+
+/// Committed live receive rows may be shown without claiming archive coverage.
+struct ChatTimelineLiveIncomingAdmission: Hashable, Sendable {
+    let conversation: ArchiveConversationKey
+    let primaryIDs: [String]
+    /// Bound by the archive actor when the durable receive is published.
+    /// This is presentation authority only, never MAM coverage proof.
+    let connectionGeneration: UInt64?
+
+    init(conversation: ArchiveConversationKey, primaryIDs: [String], connectionGeneration: UInt64? = nil) {
+        self.conversation = conversation
+        self.primaryIDs = primaryIDs
+        self.connectionGeneration = connectionGeneration
+    }
 }
 
 enum ArchiveSkeletonReason: Hashable, Codable, Sendable {
@@ -744,6 +780,7 @@ enum ArchivePageSizing {
 enum ArchiveSearchScope: Hashable, Sendable {
     case conversation(ArchiveConversationKey)
     case account(owner: String, conversationTypeRaw: String)
+    case accountAll(owner: String)
 
     static func account(
         owner: String,
@@ -760,6 +797,8 @@ enum ArchiveSearchScope: Hashable, Sendable {
         case .conversation(let conversation):
             return conversation.owner
         case .account(let owner, _):
+            return owner
+        case .accountAll(let owner):
             return owner
         }
     }
@@ -779,7 +818,24 @@ enum ArchiveSearchScope: Hashable, Sendable {
             return conversation.conversationType
         case .account(_, let rawValue):
             return ClientSynchronizationManager.ConversationType(rawValue: rawValue) ?? .regular
+        case .accountAll:
+            return .regular
         }
+    }
+
+    var searchConversationTypeRaw: String? {
+        switch self {
+        case .conversation(let conversation): return conversation.conversationTypeRaw
+        case .account(_, let raw): return raw
+        case .accountAll: return nil
+        }
+    }
+
+    var archiveJID: String {
+        guard let conversation, [.group, .channel].contains(conversation.conversationType) else {
+            return owner
+        }
+        return conversation.jid
     }
 }
 
@@ -787,27 +843,37 @@ struct ArchiveSearchIntent: Hashable, Sendable {
     let clientQueryID: String
     let scope: ArchiveSearchScope
     let query: String
+    let start: Date?
+    let end: Date?
 
     init(
         clientQueryID: String,
         conversation: ArchiveConversationKey,
-        query: String
+        query: String,
+        start: Date? = nil,
+        end: Date? = nil
     ) {
         self.init(
             clientQueryID: clientQueryID,
             scope: .conversation(conversation),
-            query: query
+            query: query,
+            start: start,
+            end: end
         )
     }
 
     init(
         clientQueryID: String,
         scope: ArchiveSearchScope,
-        query: String
+        query: String,
+        start: Date? = nil,
+        end: Date? = nil
     ) {
         self.clientQueryID = clientQueryID
         self.scope = scope
         self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.start = start
+        self.end = end
     }
 }
 
@@ -827,6 +893,10 @@ struct ArchiveSearchMessage: Hashable, Sendable {
     let groupAuthorID: String?
     let groupAuthorNickname: String?
     let groupAuthorAvatarURL: String?
+    /// Archive which assigned the outer result UID. A room archive and the
+    /// user's archive may store the same event under different identifiers.
+    var sourceArchiveJID: String? = nil
+
 }
 
 struct ArchiveSearchPage: Hashable, Sendable {

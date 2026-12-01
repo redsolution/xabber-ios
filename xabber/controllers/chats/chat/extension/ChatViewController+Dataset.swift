@@ -430,6 +430,8 @@ struct ChatMessageReferenceSnapshot {
     let meteringLevels: [Float]
     let resolvedContactEntity: MessageContactEntityKind?
     let resolvedContactAvatarURL: String?
+    let botKeyboard: BotKeyboard?
+    fileprivate let botKeyboardRevisionData: Data?
 
     var kind: MessageReferenceStorageItem.Kind {
         MessageReferenceStorageItem.Kind(rawValue: kindRaw) ?? .none
@@ -478,6 +480,9 @@ struct ChatMessageReferenceSnapshot {
         let metadata = reference.metadata
         let kind = reference.kind
         let contactJid = Self.contactJid(metadata: metadata, url: reference.url)
+
+        self.botKeyboard = reference.botKeyboard
+        self.botKeyboardRevisionData = reference.kind == .keyboard ? reference.botKeyboardData : nil
 
         self.primary = reference.primary
         self.owner = reference.owner
@@ -892,6 +897,7 @@ struct ChatMessageDisplaySnapshot {
     let owner: String
     let opponent: String
     let conversationType: ClientSynchronizationManager.ConversationType
+    let botKeyboardRevision: Int64
     let outgoing: Bool
     let messageId: String
     let displayAs: MessageStorageItem.MessageDisplayType
@@ -916,13 +922,15 @@ struct ChatMessageDisplaySnapshot {
     let presentation: Presentation
 
     init(item: MessageStorageItem, presentation: SavedMessageDisplayPolicy.Presentation) {
+        let storedSticker = item.recoverStoredStickerReference()
         self.primary = item.primary
+        self.botKeyboardRevision = item.botKeyboardRevision
         self.owner = item.owner
         self.opponent = item.opponent
         self.conversationType = item.conversationType
         self.outgoing = item.outgoing
         self.messageId = item.messageId
-        self.displayAs = item.displayAs
+        self.displayAs = storedSticker == nil ? item.displayAs : .sticker
         self.body = item.body
         self.legacyBody = item.legacyBody
         self.bodyForAttachmentRendering = item.bodyForAttachmentRendering
@@ -941,7 +949,10 @@ struct ChatMessageDisplaySnapshot {
         self.groupchatAuthorBadge = item.groupchatAuthorBadge
         self.groupchatMetadata = item.groupchatMetadata
         self.isHasAttachedMessages = item.isHasAttachedMessages
-        let visibleReferences = presentation.visibleReferences.map(ChatMessageReferenceSnapshot.init)
+        var visibleReferences = presentation.visibleReferences.map(ChatMessageReferenceSnapshot.init)
+        if let storedSticker {
+            visibleReferences.append(ChatMessageReferenceSnapshot(storedSticker))
+        }
         let visibleForwards = presentation.visibleForwards.map { ChatMessageForwardSnapshot($0) }
         self.presentation = Presentation(
             isSavedMessage: presentation.isSavedMessage,
@@ -1155,6 +1166,7 @@ struct ChatMessageDisplaySnapshot {
         hasher.combine(reference.owner)
         hasher.combine(reference.jid)
         hasher.combine(reference.kindRaw)
+        hasher.combine(reference.botKeyboardRevisionData?.base64EncodedString())
         hasher.combine(reference.mimeType)
         hasher.combine(reference.begin)
         hasher.combine(reference.end)
@@ -1334,6 +1346,7 @@ struct ChatDatasourceMappingContext {
     let layoutReuseSnapshot: ChatMessageLayoutSnapshot
     let layoutCacheCapacity: Int
     let layoutOperationCounter: ChatMessageLayoutOperationCounter?
+    var botInlineAllowed: Bool = false
 
     func bodyTextAttributes(outgoing: Bool) -> [NSAttributedString.Key: Any] {
         outgoing ? outgoingBodyTextAttributes : incomingBodyTextAttributes
@@ -1987,6 +2000,7 @@ struct ChatMessageRichStorageRevision: Hashable {
     ) -> ChatMessageRichStorageRevision {
         var hasher = ChatDisplayModelRevisionHasher()
         hasher.combine(item.primary)
+        hasher.combine(UInt64(bitPattern: item.botKeyboardRevision))
         hasher.combine(item.messageId)
         hasher.combine(item.owner)
         hasher.combine(item.opponent)
@@ -2053,6 +2067,7 @@ struct ChatMessageRichStorageRevision: Hashable {
         hasher.combine(reference.owner)
         hasher.combine(reference.jid)
         hasher.combine(reference.kind_)
+        hasher.combine(reference.kind == .keyboard ? reference.botKeyboardData?.base64EncodedString() : nil)
         hasher.combine(reference.mimeType)
         hasher.combine(reference.begin)
         hasher.combine(reference.end)
@@ -2771,6 +2786,15 @@ final class ChatLocalHistoryPageProvider: ChatTimelinePageProviding {
             ArchivePageSizing.initial
         )
         guard boundedLimit > 0 else { return [] }
+        if let candidates = linkedCandidates(
+            startingAt: linkedIndexState()?.newestMessagePrimary,
+            direction: .previous,
+            requestedLimit: boundedLimit,
+            traversalLimit: boundedLimit
+        ) {
+            diagnostics?.record(operation: "latestWindow", candidateCount: candidates.count)
+            return Self.deduplicatedChronologicalItems(candidates)
+        }
         return ChatPerformanceSignposts.measure(.localHistoryQuery) {
             guard !isCancelled() else { return [] }
             let candidates = Array(
@@ -3169,12 +3193,13 @@ final class ChatLocalHistoryPageProvider: ChatTimelinePageProviding {
     private func linkedCandidates(
         startingAt initialPrimary: String?,
         direction: LinkedDirection,
-        requestedLimit: Int
+        requestedLimit: Int,
+        traversalLimit: Int? = nil
     ) -> [MessageStorageItem]? {
         guard linkedIndexState() != nil else { return nil }
         return ChatPerformanceSignposts.measure(.localHistoryQuery) { () -> [MessageStorageItem]? in
             guard !isCancelled() else { return [] }
-            let traversalLimit = max(requestedLimit, requestedLimit * Self.candidateMultiplier)
+            let traversalLimit = traversalLimit ?? requestedLimit * Self.candidateMultiplier
             var currentPrimary = initialPrimary
             var visitedPrimaries = Set<String>()
             var candidates: [MessageStorageItem] = []
@@ -4217,6 +4242,11 @@ struct ChatMessageLayoutSignature: Equatable {
     let files: [String]
     let audios: [String]
     let forwards: [ForwardSignature]
+    let botKeyboards: [BotKeyboard]
+    let botKeyboardReferencePrimaries: [String]
+    let botKeyboardPreviewEnabled: Bool
+    let botKeyboardPreviewTapEnabled: Bool
+    let botKeyboardRevision: Int64
 
     struct ForwardSignature: Equatable {
         let primary: String
@@ -4259,6 +4289,11 @@ struct ChatMessageLayoutSignature: Equatable {
         self.files = message.files.map(\.primary)
         self.audios = message.audios.map(\.primary)
         self.forwards = message.forwards.map(ForwardSignature.init)
+        self.botKeyboards = message.botKeyboards
+        self.botKeyboardReferencePrimaries = message.botKeyboardReferencePrimaries
+        self.botKeyboardPreviewEnabled = message.botKeyboardPreviewEnabled
+        self.botKeyboardPreviewTapEnabled = message.botKeyboardPreviewTapEnabled
+        self.botKeyboardRevision = message.botKeyboardRevision
     }
 
     private static func cellKind(for kind: MessageKind) -> CellKind {
@@ -4424,6 +4459,7 @@ struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
     let isSensitive: Bool
     let isSensitiveRevealed: Bool
     let encryptedAttachment: ChatEncryptedAttachmentDescriptor?
+    let inlineThumbnail: Data?
 
     init(_ attachment: ImageAttachment) {
         self.primary = attachment.primary
@@ -4433,6 +4469,7 @@ struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
         self.isSensitive = attachment.isSensitive
         self.isSensitiveRevealed = attachment.isSensitiveRevealed
         self.encryptedAttachment = attachment.encryptedAttachment
+        self.inlineThumbnail = attachment.inlineThumbnail
     }
 
     var description: String {
@@ -5549,6 +5586,15 @@ extension ChatViewController {
         let timeMarkerColor = UIColor(red: 158.0 / 255.0, green: 158.0 / 255.0, blue: 158.0 / 255.0, alpha: 1)
         let searchText = self.searchTextObserver.value
         let localizationContext = L10n.context
+        let botInlineAllowed: Bool = {
+            guard self.conversationType == .regular,
+                  let peer = XMPPJID(string: self.jid)?.bare,
+                  peer != self.owner,
+                  let realm = try? WRealm.safe(),
+                  realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, self.owner].prp()) == nil,
+                  let bot = BotCatalogStore(owner: self.owner).snapshot(jid: peer, realm: realm) else { return false }
+            return bot.isBot
+        }()
 
         return ChatDatasourceMappingContext(
             owner: self.owner,
@@ -5610,7 +5656,8 @@ extension ChatViewController {
             ),
             layoutReuseSnapshot: flowLayout?.cache.reuseSnapshot() ?? .empty,
             layoutCacheCapacity: flowLayout?.cache.capacity ?? ChatPerformanceResourceBudgets.layoutCount,
-            layoutOperationCounter: flowLayout?.cache.operationCounter
+            layoutOperationCounter: flowLayout?.cache.operationCounter,
+            botInlineAllowed: botInlineAllowed
         )
     }
 
@@ -5682,12 +5729,30 @@ extension ChatViewController {
         )
     }
 
-    /// Commits the exact 30-row engine-native skeleton as one synchronous
-    /// UIKit transaction. Callers may submit archive work only after this
-    /// method returns successfully.
+    internal func removeArchiveOpeningPlaceholderRowsIfNeeded() {
+        guard isViewLoaded, datasource.contains(where: { item in
+            if case .skeleton = item.kind { return true }
+            return !item.isFakeMessage && (item.owner != owner || item.jid != jid)
+        }) else { return }
+        applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
+            suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+    }
+
+    /// Commits the opening skeleton atomically when eligible. A cache or
+    /// empty/pending presentation needs no placeholder commit to submit MAM.
     @discardableResult
     internal func commitArchiveEngineOpeningSkeletonSynchronously() -> Bool {
         assert(Thread.isMainThread, "Opening skeleton commits are main-owned")
+        guard shouldPresentArchiveOpeningSkeleton else {
+            if showSkeletonObserver.value {
+                showSkeletonObserver.accept(false)
+                recordArchiveSkeletonTerminalIfNeeded()
+            }
+            removeArchiveOpeningPlaceholderRowsIfNeeded()
+            _ = restoreArchiveHistoryFailurePresentationIfNeeded()
+            refreshArchiveHistoryRecoveryPresentation()
+            return true
+        }
         if archiveOpeningWaitExpired,
            archiveOpeningWaitDescriptor == archiveWindowIntent?.semanticDescriptor,
            isArchiveHistoryUnavailable,
@@ -6528,7 +6593,7 @@ extension ChatViewController {
                 images.append(ImageAttachment(
                     primary: item.primary,
                     url: Self.imageSourceURL(for: item),
-                    previewUrl: item.wireThumbnailUrl,
+                    previewUrl: Self.localImagePreviewURL(for: item) ?? item.wireThumbnailUrl,
                     size: item.sizeInPx ?? CGSize(square: 128),
                     isSensitive: item.isSensitive,
                     isSensitiveRevealed: revealedSensitiveMediaPrimaries.contains(item.primary),
@@ -6567,14 +6632,13 @@ extension ChatViewController {
     }
 
     private static func imageSourceURL(for reference: ChatMessageReferenceSnapshot) -> URL? {
-        if let downloadUrl = reference.downloadUrl {
-            return downloadUrl
-        }
-        if let localFileUrl = reference.localFileUrl,
-           localFileUrl.isFileURL {
-            return localFileUrl
-        }
-        return nil
+        reference.downloadUrl ?? localImagePreviewURL(for: reference)
+    }
+
+    private static func localImagePreviewURL(for reference: ChatMessageReferenceSnapshot) -> URL? {
+        // Only locally prepared attachments carry a file URL in this field.
+        guard let url = reference.localFileUrl, url.isFileURL else { return nil }
+        return url
     }
 
     internal static func stickerAttachment(
@@ -6582,11 +6646,11 @@ extension ChatViewController {
     ) -> ImageAttachment? {
         guard let reference = references.first(where: {
             !$0.isLocallyHiddenByReport &&
-                SensitiveMediaAnalysisService.sensitiveAnalyzableMediaType(
+                ($0.kind == .sticker || SensitiveMediaAnalysisService.sensitiveAnalyzableMediaType(
                     kind: $0.kind,
                     mimeType: $0.mimeType,
                     mediaType: $0.metadata?["media-type"] as? String
-                ) == .image
+                ) == .image)
         }), let url = imageSourceURL(for: reference) else {
             return nil
         }
@@ -6596,7 +6660,8 @@ extension ChatViewController {
             previewUrl: reference.wireThumbnailUrl,
             size: reference.sizeInPx ?? CGSize(square: 128),
             isSensitive: reference.isSensitive,
-            encryptedAttachment: reference.encryptedAttachment
+            encryptedAttachment: reference.encryptedAttachment,
+            inlineThumbnail: ChatStickerWireCodec.inlineThumbnail(metadata: reference.metadata)
         )
     }
 
@@ -6952,6 +7017,11 @@ extension ChatViewController {
         completion: (() -> Void)? = nil
     ) {
         _ = presentationOwner
+        // A mapper may finish after the user's local deletion, but before the
+        // Realm observer has published a replacement timeline snapshot.
+        let items = locallyRetractedMessagePrimaries.isEmpty
+            ? items
+            : items.filter { !locallyRetractedMessagePrimaries.contains($0.primary) }
         var datasourceApplySignpost = ChatPerformanceSignposts.begin(.datasourceApply)
         let applyStartedAt = Date()
         let applyConversationKey = self.chatTimelineConversationKey
@@ -7659,6 +7729,7 @@ extension ChatViewController {
                 applyConversationKey == self.chatTimelineConversationKey &&
                 self.datasourceSnapshot.items.map(\.primary) == newSnapshot.items.map(\.primary)
             if didCommitCurrentConversationContent {
+                self.archiveOpeningSkeletonSuppressedForConversation = applyConversationKey
                 self.setShouldShowInitialMessage(false)
             }
             let completionMs = ChatArchiveDebugTrace.milliseconds(since: completionStartedAt)
@@ -8011,6 +8082,7 @@ extension ChatViewController {
             ],
             isPostAtomicInitialFrameReceiptResample: true
         ))
+        self.scheduleReadStateAfterPresentationReady()
     }
 
     /// The structural batch terminal is also a stable-presentation receipt for
@@ -8022,6 +8094,7 @@ extension ChatViewController {
         }
         self.drainTimelinePresentationLanesAfterAnchorTerminal()
         self.scheduleReadVisibleStableLayoutRetryIfNeeded()
+        self.scheduleReadStateAfterPresentationReady()
     }
 
     @discardableResult
@@ -8653,7 +8726,10 @@ extension ChatViewController {
     }
 
     /// Captures the first or last visible real row for an atomic engine apply.
-    internal func capturePagingAnchorIfNeeded(direction: ChatHistoryPageDirection) -> ChatHistoryPageAnchor? {
+    internal func capturePagingAnchorIfNeeded(
+        direction: ChatHistoryPageDirection,
+        eligiblePrimaries: Set<String>? = nil
+    ) -> ChatHistoryPageAnchor? {
         let candidateSections = self.messagesCollectionView
             .indexPathsForVisibleItems
             .compactMap(\.section)
@@ -8662,7 +8738,7 @@ extension ChatViewController {
                 guard let item = self.datasourceItem(atSection: $0) else {
                     return false
                 }
-                return !item.isFakeMessage
+                return !item.isFakeMessage && (eligiblePrimaries?.contains(item.primary) ?? true)
             }
 
         let anchorSection: Int?
@@ -9100,6 +9176,11 @@ extension ChatViewController {
             if context.conversationType == .group {
                 reservesAvatarSpace = !presentation.displayOutgoing
             }
+            let botReferences: [MessageReferenceStorageItem] = {
+                guard context.conversationType == .regular, !presentation.displayOutgoing,
+                      !presentation.isSavedMessage, let realm = item.realm else { return [] }
+                return BotKeyboardReferenceAdmission.verifiedReferences(for: item, in: realm) ?? []
+            }()
             out.append(Datasource(
                 primary: snapshot.primary,
                 jid: context.jid,
@@ -9138,6 +9219,7 @@ extension ChatViewController {
                 usesDisambiguatedArchiveIdentity: usesDisambiguatedArchiveIdentity(for: item),
                 queryIds: item.queryIds,
                 isRead: item.isRead,
+                isUnresolvedLiveUnread: item.liveUnreadMembershipUnknown,
                 selectedSearchResultId: nil,//item.archivedId == self.selectedSearchResultId ? self.selectedSearchResultId : nil,
                 isHadHistoryGap: false,
                 tailed: tailed,
@@ -9150,7 +9232,12 @@ extension ChatViewController {
                 timeMarkerText: timeMarkerString,
                 indicator: indicator,
                 avatarUrl: withAvatar ? presentation.displayAvatarSource : nil,
-                attributedAuthor: attributedAuthor
+                attributedAuthor: attributedAuthor,
+                botKeyboards: botReferences.compactMap(\.botKeyboard),
+                botKeyboardReferencePrimaries: botReferences.map(\.primary),
+                botKeyboardPreviewEnabled: context.botInlineAllowed,
+                botKeyboardPreviewTapEnabled: context.botInlineAllowed,
+                botKeyboardRevision: snapshot.botKeyboardRevision
             ))
         }
         if cancellationToken?.isCancelled == true {

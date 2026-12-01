@@ -421,6 +421,7 @@ enum ChatTimelineSessionSnapshotCause: Equatable {
     case command
     case storeChange
     case localOutgoingAdmission
+    case liveIncomingAdmission
 }
 
 struct ChatTimelineAuthoritativeEmptyLiveTailAuthority: Equatable, Sendable {
@@ -452,6 +453,11 @@ struct ChatTimelineSessionSnapshot {
     let authoritativeEmptyLiveTailAuthority:
         ChatTimelineAuthoritativeEmptyLiveTailAuthority?
     let provisionalLocalOutgoingPrimaryIDs: Set<String>
+    let provisionalLiveIncomingPrimaryIDs: Set<String>
+
+    var provisionalPresentationPrimaryIDs: Set<String> {
+        provisionalLocalOutgoingPrimaryIDs.union(provisionalLiveIncomingPrimaryIDs)
+    }
 
     init(
         generation: UInt64,
@@ -467,7 +473,8 @@ struct ChatTimelineSessionSnapshot {
         residentChangeSet: ChatIncrementalResidentChangeSet?,
         authoritativeEmptyLiveTailAuthority:
             ChatTimelineAuthoritativeEmptyLiveTailAuthority? = nil,
-        provisionalLocalOutgoingPrimaryIDs: Set<String> = []
+        provisionalLocalOutgoingPrimaryIDs: Set<String> = [],
+        provisionalLiveIncomingPrimaryIDs: Set<String> = []
     ) {
         self.generation = generation
         self.cause = cause
@@ -484,6 +491,7 @@ struct ChatTimelineSessionSnapshot {
             authoritativeEmptyLiveTailAuthority
         self.provisionalLocalOutgoingPrimaryIDs =
             provisionalLocalOutgoingPrimaryIDs
+        self.provisionalLiveIncomingPrimaryIDs = provisionalLiveIncomingPrimaryIDs
     }
 
     var oldest: ChatTimelineBoundary? {
@@ -771,7 +779,7 @@ final class ChatTimelineSession {
     private var incrementalResidentReducer = ChatIncrementalResidentReducer()
     /// Typed optimistic rows live outside the verified virtual-engine state.
     /// They are presented and observed, but never become archive boundaries.
-    private var provisionalLocalOutgoingPrimaryIDs = Set<String>()
+    private var provisionalPresentationPrimaryIDs = Set<String>()
     private var storedAuthoritativeEmptyLiveTailAuthority:
         ChatTimelineAuthoritativeEmptyLiveTailAuthority?
 
@@ -915,7 +923,7 @@ final class ChatTimelineSession {
             [(ChatTimelineVerifiedBoundaryPreparationResult) -> Void]
         ) in
             incrementalResidentReducer = ChatIncrementalResidentReducer()
-            provisionalLocalOutgoingPrimaryIDs.removeAll(keepingCapacity: false)
+            provisionalPresentationPrimaryIDs.removeAll(keepingCapacity: false)
             storedAuthoritativeEmptyLiveTailAuthority = nil
             return lock.withLock {
                 let previous = storedSnapshot
@@ -1094,15 +1102,14 @@ final class ChatTimelineSession {
                     return nil
                 }
             } else {
-                let hasOnlyTypedProvisionalOutgoing =
+                let hasOnlyTypedPresentationRows =
                     storedAuthoritativeEmptyLiveTailAuthority != nil &&
                     base.items.allSatisfy {
-                        provisionalLocalOutgoingPrimaryIDs.contains($0.primary) &&
-                            $0.outgoing &&
+                        provisionalPresentationPrimaryIDs.contains($0.primary) &&
                             !$0.isDeleted &&
                             !$0.isLocallyHiddenByReport
                     }
-                guard (base.items.isEmpty || hasOnlyTypedProvisionalOutgoing),
+                guard (base.items.isEmpty || hasOnlyTypedPresentationRows),
                       base.state.isResidentAtLiveTail,
                       scope.reachesArchiveStart,
                       scope.reachesLiveEdge else {
@@ -1231,19 +1238,19 @@ final class ChatTimelineSession {
 
     /// Rebinds an in-flight local-outgoing presentation to the latest metadata
     /// generation without accepting a newer structural timeline. Read-boundary
-    /// and unread commands may race off-main dataset mapping, but must not make
-    /// the typed provisional row disappear until another store event arrives.
-    func reprepareLocalOutgoingPresentation(
+    /// and unread commands may race either the queue or off-main mapping, but
+    /// must not discard an unpublished live row.
+    func reprepareLivePresentation(
         _ prepared: ChatTimelineSessionSnapshot
     ) -> ChatTimelineSessionSnapshot? {
         operationLock.withLock {
             let current = snapshot
-            guard prepared.cause == .localOutgoingAdmission,
+            guard prepared.cause != .command,
                   current.cause == .command,
                   current.generation > prepared.generation,
-                  !prepared.provisionalLocalOutgoingPrimaryIDs.isEmpty,
-                  prepared.provisionalLocalOutgoingPrimaryIDs.isSubset(
-                    of: current.provisionalLocalOutgoingPrimaryIDs
+                  !prepared.provisionalPresentationPrimaryIDs.isEmpty,
+                  prepared.provisionalPresentationPrimaryIDs.isSubset(
+                    of: current.provisionalPresentationPrimaryIDs
                   ),
                   current.state == prepared.state,
                   current.anchorRestore == prepared.anchorRestore,
@@ -1256,7 +1263,7 @@ final class ChatTimelineSession {
             }
             return ChatTimelineSessionSnapshot(
                 generation: current.generation,
-                cause: .localOutgoingAdmission,
+                cause: prepared.cause,
                 items: current.items,
                 state: current.state,
                 anchorRestore: current.anchorRestore,
@@ -1268,8 +1275,8 @@ final class ChatTimelineSession {
                 residentChangeSet: current.residentChangeSet,
                 authoritativeEmptyLiveTailAuthority:
                     current.authoritativeEmptyLiveTailAuthority,
-                provisionalLocalOutgoingPrimaryIDs:
-                    current.provisionalLocalOutgoingPrimaryIDs
+                provisionalLocalOutgoingPrimaryIDs: current.provisionalLocalOutgoingPrimaryIDs,
+                provisionalLiveIncomingPrimaryIDs: current.provisionalLiveIncomingPrimaryIDs
             )
         }
     }
@@ -1296,7 +1303,65 @@ final class ChatTimelineSession {
         }
     }
 
-    /// Admits exactly one locally-authored row after its initial durable save.
+    /// Adds committed inbound rows as presentation only. A live stanza id is
+    /// not an outer MAM cursor, so it cannot advance verified history.
+    func admitLiveIncoming(
+        _ admission: ChatTimelineLiveIncomingAdmission
+    ) -> ChatTimelineSessionSnapshot? {
+        operationLock.withLock {
+            let base = snapshot
+            let activeGeneration = verifiedScope?.connectionGeneration ??
+                storedAuthoritativeEmptyLiveTailAuthority?.connectionGeneration
+            guard admission.conversation.owner == conversationKey.owner,
+                  admission.conversation.jid == conversationKey.jid,
+                  admission.conversation.conversationType == conversationKey.conversationType,
+                  let activeGeneration,
+                  admission.connectionGeneration == activeGeneration,
+                  base.state.isResidentAtLiveTail,
+                  verifiedScope?.reachesLiveEdge == true ||
+                    storedAuthoritativeEmptyLiveTailAuthority != nil else {
+                return nil
+            }
+            let requested = Set(admission.primaryIDs.suffix(base.residentHardLimit))
+                .subtracting(base.items.map(\.primary))
+            guard !requested.isEmpty else { return base }
+            let incoming = store.items(primaryKeys: Array(requested)).filter {
+                requested.contains($0.primary) &&
+                    $0.owner == conversationKey.owner && $0.opponent == conversationKey.jid &&
+                    $0.conversationType == conversationKey.conversationType &&
+                    !$0.outgoing && !$0.isDeleted && !$0.isLocallyHiddenByReport
+            }
+            guard !incoming.isEmpty else { return base }
+            provisionalPresentationPrimaryIDs.formUnion(incoming.map(\.primary))
+            let merged = presentationItemsByAttachingProvisionalRows(
+                to: base.items,
+                additionally: incoming,
+                direction: .newer,
+                hardLimit: base.residentHardLimit
+            )
+            let inserted = Set(merged.items.map(\.primary)).intersection(incoming.map(\.primary))
+            provisionalPresentationPrimaryIDs.subtract(requested.subtracting(inserted))
+            guard !inserted.isEmpty else { return base }
+            return publish(
+                items: merged.items,
+                state: stateByReplacingResidentItems(merged.verifiedItems, in: base.state),
+                anchorRestore: base.anchorRestore,
+                readBoundary: base.readBoundary,
+                unreadMetadata: base.unreadMetadata,
+                residentChangeSet: ChatIncrementalResidentChangeSet(
+                    insertedPrimaries: merged.items.map(\.primary).filter { inserted.contains($0) },
+                    updatedStablePrimaries: [],
+                    deletedPrimaries: [],
+                    trimmedPrimaries: merged.trimmedPrimaries,
+                    nonResidentIncomingPrimaries: []
+                ),
+                retentionDirection: .newer,
+                snapshotCause: .liveIncomingAdmission
+            )
+        }
+    }
+
+    /// Admits one outgoing row after its durable save.
     /// This is a presentation overlay: the archive proof remains unchanged
     /// until a verified delivery receipt extends the live-edge scope.
     @discardableResult
@@ -1334,6 +1399,12 @@ final class ChatTimelineSession {
             if base.item(primary: item.primary) != nil {
                 return base
             }
+            if case .scheduledDelivery(let id) = admission.source {
+                guard base.state.isResidentAtLiveTail,
+                      XMPPMessageScheduleManager.deliveredScheduleID(in: item) == id else {
+                    return nil
+                }
+            }
 
             let tailItems: [MessageStorageItem]
             let tailState: ChatVirtualTimelineState
@@ -1360,8 +1431,8 @@ final class ChatTimelineSession {
                 tailState = tail.state
             }
 
-            provisionalLocalOutgoingPrimaryIDs.insert(item.primary)
-            let merged = presentationItemsByAttachingProvisionalOutgoing(
+            provisionalPresentationPrimaryIDs.insert(item.primary)
+            let merged = presentationItemsByAttachingProvisionalRows(
                 to: tailItems,
                 additionally: [item],
                 direction: .newer,
@@ -1369,7 +1440,7 @@ final class ChatTimelineSession {
             )
             let bounded = merged.items
             guard bounded.contains(where: { $0.primary == item.primary }) else {
-                provisionalLocalOutgoingPrimaryIDs.remove(item.primary)
+                provisionalPresentationPrimaryIDs.remove(item.primary)
                 return nil
             }
             let presentationState = stateByReplacingResidentItems(
@@ -1656,7 +1727,7 @@ final class ChatTimelineSession {
         // receipt-backed Realm value must replace the pre-receipt overlay.
         let currentVerifiedByPrimary: [String: MessageStorageItem] = Dictionary(
             uniqueKeysWithValues: base.items.compactMap { item in
-                guard !provisionalLocalOutgoingPrimaryIDs.contains(
+                guard !provisionalPresentationPrimaryIDs.contains(
                     item.primary
                 ), currentScope?.contains(item) == true else {
                     return nil
@@ -1668,9 +1739,9 @@ final class ChatTimelineSession {
             currentVerifiedByPrimary[$0.primary] ?? $0
         }
         let provisional = base.items.filter {
-            provisionalLocalOutgoingPrimaryIDs.contains($0.primary)
+            provisionalPresentationPrimaryIDs.contains($0.primary)
         }
-        let merged = presentationItemsByAttachingProvisionalOutgoing(
+        let merged = presentationItemsByAttachingProvisionalRows(
             to: verifiedCandidateItems,
             additionally: provisional,
             direction: direction,
@@ -1746,9 +1817,9 @@ final class ChatTimelineSession {
         switch outcome {
         case .local(let candidate):
             let provisional = base.items.filter {
-                provisionalLocalOutgoingPrimaryIDs.contains($0.primary)
+                provisionalPresentationPrimaryIDs.contains($0.primary)
             }
-            let merged = presentationItemsByAttachingProvisionalOutgoing(
+            let merged = presentationItemsByAttachingProvisionalRows(
                 to: candidate.items,
                 additionally: provisional,
                 direction: direction,
@@ -1784,9 +1855,9 @@ final class ChatTimelineSession {
     ) -> ChatVirtualTimelineBoundaryOutcome<ChatTimelineSnapshot> {
         guard case .local(let candidate) = outcome else { return outcome }
         let provisional = base.items.filter {
-            provisionalLocalOutgoingPrimaryIDs.contains($0.primary)
+            provisionalPresentationPrimaryIDs.contains($0.primary)
         }
-        let merged = presentationItemsByAttachingProvisionalOutgoing(
+        let merged = presentationItemsByAttachingProvisionalRows(
             to: candidate.items,
             additionally: provisional,
             direction: direction,
@@ -1878,8 +1949,8 @@ final class ChatTimelineSession {
             let current = snapshot
             storedAuthoritativeEmptyLiveTailAuthority =
                 candidate.authoritativeEmptyLiveTailAuthority
-            provisionalLocalOutgoingPrimaryIDs =
-                candidate.provisionalLocalOutgoingPrimaryIDs
+            provisionalPresentationPrimaryIDs =
+                candidate.provisionalPresentationPrimaryIDs
             return publish(
                 items: candidate.items,
                 state: candidate.state,
@@ -2093,10 +2164,10 @@ final class ChatTimelineSession {
 
         let result: (ChatTimelineSessionSnapshot, SnapshotHandler?) = lock.withLock {
             let previous = storedSnapshot
-            provisionalLocalOutgoingPrimaryIDs.formIntersection(
+            provisionalPresentationPrimaryIDs.formIntersection(
                 Set(boundedItems.map(\.primary))
             )
-            provisionalLocalOutgoingPrimaryIDs.subtract(
+            provisionalPresentationPrimaryIDs.subtract(
                 Set(boundedState.residentPrimaryKeys)
             )
             let next = ChatTimelineSessionSnapshot(
@@ -2115,8 +2186,12 @@ final class ChatTimelineSession {
                 residentChangeSet: residentChangeSet,
                 authoritativeEmptyLiveTailAuthority:
                     storedAuthoritativeEmptyLiveTailAuthority,
-                provisionalLocalOutgoingPrimaryIDs:
-                    provisionalLocalOutgoingPrimaryIDs
+                provisionalLocalOutgoingPrimaryIDs: Set(boundedItems.lazy.filter {
+                    $0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
+                }.map(\.primary)),
+                provisionalLiveIncomingPrimaryIDs: Set(boundedItems.lazy.filter {
+                    !$0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
+                }.map(\.primary))
             )
             storedSnapshot = next
             switch verifiedScopeMutation {
@@ -2133,7 +2208,7 @@ final class ChatTimelineSession {
         return result.0
     }
 
-    private func presentationItemsByAttachingProvisionalOutgoing(
+    private func presentationItemsByAttachingProvisionalRows(
         to verifiedAndResidentItems: [MessageStorageItem],
         additionally: [MessageStorageItem] = [],
         direction: ChatHistoryPageDirection?,
@@ -2162,7 +2237,7 @@ final class ChatTimelineSession {
             scope: orderingScope
         )
         let provisional = ordered.filter { item in
-            provisionalLocalOutgoingPrimaryIDs.contains(item.primary) &&
+            provisionalPresentationPrimaryIDs.contains(item.primary) &&
                 !candidatePromotionPrimaries.contains(item.primary)
         }
         let verified = ordered.filter { item in
@@ -2206,7 +2281,7 @@ final class ChatTimelineSession {
         let alreadyProvedResidentPrimaryIDs = Set(state.residentPrimaryKeys)
         let ordered = orderedPresentationItems(items, scope: scope ?? verifiedScope)
             .filter { item in
-                !provisionalLocalOutgoingPrimaryIDs.contains(item.primary) ||
+                !provisionalPresentationPrimaryIDs.contains(item.primary) ||
                     alreadyProvedResidentPrimaryIDs.contains(item.primary)
             }
         let hardLimit = ChatBoundedTimelineWindowPolicy.hardLimit(pageSize: pageSize)
@@ -2262,19 +2337,108 @@ final class ChatTimelineSession {
         scope: ChatTimelineVerifiedScope?
     ) -> [MessageStorageItem] {
         guard let scope else {
+            // An authoritative-empty timeline can contain only presentation
+            // overlays. Keep other unscoped local windows on their existing
+            // storage ordering, which must still match local paging.
+            if !items.isEmpty && items.allSatisfy({
+                provisionalPresentationPrimaryIDs.contains($0.primary)
+            }) {
+                return orderedProvisionalPresentationItems(items)
+            }
             return ChatTimelineOrdering.deduplicatedChronological(items)
         }
         let verified = scope.ordered(items)
-        let provisional = ChatTimelineOrdering.deduplicatedChronological(items.filter {
-            provisionalLocalOutgoingPrimaryIDs.contains($0.primary) &&
-                !scope.contains($0) && !$0.isDeleted && !$0.isLocallyHiddenByReport
+        let verifiedIdentityKeys = Set(verified.flatMap { ChatTimelineMessageIdentity.keys(for: $0) })
+        let provisional = orderedProvisionalPresentationItems(items.filter {
+            provisionalPresentationPrimaryIDs.contains($0.primary) &&
+                !scope.contains($0) && !$0.isDeleted && !$0.isLocallyHiddenByReport &&
+                !ChatTimelineMessageIdentity.keys(for: $0).contains(where: { verifiedIdentityKeys.contains($0) })
         })
+        // Interleave only ties with the actual verified live edge. In
+        // particular, a local clock discrepancy must not move a new message
+        // into older history, and the verified ledger must remain intact.
+        var insertions = Array(repeating: [MessageStorageItem](), count: verified.count + 1)
+        if let tail = verified.last,
+           scope.reachesLiveEdge,
+           scope.archiveCursor(for: tail) == scope.newest {
+            let tailDate = tail.date
+            let tieStart = verified.lastIndex(where: { $0.date != tailDate }).map { $0 + 1 } ?? 0
+            for item in provisional {
+                let index: Int
+                if item.date == tailDate {
+                    index = (tieStart..<verified.count).first(where: {
+                        provisionalPresentationIdentityPrecedes(item, verified[$0])
+                    }) ?? verified.count
+                } else {
+                    index = verified.count
+                }
+                insertions[index].append(item)
+            }
+        } else {
+            insertions[verified.count] = provisional
+        }
+        var combined: [MessageStorageItem] = []
+        for (index, item) in verified.enumerated() {
+            combined.append(contentsOf: insertions[index])
+            combined.append(item)
+        }
+        combined.append(contentsOf: insertions[verified.count])
         var seen = Set<String>()
-        return (verified + provisional).filter { item in
+        return combined.filter { item in
             let keys = ChatTimelineMessageIdentity.keys(for: item)
             guard !keys.contains(where: { seen.contains($0) }) else { return false }
             seen.formUnion(keys)
             return true
+        }
+    }
+
+    private func provisionalPresentationIdentityPrecedes(
+        _ lhs: MessageStorageItem, _ rhs: MessageStorageItem
+    ) -> Bool {
+        let leftID = lhs.messageId.isNotEmpty ? lhs.messageId : lhs.primary
+        let rightID = rhs.messageId.isNotEmpty ? rhs.messageId : rhs.primary
+        if !leftID.utf8.elementsEqual(rightID.utf8) {
+            return leftID.utf8.lexicographicallyPrecedes(rightID.utf8)
+        }
+        let leftAuthor = lhs.outgoing ? lhs.owner : lhs.opponent
+        let rightAuthor = rhs.outgoing ? rhs.owner : rhs.opponent
+        if !leftAuthor.utf8.elementsEqual(rightAuthor.utf8) {
+            return leftAuthor.utf8.lexicographicallyPrecedes(rightAuthor.utf8)
+        }
+        return lhs.primary.utf8.lexicographicallyPrecedes(rhs.primary.utf8)
+    }
+
+    /// Tie-break presentation-only rows with identities shared by both
+    /// participants. This does not order or grant authority to MAM cursors.
+    private func orderedProvisionalPresentationItems(
+        _ items: [MessageStorageItem]
+    ) -> [MessageStorageItem] {
+        let keyed = items.map { item in
+            (
+                item: item,
+                time: MessageHistoryPositionComponents.make(
+                    primary: "", archivedId: nil, messageId: nil, date: item.date
+                ).ordinal,
+                id: item.messageId.isNotEmpty ? item.messageId : item.primary,
+                author: item.outgoing ? item.owner : item.opponent
+            )
+        }
+        let ordered = keyed.sorted { lhs, rhs in
+            if lhs.time != rhs.time { return lhs.time < rhs.time }
+            if !lhs.id.utf8.elementsEqual(rhs.id.utf8) {
+                return lhs.id.utf8.lexicographicallyPrecedes(rhs.id.utf8)
+            }
+            if !lhs.author.utf8.elementsEqual(rhs.author.utf8) {
+                return lhs.author.utf8.lexicographicallyPrecedes(rhs.author.utf8)
+            }
+            return lhs.item.primary.utf8.lexicographicallyPrecedes(rhs.item.primary.utf8)
+        }
+        var seen = Set<Data>()
+        return ordered.compactMap { entry in
+            let keys = ChatTimelineMessageIdentity.keys(for: entry.item).map { Data($0.utf8) }
+            guard !keys.contains(where: { seen.contains($0) }) else { return nil }
+            seen.formUnion(keys)
+            return entry.item
         }
     }
 
@@ -2414,10 +2578,10 @@ final class ChatTimelineSession {
                 if payload.isDeleted || payload.isLocallyHiddenByReport {
                     break
                 }
-                if provisionalLocalOutgoingPrimaryIDs.contains(
+                if provisionalPresentationPrimaryIDs.contains(
                     resident.primary
                 ) {
-                    guard payload.outgoing else { return false }
+                    guard payload.outgoing == resident.outgoing else { return false }
                 } else {
                     // A generic observation may refresh only a row that is
                     // still inside the current archive proof. It cannot turn a

@@ -98,13 +98,23 @@ extension ChatViewController: MessagesSelectionPanelActionDelegate {
     }
     
     func selectionPanel(onReply panel: ModernXabberInputView.SelectionPanel) {
-        setComposerForwardSelection(Array(forwardedIds.value), intent: .reply)
+        setComposerForwardSelection(orderedSelectedMessageIDs(), intent: .reply)
         cancelSelection()
     }
     
     func selectionPanel(onForward panel: ModernXabberInputView.SelectionPanel) {
-        showShareViewController(Array(forwardedIds.value))
+        showShareViewController(orderedSelectedMessageIDs())
         cancelSelection()
+    }
+
+    private func orderedSelectedMessageIDs() -> [String] {
+        var remaining = forwardedIds.value
+        let displayed = datasource.compactMap { row -> String? in
+            remaining.remove(row.primary) == nil ? nil : row.primary
+        }
+        // A selected row can leave the loaded window while scrolling. Keep it
+        // in the request; the planner still orders all sources by timestamp.
+        return displayed + remaining.sorted()
     }
     
     func selectionPanel(onEdit panel: ModernXabberInputView.SelectionPanel) {
@@ -290,13 +300,13 @@ extension ChatViewController: MessagesSelectionPanelActionDelegate {
 
     @discardableResult
     internal func deletePendingOutgoingMessagesLocally(_ ids: Set<String>) -> Int {
-        ids.reduce(0) { partialResult, primary in
-            partialResult + (deletePendingOutgoingMessageLocally(primary) ? 1 : 0)
-        }
+        let removed = Set(ids.filter { deletePendingOutgoingMessageLocally($0, publish: false) })
+        if !removed.isEmpty { publishLocalRetractions(removed) }
+        return removed.count
     }
 
     @discardableResult
-    internal func deletePendingOutgoingMessageLocally(_ primary: String) -> Bool {
+    internal func deletePendingOutgoingMessageLocally(_ primary: String, publish: Bool = true) -> Bool {
         if self.showSkeletonObserver.value {
             return false
         }
@@ -307,6 +317,7 @@ extension ChatViewController: MessagesSelectionPanelActionDelegate {
             .deletePendingOutgoingMessage(primary: primary) ?? false
         let didDelete = didDeleteViaCoordinator || deletePendingOutgoingMessageWithoutCoordinator(primary)
         if didDelete {
+            if publish { publishLocalRetractions([primary]) }
             (self.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)?
                 .invalidateLastMessageCachedSize(primary: primary)
         }
@@ -327,14 +338,17 @@ extension ChatViewController: MessagesSelectionPanelActionDelegate {
             let realm = try WRealm.safe()
             let messages = realm
                 .objects(MessageStorageItem.self)
-                .filter("primary IN %@", Array(toDeleteIds))
+                .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@ AND isDeleted == false AND primary IN %@",
+                        owner, jid, conversationType.rawValue, Array(toDeleteIds))
             var localPendingIds = Set<String>()
             var archivedIds = Set<String>()
             messages.forEach { message in
-                if message.archivedId.isNotEmpty {
-                    archivedIds.insert(message.primary)
-                } else if PendingOutgoingMessageDeletionPolicy.canDeleteLocally(message) {
+                if PendingOutgoingMessageDeletionPolicy.canDeleteLocally(message) {
                     localPendingIds.insert(message.primary)
+                } else {
+                    // A delivered message can be visible before its SID arrives.
+                    // Hide it now and resolve its archive target before sending.
+                    archivedIds.insert(message.primary)
                 }
             }
             return MessageDeletionRequest(localPendingIds: localPendingIds, archivedIds: archivedIds)
@@ -345,72 +359,33 @@ extension ChatViewController: MessagesSelectionPanelActionDelegate {
     }
 
     private func deleteArchivedMessages(forIds toDeleteIds: Set<String>, symmetric: Bool) {
-        var modifiedIds = Set<String>()
+        let owner = self.owner
+        publishLocalRetractions(toDeleteIds)
+        let saved: Set<String>
         do {
             let realm = try WRealm.safe()
-            try toDeleteIds.forEach { primary in
-                guard let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
-                      instance.archivedId.isNotEmpty else {
-                    return
-                }
-                try realm.write {
-                    instance.markDeleted()
-                }
-                modifiedIds.insert(primary)
-                (self.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)?
-                    .invalidateLastMessageCachedSize(primary: primary)
-            }
+            saved = try MessageDeleteManager.hideLocally(primaries: toDeleteIds, owner: owner,
+                                                         in: realm, symmetric: symmetric)
         } catch {
-            DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
-        }
-
-        guard modifiedIds.isNotEmpty else {
+            ToastPresenter().presentError(message: MessageDeleteManager.rewriteUnavailable)
             return
         }
+        guard !saved.isEmpty else { return }
+        for primary in saved {
+            (messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)?
+                .invalidateLastMessageCachedSize(primary: primary)
+        }
 
-        var messagesQueue = modifiedIds
-
-        func onSuccessDeleteMessage(errorMessage: String?, primary: String) {
-            DispatchQueue.main.async {
-                self.view.hideToastActivity()
-                if let error = errorMessage {
-                    ToastPresenter().presentError(message: error)
-                } else {
-                    messagesQueue.remove(primary)
-                    if messagesQueue.isEmpty {
-                        ToastPresenter().presentSuccess(message: L10n.text("chat__selection__success", fallback: "Success"))
-                    }
+        // Realm observers remove the selection immediately. The pending
+        // singles are retried by the authenticated account stream after reconnect.
+        AccountManager.shared.find(for: owner)?.action { user, stream in
+            guard stream.isAuthenticated else { return }
+            for primary in saved {
+                user.msgDeleteManager.deleteMessage(stream, primary: primary, symmetric: symmetric) { error, _ in
+                    if let error { DispatchQueue.main.async { ToastPresenter().presentError(message: error) } }
                 }
             }
         }
-
-        modifiedIds.forEach { primary in
-            DispatchQueue.main.async {
-                self.view.makeToastActivity(ToastPosition.center)
-            }
-            XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
-                session.retract?.deleteMessage(
-                    stream,
-                    primary: primary,
-                    symmetric: symmetric,
-                    callback: { (errorMessage, success) in
-                        onSuccessDeleteMessage(errorMessage: errorMessage, primary: primary)
-                    })
-            }, fail: {
-                AccountManager.shared.find(for: self.owner)?.action({ (user, stream) in
-                    user.msgDeleteManager
-                        .deleteMessage(stream,
-                                       primary: primary,
-                                       symmetric: symmetric)
-                    {
-                        (errorMessage, success) in
-                        onSuccessDeleteMessage(errorMessage: errorMessage, primary: primary)
-                    }
-                })
-            })
-        }
-        LastChats.updateErrorState(for: self.jid, owner: self.owner, conversationType: self.conversationType)
-        LastChats.updateLastMessage(owner: self.owner, jid: self.jid, conversationType: self.conversationType)
     }
     
 }

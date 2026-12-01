@@ -67,6 +67,93 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
         XCTAssertEqual(direct, trusted)
     }
 
+    func testStickerLoadsDirectlyWithProxyOffWithoutGrantingPhotoConsent() async throws {
+        let sticker = try XCTUnwrap(URL(string: "https://stickers.example.org/party.webp"))
+        let router = makeRouter(policy: .manual, enabled: false) { _, _ in
+            XCTFail("A disabled proxy must not receive the sticker URL")
+            return self.resolved
+        }
+
+        let routed = try await router.resolveSticker(sticker, owner: owner)
+
+        XCTAssertEqual(routed, sticker)
+        do {
+            _ = try await router.resolveImage(sticker, owner: owner)
+            XCTFail("Loading a sticker must not approve the same URL as an ordinary photo")
+        } catch PrivacyProxyMediaRouter.RoutingError.imageConsentRequired {}
+    }
+
+    func testStickerUsesEnabledProxyEvenForTrustedSourcesAndApprovedPhotos() async throws {
+        let trusted = try XCTUnwrap(URL(string: "https://gallery.example.net/party.webp"))
+        let own = try XCTUnwrap(URL(string: "https://media.example.com/party.webp"))
+        for source in [external, trusted, own] {
+            let router = makeRouter(policy: .manual, enabled: true) { url, owner in
+                XCTAssertEqual(url, source)
+                XCTAssertEqual(owner, self.owner)
+                return self.resolved
+            }
+            if source == external {
+                XCTAssertTrue(router.grantDirectImage(source, owner: owner))
+            }
+
+            let routed = try await router.resolveSticker(source, owner: owner)
+
+            XCTAssertEqual(routed, resolved)
+        }
+    }
+
+    func testStickerDoesNotFallBackAfterProxyFailureEvenWithPhotoConsent() async throws {
+        let router = makeRouter(policy: .manual, enabled: true) { _, _ in
+            throw URLError(.cannotConnectToHost)
+        }
+        XCTAssertTrue(router.grantDirectImage(external, owner: owner))
+
+        do {
+            _ = try await router.resolveSticker(external, owner: owner)
+            XCTFail("A failed sticker proxy must not fall back to an approved photo's direct URL")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .cannotConnectToHost)
+        }
+    }
+
+    func testStickerFailsWhenActiveProxyHasNoEndpoint() async throws {
+        for policy in [CommonConfigManager.PrivacyProxyPolicy.manual, .always] {
+            let router = makeRouter(policy: policy, enabled: true, advertised: false) { _, _ in
+                XCTFail("A proxy without an endpoint cannot receive a sticker request")
+                return self.resolved
+            }
+
+            do {
+                _ = try await router.resolveSticker(external, owner: owner)
+                XCTFail("An active proxy without an endpoint must not use the direct sticker URL")
+            } catch PrivacyProxyMediaRouter.RoutingError.unavailable {}
+        }
+    }
+
+    func testStickerRejectsProxyLookupThatReturnsTheOriginalURL() async throws {
+        let trusted = try XCTUnwrap(URL(string: "https://gallery.example.net/party.webp"))
+        let router = makeRouter(policy: .always, enabled: false) { _, _ in trusted }
+
+        do {
+            _ = try await router.resolveSticker(trusted, owner: owner)
+            XCTFail("A proxy lookup must return a URL on the configured proxy")
+        } catch PrivacyProxyMediaRouter.RoutingError.invalidDownloadResponse {}
+    }
+
+    func testStickerRejectsUnsupportedSourcesWhenProxyIsOff() async throws {
+        let router = makeRouter(policy: .manual, enabled: false) { _, _ in
+            XCTFail("An invalid sticker source must not reach the proxy")
+            return self.resolved
+        }
+        for rawURL in ["ftp://stickers.example.org/party.webp", "https://user:password@stickers.example.org/party.webp"] {
+            let source = try XCTUnwrap(URL(string: rawURL))
+            do {
+                _ = try await router.resolveSticker(source, owner: owner)
+                XCTFail("Remote sticker URLs require HTTP(S) without credentials")
+            } catch PrivacyProxyMediaRouter.RoutingError.invalidSource {}
+        }
+    }
+
     func testManualOffAndNeverKeepExistingURLs() async throws {
         for policy in [CommonConfigManager.PrivacyProxyPolicy.manual, .never] {
             let router = makeRouter(policy: policy, enabled: false) { _, _ in
@@ -147,11 +234,32 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
         XCTAssertNil(store.route(external, owner: owner, now: now))
     }
 
+    func testStickerUsesCachedProxyURLForTrustedHost() async throws {
+        let suite = "StickerProxyRouting.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PrivacyProxyPushRouting(defaults: defaults)
+        let gallery = URL(string: "https://gallery.example.net/sticker.webp")!
+        store.publish(endpoint: endpoint, trustedHosts: ["gallery.example.net"], owner: owner)
+        store.remember(source: gallery, resolved: resolved, endpoint: endpoint, owner: owner)
+        let router = makeRouter(policy: .manual, enabled: true, pushRouting: store) { _, _ in
+            XCTFail("A cached proxy route should be reused")
+            return self.resolved
+        }
+
+        let sticker = try await router.resolveSticker(gallery, owner: owner)
+        let photo = try await router.resolveImage(gallery, owner: owner)
+
+        XCTAssertEqual(sticker, resolved)
+        XCTAssertEqual(photo, gallery)
+    }
+
     private func makeRouter(
         policy: CommonConfigManager.PrivacyProxyPolicy,
         enabled: Bool,
         premium: Bool = false,
         advertised: Bool = true,
+        pushRouting: PrivacyProxyPushRouting? = nil,
         resolve: @escaping (URL, String) async throws -> URL
     ) -> PrivacyProxyMediaRouter {
         PrivacyProxyMediaRouter(context: { _ in
@@ -162,6 +270,6 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
                 endpoint: advertised ? self.endpoint : nil,
                 trustedHosts: ["gallery.example.net"]
             )
-        }, resolveExternal: resolve)
+        }, resolveExternal: resolve, pushRouting: pushRouting)
     }
 }

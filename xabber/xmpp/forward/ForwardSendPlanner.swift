@@ -11,6 +11,37 @@ enum ForwardPreparationError: Error, Equatable {
     case oversizedContent
 }
 
+/// Older local stanzas may retain an undeclared `default:lang` attribute.
+/// XML's language attribute has the reserved `xml` prefix; repair only the
+/// unbound legacy spelling, leaving text and bound extension attributes alone.
+enum ForwardStanzaCompatibility {
+    static func detachedElement(xml: String) throws -> DDXMLElement {
+        let document = try DDXMLDocument(xmlString: xml, options: 0)
+        guard let root = document.rootElement(), let copy = root.copy() as? DDXMLElement else {
+            throw ForwardPreparationError.malformedSource("XML")
+        }
+        return copy
+    }
+
+    static func message(xml: String) throws -> XMPPMessage {
+        XMPPMessage(from: try detachedElement(xml: xml))
+    }
+
+    static func normalizeUnboundLanguage(in element: DDXMLElement) {
+        if let attribute = element.attribute(forName: "default:lang"),
+           attribute.uri?.isEmpty != false {
+            let language = attribute.stringValue
+            element.removeAttribute(forName: "default:lang")
+            if element.attribute(forName: "xml:lang") == nil, let language {
+                element.addAttribute(withName: "xml:lang", stringValue: language)
+            }
+        }
+        (element.children ?? []).compactMap { $0 as? DDXMLElement }.forEach {
+            normalizeUnboundLanguage(in: $0)
+        }
+    }
+}
+
 /// XML is captured at selection/admission time. Accessors return new trees so
 /// neither a Realm update nor a caller mutating a parsed tree changes a retry.
 struct ForwardSourceSnapshot {
@@ -18,13 +49,17 @@ struct ForwardSourceSnapshot {
     let date: Date?
     let selectionID: String
     let attributionCard: ForwardContactCard?
+    let ownerCard: ForwardContactCard?
 
     init(message: XMPPMessage, date: Date?, selectionID: String,
-         attributionCard: ForwardContactCard? = nil) {
-        xml = message.xmlString
+         attributionCard: ForwardContactCard? = nil, ownerCard: ForwardContactCard? = nil) {
+        let snapshot = message.copy() as! XMPPMessage
+        ForwardStanzaCompatibility.normalizeUnboundLanguage(in: snapshot)
+        xml = snapshot.xmlString
         self.date = date
         self.selectionID = selectionID
         self.attributionCard = attributionCard
+        self.ownerCard = ownerCard
     }
 
     var message: XMPPMessage {
@@ -50,19 +85,24 @@ struct ForwardPreparedUnit {
     enum Kind { case forwardEnvelope, plain }
     let body: String
     let kind: Kind
+    /// True only when this carrier contains content belonging to a selected
+    /// message at its current level, rather than a donated inner forward.
+    let containsSelectedOwnContent: Bool
     private let referenceXML: [String]
 
-    init(body: String, refs: [DDXMLElement], kind: Kind) {
+    init(body: String, refs: [DDXMLElement], kind: Kind, containsSelectedOwnContent: Bool = false) {
         self.body = body
         self.kind = kind
+        self.containsSelectedOwnContent = containsSelectedOwnContent
         referenceXML = refs.map(\.xmlString)
     }
 
     var refs: [DDXMLElement] {
         referenceXML.map {
             let root = try! DDXMLDocument(xmlString: $0, options: 0).rootElement()!
-            root.detach()
-            return root
+            // KissXML's detach mishandles the reserved xml namespace in nested
+            // xml:lang attributes; a deep copy also owns its namespaces.
+            return root.copy() as! DDXMLElement
         }
     }
 
@@ -84,9 +124,13 @@ struct ForwardPreparedUnit {
 /// Pure content planning. Transport IDs, encryption, queue admission and upload
 /// belong to the common sender and are applied to every resulting carrier.
 enum ForwardSendPlanner {
+    static let contentByteLimit = 32_768
     private static let referencesNS = "https://xabber.com/protocol/references"
     private static let forwardNS = "urn:xmpp:forward:0"
     private static let groupsNS = "https://xabber.com/protocol/groups"
+    private static let independentContentKinds: Set<String> = [
+        "media", "voice", "geoloc", "contact", "sticker", "system-message"
+    ]
 
     private struct Entry {
         let message: XMPPMessage
@@ -107,18 +151,14 @@ enum ForwardSendPlanner {
     static func plan(sources: [ForwardSourceSnapshot], comment: String,
                      intent: ForwardSendIntent = .forward,
                      options: ForwardSendOptions = .init(),
-                     byteBudget: Int = 32_768) throws -> [ForwardPreparedUnit] {
+                     byteBudget: Int = contentByteLimit) throws -> [ForwardPreparedUnit] {
         guard byteBudget > 0 else { throw ForwardPreparationError.oversizedContent }
-        let ordered = sources.enumerated().sorted {
-            let left = $0.element.date ?? .distantPast
-            let right = $1.element.date ?? .distantPast
-            return left == right ? $0.offset < $1.offset : left < right
-        }.map(\.element)
         var donated: [Envelope] = []
         var own: [Entry] = []
-        for source in ordered {
+        for source in orderedSources(sources) {
             let parts = try decompose(source.message, date: source.date,
                                       card: source.attributionCard,
+                                      ownerCard: source.ownerCard,
                                       options: options, depth: 0,
                                       selectionID: source.selectionID)
             donated += parts.donated
@@ -139,39 +179,63 @@ enum ForwardSendPlanner {
             return units
         }
 
-        if intent == .reply {
-            let entries = (donated.flatMap(\.entries) + own).enumerated().sorted {
-                let left = $0.element.date ?? .distantPast
-                let right = $1.element.date ?? .distantPast
-                return left == right ? $0.offset < $1.offset : left < right
-            }.map(\.element)
-            guard !entries.isEmpty else {
-                return try plainComment(comment, budget: byteBudget)
-            }
-            let unit = serialize(entries: entries, cards: donated.flatMap(\.cards), comment: comment)
-            guard unit.serializedByteCount <= byteBudget else { throw ForwardPreparationError.oversizedContent }
-            return [unit]
+        // Reply and Forward differ in composer intent, not packet construction.
+        // Decide comment placement before splitting the donated envelopes.
+        let donatedEntryCount = donated.reduce(0) { $0 + $1.entries.count }
+        let commentOnSingleDonation = own.isEmpty && donatedEntryCount == 1
+        var units: [ForwardPreparedUnit] = []
+        for envelope in donated {
+            units += try split(entries: envelope.entries, cards: envelope.cards,
+                               comment: commentOnSingleDonation ? comment : "",
+                               budget: byteBudget, containsSelectedOwnContent: false)
         }
-
-        // Existing deliverable envelopes are donated as units. Replanning a new
-        // selection must not truncate or split their previously supplied payload.
-        var units = donated.map { serialize(entries: $0.entries, cards: $0.cards, comment: "") }
         if own.isEmpty {
-            units += try plainComment(comment, budget: byteBudget)
+            if !commentOnSingleDonation { units += try plainComment(comment, budget: byteBudget) }
             return units
         }
+        units += try split(entries: own, cards: [], comment: comment,
+                           budget: byteBudget, containsSelectedOwnContent: true)
+        return units
+    }
 
+    /// Saved preserves each selected source as one carrier, even when that
+    /// source itself contains forwards and separately authored content.
+    static func planSaved(sources: [ForwardSourceSnapshot],
+                          byteBudget: Int = contentByteLimit) throws -> [ForwardPreparedUnit] {
+        guard byteBudget > 0 else { throw ForwardPreparationError.oversizedContent }
+        return try orderedSources(sources).map { source in
+            let parts = try decompose(source.message, date: source.date, card: source.attributionCard,
+                                      ownerCard: source.ownerCard,
+                                      options: .init(), depth: 0, selectionID: source.selectionID)
+            let entries = parts.donated.flatMap(\.entries) + (parts.own.map { [$0] } ?? [])
+            guard !entries.isEmpty else { throw ForwardPreparationError.malformedSource(source.selectionID) }
+            let unit = serialize(entries: entries, cards: parts.donated.flatMap(\.cards), comment: "")
+            guard unit.serializedByteCount <= byteBudget else { throw ForwardPreparationError.oversizedContent }
+            return unit
+        }
+    }
+
+    private static func orderedSources(_ sources: [ForwardSourceSnapshot]) -> [ForwardSourceSnapshot] {
+        sources.enumerated().sorted {
+            let left = $0.element.date ?? .distantPast
+            let right = $1.element.date ?? .distantPast
+            return left == right ? $0.offset < $1.offset : left < right
+        }.map(\.element)
+    }
+
+    private static func split(entries: [Entry], cards: [DDXMLElement], comment: String,
+                              budget: Int, containsSelectedOwnContent: Bool) throws -> [ForwardPreparedUnit] {
         var chunks: [[Entry]] = []
         var chunk: [Entry] = []
-        for entry in own {
-            let candidate = serialize(entries: chunk + [entry], cards: [], comment: "")
-            if candidate.serializedByteCount <= byteBudget {
+        for entry in entries {
+            let candidate = serialize(entries: chunk + [entry], cards: cards, comment: "")
+            if candidate.serializedByteCount <= budget {
                 chunk.append(entry)
             } else {
                 guard !chunk.isEmpty else { throw ForwardPreparationError.oversizedContent }
                 chunks.append(chunk)
                 chunk = [entry]
-                guard serialize(entries: chunk, cards: [], comment: "").serializedByteCount <= byteBudget else {
+                guard serialize(entries: chunk, cards: cards, comment: "").serializedByteCount <= budget else {
                     throw ForwardPreparationError.oversizedContent
                 }
             }
@@ -181,17 +245,17 @@ enum ForwardSendPlanner {
         // it. A single entry plus its comment remains an indivisible new unit.
         if !comment.isEmpty {
             while let last = chunks.last,
-                  serialize(entries: last, cards: [], comment: comment).serializedByteCount > byteBudget {
+                  serialize(entries: last, cards: cards, comment: comment).serializedByteCount > budget {
                 guard last.count > 1 else { throw ForwardPreparationError.oversizedContent }
                 let final = [last.last!]
                 chunks[chunks.count - 1] = Array(last.dropLast())
                 chunks.append(final)
             }
         }
-        for (index, entries) in chunks.enumerated() {
-            units.append(serialize(entries: entries, cards: [], comment: index == chunks.count - 1 ? comment : ""))
+        return chunks.enumerated().map { index, entries in
+            serialize(entries: entries, cards: cards, comment: index == chunks.count - 1 ? comment : "",
+                      containsSelectedOwnContent: containsSelectedOwnContent)
         }
-        return units
     }
 
     private static func plainComment(_ comment: String, budget: Int) throws -> [ForwardPreparedUnit] {
@@ -202,6 +266,7 @@ enum ForwardSendPlanner {
     }
 
     private static func decompose(_ source: XMPPMessage, date: Date?, card: ForwardContactCard?,
+                                  ownerCard: ForwardContactCard?,
                                   options: ForwardSendOptions, depth: Int,
                                   selectionID: String) throws -> Decomposition {
         guard depth < inlineForwardMaximumDepth else { throw ForwardPreparationError.maximumDepth }
@@ -217,16 +282,14 @@ enum ForwardSendPlanner {
         }
         var result = Decomposition()
         var flat: [Entry] = []
-        let parentCards = scopedCards(in: source)
+        let parentCards = scopedCards(in: source).map { correctedOwnerCardXML($0, ownerCard: ownerCard) }
+        let decodedParentCards = parentCards.compactMap(ForwardContactDataCodec.decode)
         func flush() {
             guard !flat.isEmpty else { return }
             result.donated.append(Envelope(entries: flat, cards: parentCards))
             flat = []
         }
-        for reference in forwards.sorted(by: {
-            (Int($0.attributeStringValue(forName: "begin") ?? "") ?? 0) <
-                (Int($1.attributeStringValue(forName: "begin") ?? "") ?? 0)
-        }) {
+        for reference in forwards {
             guard let forwarded = children(reference, "forwarded", forwardNS).first,
                   let raw = children(forwarded, "message", "jabber:client").first,
                   let payload = inlineForwardPayloadMessage(from: reference) else {
@@ -236,8 +299,9 @@ enum ForwardSendPlanner {
             try validate(inner, selectionID: selectionID)
             let innerCard = ForwardContactDataCodec.matchingCard(
                 for: inner.attributeStringValue(forName: "from") ?? "",
-                cards: ForwardContactDataCodec.cards(in: source))
+                cards: decodedParentCards)
             let parts = try decompose(inner, date: payload.date, card: innerCard,
+                                      ownerCard: ownerCard,
                                       options: ForwardSendOptions(hideComments: false, hideSender: options.hideSender),
                                       depth: depth + 1, selectionID: selectionID)
             if !parts.donated.isEmpty {
@@ -251,7 +315,8 @@ enum ForwardSendPlanner {
         let ownMessage = try isolateOwnContent(source, excluding: forwards, hideComments: options.hideComments)
         if hasVisibleContent(ownMessage) {
             stripGroupRole(in: ownMessage)
-            result.own = Entry(message: ownMessage, date: date, card: card)
+            result.own = Entry(message: ownMessage, date: date,
+                               card: correctedOwnerCard(card, for: ownMessage, ownerCard: ownerCard))
         }
         return result
     }
@@ -285,6 +350,9 @@ enum ForwardSendPlanner {
         for (index, reference) in remainingRefs {
             let hasRange = reference.attribute(forName: "begin") != nil || reference.attribute(forName: "end") != nil
             if hasRange {
+                // Sticker references may use 0..0 or UTF-16 placeholder bounds;
+                // the shared receive parser admits them independently of text.
+                if getReferenceType(reference) == "sticker", admitted.contains(index) { continue }
                 guard let bounds = range(reference), bounds.upperBound <= escaped.count else {
                     throw ForwardPreparationError.malformedSource(source.elementID ?? "")
                 }
@@ -310,17 +378,32 @@ enum ForwardSendPlanner {
         let newBody = DDXMLElement(name: "body", xmlns: "jabber:client")
         newBody.stringValue = newEscaped.xmlEscaping(reverse: true)
         copy.addChild(newBody)
-        children(copy, "reference", referencesNS).forEach { $0.detach() }
-        for (_, reference) in remainingRefs {
+        // The removed copies are discarded. Removing them avoids KissXML's
+        // detach path, which cannot rebind the reserved xml:lang namespace.
+        let referenceIndices = (copy.children ?? []).enumerated().compactMap { index, node -> Int? in
+            guard let element = node as? DDXMLElement,
+                  SCEReceivePolicy.matches(element, name: "reference", namespace: referencesNS) else { return nil }
+            return index
+        }
+        referenceIndices.reversed().forEach { copy.removeChild(at: UInt($0)) }
+        for (index, reference) in remainingRefs {
             let refCopy = reference.copy() as! DDXMLElement
-            if let originalRange = range(reference) {
+            if let originalRange = range(reference), originalRange.upperBound <= escaped.count {
                 let surviving = originalRange.filter { retainedSet.contains($0) }
-                guard !surviving.isEmpty else { continue }
+                let kind = getReferenceType(reference) ?? ""
+                let independentEmptyRange = originalRange.isEmpty && admitted.contains(index) &&
+                    independentContentKinds.contains(kind)
+                if surviving.isEmpty, kind != "sticker", !independentEmptyRange { continue }
                 let begin = retainedIndices.filter { $0 < originalRange.lowerBound }.count
                 refCopy.removeAttribute(forName: "begin")
                 refCopy.removeAttribute(forName: "end")
                 refCopy.addAttribute(withName: "begin", integerValue: begin)
                 refCopy.addAttribute(withName: "end", integerValue: begin + surviving.count)
+            } else if getReferenceType(reference) == "sticker" {
+                refCopy.removeAttribute(forName: "begin")
+                refCopy.removeAttribute(forName: "end")
+                refCopy.addAttribute(withName: "begin", integerValue: 0)
+                refCopy.addAttribute(withName: "end", integerValue: 0)
             }
             copy.addChild(refCopy)
         }
@@ -330,8 +413,16 @@ enum ForwardSendPlanner {
     private static func hasVisibleContent(_ message: XMPPMessage) -> Bool {
         let body = children(message, "body", "jabber:client").first?.stringValue ?? ""
         if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        return children(message, "reference", referencesNS).contains {
-            ["media", "voice", "geoloc", "contact"].contains(getReferenceType($0) ?? "")
+        return hasIndependentContentReference(in: message)
+    }
+
+    /// A pure Saved wrapper cannot discard independent media that has no text
+    /// outside the forwarded range, such as a sticker with placeholder bounds.
+    static func hasIndependentContentReference(in message: XMPPMessage) -> Bool {
+        let admitted = admittedMessageContentReferenceIndices(in: message)
+        return children(message, "reference", referencesNS).enumerated().contains { index, reference in
+            admitted.contains(index) &&
+                independentContentKinds.contains(getReferenceType(reference) ?? "")
         }
     }
 
@@ -339,12 +430,13 @@ enum ForwardSendPlanner {
         let body = children(entry.message, "body", "jabber:client").first?.stringValue ?? ""
         let refs = children(entry.message, "reference", referencesNS).filter {
             guard let kind = getReferenceType($0) else { return false }
-            return ["media", "voice", "geoloc", "contact", "markup"].contains(kind)
+            return ["media", "voice", "geoloc", "contact", "markup", "sticker", "system-message"].contains(kind)
         }
         return ForwardPreparedUnit(body: body, refs: refs, kind: .plain)
     }
 
-    private static func serialize(entries: [Entry], cards: [DDXMLElement], comment: String) -> ForwardPreparedUnit {
+    private static func serialize(entries: [Entry], cards: [DDXMLElement], comment: String,
+                                  containsSelectedOwnContent: Bool = false) -> ForwardPreparedUnit {
         var body = ""
         var refs: [DDXMLElement] = []
         var offset = 0
@@ -383,7 +475,8 @@ enum ForwardSendPlanner {
                   entryJIDs.contains(card.jid), included.insert(card.jid).inserted else { continue }
             refs.append(rawCard.copy() as! DDXMLElement)
         }
-        return ForwardPreparedUnit(body: body, refs: refs, kind: .forwardEnvelope)
+        return ForwardPreparedUnit(body: body, refs: refs, kind: .forwardEnvelope,
+                                   containsSelectedOwnContent: containsSelectedOwnContent)
     }
 
     private static func fallback(for entry: Entry) -> String {
@@ -402,6 +495,29 @@ enum ForwardSendPlanner {
         }
     }
 
+    private static func correctedOwnerCard(_ card: ForwardContactCard?, for message: XMPPMessage,
+                                           ownerCard: ForwardContactCard?) -> ForwardContactCard? {
+        guard let ownerCard, let from = message.from?.bare, from == ownerCard.jid else { return card }
+        guard let card, card.jid == ownerCard.jid, card.kind == .individual else { return ownerCard }
+        return ForwardContactCard(jid: card.jid, name: ownerCard.name, nickname: nil,
+                                  kind: .individual, privacy: nil, avatarURI: card.avatarURI)
+    }
+
+    /// Retain the supplied xCard's unknown properties and avatar while fixing
+    /// the current account's name; the underlying forwarded stanza is untouched.
+    private static func correctedOwnerCardXML(_ raw: DDXMLElement, ownerCard: ForwardContactCard?) -> DDXMLElement {
+        guard let ownerCard, let card = ForwardContactDataCodec.decode(raw),
+              card.jid == ownerCard.jid, card.kind == .individual else { return raw }
+        let copy = raw.copy() as! DDXMLElement
+        let ns = ForwardContactDataCodec.vcardXMLNS
+        guard let vcard = children(copy, "vcard", ns).first,
+              let fn = children(vcard, "fn", ns).first,
+              let name = children(fn, "text", ns).first else { return raw }
+        name.stringValue = ownerCard.name
+        children(vcard, "nickname", ns).forEach { $0.detach() }
+        return copy
+    }
+
     private static func stripGroupRole(in message: DDXMLElement) {
         var users = children(message, "x", groupsNS).flatMap { children($0, "user", groupsNS) }
         users += children(message, "reference", referencesNS).flatMap { children($0, "user", groupsNS) }
@@ -411,7 +527,7 @@ enum ForwardSendPlanner {
     private static func range(_ reference: DDXMLElement) -> Range<Int>? {
         guard let begin = Int(reference.attributeStringValue(forName: "begin") ?? ""),
               let end = Int(reference.attributeStringValue(forName: "end") ?? ""),
-              begin >= 0, end > begin else { return nil }
+              begin >= 0, end >= begin else { return nil }
         return begin..<end
     }
 
@@ -422,7 +538,8 @@ enum ForwardSendPlanner {
 
 enum ForwardSourceLoader {
     static func load(ids: [String], owner: String, realm: Realm) throws -> [ForwardSourceSnapshot] {
-        try ids.map { primary in
+        let ownerCard = ForwardOwnerIdentity.card(owner: owner, realm: realm)
+        return try ids.map { primary in
             let row = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary)
             guard let raw = realm.object(ofType: MessageStanzaStorageItem.self,
                                          forPrimaryKey: [primary, "stanza"].prp()) else {
@@ -468,6 +585,7 @@ enum ForwardSourceLoader {
             if let row, row.conversationType == .saved,
                [message.from?.bare, message.to?.bare].contains(row.opponent),
                canonicalForwardReferenceCount == 1, references.count == 1,
+               !ForwardSendPlanner.hasIndependentContentReference(in: message),
                message.body?.xmlEscaping(reverse: false)
                 .excludeFromBody(references, groupchat: nil).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true,
                let payload = inlineForwardPayloadMessage(from: references[0]) {
@@ -475,7 +593,8 @@ enum ForwardSourceLoader {
                                              selectionID: primary,
                                              attributionCard: ForwardContactDataCodec.matchingCard(
                                                 for: payload.message.from?.bare ?? "",
-                                                cards: ForwardContactDataCodec.cards(in: message)))
+                                                cards: ForwardContactDataCodec.cards(in: message)),
+                                             ownerCard: ownerCard)
             }
             let carriedCard = ForwardContactDataCodec.matchingCard(
                 for: message.from?.bare ?? "", references: row?.references.toArray() ?? [])
@@ -484,7 +603,9 @@ enum ForwardSourceLoader {
             return ForwardSourceSnapshot(message: message,
                                          date: originalDate,
                                          selectionID: primary,
-                                         attributionCard: carriedCard ?? localCard(for: message, owner: owner, realm: realm))
+                                         attributionCard: ForwardOwnerIdentity.matches(message.from?.bare ?? "", owner: owner)
+                                            ? ownerCard : (carriedCard ?? localCard(for: message, owner: owner, realm: realm)),
+                                         ownerCard: ownerCard)
         }
     }
 

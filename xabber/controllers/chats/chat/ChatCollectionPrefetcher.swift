@@ -371,7 +371,8 @@ enum ChatCollectionPrefetchPlanner {
                     ),
                     context: context,
                     encryptedAttachment: sticker.encryptedAttachment,
-                    owner: item.owner
+                    owner: item.owner,
+                    isSticker: true
                 )
             ))
         }
@@ -385,7 +386,8 @@ enum ChatCollectionPrefetchPlanner {
                     url: url,
                     displaySize: displaySize(at: index, in: imageFrames, fallback: context.mediaContainerSize),
                     context: context,
-                    encryptedAttachment: url == image.url ? image.encryptedAttachment : nil,
+                    encryptedAttachment: url == image.url && image.previewURL?.isFileURL != true
+                        ? image.encryptedAttachment : nil,
                     owner: item.owner
                 )
             ))
@@ -458,7 +460,8 @@ enum ChatCollectionPrefetchPlanner {
         displaySize: ChatCollectionPrefetchSize,
         context: ChatCollectionPrefetchContext,
         encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil,
-        owner: String
+        owner: String,
+        isSticker: Bool = false
     ) -> ChatCollectionPrefetchImageRequest {
         ChatCollectionPrefetchImageRequest(
             url: url,
@@ -466,7 +469,8 @@ enum ChatCollectionPrefetchPlanner {
             scale: context.screenScale,
             traitStyle: context.traitStyle,
             encryptedAttachment: encryptedAttachment,
-            owner: owner
+            owner: owner,
+            isSticker: isSticker
         )
     }
 

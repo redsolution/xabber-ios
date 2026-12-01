@@ -64,6 +64,348 @@ final class LastChatsSyncLatencyRemediationTests: XCTestCase {
         super.tearDown()
     }
 
+    func testBotMiniAppAvailabilityTracksCatalogAndBlocking() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let controller = mappingController(owners: [fixture.owner])
+        XCTAssertFalse(try mappedRow(controller, fixture: fixture).hasBotMiniApp)
+
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        try BotCatalogStore(owner: fixture.owner).replace(jid: fixture.chat.jid, itemID: "current",
+                                                          data: JSONEncoder().encode([command]), realm: realm)
+        let available = try mappedRow(controller, fixture: fixture)
+        XCTAssertTrue(available.hasBotMiniApp)
+
+        let blocked = BlockStorageItem()
+        blocked.set(jid: fixture.chat.jid, owner: fixture.owner)
+        try realm.write { realm.add(blocked) }
+        let unavailable = try mappedRow(controller, fixture: fixture)
+        XCTAssertFalse(unavailable.hasBotMiniApp)
+        XCTAssertFalse(LastChatsViewController.Datasource.compareContent(available, unavailable))
+
+        try realm.write { realm.delete(blocked) }
+        XCTAssertTrue(try mappedRow(controller, fixture: fixture).hasBotMiniApp)
+        try BotCatalogStore(owner: fixture.owner).deny(jid: fixture.chat.jid, realm: realm)
+        XCTAssertFalse(try mappedRow(controller, fixture: fixture).hasBotMiniApp)
+    }
+
+    func testMiniAppBadgeFollowsSingleAccountColorChanges() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let account = try XCTUnwrap(realm.object(ofType: AccountStorageItem.self, forPrimaryKey: fixture.owner))
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        try realm.write { account.colorKey = "purple" }
+        try BotCatalogStore(owner: fixture.owner).replace(jid: fixture.chat.jid, itemID: "current",
+                                                          data: JSONEncoder().encode([command]), realm: realm)
+        let (controller, table) = subscribedController(owners: [fixture.owner])
+        controller.isAppeared = true
+        let initial = try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid })
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        controller.configureChatCell(cell, with: initial)
+        XCTAssertEqual(cell.miniAppBadge.backgroundColor, AccountColorManager.shared.colorForKey("purple").primary)
+
+        let refreshed = expectation(description: "mini app badge follows account color")
+        table.didApply = { [weak controller, weak table] in
+            guard let controller,
+                  let row = controller.datasource.first(where: { $0.jid == fixture.chat.jid }),
+                  row.botMiniAppColorKey == "orange" else { return }
+            table?.didApply = nil
+            refreshed.fulfill()
+        }
+        try realm.write { account.colorKey = "orange" }
+        wait(for: [refreshed], timeout: 5)
+        let updated = try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid })
+        XCTAssertFalse(LastChatsViewController.Datasource.compareContent(initial, updated))
+        controller.configureChatCell(cell, with: updated)
+        XCTAssertEqual(cell.miniAppBadge.backgroundColor, AccountColorManager.shared.colorForKey("orange").primary)
+    }
+
+    func testBotMiniAppCatalogUpdateRefreshesSubscribedChatList() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let (controller, table) = subscribedController(owners: [fixture.owner])
+        controller.isAppeared = true
+        XCTAssertFalse(try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid }).hasBotMiniApp)
+        pumpMainRunLoop(for: 0.4)
+
+        let refreshed = expectation(description: "mini app becomes available in the chat list")
+        table.didApply = { [weak controller, weak table] in
+            guard controller?.datasource.first(where: { $0.jid == fixture.chat.jid })?.hasBotMiniApp == true else { return }
+            table?.didApply = nil
+            refreshed.fulfill()
+        }
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        try BotCatalogStore(owner: fixture.owner).replace(jid: fixture.chat.jid, itemID: "current",
+                                                          data: JSONEncoder().encode([command]), realm: realm)
+        wait(for: [refreshed], timeout: 5)
+    }
+
+    func testChatListConfiguresMiniAppButtonAndClearsItForReusedBotRow() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let otherBot = LastChatsStorageItem()
+        otherBot.owner = fixture.owner
+        otherBot.jid = "other-bot@example.invalid"
+        otherBot.conversationType = .regular
+        otherBot.setPrimary(withOwner: fixture.owner)
+        otherBot.messageDate = Date(timeIntervalSince1970: 100)
+        try realm.write { realm.add(otherBot) }
+
+        let command = BotCommand(node: "console", kind: "webapp", category: nil,
+                                 names: [], descriptions: [], usages: [], icon: nil)
+        let store = BotCatalogStore(owner: fixture.owner)
+        try store.replace(jid: fixture.chat.jid, itemID: "current",
+                          data: JSONEncoder().encode([command]), realm: realm)
+        try store.confirmBot(jid: otherBot.jid, realm: realm)
+
+        let controller = mappingController(owners: [fixture.owner])
+        let rows = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
+        let appRow = try XCTUnwrap(rows.first { $0.jid == fixture.chat.jid })
+        let otherRow = try XCTUnwrap(rows.first { $0.jid == otherBot.jid })
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+
+        controller.configureChatCell(cell, with: appRow)
+        XCTAssertFalse(cell.miniAppButton.isHidden)
+        XCTAssertEqual(cell.miniAppButton.accessibilityIdentifier, "chat-list.bot-mini-app")
+
+        controller.configureChatCell(cell, with: otherRow)
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+
+        controller.configureChatCell(cell, with: appRow)
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.miniAppButton.isHidden)
+    }
+
+    func testGroupResourceWithoutRosterDrivesStatusAndRefreshesTheRow() throws {
+        let fixture = try makeFixture()
+        let another = try makeFixture(owner: "another-owner@example.invalid")
+        let realm = try WRealm.safe()
+        let group = LastChatsStorageItem()
+        group.owner = fixture.owner
+        group.jid = "group@example.invalid"
+        group.conversationType = .group
+        group.setPrimary(withOwner: fixture.owner)
+        group.messageDate = Date(timeIntervalSince1970: 201)
+        XCTAssertNil(group.rosterItem)
+        let resource = ResourceStorageItem()
+        resource.owner = fixture.owner
+        resource.jid = group.jid
+        resource.resource = "Group"
+        resource.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: fixture.owner, resource: "Group")
+        resource.entity = .groupchat
+        resource.status = .chat
+        resource.timestamp = Date(timeIntervalSince1970: 100)
+        let olderGroupResource = ResourceStorageItem()
+        olderGroupResource.owner = fixture.owner
+        olderGroupResource.jid = group.jid
+        olderGroupResource.resource = "OlderGroup"
+        olderGroupResource.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: fixture.owner, resource: "OlderGroup")
+        olderGroupResource.entity = .groupchat
+        olderGroupResource.status = .offline
+        olderGroupResource.timestamp = Date(timeIntervalSince1970: 50)
+        let contactResource = ResourceStorageItem()
+        contactResource.owner = fixture.owner
+        contactResource.jid = group.jid
+        contactResource.resource = "contact"
+        contactResource.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: fixture.owner, resource: "contact")
+        contactResource.entity = .contact
+        contactResource.status = .online
+        contactResource.timestamp = Date(timeIntervalSince1970: 300)
+        let otherOwnersResource = ResourceStorageItem()
+        otherOwnersResource.owner = another.owner
+        otherOwnersResource.jid = group.jid
+        otherOwnersResource.resource = "Group"
+        otherOwnersResource.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: another.owner, resource: "Group")
+        otherOwnersResource.entity = .groupchat
+        otherOwnersResource.status = .dnd
+        otherOwnersResource.timestamp = Date(timeIntervalSince1970: 400)
+        try realm.write {
+            realm.add(group); realm.add(resource); realm.add(olderGroupResource)
+            realm.add(contactResource); realm.add(otherOwnersResource)
+        }
+
+        let (controller, table) = subscribedController(owners: [fixture.owner, another.owner])
+        controller.isAppeared = true
+        let online = try XCTUnwrap(controller.datasource.first { $0.jid == group.jid })
+        XCTAssertEqual(online.entity, .groupchat)
+        XCTAssertEqual(online.status, .chat)
+
+        table.resetApplyCount()
+        let statusUpdated = expectation(description: "group presence updates the displayed row")
+        table.didApply = { [weak controller, weak table] in
+            guard controller?.datasource.first(where: { $0.jid == group.jid })?.status == .offline else { return }
+            table?.didApply = nil
+            statusUpdated.fulfill()
+        }
+        try realm.write { resource.status = .offline }
+        wait(for: [statusUpdated], timeout: 4)
+
+        let offline = try XCTUnwrap(controller.datasource.first { $0.jid == group.jid })
+        XCTAssertEqual(offline.entity, .groupchat)
+        XCTAssertEqual(offline.status, .offline)
+        XCTAssertGreaterThan(table.applyCount, 0, "A change in group presence must refresh the visible row.")
+    }
+
+    func testGroupIgnoresContactOnlyPresenceForSameJID() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let group = LastChatsStorageItem()
+        group.owner = fixture.owner
+        group.jid = "group-with-contact@example.invalid"
+        group.conversationType = .group
+        group.setPrimary(withOwner: fixture.owner)
+        let contactResource = ResourceStorageItem()
+        contactResource.owner = fixture.owner
+        contactResource.jid = group.jid
+        contactResource.resource = "contact"
+        contactResource.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: fixture.owner, resource: "contact")
+        contactResource.entity = .contact
+        contactResource.status = .online
+        try realm.write { realm.add(group); realm.add(contactResource) }
+
+        let controller = mappingController(owners: [fixture.owner])
+        let row = try XCTUnwrap(controller.mapDataset(showsSpecialMessageBanners: false,
+            dismissedInvitePrimaries: []).first { $0.jid == group.jid })
+        XCTAssertEqual(row.entity, .groupchat)
+        XCTAssertEqual(row.status, .offline)
+    }
+
+    func testGroupPrefersAnAvailableResourceToANewerOfflineResource() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let group = LastChatsStorageItem()
+        group.owner = fixture.owner; group.jid = "multi-resource-group@example.invalid"
+        group.conversationType = .group; group.setPrimary(withOwner: fixture.owner)
+        let available = ResourceStorageItem()
+        available.owner = fixture.owner; available.jid = group.jid; available.resource = "older"
+        available.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: fixture.owner, resource: available.resource)
+        available.entity = .groupchat; available.status = .away
+        available.timestamp = Date(timeIntervalSince1970: 100)
+        let offline = ResourceStorageItem()
+        offline.owner = fixture.owner; offline.jid = group.jid; offline.resource = "newer"
+        offline.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: fixture.owner, resource: offline.resource)
+        offline.entity = .groupchat; offline.status = .offline
+        offline.timestamp = Date(timeIntervalSince1970: 200)
+        try realm.write { realm.add(group); realm.add(available); realm.add(offline) }
+
+        let controller = mappingController(owners: [fixture.owner])
+        let row = try XCTUnwrap(controller.mapDataset(showsSpecialMessageBanners: false,
+            dismissedInvitePrimaries: []).first { $0.jid == group.jid })
+        XCTAssertEqual(row.entity, .groupchat)
+        XCTAssertEqual(row.status, .away)
+    }
+
+    func testGroupResourceLookupNormalizesConversationJID() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let group = LastChatsStorageItem()
+        group.owner = fixture.owner
+        group.jid = "Mixed-Group@Example.Invalid"
+        group.conversationType = .group
+        group.setPrimary(withOwner: fixture.owner)
+        let resource = ResourceStorageItem()
+        resource.owner = fixture.owner
+        resource.jid = "mixed-group@example.invalid"
+        resource.resource = "Group"
+        resource.primary = ResourceStorageItem.genPrimary(jid: resource.jid, owner: fixture.owner, resource: resource.resource)
+        resource.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        resource.status = .chat
+        try realm.write { realm.add(group); realm.add(resource) }
+
+        let controller = mappingController(owners: [fixture.owner])
+        let row = try XCTUnwrap(controller.mapDataset(showsSpecialMessageBanners: false,
+            dismissedInvitePrimaries: []).first { $0.jid == group.jid })
+        XCTAssertEqual(row.entity, .groupchat)
+        XCTAssertEqual(row.status, .chat)
+    }
+
+    func testGroupPresenceChangeImmediatelyAfterSubscriptionRefreshesRow() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let group = LastChatsStorageItem()
+        group.owner = fixture.owner; group.jid = "initial-presence-group@example.invalid"
+        group.conversationType = .group; group.setPrimary(withOwner: fixture.owner)
+        let resource = ResourceStorageItem()
+        resource.owner = fixture.owner; resource.jid = group.jid; resource.resource = "Group"
+        resource.primary = ResourceStorageItem.genPrimary(jid: group.jid, owner: fixture.owner, resource: resource.resource)
+        resource.entity = .groupchat; resource.status = .chat
+        try realm.write { realm.add(group); realm.add(resource) }
+
+        let controller = mappingController(owners: [fixture.owner])
+        let table = DatasetApplyTableView(frame: .zero, style: .plain)
+        controller.tableView = table
+        controller.isAppeared = true
+        let changed = expectation(description: "initial group presence change is applied")
+        var updated = false
+        table.didApply = { [weak controller, weak table] in
+            guard let status = controller?.datasource.first(where: { $0.jid == group.jid })?.status else { return }
+            if status == .chat && !updated {
+                updated = true
+                do { try realm.write { resource.status = .offline } }
+                catch { XCTFail("Unable to update test resource: \(error)") }
+            } else if updated && status == .offline {
+                table?.didApply = nil
+                changed.fulfill()
+            }
+        }
+        controller.subscribe()
+
+        wait(for: [changed], timeout: 5)
+        XCTAssertTrue(updated, "The initial group presence must have been visible before changing it.")
+    }
+
+    func testUnconfirmedGroupResourceDoesNotChangeRegularContactRow() throws {
+        let fixture = try makeFixture()
+        let realm = try WRealm.safe()
+        let roster = RosterStorageItem()
+        roster.owner = fixture.owner
+        roster.jid = fixture.chat.jid
+        roster.primary = RosterStorageItem.genPrimary(jid: roster.jid, owner: roster.owner)
+        let contact = ResourceStorageItem()
+        contact.owner = fixture.owner
+        contact.jid = fixture.chat.jid
+        contact.resource = "phone"
+        contact.primary = ResourceStorageItem.genPrimary(jid: contact.jid, owner: contact.owner, resource: contact.resource)
+        contact.entity = .contact
+        contact.status = .away
+        contact.timestamp = Date(timeIntervalSince1970: 100)
+        let groupResource = ResourceStorageItem()
+        groupResource.owner = fixture.owner
+        groupResource.jid = fixture.chat.jid
+        groupResource.resource = "Group"
+        groupResource.primary = ResourceStorageItem.genPrimary(jid: groupResource.jid, owner: groupResource.owner, resource: groupResource.resource)
+        groupResource.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        groupResource.status = .chat
+        groupResource.timestamp = Date(timeIntervalSince1970: 200)
+        try realm.write {
+            realm.add(roster); realm.add(contact); realm.add(groupResource)
+            fixture.chat.rosterItem = roster
+        }
+        let controller = mappingController(owners: [fixture.owner])
+
+        let regular = try XCTUnwrap(controller.mapDataset(showsSpecialMessageBanners: false,
+            dismissedInvitePrimaries: []).first { $0.jid == fixture.chat.jid && $0.conversationType == .regular })
+        XCTAssertEqual(regular.entity, .contact)
+        XCTAssertEqual(regular.status, .away)
+
+        let group = LastChatsStorageItem()
+        group.owner = fixture.owner
+        group.jid = fixture.chat.jid
+        group.conversationType = .group
+        group.setPrimary(withOwner: fixture.owner)
+        try realm.write { realm.add(group) }
+        let rows = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
+        let groupRow = try XCTUnwrap(rows.first { $0.jid == fixture.chat.jid && $0.conversationType == .group })
+        XCTAssertEqual(groupRow.entity, .groupchat)
+        XCTAssertEqual(groupRow.status, .chat)
+        let regularRow = try XCTUnwrap(rows.first { $0.jid == fixture.chat.jid && $0.conversationType == .regular })
+        XCTAssertEqual(regularRow.entity, .contact)
+        XCTAssertEqual(regularRow.status, .away)
+    }
+
     func testUnrelatedTypingDoesNotRebuildTheRecentChatsDataset() throws {
         let fixture = try makeFixture()
         let (controller, table) = subscribedController(owners: [fixture.owner])

@@ -125,6 +125,23 @@ class SearchResultsViewController: SimpleBaseViewController {
         let messageArchiveId: String?
         var searchProvenance: LastChatsSearchResultProvenance? = nil
         
+        static func archiveHit(_ item: LastChatsSearchItem) -> Self? {
+            guard let hit = item.archiveMessage, let provenance = item.provenance,
+                  let type = ClientSynchronizationManager.ConversationType(rawValue: hit.conversationTypeRaw),
+                  hit.conversationJID.isNotEmpty else { return nil }
+            let room = type == .group || type == .channel
+            let recent = (try? WRealm.safe())?.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: hit.conversationJID, owner: hit.owner, conversationType: type))
+            return Self(jid: hit.conversationJID, owner: hit.owner, username: recent?.rosterItem?.displayName ?? hit.conversationJID,
+                attributedUsername: nil, message: hit.body, date: hit.date, state: nil, isMute: false,
+                isSynced: false, status: .offline, entity: room ? .groupchat : .contact, conversationType: type,
+                unread: 0, unreadString: nil, hasUnreadMention: false, color: .clear, isDraft: false,
+                hasAttachment: false, userNickname: hit.groupAuthorNickname, isSystemMessage: false, isPinned: false,
+                subRequest: false, isEncrypted: type.isEncrypted, avatarUrl: recent?.rosterItem?.avatarUrl,
+                hasErrorInChat: false, updateTS: 0, isVerificationActionRequired: false,
+                messageArchiveId: hit.archiveID, searchProvenance: provenance)
+        }
+
         static func compareContent(_ a: Datasource, _ b: Datasource) -> Bool {
             return a.jid == b.jid
                     && a.owner == b.owner
@@ -224,6 +241,13 @@ class SearchResultsViewController: SimpleBaseViewController {
     
     override func subscribe() {
         super.subscribe()
+        NotificationCenter.default.rx.notification(MessageDeleteManager.archiveSearchHistoryDidChange)
+            .subscribe(onNext: { [weak self] notification in
+                guard let self, let query = self.searchObserver.value, query.isNotEmpty,
+                      let changed = notification.userInfo?["conversations"] as? Set<ArchiveConversationKey>,
+                      changed.contains(where: { self.enabledAccounts.contains($0.owner) }) else { return }
+                self.updateDatasource(query)
+            }).disposed(by: bag)
         self.searchObserver
             .asObservable()
             .distinctUntilChanged()
@@ -282,16 +306,7 @@ class SearchResultsViewController: SimpleBaseViewController {
             guard AccountManager.shared.find(for: owner) != nil else {
                 return
             }
-            [
-                ClientSynchronizationManager.ConversationType.regular,
-                .group,
-            ].forEach {
-                startArchiveEngineSearch(
-                    owner: owner,
-                    conversationType: $0,
-                    text: text
-                )
-            }
+            startArchiveEngineSearch(owner: owner, text: text)
         } catch {
             DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
         }
@@ -299,25 +314,13 @@ class SearchResultsViewController: SimpleBaseViewController {
 
     private func startArchiveEngineSearch(
         owner: String,
-        conversationType: ClientSynchronizationManager.ConversationType,
         text: String
     ) {
         guard let account = AccountManager.shared.find(for: owner) else { return }
-        let scope = ArchiveSearchScope.account(
-            owner: owner,
-            conversationType: conversationType
-        )
-        let clientQueryID = [
-            "legacy-global-archive-search",
-            owner,
-            String(archiveSearchGeneration),
-            text,
-        ].prp()
+        let scope = ArchiveSearchScope.accountAll(owner: owner)
+        let clientQueryID = UUID().uuidString
         archiveSearchClientQueryIDs[scope] = clientQueryID
-        registerSearchRequest(
-            owner: owner,
-            queryId: [clientQueryID, conversationType.rawValue].prp()
-        )
+        registerSearchRequest(owner: owner, queryId: clientQueryID)
         archiveSearchStateTasks[scope]?.cancel()
         archiveSearchStateTasks[scope] = Task { [weak self, weak account] in
             guard let account else { return }
@@ -364,33 +367,21 @@ class SearchResultsViewController: SimpleBaseViewController {
         case .results(let snapshot):
             guard snapshot.clientQueryID == clientQueryID else { return }
             archiveSearchSnapshots[scope] = snapshot
-            mergeArchiveSearchMessages(snapshot.residentMessages)
+            refreshArchiveSearchMessages()
             markArchiveSearchScopeTerminalIfNeeded(scope, snapshot: snapshot)
         case .retryableFailure(let snapshot, _):
             guard snapshot.clientQueryID == clientQueryID else { return }
             archiveSearchSnapshots[scope] = snapshot
-            mergeArchiveSearchMessages(snapshot.residentMessages)
+            refreshArchiveSearchMessages()
             markArchiveSearchScopeTerminalIfNeeded(scope, snapshot: snapshot)
         }
     }
 
-    private func mergeArchiveSearchMessages(_ messages: [ArchiveSearchMessage]) {
+    private func refreshArchiveSearchMessages() {
         do {
-            let realm = try WRealm.safe()
-            var existing = Set(messagesQueue.map(\.primary))
-            messages.forEach { message in
-                guard existing.insert(message.primaryID).inserted,
-                      let item = realm.object(
-                          ofType: MessageStorageItem.self,
-                          forPrimaryKey: message.primaryID
-                      ) else {
-                    return
-                }
-                messagesQueue.append(item)
-            }
             try updateMessagesSearchResults()
         } catch {
-            DDLogDebug("SearchResultsViewController: \(#function). \(error.localizedDescription)")
+            DDLogDebug("SearchResultsViewController: \(error.localizedDescription)")
         }
     }
 
@@ -399,10 +390,7 @@ class SearchResultsViewController: SimpleBaseViewController {
         snapshot: ArchiveSearchSnapshot
     ) {
         if snapshot.isComplete {
-            let registrationID = [
-                archiveSearchClientQueryIDs[scope] ?? "",
-                scope.conversationType.rawValue,
-            ].prp()
+            let registrationID = archiveSearchClientQueryIDs[scope]
             currentQueries = currentQueries.filter {
                 $0.owner != scope.owner || $0.queryId != registrationID
             }
@@ -592,6 +580,18 @@ class SearchResultsViewController: SimpleBaseViewController {
                 searchProvenance: searchProvenance
             )
         }
+        var seen = Set(messagesDatasource.map(\.diffId))
+        for (scope, snapshot) in archiveSearchSnapshots {
+            let request = LastChatsSearchPageRequest(generation: archiveSearchGeneration,
+                provider: .remoteArchive(owner: scope.owner), query: snapshot.query, cursor: nil, ordinal: 0, limit: ArchivePageSizing.search)
+            for hit in snapshot.residentMessages {
+                let projection = LastChatsSearchLocalPageLoader.messageProjection(hit, request: request)
+                if seen.insert(projection.stableID).inserted, let row = Datasource.archiveHit(projection) {
+                    messagesDatasource.append(row)
+                }
+            }
+        }
+        messagesDatasource.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
         self.updateSections()
         self.tableView.reloadData()
     }
@@ -1009,6 +1009,9 @@ enum LastChatsSearchRouteFactory {
         case .latest:
             return .latest(provenance.conversation)
         case .message:
+            if let source = provenance.sourceArchiveJID, source != provenance.expectedArchiveJID {
+                return .unavailable(.targetNotFound)
+            }
             guard provenance.hasMessageIdentity else {
                 return .unavailable(.missingMessageIdentity)
             }
@@ -1504,6 +1507,13 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
     }
 
     private func subscribe() {
+        NotificationCenter.default.rx.notification(MessageDeleteManager.archiveSearchHistoryDidChange)
+            .subscribe(onNext: { [weak self] notification in
+                guard let self, let query = self.activeInputQuery, self.pipeline.snapshot.query == query,
+                      let changed = notification.userInfo?["conversations"] as? Set<ArchiveConversationKey>,
+                      changed.contains(where: { self.enabledAccounts.contains($0.owner) }) else { return }
+                self.updateDatasource(query)
+            }).disposed(by: bag)
         searchObserver
             .asObservable()
             .skip(1)
@@ -1549,7 +1559,7 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
         remoteArchiveEngineBindings.removeAll(keepingCapacity: false)
         remoteArchiveEngineRequests.removeAll(keepingCapacity: false)
         bindings.forEach { provider, binding in
-            guard case .remoteArchive(let owner, _) = provider,
+            guard case .remoteArchive(let owner) = provider,
                   let account = AccountManager.shared.find(for: owner) else {
                 return
             }
@@ -1594,6 +1604,18 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
     }
 
     private func startLocalPage(_ request: LastChatsSearchPageRequest) {
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        // Exercise the remote hit explicitly. The same message is present in
+        // the in-memory chat store, where local search would otherwise win the
+        // normal deduplication and hide the remote result.
+        if GlobalSearchMockFixture.isEnabled,
+           ProcessInfo.processInfo.arguments.contains("--xabber-global-search-native-route"),
+           request.provider == .localMessages {
+            receive(.page(LastChatsSearchProviderPage(request: request, items: [], nextCursor: nil)))
+            receive(.finished(request))
+            return
+        }
+        #endif
         localPageCancellations[request.provider]?.cancel()
         let loader = LastChatsSearchLocalPageLoader(enabledOwners: enabledAccounts)
         let executor = LastChatsSearchBackgroundPageExecutor(loader: loader.load)
@@ -1631,13 +1653,29 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
     }
 
     private func startRemotePage(_ request: LastChatsSearchPageRequest) {
-        guard case .remoteArchive(let owner, let conversationTypeRawValue) = request.provider,
-              let conversationType = ClientSynchronizationManager.ConversationType(
-                rawValue: conversationTypeRawValue
-              ) else {
+        guard case .remoteArchive(let owner) = request.provider else {
             receive(.failed(request, reason: .providerUnavailable))
             return
         }
+
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if GlobalSearchMockFixture.isEnabled && owner == GlobalSearchMockFixture.owner {
+            let body = "Meet me in the garden"
+            let messages: [LastChatsSearchItem]
+            if body.localizedCaseInsensitiveContains(request.query) {
+                let hit = ArchiveSearchMessage(primaryID: "", archiveID: "archive-1", messageID: "",
+                    owner: owner, conversationJID: GlobalSearchMockFixture.peer, conversationTypeRaw: ClientSynchronizationManager.ConversationType.regular.rawValue,
+                    body: body, date: Date(timeIntervalSince1970: 1_700_000_000 + 42 * 60), outgoing: false, deliveryStateRaw: 0,
+                    groupAuthorID: nil, groupAuthorNickname: nil, groupAuthorAvatarURL: nil, sourceArchiveJID: owner)
+                messages = [LastChatsSearchLocalPageLoader.messageProjection(hit, request: request)]
+            } else {
+                messages = []
+            }
+            receive(.page(LastChatsSearchProviderPage(request: request, items: messages, nextCursor: nil)))
+            receive(.finished(request))
+            return
+        }
+        #endif
 
         guard let account = AccountManager.shared.find(for: owner) else {
             DispatchQueue.main.async { [weak self] in
@@ -1645,16 +1683,16 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             }
             return
         }
-        let scope = ArchiveSearchScope.account(
-            owner: owner,
-            conversationType: conversationType
-        )
-        let clientQueryID = [
-            "global-archive-search",
-            owner,
-            String(request.generation),
-            request.query,
-        ].prp()
+        let scope = ArchiveSearchScope.accountAll(owner: owner)
+        let clientQueryID: String
+        if request.ordinal == 0 {
+            clientQueryID = UUID().uuidString
+        } else if let binding = remoteArchiveEngineBindings[request.provider], binding.scope == scope {
+            clientQueryID = binding.clientQueryID
+        } else {
+            receive(.failed(request, reason: .providerUnavailable))
+            return
+        }
         remoteArchiveEngineRequests[request.provider] = request
 
         if request.ordinal == 0 {
@@ -1762,9 +1800,9 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
         }
 
         guard snapshot.clientQueryID == binding.clientQueryID,
-              snapshot.requestAttempt == request.ordinal + 1,
               let page = snapshot.residentPages.last(where: {
-                  $0.requestCursor == request.cursor?.opaque
+                  $0.requestCursor.flatMap(ArchiveCursor.init(rawValue:)) ==
+                      request.cursor.flatMap { ArchiveCursor(rawValue: $0.opaque) }
               }) else {
             return
         }
@@ -1794,138 +1832,140 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
         _ messageItems: [MessageStorageItem],
         provenanceByPrimary: [String: LastChatsSearchResultProvenance] = [:]
     ) throws {
-        var seenMessagePrimaries: Set<String> = []
-        messagesDatasource = try messageItems.compactMap { messageItem -> Datasource? in
-            guard seenMessagePrimaries.insert(messageItem.primary).inserted else {
-                return nil
-            }
-            let realm = try WRealm.safe()
-            guard let item = realm.object(
-                ofType: LastChatsStorageItem.self,
-                forPrimaryKey: LastChatsStorageItem.genPrimary(
-                    jid: messageItem.opponent,
-                    owner: messageItem.owner,
-                    conversationType: messageItem.conversationType
-                )
-            ) else {
-                return nil
-            }
-
-            if (XMPPJID(string: item.jid)?.isServer ?? false) && item.conversationType != .saved {
-                return nil
-            }
-
-            let date = messageItem.date
-            var message: String = messageItem.body
-            var isAttachment: Bool = [
-                MessageStorageItem.MessageDisplayType.sticker,
-                MessageStorageItem.MessageDisplayType.call
-            ].contains(messageItem.displayAs)
-            if !isAttachment,
-               let authMessageMetadata = messageItem.systemMetadata?["auth_message"] as? Bool,
-               authMessageMetadata {
-                isAttachment = true
-            }
-
-            let isInvite = false
-            var nickname: String? = nil
-            var isSystemMessage: Bool = [.system].contains(messageItem.displayAs)
-            if LastChatMessagePreviewPolicy.shouldShowEmptyEncryptedPlaceholder(
-                for: item,
-                message: messageItem
-            ) {
-                message = L10n.text("chat__empty_conversation__encrypted_message_placeholder", fallback: "Write your encrypted messages here")
-                isSystemMessage = true
-            }
-
-            let username = item.rosterItem?.displayName ?? item.jid
-            var attributedUsername: NSAttributedString? = nil
-            let primaryResource = item.rosterItem?.getPrimaryResource()
-            let entity: RosterItemEntity = {
-                if item.conversationType == .group {
-                    return primaryResource?.entity ?? .groupchat
-                }
-                return primaryResource?.entity ?? .contact
-            }()
-
-            if item.conversationType.isEncrypted {
-                let attributedTitle: NSMutableAttributedString = NSMutableAttributedString()
-                let indicatorAttach = NSTextAttachment()
-                var color: UIColor = .label
-                do {
-                    let realm = try WRealm.safe()
-                    let collectionJid = realm
-                        .objects(SignalDeviceStorageItem.self)
-                        .filter("jid == %@ AND owner == %@ AND isInDeviceList == true", item.jid, item.owner)
-                    if collectionJid.count == 0 {
-                        color = .secondaryLabel
-                        indicatorAttach.image = UIImage(systemName: "lock.fill")?.withTintColor(.secondaryLabel)
-                        attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
-                    } else if collectionJid.contains(where: { $0.state == .fingerprintChanged || $0.state == .revoked }) {
-                        color = .systemRed
-                        indicatorAttach.image = UIImage(systemName: "exclamationmark.triangle.fill")?.withTintColor(.systemRed)
-                        attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
-                    } else if collectionJid.contains(where: { $0.state != .trusted }) {
-                        color = .systemOrange
-                        indicatorAttach.image = UIImage(systemName: "exclamationmark.triangle.fill")?.withTintColor(.systemOrange)
-                        attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
-                    } else if collectionJid.contains(where: { $0.isTrustedByCertificate }) {
-                        color = .systemGreen
-                        indicatorAttach.image = UIImage(systemName: "lock.circle.fill")?.withTintColor(.systemGreen)
-                        attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
-                    } else {
-                        color = .systemGreen
-                        indicatorAttach.image = UIImage(systemName: "lock.fill")?.withTintColor(.systemGreen)
-                        attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
-                    }
-                } catch {
-                    DDLogDebug("ChatSearchResultsController: \(#function). \(error.localizedDescription)")
-                }
-
-                attributedTitle.append(NSAttributedString(string: username, attributes: [
-                    .foregroundColor: color,
-                    .font: UIFont.systemFont(ofSize: 17, weight: .medium)
-                ]))
-                attributedUsername = attributedTitle as NSAttributedString
-            }
-
-            let searchProvenance = provenanceByPrimary[messageItem.primary]
-                ?? SearchResultMessageProvenanceFactory.make(for: messageItem)
-            return Datasource(
-                jid: messageItem.opponent,
-                owner: messageItem.owner,
-                username: username,
-                attributedUsername: attributedUsername,
-                message: message,
-                date: date,
-                state: messageItem.outgoing ? messageItem.state : nil,
-                isMute: false,
-                isSynced: false,
-                status: primaryResource?.status ?? .offline,
-                entity: entity,
-                conversationType: item.conversationType,
-                unread: 0,
-                unreadString: isInvite ? "1" : nil,
-                hasUnreadMention: item.hasUnreadMention,
-                color: AccountManager.shared.users.count <= 1 ? .clear : AccountColorManager.shared.primaryColor(for: item.owner),
-                isDraft: false,
-                hasAttachment: isAttachment,
-                userNickname: nickname,
-                isSystemMessage: isSystemMessage,
-                isPinned: false,
-                subRequest: false,
-                isEncrypted: item.conversationType.isEncrypted,
-                avatarUrl: item.rosterItem?.avatarUrl,
-                hasErrorInChat: false,
-                updateTS: item.updateTS,
-                isVerificationActionRequired: false,
-                messageArchiveId: SearchResultMessageProvenanceFactory
-                    .strictMAMArchiveID(for: messageItem),
-                searchProvenance: searchProvenance
-            )
+        var seen = Set<String>()
+        messagesDatasource = try messageItems.compactMap { item in
+            guard seen.insert(item.primary).inserted else { return nil }
+            return try localMessageRow(item, provenance: provenanceByPrimary[item.primary])
         }
         updateSections()
         onSnapshotChanged?()
+    }
+
+    private func localMessageRow(_ messageItem: MessageStorageItem, provenance: LastChatsSearchResultProvenance?) throws -> Datasource? {
+        let realm = try WRealm.safe()
+        guard let item = realm.object(
+            ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(
+                jid: messageItem.opponent,
+                owner: messageItem.owner,
+                conversationType: messageItem.conversationType
+            )
+        ) else {
+            return nil
+        }
+
+        if (XMPPJID(string: item.jid)?.isServer ?? false) && item.conversationType != .saved {
+            return nil
+        }
+
+        let date = messageItem.date
+        var message: String = messageItem.body
+        var isAttachment: Bool = [
+            MessageStorageItem.MessageDisplayType.sticker,
+            MessageStorageItem.MessageDisplayType.call
+        ].contains(messageItem.displayAs)
+        if !isAttachment,
+           let authMessageMetadata = messageItem.systemMetadata?["auth_message"] as? Bool,
+           authMessageMetadata {
+            isAttachment = true
+        }
+
+        let isInvite = false
+        var nickname: String? = nil
+        var isSystemMessage: Bool = [.system].contains(messageItem.displayAs)
+        if LastChatMessagePreviewPolicy.shouldShowEmptyEncryptedPlaceholder(
+            for: item,
+            message: messageItem
+        ) {
+            message = L10n.text("chat__empty_conversation__encrypted_message_placeholder", fallback: "Write your encrypted messages here")
+            isSystemMessage = true
+        }
+
+        let username = item.rosterItem?.displayName ?? item.jid
+        var attributedUsername: NSAttributedString? = nil
+        let primaryResource = item.rosterItem?.getPrimaryResource()
+        let entity: RosterItemEntity = {
+            if item.conversationType == .group {
+                return primaryResource?.entity ?? .groupchat
+            }
+            return primaryResource?.entity ?? .contact
+        }()
+
+        if item.conversationType.isEncrypted {
+            let attributedTitle: NSMutableAttributedString = NSMutableAttributedString()
+            let indicatorAttach = NSTextAttachment()
+            var color: UIColor = .label
+            do {
+                let realm = try WRealm.safe()
+                let collectionJid = realm
+                    .objects(SignalDeviceStorageItem.self)
+                    .filter("jid == %@ AND owner == %@ AND isInDeviceList == true", item.jid, item.owner)
+                if collectionJid.count == 0 {
+                    color = .secondaryLabel
+                    indicatorAttach.image = UIImage(systemName: "lock.fill")?.withTintColor(.secondaryLabel)
+                    attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
+                } else if collectionJid.contains(where: { $0.state == .fingerprintChanged || $0.state == .revoked }) {
+                    color = .systemRed
+                    indicatorAttach.image = UIImage(systemName: "exclamationmark.triangle.fill")?.withTintColor(.systemRed)
+                    attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
+                } else if collectionJid.contains(where: { $0.state != .trusted }) {
+                    color = .systemOrange
+                    indicatorAttach.image = UIImage(systemName: "exclamationmark.triangle.fill")?.withTintColor(.systemOrange)
+                    attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
+                } else if collectionJid.contains(where: { $0.isTrustedByCertificate }) {
+                    color = .systemGreen
+                    indicatorAttach.image = UIImage(systemName: "lock.circle.fill")?.withTintColor(.systemGreen)
+                    attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
+                } else {
+                    color = .systemGreen
+                    indicatorAttach.image = UIImage(systemName: "lock.fill")?.withTintColor(.systemGreen)
+                    attributedTitle.append(NSAttributedString(attachment: indicatorAttach))
+                }
+            } catch {
+                DDLogDebug("ChatSearchResultsController: \(#function). \(error.localizedDescription)")
+            }
+
+            attributedTitle.append(NSAttributedString(string: username, attributes: [
+                .foregroundColor: color,
+                .font: UIFont.systemFont(ofSize: 17, weight: .medium)
+            ]))
+            attributedUsername = attributedTitle as NSAttributedString
+        }
+
+        let searchProvenance = provenance
+            ?? SearchResultMessageProvenanceFactory.make(for: messageItem)
+        return Datasource(
+            jid: messageItem.opponent,
+            owner: messageItem.owner,
+            username: username,
+            attributedUsername: attributedUsername,
+            message: message,
+            date: date,
+            state: messageItem.outgoing ? messageItem.state : nil,
+            isMute: false,
+            isSynced: false,
+            status: primaryResource?.status ?? .offline,
+            entity: entity,
+            conversationType: item.conversationType,
+            unread: 0,
+            unreadString: isInvite ? "1" : nil,
+            hasUnreadMention: item.hasUnreadMention,
+            color: AccountManager.shared.users.count <= 1 ? .clear : AccountColorManager.shared.primaryColor(for: item.owner),
+            isDraft: false,
+            hasAttachment: isAttachment,
+            userNickname: nickname,
+            isSystemMessage: isSystemMessage,
+            isPinned: false,
+            subRequest: false,
+            isEncrypted: item.conversationType.isEncrypted,
+            avatarUrl: item.rosterItem?.avatarUrl,
+            hasErrorInChat: false,
+            updateTS: item.updateTS,
+            isVerificationActionRequired: false,
+            messageArchiveId: SearchResultMessageProvenanceFactory
+                .strictMAMArchiveID(for: messageItem),
+            searchProvenance: searchProvenance
+        )
     }
 
     private func applyPipelineSnapshot() {
@@ -2151,18 +2191,16 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             })
             chatsDatasource.append(contentsOf: rosterResults.filter { !Self.isGroupSearchResult($0) })
             groupsDatasource.append(contentsOf: rosterResults.filter { Self.isGroupSearchResult($0) })
-            let messageItems = snapshot.items.compactMap { projection -> MessageStorageItem? in
+            messagesDatasource = try snapshot.items.compactMap { projection in
                 guard projection.kind == .message else { return nil }
-                return realm.object(
-                    ofType: MessageStorageItem.self,
-                    forPrimaryKey: projection.storagePrimary
-                )
+                if projection.archiveMessage != nil { return Datasource.archiveHit(projection) }
+                guard let local = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: projection.storagePrimary),
+                      !local.isDeleted else { return nil }
+                return try localMessageRow(local, provenance: projection.provenance)
             }
             isLoadingDone = !snapshot.isLoading
-            try replaceMessageStorageItemsForTesting(
-                messageItems,
-                provenanceByPrimary: provenanceByStoragePrimary
-            )
+            updateSections()
+            onSnapshotChanged?()
         } catch {
             DDLogDebug("ChatSearchResultsController: \(#function). \(error.localizedDescription)")
         }
@@ -2179,3 +2217,106 @@ extension SearchResultsViewController: UITableViewDelegate {
         requestNextArchiveSearchPageIfNeeded(at: indexPath)
     }
 }
+
+#if DEBUG || CHAT_PERFORMANCE_LAB
+/// Isolated UI harness for the production global-search controller.
+final class GlobalSearchMockFixture: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
+    static let owner = "chat-performance-owner@invalid"
+    static let peer = "chat-performance-peer@invalid"
+
+    static var isEnabled: Bool {
+        ProcessInfo.processInfo.environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1" &&
+        ProcessInfo.processInfo.arguments.contains("--xabber-global-search-ui-fixture") &&
+        ChatPerformanceUITestLaunchPolicy.descriptor() != nil &&
+        Realm.Configuration.defaultConfiguration.inMemoryIdentifier != nil
+    }
+
+    private let updater = ChatSearchResultsController()
+    private let search = UISearchBar()
+    private let table = UITableView(frame: .zero, style: .insetGrouped)
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        precondition(Self.isEnabled)
+        title = "Search fixture"
+        view.backgroundColor = .systemBackground
+        updater.enabledAccounts = [Self.owner]
+        updater.onSnapshotChanged = { [weak self] in self?.table.reloadData() }
+
+        search.delegate = self
+        search.searchTextField.accessibilityIdentifier = "fixture.global.search"
+        search.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(search)
+        table.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
+        table.dataSource = self
+        table.delegate = self
+        table.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(table)
+
+        let clear = UIButton(type: .system)
+        clear.setTitle("Clear", for: .normal)
+        clear.accessibilityIdentifier = "fixture.global.clear"
+        clear.addTarget(self, action: #selector(clearSearch), for: .touchUpInside)
+        clear.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(clear)
+        NSLayoutConstraint.activate([
+            search.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            search.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            search.trailingAnchor.constraint(equalTo: clear.leadingAnchor),
+            clear.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            clear.centerYAnchor.constraint(equalTo: search.centerYAnchor),
+            table.topAnchor.constraint(equalTo: search.bottomAnchor),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        updater.updateSearchResults(with: searchText)
+    }
+
+    @objc private func clearSearch() {
+        search.text = ""
+        updater.updateSearchResults(with: "")
+    }
+
+    func numberOfSections(in tableView: UITableView) -> Int { updater.numberOfSections() }
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        updater.numberOfRows(in: section)
+    }
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        updater.titleForHeader(in: section)
+    }
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: ChatListTableViewCell.cellName, for: indexPath) as! ChatListTableViewCell
+        updater.configureSearchResultCell(cell, at: indexPath)
+        cell.accessibilityIdentifier = "fixture.global.result.\(updater.item(at: indexPath)?.messageArchiveId ?? "unknown")"
+        return cell
+    }
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard let item = updater.item(at: indexPath) else { return }
+        search.endEditing(true)
+        InPlaceSearchResultRouteHelper.open(
+            item, updater: updater, dismissSearch: { _ in }, reload: {},
+            openNewChat: { [weak self] item, request, completion in
+                guard let self, let request,
+                      request.owner == Self.owner, request.chatJid == Self.peer,
+                      request.conversationType == .regular,
+                      request.anchor.archiveCursor?.rawValue == "archive-1",
+                      item.owner == Self.owner, item.jid == Self.peer,
+                      let descriptor = ChatPerformanceUITestLaunchPolicy.descriptor(),
+                      descriptor.openScenario == nil,
+                      let navigationController = self.navigationController else {
+                    completion(nil)
+                    return
+                }
+                let destination = ChatPerformanceFixtureViewController(descriptor: descriptor)
+                destination.globalSearchOpenRequest = request
+                navigationController.pushViewController(destination, animated: true)
+                completion(destination)
+            }
+        )
+    }
+}
+#endif

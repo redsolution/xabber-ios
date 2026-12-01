@@ -48,6 +48,91 @@ final class ChatNativeBackUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    func testMinimizedMiniAppSurvivesBackAndNotificationsWithKeyboard() throws {
+        let health = expectation(description: "HTTPS mini app fixture")
+        var fixtureAvailable = false
+        URLSession.shared.dataTask(with: URL(string: "https://127.0.0.1:18443/health")!) { _, response, _ in
+            fixtureAvailable = (response as? HTTPURLResponse)?.statusCode == 200
+            health.fulfill()
+        }.resume()
+        wait(for: [health], timeout: 5)
+        guard fixtureAvailable else {
+            throw XCTSkip("Trusted HTTPS mini app fixture is unavailable")
+        }
+
+        app.terminate()
+        app.launchEnvironment = [
+            "XABBER_CHAT_PERFORMANCE_UI_TEST": "1",
+            "XABBER_BOT_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_UI_FIXTURE": "1",
+            "XABBER_BOT_MINI_APP_FIXTURE_URL": "https://127.0.0.1:18443/app"
+        ]
+        app.launch()
+
+        let row = element(identifier: Accessibility.row)
+        XCTAssertTrue(waitUntilHittable(row, timeout: 10))
+        row.tap()
+        let open = app.buttons["chat.bot.fixture.open-mini-app"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        open.tap()
+        XCTAssertTrue(app.webViews.staticTexts["SDK ready"].waitForExistence(timeout: 15))
+        let value = app.webViews.textFields["Fixture value"]
+        XCTAssertTrue(value.waitForExistence(timeout: 5))
+        value.tap()
+        value.typeText("saved value\n")
+        let panel = app.buttons["bot-mini-app-continue"]
+        let close = app.buttons["bot-mini-app-close"]
+        let menu = app.buttons["bot-mini-app-menu"]
+
+        func dragMiniAppHeader(down distance: CGFloat) {
+            XCTAssertTrue(waitUntilHittable(close, timeout: 5))
+            XCTAssertTrue(menu.waitForExistence(timeout: 5))
+            let origin = CGPoint(x: (close.frame.maxX + menu.frame.minX) / 2,
+                                 y: close.frame.midY)
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: origin.x - app.frame.minX, dy: origin.y - app.frame.minY))
+            let end = start.withOffset(CGVector(dx: 0, dy: distance))
+            start.press(forDuration: 0.1, thenDragTo: end,
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+
+        dragMiniAppHeader(down: 30)
+        XCTAssertTrue(waitUntilHittable(close, timeout: 5))
+        XCTAssertFalse(panel.exists)
+        XCTAssertEqual(value.value as? String, "saved value")
+
+        dragMiniAppHeader(down: app.frame.height * 0.55)
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
+        let composer = app.textViews["chat.composer.text_field"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(panel.frame.maxY, keyboard.frame.minY + 2)
+        XCTAssertLessThanOrEqual(composer.frame.maxY, panel.frame.minY + 2)
+
+        tapNativeBack(in: app.navigationBars.firstMatch)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(panel.isHittable)
+        let notifications = app.tabBars.buttons.element(boundBy: 2)
+        XCTAssertTrue(notifications.waitForExistence(timeout: 5))
+        notifications.tap()
+        XCTAssertTrue(panel.isHittable)
+        panel.tap()
+        XCTAssertTrue(value.waitForExistence(timeout: 10))
+        XCTAssertEqual(value.value as? String, "saved value")
+        let page = app.webViews.firstMatch
+        let pageStart = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        let pageEnd = pageStart.withOffset(CGVector(dx: 0, dy: app.frame.height * 0.55))
+        pageStart.press(forDuration: 0.1, thenDragTo: pageEnd,
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
+        panel.tap()
+        XCTAssertTrue(value.waitForExistence(timeout: 10))
+        XCTAssertEqual(value.value as? String, "saved value")
+        close.tap()
+    }
+
     func testChevronOnlyBackMeetsHitTargetAndSupportsTapAndSuccessfulEdgeSwipe() {
         let tabShell = element(identifier: Accessibility.tabShell)
         let navigationShell = element(identifier: Accessibility.navigationShell)

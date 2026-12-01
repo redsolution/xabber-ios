@@ -188,7 +188,9 @@ class MessageSigningInfoViewController: SimpleBaseViewController {
         
         do {
             let realm = try WRealm.safe()
-            guard let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: self.messagePrimary) else {
+            guard let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: self.messagePrimary),
+                  message.owner == owner, !message.isDeleted else {
+                self.datasource = []
                 return
             }
             var signatureDatasource: [Datasource] = []
@@ -376,40 +378,24 @@ extension MessageSigningInfoViewController: UITableViewDelegate {
                         groupchat: false,
                         sended: true)
                         .present(in: self, animated: true) { (result) in
-                            if let result = result {
-                                XMPPUIActionManager.shared.performRequest(owner: self.owner, action: { (stream, session) in
-                                    session.retract?.deleteMessage(
-                                        stream,
-                                        primary: self.messagePrimary,
-                                        symmetric: result,
-                                        callback: { (errorMessage, success) in
-                                            DispatchQueue.main.async {
-                                                self.view.hideToastActivity()
-                                            }
-                                            if let error = errorMessage {
-                                                DispatchQueue.main.async {
-                                                    self.view.makeToast(error)
-                                                }
-                                            }
-                                        })
-                                }, fail: {
-                                    AccountManager.shared.find(for: self.owner)?.action({ (user, stream) in
-                                        user.msgDeleteManager
-                                            .deleteMessage(stream,
-                                                           primary: self.messagePrimary,
-                                                           symmetric: result)
-                                            { (errorMessage, success) in
-                                                DispatchQueue.main.async {
-                                                    self.view.hideToastActivity()
-                                                }
-                                                if let error = errorMessage {
-                                                    DispatchQueue.main.async {
-                                                        self.view.makeToast(error)
-                                                    }
-                                                }
-                                            }
-                                    })
-                                })
+                            guard let result else { return }
+                            let owner = self.owner
+                            let primary = self.messagePrimary
+                            do {
+                                let realm = try WRealm.safe()
+                                try MessageDeleteManager.hideLocally(primaries: [primary], owner: owner,
+                                                                      in: realm, symmetric: result)
+                                self.loadDatasource()
+                                self.tableView.reloadData()
+                            } catch {
+                                self.view.makeToast(MessageDeleteManager.rewriteUnavailable)
+                                return
+                            }
+                            AccountManager.shared.find(for: owner)?.action { user, stream in
+                                guard stream.isAuthenticated else { return }
+                                user.msgDeleteManager.deleteMessage(stream, primary: primary, symmetric: result) { error, _ in
+                                    if let error { DispatchQueue.main.async { ToastPresenter().presentError(message: error) } }
+                                }
                             }
                         }
                 } catch {

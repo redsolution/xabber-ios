@@ -103,6 +103,15 @@ actor AccountArchiveEngine {
     }
 
     private var unreadScanProgress: [ArchiveConversationKey: UnreadScanProgress] = [:]
+    private struct BackgroundReconciliationKey: Hashable {
+        let conversation: ArchiveConversationKey
+        let generation: UInt64
+    }
+    private struct BackgroundReconciliationTask {
+        let id: UUID
+        let task: Task<ValidatedArchiveTransportPage, Error>
+    }
+    private var backgroundReconciliations: [BackgroundReconciliationKey: BackgroundReconciliationTask] = [:]
     private struct ConnectionState {
         let generation: UInt64
     }
@@ -130,6 +139,7 @@ actor AccountArchiveEngine {
         let connectionGeneration: UInt64
         var failureCount: Int = 0
         var terminalFailure: ArchiveRetryableFailure?
+        var satisfiedByLocalProof = false
         var diagnosticFailureDomainCode = 0
         var diagnosticFailureReasonCode = 0
     }
@@ -140,11 +150,18 @@ actor AccountArchiveEngine {
         let generation: UInt64
     }
 
+    private struct ReferenceResolution {
+        let id: UUID
+        let task: Task<ArchiveCursor?, Error>
+    }
+
     private struct SearchExecution {
         let clientQueryID: String
         let scope: ArchiveSearchScope
         let query: String
         let generation: UInt64
+        var start: Date? = nil
+        var end: Date? = nil
         var residentPages: [ArchiveSearchPage] = []
         // nil is the initial unbounded page; every actual UID compares by bytes.
         var cursorStack: [ArchiveCursor?] = []
@@ -180,10 +197,16 @@ actor AccountArchiveEngine {
     private var activities: [ArchiveConversationKey: ArchiveWindowActivity] = [:]
     private var activeByDescriptor: [ArchiveIntentDescriptor: ActiveExecution] = [:]
     private var retryBudgets: [ArchiveRetryBudgetKey: RetryBudget] = [:]
-    private var referenceResolutionTasks: [ReferenceResolutionKey: Task<ArchiveCursor?, Error>] = [:]
+    private var referenceResolutionTasks: [ReferenceResolutionKey: ReferenceResolution] = [:]
     private var continuations: [ArchiveConversationKey: [UUID: AsyncStream<ArchiveWindowState>.Continuation]] = [:]
     private var liveEdgeContinuations:
         [ArchiveConversationKey: [UUID: AsyncStream<ArchiveLiveEdgeAdmission>.Continuation]] = [:]
+    private var liveIncomingContinuations:
+        [ArchiveConversationKey: [UUID: AsyncStream<ChatTimelineLiveIncomingAdmission>.Continuation]] = [:]
+    private var pendingLiveIncomingPrimaryIDs: [ArchiveConversationKey: [String]] = [:]
+    // Ingress can commit before the ordered connection transition reaches
+    // this actor. Staging conveys no presentation or archive authority.
+    private var stagedLiveIncomingPrimaryIDs: [UInt64: [ArchiveConversationKey: [String]]] = [:]
     private var localOutgoingContinuations:
         [ArchiveConversationKey: [UUID: AsyncStream<ChatTimelineLocalOutgoingAdmission>.Continuation]] = [:]
     private var pendingLocalOutgoingAdmissions:
@@ -196,6 +219,8 @@ actor AccountArchiveEngine {
     private var searchStates: [ArchiveSearchScope: ArchiveSearchState] = [:]
     private var searchContinuations: [ArchiveSearchScope: [UUID: AsyncStream<ArchiveSearchState>.Continuation]] = [:]
     private var presentationDemandIDs: [ArchiveConversationKey: Set<UUID>] = [:]
+    private var pendingLatestSyncRefresh: Set<ArchiveIntentDescriptor> = []
+    private var backgroundFirstPageRepairs: Set<BackgroundReconciliationKey> = []
 
     init(
         owner: String,
@@ -232,6 +257,182 @@ actor AccountArchiveEngine {
         states[conversation]
     }
 
+    func syncHeadDidChange(for conversation: ArchiveConversationKey) {
+        guard conversation.owner == owner, hasPresentationDemand(for: conversation), connection != nil,
+              let intent = latestIntentByConversation[conversation] else { return }
+        switch intent.locator {
+        case .latest, .firstUnread(.none): break
+        case .firstUnread(.some):
+            if case .verified(let snapshot) = states[conversation],
+               case .synchronizedHead = snapshot.freshnessToken {
+                scheduleBackgroundFirstPageRepair(for: conversation)
+                break
+            }
+            if case .verified = states[conversation] { scheduleBackgroundFirstPageRepair(for: conversation) }
+            return
+        case .older, .newer, .gap, .archiveID, .timestamp:
+            if case .verified = states[conversation] { scheduleBackgroundFirstPageRepair(for: conversation) }
+            return
+        }
+        let descriptor = intent.semanticDescriptor
+        retryBudgets.removeValue(forKey: ArchiveRetryBudgetKey(descriptor))
+        if activeByDescriptor[descriptor] == nil {
+            startOrJoin(intent, skeletonReason: .unverifiedCoverage)
+        } else {
+            // The current wire request still owns this scheduler key. Start
+            // the replacement after it has reached terminal accounting.
+            pendingLatestSyncRefresh.insert(descriptor)
+        }
+    }
+
+    /// Restarts affected presentation and search reads after the correction's
+    /// durability boundary. Results already delivered by the old execution
+    /// are discarded, including stored search text and pagination anchors.
+    func rewriteHistoryDidChange(affected: Set<ArchiveConversationKey>,
+                                 invalidated: Set<ArchiveConversationKey>) {
+        let changed = affected.union(invalidated).filter { $0.owner == owner }
+        guard !changed.isEmpty else { return }
+
+        let searchScopes = searchExecutions.keys.filter { scope in
+            if let conversation = scope.conversation { return changed.contains(conversation) }
+            if scope.searchConversationTypeRaw == nil { return true }
+            return changed.contains {
+                $0.owner == scope.owner && $0.conversationType == scope.conversationType
+            }
+        }
+        for scope in searchScopes {
+            guard let previous = searchExecutions[scope] else { continue }
+            searchGeneration &+= 1
+            var replacement = SearchExecution(clientQueryID: previous.clientQueryID, scope: scope,
+                                              query: previous.query, generation: searchGeneration,
+                                              start: previous.start, end: previous.end)
+            replacement.shouldResumeAfterReconnect = connection == nil
+            searchExecutions[scope] = replacement
+            publishSearch(.results(searchSnapshot(replacement)), for: scope)
+            if connection != nil { _ = startSearchPage(for: scope) }
+        }
+
+        for conversation in invalidated where conversation.owner == owner {
+            let descriptors = activeByDescriptor.keys.filter { $0.conversation == conversation }
+            for descriptor in descriptors {
+                pendingLatestSyncRefresh.remove(descriptor)
+                guard let execution = activeByDescriptor[descriptor] else { continue }
+                finish(execution.id, descriptor: descriptor, result: .cancelled)
+            }
+            retryBudgets = retryBudgets.filter { $0.key.conversation != conversation }
+            unreadScanProgress.removeValue(forKey: conversation)
+            states.removeValue(forKey: conversation)
+            currentLiveEdgeAdmissions.removeValue(forKey: conversation)
+            let background = backgroundReconciliations.keys.filter { $0.conversation == conversation }
+            for key in background {
+                backgroundReconciliations.removeValue(forKey: key)?.task.cancel()
+            }
+            if hasPresentationDemand(for: conversation), let previous = latestIntentByConversation[conversation] {
+                submit(ArchiveWindowIntent(conversation: conversation, locator: .latest,
+                    contextBefore: previous.contextBefore, contextAfter: previous.contextAfter,
+                    priority: .visibleIntegrity))
+            }
+        }
+    }
+
+    /// Fetches a bounded latest page for non-presentation reconciliation.
+    /// The returned page is ephemeral: callers must independently match its
+    /// cursor/primary identities to scoped persisted rows before using it as
+    /// proof. It never changes the visible intent, state, or coverage ledger.
+    func reconcileLatestInBackground(for conversation: ArchiveConversationKey,
+        expectedGeneration: UInt64) async throws -> ValidatedArchiveTransportPage {
+        guard conversation.owner == owner else { throw ArchiveTransportError.authentication }
+        guard connection?.generation == expectedGeneration else { throw ArchiveTransportError.disconnected }
+        let key = BackgroundReconciliationKey(conversation: conversation, generation: expectedGeneration)
+        if let existing = backgroundReconciliations[key] {
+            return try await existing.task.value
+        }
+        let id = UUID()
+        let task = Task { try await self.executeBackgroundReconciliation(key) }
+        backgroundReconciliations[key] = BackgroundReconciliationTask(id: id, task: task)
+        defer {
+            if backgroundReconciliations[key]?.id == id { backgroundReconciliations.removeValue(forKey: key) }
+        }
+        return try await task.value
+    }
+
+    private func executeBackgroundReconciliation(_ key: BackgroundReconciliationKey) async throws -> ValidatedArchiveTransportPage {
+        var failures = 0
+        while connection?.generation == key.generation {
+            do {
+                try Task.checkCancellation()
+                _ = try await admissionProvider.admit(key.conversation, connectionGeneration: key.generation)
+                try Task.checkCancellation()
+                guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
+                let queryID = "archive.background.\(UUID().uuidString)"
+                let freshness = ArchiveFreshnessToken.sessionMAM(connectionGeneration: key.generation, queryID: queryID)
+                let intent = ArchiveWindowIntent(conversation: key.conversation, locator: .latest,
+                    contextBefore: 0, contextAfter: 0, priority: .nearEdgePrefetch)
+                let request = makeRequest(intent: intent, queryID: queryID, generation: key.generation,
+                    proofFingerprint: freshness.fingerprint)
+                let receipt = try await transport.request(request, priority: .nearEdgePrefetch)
+                try Task.checkCancellation()
+                guard connection?.generation == key.generation else { throw ArchiveTransportError.disconnected }
+                return try ArchiveTransportReceiptValidator.validate(receipt, for: request)
+            } catch {
+                guard !Task.isCancelled, connection?.generation == key.generation,
+                      isRetryable(error), failures < 1 else { throw error }
+                failures += 1
+                await retryClock.sleep(retryClock.jitter(retryDelays[failures - 1]))
+            }
+        }
+        throw ArchiveTransportError.disconnected
+    }
+
+    /// Loading a precise target does not assert latest-page readiness. Repair
+    /// that page separately so the target and reading position remain intact.
+    private func scheduleBackgroundFirstPageRepair(for conversation: ArchiveConversationKey) {
+        guard let generation = connection?.generation, hasPresentationDemand(for: conversation) else { return }
+        let key = BackgroundReconciliationKey(conversation: conversation, generation: generation)
+        guard backgroundFirstPageRepairs.insert(key).inserted else { return }
+        Task { await executeBackgroundFirstPageRepair(key) }
+    }
+
+    private func executeBackgroundFirstPageRepair(_ key: BackgroundReconciliationKey) async {
+        defer { backgroundFirstPageRepairs.remove(key) }
+        do {
+            let claim = try await repository.firstPageSyncClaim(for: key.conversation)
+            guard claim.awaitsFirstPage, connection?.generation == key.generation,
+                  hasPresentationDemand(for: key.conversation) else { return }
+            _ = try await admissionProvider.admit(key.conversation, connectionGeneration: key.generation)
+            var locator: ArchiveWindowLocator = .latest
+            var visited = Set<ArchiveCursor>()
+            for _ in 0..<8 {
+                guard connection?.generation == key.generation, hasPresentationDemand(for: key.conversation) else { return }
+                switch latestIntentByConversation[key.conversation]?.locator {
+                case .latest?, .firstUnread(.none)?, nil: return
+                default: break
+                }
+                let queryID = "archive.first-page-repair.\(UUID().uuidString)"
+                let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: key.generation, queryID: queryID)
+                let intent = ArchiveWindowIntent(conversation: key.conversation, locator: locator,
+                    contextBefore: 1, contextAfter: 0, priority: .nearEdgePrefetch)
+                var request = makeRequest(intent: intent, queryID: queryID, generation: key.generation,
+                    proofFingerprint: token.fingerprint)
+                request.firstPageSyncClaim = claim
+                let receipt = try await transport.request(request, priority: .nearEdgePrefetch)
+                guard connection?.generation == key.generation else { return }
+                let page = try ArchiveTransportReceiptValidator.validate(receipt, for: request)
+                let commit = try await repository.commit(page, request: request, freshnessToken: token)
+                guard case .verified(let snapshot) = commit,
+                      !snapshot.verifiedSegment.reachesArchiveStart,
+                      snapshot.verifiedSegment.orderedArchiveIDs.count < ArchivePageSizing.initial,
+                      let oldest = page.segment?.oldest,
+                      oldest == snapshot.verifiedSegment.oldest,
+                      visited.insert(oldest).inserted else { return }
+                locator = .older(before: oldest)
+            }
+        } catch {
+            // Keep the dirty revision available for the next owned latest
+            // request. A background failure must not replace target content.
+        }
+    }
+
     func resolveStanzaReference(
         _ reference: String,
         conversation: ArchiveConversationKey,
@@ -247,9 +448,21 @@ actor AccountArchiveEngine {
             throw ArchiveTransportError.disconnected
         }
         let key = ReferenceResolutionKey(conversation: conversation, reference: referenceCursor, generation: generation)
-        if let pending = referenceResolutionTasks[key] { return try await pending.value }
-        let task = Task { try await executeReferenceResolution(key, priority: priority) }
-        referenceResolutionTasks[key] = task
+        if let existing = referenceResolutionTasks[key] { return try await existing.task.value }
+        let id = UUID()
+        let task = Task {
+            do {
+                return try await executeReferenceResolution(key, priority: priority)
+            } catch {
+                // Release a failed resolution before any waiter can retry it.
+                // A late failure must not clear an entry from a new execution.
+                if referenceResolutionTasks[key]?.id == id {
+                    referenceResolutionTasks.removeValue(forKey: key)
+                }
+                throw error
+            }
+        }
+        referenceResolutionTasks[key] = ReferenceResolution(id: id, task: task)
         return try await task.value
     }
 
@@ -303,6 +516,69 @@ actor AccountArchiveEngine {
         for conversation: ArchiveConversationKey
     ) -> ArchiveLiveEdgeAdmission? {
         currentLiveEdgeAdmissions[conversation]
+    }
+
+    func liveIncomingAdmissions(
+        for conversation: ArchiveConversationKey
+    ) -> AsyncStream<ChatTimelineLiveIncomingAdmission> {
+        guard conversation.owner == owner else { return AsyncStream { $0.finish() } }
+        let token = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(600)) { continuation in
+            liveIncomingContinuations[conversation, default: [:]][token] = continuation
+            if let generation = connection?.generation ?? pendingConnectionGeneration,
+               let primaryIDs = pendingLiveIncomingPrimaryIDs[conversation], !primaryIDs.isEmpty {
+                continuation.yield(ChatTimelineLiveIncomingAdmission(
+                    conversation: conversation, primaryIDs: primaryIDs, connectionGeneration: generation
+                ))
+            }
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeLiveIncomingContinuation(token, for: conversation) }
+            }
+        }
+    }
+
+    func liveIncomingDidPersist(_ admission: ChatTimelineLiveIncomingAdmission) {
+        guard admission.conversation.owner == owner,
+              let generation = admission.connectionGeneration, generation > 0 else { return }
+        if connection?.generation == generation {
+            publishLiveIncoming(admission, generation: generation)
+            return
+        }
+        if let active = connection?.generation, generation < active { return }
+        var conversations = stagedLiveIncomingPrimaryIDs[generation] ?? [:]
+        var pending = conversations[admission.conversation] ?? []
+        var seen = Set(pending)
+        pending.append(contentsOf: admission.primaryIDs.filter { !$0.isEmpty && seen.insert($0).inserted })
+        guard !pending.isEmpty else { return }
+        conversations[admission.conversation] = Array(pending.suffix(600))
+        stagedLiveIncomingPrimaryIDs[generation] = conversations
+        // Generations are process-wide monotonic. Bound stale staged epochs.
+        for stale in stagedLiveIncomingPrimaryIDs.keys.sorted().dropLast(2) {
+            stagedLiveIncomingPrimaryIDs.removeValue(forKey: stale)
+        }
+    }
+
+    private func publishLiveIncoming(_ admission: ChatTimelineLiveIncomingAdmission, generation: UInt64) {
+        guard connection?.generation == generation else { return }
+        var pending = pendingLiveIncomingPrimaryIDs[admission.conversation] ?? []
+        var seen = Set(pending)
+        let incoming = admission.primaryIDs.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !incoming.isEmpty else { return }
+        pending.append(contentsOf: incoming)
+        pendingLiveIncomingPrimaryIDs[admission.conversation] = Array(pending.suffix(600))
+        let scoped = ChatTimelineLiveIncomingAdmission(conversation: admission.conversation,
+            primaryIDs: incoming, connectionGeneration: generation)
+        liveIncomingContinuations[admission.conversation]?.values.forEach { $0.yield(scoped) }
+    }
+
+    private func removeLiveIncomingContinuation(
+        _ token: UUID,
+        for conversation: ArchiveConversationKey
+    ) {
+        liveIncomingContinuations[conversation]?.removeValue(forKey: token)
+        if liveIncomingContinuations[conversation]?.isEmpty == true {
+            liveIncomingContinuations.removeValue(forKey: conversation)
+        }
     }
 
     func localOutgoingAdmissions(
@@ -436,18 +712,20 @@ actor AccountArchiveEngine {
 
     @discardableResult
     func startSearch(_ intent: ArchiveSearchIntent) -> UInt64 {
+        if let start = intent.start, let end = intent.end, start > end { return 0 }
         guard intent.scope.owner == owner,
               intent.clientQueryID.isNotEmpty,
-              intent.query.isNotEmpty else {
+              intent.query.isNotEmpty,
+              !intent.scope.conversationType.isEncrypted else {
             return 0
         }
         let joinedGeneration = searchExecutions.values.first(where: {
             $0.clientQueryID == intent.clientQueryID &&
-                $0.query == intent.query
+                $0.query == intent.query && $0.start == intent.start && $0.end == intent.end
         })?.generation
         if let existing = searchExecutions[intent.scope],
            existing.clientQueryID == intent.clientQueryID,
-           existing.query == intent.query {
+           existing.query == intent.query, existing.start == intent.start, existing.end == intent.end {
             return existing.generation
         }
         let executionGeneration: UInt64
@@ -468,7 +746,9 @@ actor AccountArchiveEngine {
             clientQueryID: intent.clientQueryID,
             scope: intent.scope,
             query: intent.query,
-            generation: executionGeneration
+            generation: executionGeneration,
+            start: intent.start,
+            end: intent.end
         )
         execution.shouldResumeAfterReconnect = connection == nil
         searchExecutions[intent.scope] = execution
@@ -621,6 +901,7 @@ actor AccountArchiveEngine {
         pendingConnectionGeneration = generation
         unreadScanProgress.removeAll()
         currentLiveEdgeAdmissions.removeAll(keepingCapacity: true)
+        pendingLiveIncomingPrimaryIDs.removeAll(keepingCapacity: true)
         retryBudgets.removeAll(keepingCapacity: true)
         referenceResolutionTasks.removeAll(keepingCapacity: true)
         let formerlyActiveConversations = cancelAllActiveExecutions()
@@ -633,6 +914,14 @@ actor AccountArchiveEngine {
         }
         connection = ConnectionState(generation: generation)
         pendingConnectionGeneration = nil
+        let staged = stagedLiveIncomingPrimaryIDs.removeValue(forKey: generation) ?? [:]
+        for stale in stagedLiveIncomingPrimaryIDs.keys.filter({ $0 <= generation }) {
+            stagedLiveIncomingPrimaryIDs.removeValue(forKey: stale)
+        }
+        for (conversation, primaryIDs) in staged {
+            publishLiveIncoming(.init(conversation: conversation, primaryIDs: primaryIDs,
+                connectionGeneration: generation), generation: generation)
+        }
         replaceDirectionalIntentsForFreshConnection()
         for intent in latestIntentByConversation.values {
             let reason = ArchiveSkeletonReason.unverifiedCoverage
@@ -663,6 +952,7 @@ actor AccountArchiveEngine {
         pendingConnectionGeneration = nil
         unreadScanProgress.removeAll()
         currentLiveEdgeAdmissions.removeAll(keepingCapacity: true)
+        pendingLiveIncomingPrimaryIDs.removeAll(keepingCapacity: true)
         let formerlyActiveConversations = cancelAllActiveExecutions()
         formerlyActiveConversations.forEach { publishActivity(for: $0) }
         replaceDirectionalIntentsForFreshConnection()
@@ -687,30 +977,36 @@ actor AccountArchiveEngine {
     }
 
     func retry(conversation: ArchiveConversationKey) {
-        // Compatibility entry point for old callbacks. Only execute() owns
-        // automatic retry; a UI timer cannot restart an exhausted execution.
+        // Compatibility entry point for old callbacks. Delayed recovery
+        // requires the current terminal, connection and presentation demand.
         _ = conversation
     }
 
-    func retryAfterUserRequest(_ intent: ArchiveWindowIntent) -> Bool {
+    func readyConnectionGeneration() -> UInt64? {
+        connection?.generation
+    }
+
+    func retryAfterTerminalFailure(_ intent: ArchiveWindowIntent,
+        expectedGeneration: UInt64, demandID: UUID) -> Bool {
         let descriptor = intent.semanticDescriptor
         let budgetKey = ArchiveRetryBudgetKey(descriptor)
-        guard intent.conversation.owner == owner,
-              let connection,
-              hasPresentationDemand(for: intent.conversation),
+        guard !Task.isCancelled,
+              intent.conversation.owner == owner,
+              connection?.generation == expectedGeneration,
+              presentationDemandIDs[intent.conversation]?.contains(demandID) == true,
               let current = latestIntentByConversation[intent.conversation],
               current.id == intent.id,
               current.semanticDescriptor == descriptor,
               activeByDescriptor[descriptor] == nil,
               let budget = retryBudgets[budgetKey],
-              budget.connectionGeneration == connection.generation,
-              budget.terminalFailure != nil else {
+              budget.connectionGeneration == expectedGeneration,
+              budget.terminalFailure?.canRetry == true,
+              !budget.satisfiedByLocalProof else {
             return false
         }
-        // This API belongs only to an explicit user action. Reopening, pulls,
-        // presentation deadlines and the legacy retry callback keep their
-        // retained budgets. A new failure receives a new bounded actor budget.
-        retryBudgets.removeValue(forKey: budgetKey)
+        // Delayed recovery allows one additional attempt on the same stream.
+        retryBudgets[budgetKey] = RetryBudget(connectionGeneration: expectedGeneration,
+            failureCount: min(budget.failureCount, retryDelays.count))
         submit(current)
         return true
     }
@@ -867,8 +1163,9 @@ actor AccountArchiveEngine {
             return
         }
         let intent = execution.intent
+        let retryBudgetKey = ArchiveRetryBudgetKey(descriptor)
         diagnose(.executionStarted, intent: intent, executionCode: execution.diagnosticCode)
-        if let budget = retryBudgets[ArchiveRetryBudgetKey(descriptor)],
+        if let budget = retryBudgets[retryBudgetKey],
            budget.connectionGeneration == connection.generation,
            let failure = budget.terminalFailure {
             diagnose(.retainedTerminalBudget, intent: intent,
@@ -881,6 +1178,7 @@ actor AccountArchiveEngine {
                 queryID: "archive.engine.admission.\(connection.generation)")
             if let admission = try? await repository.verifiedAdmission(for: intent, freshnessToken: token),
                isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation) {
+                retryBudgets[retryBudgetKey]?.satisfiedByLocalProof = true
                 switch admission {
                 case .verified(let snapshot):
                     diagnose(.localVerified, intent: intent, executionCode: execution.diagnosticCode)
@@ -893,14 +1191,16 @@ actor AccountArchiveEngine {
                 return
             }
             diagnose(.localAdmissionMiss, intent: intent, executionCode: execution.diagnosticCode)
-            if isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation),
-               !preservesVerifiedPresentation(for: intent) {
-                publish(.retryableFailure(failure, target: intent.locator), for: intent.conversation)
+            if isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation) {
+                retryBudgets[retryBudgetKey]?.satisfiedByLocalProof = false
+                if !preservesVerifiedPresentation(for: intent) {
+                    publish(.retryableFailure(failure, target: intent.locator), for: intent.conversation)
+                }
             }
             finish(executionID, descriptor: descriptor, result: .failed(failure))
             return
         }
-        var admissionFailureCount = retryBudgets[ArchiveRetryBudgetKey(descriptor)]?.failureCount ?? 0
+        var admissionFailureCount = retryBudgets[retryBudgetKey]?.failureCount ?? 0
         while isCurrent(
             executionID,
             descriptor: descriptor,
@@ -936,7 +1236,7 @@ actor AccountArchiveEngine {
                         failedExecutionID: executionID, connectionGeneration: connection.generation,
                         diagnosticError: error,
                         failure: ArchiveRetryableFailure(message: String(describing: error),
-                            retryCount: admissionFailureCount, canRetry: false, recoveryAction: recoveryAction(for: error)))
+                            retryCount: admissionFailureCount, canRetry: retryable, recoveryAction: recoveryAction(for: error)))
                 }
                 ArchiveEngineObservability.event(
                     .retry,
@@ -954,7 +1254,7 @@ actor AccountArchiveEngine {
                         let terminalFailure = ArchiveRetryableFailure(
                             message: String(describing: error),
                             retryCount: admissionFailureCount,
-                            canRetry: false,
+                            canRetry: retryable,
                             recoveryAction: recoveryAction(for: error)
                         )
                         retainTerminalFailure(
@@ -1001,10 +1301,34 @@ actor AccountArchiveEngine {
             queryID: "archive.engine.admission.\(connection.generation)"
         )
         do {
-            if let admission = try await repository.verifiedAdmission(
+            let currentAdmission = try await repository.verifiedAdmission(
                 for: intent,
                 freshnessToken: admissionToken
-            ), isCurrentPresentation(
+            )
+            let synchronizedToken: ArchiveFreshnessToken?
+            if currentAdmission == nil {
+                synchronizedToken = try await repository.synchronizedHeadFreshness(
+                    for: intent, connectionGeneration: connection.generation
+                )
+            } else {
+                synchronizedToken = nil
+            }
+            let admission: ArchiveRepositoryAdmission?
+            if let currentAdmission {
+                admission = currentAdmission
+            } else if let synchronizedToken {
+                admission = try await repository.verifiedAdmission(for: intent, freshnessToken: synchronizedToken)
+            } else {
+                admission = nil
+            }
+            let synchronizedHeadIsCurrent: Bool
+            if case .synchronizedHead(_, let revision, _) = synchronizedToken {
+                let claim = try await repository.firstPageSyncClaim(for: intent.conversation)
+                synchronizedHeadIsCurrent = claim.revision == revision && !claim.awaitsFirstPage
+            } else {
+                synchronizedHeadIsCurrent = true
+            }
+            if let admission, synchronizedHeadIsCurrent, isCurrentPresentation(
                 executionID,
                 descriptor: descriptor,
                 intent: intent,
@@ -1046,6 +1370,7 @@ actor AccountArchiveEngine {
         var visitedGapBoundaries = Set<ArchiveCursor>()
         var consumedOnlyContinuationBoundary: ArchiveCursor?
         var consumedOnlyContinuationBoundaries = Set<ArchiveCursor>()
+        var firstPageClaim: ArchiveFirstPageSyncClaim?
         var transportedPageCount = 0
         while isCurrentPresentation(
             executionID,
@@ -1085,13 +1410,30 @@ actor AccountArchiveEngine {
             } else {
                 requestIntent = intent
             }
-            let request = makeRequest(
+            var request = makeRequest(
                 intent: requestIntent,
                 queryID: queryID,
                 generation: connection.generation,
                 proofFingerprint: proofFingerprint
             )
             do {
+                switch intent.locator {
+                case .latest, .firstUnread(.none):
+                    if firstPageClaim == nil {
+                        firstPageClaim = try await repository.firstPageSyncClaim(for: intent.conversation)
+                    }
+                    // Independent older paging must not gain first-page
+                    // authority. A continuation remains part of this latest
+                    // request and retains the original claim.
+                    request.firstPageSyncClaim = firstPageClaim
+                default:
+                    break
+                }
+                guard isCurrentPresentation(executionID, descriptor: descriptor,
+                    intent: intent, generation: connection.generation) else {
+                    finish(executionID, descriptor: descriptor)
+                    return
+                }
                 // Bound a valid advancing chain with no visible rows. Exhaustion
                 // leaves the boundary unknown; it cannot prove empty history.
                 guard consumedOnlyContinuationBoundary == nil || transportedPageCount < 8 else {
@@ -1162,12 +1504,14 @@ actor AccountArchiveEngine {
                         supportsConsumedOnlyContinuation = false
                     }
                     let continuesConsumedOnly: Bool
-                    if supportsConsumedOnlyContinuation,
-                       intent.priority >= .target,
-                       page.deliveredResultCount > 0,
-                       page.intentionallyConsumedResultCount == page.deliveredResultCount,
-                       page.messagePrimaryIDs.isEmpty,
-                       snapshot.messagePrimaryIDs.isEmpty,
+                    let firstPageStillShort = firstPageClaim?.awaitsFirstPage == true &&
+                        snapshot.verifiedSegment.reachesLiveEdge &&
+                        snapshot.verifiedSegment.orderedArchiveIDs.count < ArchivePageSizing.initial
+                    let consumedOnly = supportsConsumedOnlyContinuation && intent.priority >= .target &&
+                        page.deliveredResultCount > 0 &&
+                        page.intentionallyConsumedResultCount == page.deliveredResultCount &&
+                        page.messagePrimaryIDs.isEmpty && snapshot.messagePrimaryIDs.isEmpty
+                    if (firstPageStillShort || consumedOnly),
                        !page.requestComplete,
                        snapshot.verifiedSegment.isVerified,
                        snapshot.verifiedSegment.fingerprint == proofFingerprint,
@@ -1268,6 +1612,10 @@ actor AccountArchiveEngine {
                 return
             } catch {
                 guard isCurrent(executionID, descriptor: descriptor, generation: connection.generation) else { return }
+                if pendingLatestSyncRefresh.contains(descriptor) {
+                    finish(executionID, descriptor: descriptor)
+                    return
+                }
                 if error is NoProgress {
                     finishNoProgress(intent: intent, descriptor: descriptor,
                         executionID: executionID, generation: connection.generation)
@@ -1280,7 +1628,7 @@ actor AccountArchiveEngine {
                         failedExecutionID: executionID, connectionGeneration: connection.generation,
                         diagnosticError: error,
                         failure: ArchiveRetryableFailure(message: String(describing: error),
-                            retryCount: failureCount, canRetry: false, recoveryAction: recoveryAction(for: error)))
+                            retryCount: failureCount, canRetry: retryable, recoveryAction: recoveryAction(for: error)))
                 }
                 ChatArchiveDebugTrace.logDiagnostic(
                     "archiveEngineRequestRejected",
@@ -1315,7 +1663,7 @@ actor AccountArchiveEngine {
                         let terminalFailure = ArchiveRetryableFailure(
                             message: String(describing: error),
                             retryCount: failureCount,
-                            canRetry: false,
+                            canRetry: retryable,
                             recoveryAction: recoveryAction(for: error)
                         )
                         retainTerminalFailure(
@@ -1498,11 +1846,29 @@ actor AccountArchiveEngine {
                         contextAfter: intent.contextAfter,
                         priority: intent.priority
                     )
-                    _ = try await verifyMaterializedTargetWindow(
-                        intent: centered, exactPage: page, connection: connection,
-                        proofFingerprint: proofFingerprint, freshnessToken: freshnessToken,
-                        executionID: executionID, descriptor: descriptor
+                    let existingAdmission = try await repository.verifiedAdmission(
+                        for: centered, freshnessToken: freshnessToken
                     )
+                    let canReuseWindow: Bool
+                    if case .verified(let candidate)? = existingAdmission,
+                       candidate.verifiedSegment.contains(boundary),
+                       candidate.verifiedSegment.contains(incoming.cursor),
+                       let incomingIndex = candidate.messagePrimaryIDs.firstIndex(of: incoming.primaryID) {
+                        let beforeCount = incomingIndex
+                        let afterCount = candidate.messagePrimaryIDs.count - incomingIndex - 1
+                        canReuseWindow =
+                            (beforeCount >= centered.contextBefore || candidate.verifiedSegment.reachesArchiveStart) &&
+                            (afterCount >= centered.contextAfter || candidate.verifiedSegment.reachesLiveEdge)
+                    } else {
+                        canReuseWindow = false
+                    }
+                    if !canReuseWindow {
+                        _ = try await verifyMaterializedTargetWindow(
+                            intent: centered, exactPage: page, connection: connection,
+                            proofFingerprint: proofFingerprint, freshnessToken: freshnessToken,
+                            executionID: executionID, descriptor: descriptor
+                        )
+                    }
                     guard let admission = try await repository.verifiedAdmission(
                         for: centered, freshnessToken: freshnessToken
                     ), case .verified(let snapshot) = admission,
@@ -1633,7 +1999,9 @@ actor AccountArchiveEngine {
                 query: admittedExecution.query,
                 connectionGeneration: connectionGeneration,
                 pageCursor: admittedExecution.nextCursor,
-                pageSize: ArchivePageSizing.search
+                pageSize: ArchivePageSizing.search,
+                start: admittedExecution.start,
+                end: admittedExecution.end
             )
             let receipt = try await transport.searchPage(
                 request,
@@ -1862,6 +2230,7 @@ actor AccountArchiveEngine {
             case .persistedMessageIdentityMismatch: return 2
             case .malformedPersistedArchiveID: return 3
             case .storageFailure: return 4
+            case .staleSyncHead: return 5
             }
         }
         if let error = error as? ArchiveTransportValidationError {
@@ -2053,6 +2422,7 @@ actor AccountArchiveEngine {
             generation: generation
         ) &&
             hasPresentationDemand(for: intent.conversation) &&
+            !pendingLatestSyncRefresh.contains(descriptor) &&
             latestIntentByConversation[intent.conversation]?
                 .semanticDescriptor == descriptor
     }
@@ -2110,11 +2480,28 @@ actor AccountArchiveEngine {
         activeByDescriptor.removeValue(forKey: descriptor)
         preKeyCleanup?.finishCatchUp(id: execution.id)
         publishActivity(for: execution.intent.conversation)
+        if pendingLatestSyncRefresh.remove(descriptor) != nil,
+           let intent = latestIntentByConversation[execution.intent.conversation],
+           intent.semanticDescriptor == descriptor,
+           hasPresentationDemand(for: intent.conversation), connection != nil {
+            retryBudgets.removeValue(forKey: ArchiveRetryBudgetKey(descriptor))
+            startOrJoin(intent, skeletonReason: .unverifiedCoverage)
+        }
+        if case .succeeded = result,
+           latestIntentByConversation[execution.intent.conversation]?.semanticDescriptor == descriptor {
+            switch execution.intent.locator {
+            case .firstUnread(.some), .archiveID, .timestamp:
+                scheduleBackgroundFirstPageRepair(for: execution.intent.conversation)
+            default:
+                break
+            }
+        }
     }
 
     private func cancelAllActiveExecutions() -> Set<ArchiveConversationKey> {
         let executions = activeByDescriptor
         activeByDescriptor.removeAll(keepingCapacity: true)
+        pendingLatestSyncRefresh.removeAll(keepingCapacity: true)
         for (descriptor, execution) in executions {
             diagnose(.finished, intent: execution.intent,
                 executionCode: execution.diagnosticCode, resultCode: 2)
@@ -2158,6 +2545,11 @@ actor AccountArchiveEngine {
     ) {
         guard hasPresentationDemand(for: conversation) else { return }
         if case .verified(let snapshot) = state {
+            let verified = Set(snapshot.messagePrimaryIDs)
+            pendingLiveIncomingPrimaryIDs[conversation]?.removeAll { verified.contains($0) }
+            if pendingLiveIncomingPrimaryIDs[conversation]?.isEmpty == true {
+                pendingLiveIncomingPrimaryIDs.removeValue(forKey: conversation)
+            }
             removePendingLocalOutgoingAdmissions(
                 primaryIDs: Set(snapshot.messagePrimaryIDs),
                 for: conversation
@@ -2291,6 +2683,7 @@ actor AccountArchiveEngine {
     func waitUntilIdleForTesting() async {
         for _ in 0..<2_000 {
             if activeByDescriptor.isEmpty,
+               backgroundFirstPageRepairs.isEmpty,
                !searchExecutions.values.contains(where: \.isLoading) {
                 return
             }

@@ -281,6 +281,22 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
 
     private let descriptor: ChatPerformanceUITestLaunchDescriptor
     private var scenarioState: ChatPerformanceScenarioState
+    private var isBotUIFixture: Bool {
+        ProcessInfo.processInfo.environment["XABBER_BOT_UI_FIXTURE"] == "1" && descriptor.openScenario == nil
+    }
+    private var isSearchMockUIFixture: Bool {
+        ProcessInfo.processInfo.environment["XABBER_SEARCH_MOCK_UI_TEST"] == "1" &&
+            descriptor.openScenario == nil &&
+            !ProcessInfo.processInfo.arguments.contains("--xabber-global-search-ui-fixture")
+    }
+    private var isGlobalSearchRouteFixture: Bool {
+        GlobalSearchMockFixture.isEnabled && descriptor.openScenario == nil
+    }
+    var globalSearchOpenRequest: ChatOpenMessageRequest?
+    private var isBotKeyboardUIFixture: Bool {
+        isBotUIFixture && ProcessInfo.processInfo.environment["XABBER_BOT_KEYBOARD_UI_FIXTURE"] == "1"
+    }
+
     private var fixtureMessages: [MessageStorageItem] = []
     private var optimisticPrimary: String?
     private let releaseProbeStartedAt = CACurrentMediaTime()
@@ -288,6 +304,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     private var releaseProbeResidentBytes: [UInt64] = []
     private let readyLabel = UILabel()
     private let stateLabel = UILabel()
+    private var botKeyboardFixtureToken: NotificationToken?
     private let controlsScrollView = UIScrollView()
     private let controlsStack = UIStackView()
     private let openStateLabel = UILabel()
@@ -444,6 +461,41 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             descriptor.openScenario == .mentionDeletedAdvance
             ? .group
             : .regular
+        if isSearchMockUIFixture {
+            conversationType = .omemo
+        }
+        if isBotUIFixture {
+            do {
+                let realm = try WRealm.safe()
+                guard realm.configuration.inMemoryIdentifier != nil else {
+                    throw OpenScenarioError.storageIsNotEphemeral
+                }
+                openScenarioRealmLease = realm
+                if ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_UI_FIXTURE"] == "1" {
+                    let account = AccountStorageItem()
+                    account.jid = owner
+                    account.enabled = true
+                    try realm.write { realm.add(account, update: .modified) }
+                }
+                let command = BotCommand(node: "help", kind: "command", category: nil,
+                                         names: [.init(languageTag: nil, value: "Help")],
+                                         descriptions: [], usages: [], icon: nil)
+                try BotCatalogStore(owner: owner).replace(jid: jid, itemID: "current",
+                    data: JSONEncoder().encode([command]), realm: realm)
+                if isBotKeyboardUIFixture {
+                    let receipt = BotStartReceipt()
+                    receipt.primary = [jid, owner].prp()
+                    receipt.owner = owner
+                    receipt.jid = jid
+                    receipt.messageID = "fixture-already-started"
+                    try realm.write { realm.add(receipt, update: .modified) }
+                }
+                AccountManager.shared.add(withJid: owner, autoConnect: false)
+                AccountManager.shared.markAsConnected(jid: owner)
+            } catch {
+                openScenarioSetupFailure = String(describing: type(of: error))
+            }
+        }
         if let scenario = descriptor.openScenario {
             do {
                 openScenarioArtifactExportSession = try
@@ -841,8 +893,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         }
         xabberInputView.isSendButtonEnabled = true
         xabberInputView.updateComposerActionReadiness()
-        performanceFixtureSendHandler = { [weak self] text in
-            self?.appendOptimisticMessage(body: text)
+        if !isBotUIFixture {
+            performanceFixtureSendHandler = { [weak self] text in
+                self?.appendOptimisticMessage(body: text)
+            }
         }
         DispatchQueue.main.async { [weak self] in
             self?.loadInitialFixture()
@@ -852,8 +906,34 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     // The fixture owns deterministic, unmanaged rows. It intentionally skips
     // Realm/XMPP subscriptions while still exercising ChatViewController's
     // production mapping, layout, diff, collection and composer code paths.
-    override func viewWillAppear(_ animated: Bool) {}
-    override func viewDidAppear(_ animated: Bool) {}
+    override func viewWillAppear(_ animated: Bool) {
+        if isBotUIFixture { super.viewWillAppear(animated) }
+    }
+    override func viewDidAppear(_ animated: Bool) {
+        if isBotUIFixture { super.viewDidAppear(animated) }
+        if isSearchMockUIFixture {
+            let button = UIBarButtonItem(title: "Search", style: .plain, target: self,
+                                         action: #selector(openRealSearchFixture))
+            button.accessibilityIdentifier = "chat.fixture.open_search"
+            navigationItem.rightBarButtonItem = button
+        }
+        if isBotUIFixture && ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_UI_FIXTURE"] == "1" {
+            let button = UIBarButtonItem(title: "Open mini app fixture", style: .plain, target: self, action: #selector(openMiniAppFixture))
+            button.accessibilityIdentifier = "chat.bot.fixture.open-mini-app"
+            navigationItem.rightBarButtonItem = button
+        }
+    }
+
+    @objc private func openMiniAppFixture() {
+        guard isBotUIFixture, ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_UI_FIXTURE"] == "1",
+              let raw = ProcessInfo.processInfo.environment["XABBER_BOT_MINI_APP_FIXTURE_URL"],
+              let url = URL(string: raw), let scene = view.window?.windowScene,
+              let account = AccountManager.shared.find(for: owner) else { return }
+        let descriptor = BotWebAppLaunch.Descriptor(fallback: "Fixture unavailable", request: URLRequest(url: url))
+        BotMiniAppPresenter.present(descriptor, from: self, account: account, owner: owner, bot: jid,
+                                    sceneID: scene.session.persistentIdentifier, requiresConfirmation: false,
+                                    isCurrent: { [weak self] in self?.view.window?.windowScene === scene }) { _ in }
+    }
 
     override func viewWillDisappear(_ animated: Bool) {
         // The base controller owns the interactive-navigation contract: a
@@ -1489,6 +1569,8 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let ordinals: [Int]
         if plan.hasKnownGapTopology {
             ordinals = Array(0..<80) + Array(240..<320)
+        } else if plan.scenario == .bootstrapStaleLocalToContent {
+            ordinals = Array(-1..<319)
         } else {
             ordinals = Array(0..<plan.initialLocalMessageCount)
         }
@@ -1566,6 +1648,27 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             chat.conversationType = conversationType
             chat.messageDate = messages.last?.date ?? Date(timeIntervalSince1970: 0)
             chat.lastMessageId = messages.last?.messageId ?? ""
+            // An unverified store alone is insufficient to show a skeleton.
+            // These routes model a sync update reporting a known remote tail.
+            let changedSyncHeadOrdinal: Int?
+            switch plan.scenario {
+            case .bootstrapStaleLocalToContent:
+                changedSyncHeadOrdinal = 319
+            case .bootstrapHeldOverWatchdog, .bootstrapTerminalFailureRetry:
+                changedSyncHeadOrdinal = 79
+            default:
+                changedSyncHeadOrdinal = nil
+            }
+            if let ordinal = changedSyncHeadOrdinal {
+                chat.lastMessageId = openMessageId(ordinal)
+                chat.messageDate = openDate(ordinal)
+                chat.syncSnapshotLastArchiveId = openArchiveId(ordinal)
+                chat.archiveSyncHead = .init(
+                    stanzaID: openArchiveId(ordinal),
+                    messageID: openMessageId(ordinal),
+                    awaitsFirstPage: true
+                )
+            }
             let coverage = ConversationArchiveCoverageStorageItem.ensure(
                 key: ArchiveConversationKey(
                     owner: owner,
@@ -3664,10 +3767,133 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         fixtureMessages[42].messageId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].archivedId = ChatPerformanceScenarioContract.exactTargetPrimary
         fixtureMessages[42].body = "test exact target"
+        if isGlobalSearchRouteFixture {
+            fixtureMessages[42].mamArchiveId = "archive-1"
+            fixtureMessages[42].body = "Meet me in the garden"
+            do {
+                let realm = try WRealm.safe()
+                guard realm.configuration.inMemoryIdentifier != nil else {
+                    throw OpenScenarioError.storageIsNotEphemeral
+                }
+                openScenarioRealmLease = realm
+                try realm.write { realm.add(fixtureMessages, update: .modified) }
+            } catch {
+                stateLabel.text = "global route fixture setup failed"
+                return
+            }
+        }
+        if isSearchMockUIFixture {
+            do {
+                let realm = try WRealm.safe()
+                guard realm.configuration.inMemoryIdentifier != nil else {
+                    throw OpenScenarioError.storageIsNotEphemeral
+                }
+                openScenarioRealmLease = realm
+                for (index, message) in fixtureMessages.enumerated() {
+                    message.conversationType = conversationType
+                    message.historyPositionOrdinal = Int64(index)
+                }
+                fixtureMessages[12].body = "mockneedle earlier message"
+                fixtureMessages[42].body = "mockneedle later message"
+                try realm.write { realm.add(fixtureMessages, update: .modified) }
+            } catch {
+                stateLabel.text = "search fixture setup failed"
+                return
+            }
+        }
+        if isBotKeyboardUIFixture {
+            do {
+                try seedBotKeyboardFixture()
+            } catch {
+                stateLabel.text = "fixture setup failed: \(type(of: error))"
+                return
+            }
+        }
         showSkeletonObserver.accept(false)
         applyFixtureMessages(mode: .fullReload(), ready: true) { [weak self] in
-            self?.startReleaseProbeIfRequested()
+            guard let self else { return }
+            self.startReleaseProbeIfRequested()
+            if self.isGlobalSearchRouteFixture, let request = self.globalSearchOpenRequest {
+                self.globalSearchOpenRequest = nil
+                let requestedCursor = request.anchor.archiveCursor?.rawValue
+                self.queueOpenMessageRequest(request, hooks: ChatAnchorExecutionHooks(
+                    direction: .up, animatedScroll: true,
+                    onFailed: { [weak self] in self?.readyLabel.text = "route-failed" },
+                    onPositioned: { [weak self] in
+                        guard let self, let requestedCursor,
+                              self.messagesCollectionView.indexPathsForVisibleItems.contains(where: {
+                                  self.datasourceItem(at: $0)?.mamArchiveId == requestedCursor
+                              }) else {
+                            self?.readyLabel.text = "route-positioned-wrong-message"
+                            return
+                        }
+                        self.readyLabel.accessibilityIdentifier = "fixture.global.chat.positioned.\(requestedCursor)"
+                        self.readyLabel.text = "positioned \(requestedCursor)"
+                    }
+                ))
+            }
         }
+    }
+
+    /// The fixture only seeds source messages. Taps still run through the
+    /// production cell delegate, reply observer and Realm-backed sender.
+    private func seedBotKeyboardFixture() throws {
+        let realm = try WRealm.safe()
+        guard realm.configuration.inMemoryIdentifier != nil else {
+            throw OpenScenarioError.storageIsNotEphemeral
+        }
+
+        func source(ordinal: Int, label: String, data: String, kind: BotKeyboard.Kind) throws -> MessageStorageItem {
+            let item = makeMessage(ordinal: ordinal)
+            item.outgoing = false
+            item.body = label
+            item.legacyBody = label
+            item.botKeyboardRevision = 1
+            let button = BotKeyboard.Button(id: nil, label: label, action: .send(data), documentIndex: 0)
+            var buttons = [button]
+            if kind == .inline {
+                buttons.append(BotKeyboard.Button(id: nil, label: "Fixture second inline button",
+                                                  action: .send("fixture second inline payload"), documentIndex: 1))
+            }
+            let keyboard = BotKeyboard(kind: kind, begin: 0, end: label.unicodeScalars.count,
+                                       language: nil, oneTime: kind == .reply, placeholder: nil,
+                                       rows: [buttons], hasRejectedButtons: false)
+            let reference = MessageReferenceStorageItem()
+            reference.owner = owner
+            reference.jid = jid
+            reference.conversationType = .regular
+            reference.kind = .keyboard
+            try reference.setBotKeyboard(keyboard)
+            BotKeyboardReferenceAdmission.markValidated(reference)
+            item.references.append(reference)
+            return item
+        }
+
+        let inline = try source(ordinal: 80, label: "Fixture inline button",
+                                data: "fixture inline payload", kind: .inline)
+        let reply = try source(ordinal: 81, label: "Fixture one-time reply",
+                               data: "fixture reply payload", kind: .reply)
+        try realm.write { realm.add([inline, reply]) }
+        fixtureMessages.append(contentsOf: [inline, reply])
+        let messages = realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND outgoing == true", owner, jid)
+        botKeyboardFixtureToken = messages.observe { [weak self] _ in
+            self?.refreshBotKeyboardFixtureState()
+        }
+        refreshBotKeyboardFixtureState()
+    }
+
+    private func refreshBotKeyboardFixtureState() {
+        guard isBotKeyboardUIFixture, let realm = try? WRealm.safe() else { return }
+        let outgoing = realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND outgoing == true", owner, jid)
+        let inline = outgoing.filter("body == %@", "fixture inline payload").count
+        let second = outgoing.filter("body == %@", "fixture second inline payload").count
+        let reply = outgoing.filter("body == %@", "fixture reply payload").count
+        let receipts = realm.objects(BotKeyboardReplyReceipt.self)
+            .filter("owner == %@ AND jid == %@", owner, jid).count
+        stateLabel.accessibilityIdentifier = "chat.bot.fixture.persistence"
+        stateLabel.text = "inline=\(inline) second=\(second) reply=\(reply) receipt=\(receipts)"
     }
 
     private func makeMessage(ordinal: Int) -> MessageStorageItem {
@@ -3824,6 +4050,9 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let operation = scenarioState.operationSnapshot
         readyLabel.text = "\(isReady ? "ready" : "loading") scale=\(descriptor.scale.rawValue) logical=\(scenarioState.logicalMessageCount) resident=\(scenarioState.residentMessageCount) applies=\(operation.datasourceApplies) layouts=\(operation.forcedLayouts) offsets=\(operation.programmaticOffsets)"
         stateLabel.text = "anchor=\(scenarioState.anchorDrift) optimistic=\(scenarioState.optimisticMessageCount) edited=\(scenarioState.editedMessageCount) media=\(scenarioState.mediaDownloadCount)/\(scenarioState.mediaDecodeCount)/\(scenarioState.mediaVisibleCacheHitCount) skeleton=\(scenarioState.isSkeletonVisible) target=\(scenarioState.exactTargetPrimary ?? "-") corrections=\(scenarioState.operationSnapshot.delayedCorrections)"
+        if isBotKeyboardUIFixture {
+            refreshBotKeyboardFixtureState()
+        }
     }
 
     @objc private func addIncoming() {
@@ -3909,6 +4138,11 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             self?.routeFromSearch(query: query)
         }
         navigationController?.pushViewController(controller, animated: false)
+    }
+
+    @objc private func openRealSearchFixture() {
+        guard isSearchMockUIFixture else { return }
+        activateSearchModeFromExternalRoute(activateKeyboard: true, animated: false)
     }
 
     private func routeFromSearch(query: String) {

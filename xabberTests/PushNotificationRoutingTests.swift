@@ -8,6 +8,62 @@ import KissXML
 final class PushNotificationRoutingTests: XCTestCase {
     private let owner = "romeo@example.com"
 
+    func testWebAppLaunchNeverCreatesArchivedNotificationPreview() {
+        let xml = """
+        <message type='headline' from='bot@example.com' to='romeo@example.com'>
+          <body>Open app</body>
+          <webapp-launch xmlns='https://xabber.com/protocol/webapp'>
+            <url href='https://example.test' method='post'><field name='token'>secret</field></url>
+          </webapp-launch>
+        </message>
+        """
+        XCTAssertNil(PushNotificationArchiveParser.parseArchivedMessage(xmlString: xml, owner: owner))
+        let forged = """
+        <message type='headline' from='bot@example.com' to='romeo@example.com'>
+          <body>Open app</body>
+          <webapp-launch xmlns='https://xabber.com/protocol/webapp'/>
+          <invite xmlns='https://xabber.com/protocol/groups'/>
+        </message>
+        """
+        let document = try? DDXMLDocument(xmlString: forged, options: 0)
+        if let root = document?.rootElement() {
+            XCTAssertNil(PushNotificationArchiveParser.parsePushHeadline(root, owner: owner))
+        } else {
+            XCTFail("Invalid fixture")
+        }
+    }
+
+    func testRewriteControlsNeverBecomePushOrSyncPreviews() throws {
+        for name in ["replace", "retract-message", "retract-all", "retract-archive", "invalidate", "query"] {
+            let xml = """
+            <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
+              <body>Unexpected control payload</body>
+              <\(name) xmlns='https://xabber.com/protocol/rewrite' version='2'/>
+            </message>
+            """
+            let root = try DDXMLElement(xmlString: xml)
+            XCTAssertNil(PushNotificationArchiveParser.parseArchivedMessage(root, owner: owner), name)
+            XCTAssertNil(PushNotificationArchiveParser.parsePushHeadline(root, owner: owner), name)
+            XCTAssertNil(LastChatListSyncPreviewParser.projection(
+                owner: owner, conversationPrimary: "conversation", lastMessageID: "event", messageElement: root
+            ), name)
+        }
+    }
+
+    func testUpdatedMessageRemainsAVisibleHistoryPreview() throws {
+        let xml = """
+        <message xmlns='jabber:client' type='chat' from='juliet@example.com' to='\(owner)'>
+          <body>Current text</body>
+          <replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-11-30T08:00:00Z'/>
+        </message>
+        """
+        let root = try DDXMLElement(xmlString: xml)
+        XCTAssertEqual(PushNotificationArchiveParser.parseArchivedMessage(root, owner: owner)?.body, "Current text")
+        XCTAssertEqual(LastChatListSyncPreviewParser.projection(
+            owner: owner, conversationPrimary: "conversation", lastMessageID: "message", messageElement: root
+        )?.text, "Current text")
+    }
+
     private final class LeftMenuAcknowledgementSpy: LeftMenuSelectRootScreenDelegate {
         var acknowledgement = false
         private(set) var receivedOwner: String?

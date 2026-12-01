@@ -571,7 +571,6 @@ final class MessageArchiveTransportAdapter: ArchiveTransport, @unchecked Sendabl
             request.conversationType.rawValue,
             String(request.connectionGeneration),
             request.queryID,
-            request.query,
             request.pageCursor ?? "latest",
         ].joined(separator: "\u{1F}")
     }
@@ -1334,6 +1333,31 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             return
         }
 
+        account.disco.resolveArchiveSearchSupport(stream: stream, archive: request.scope.archiveJID) { [weak self, weak stream] supported in
+            guard let self else { return }
+            guard let stream else {
+                self.finish(.failure(ArchiveTransportError.disconnected))
+                return
+            }
+            guard supported == true else {
+                self.finish(.failure(supported == false ? ArchiveTransportError.targetNotFound : ArchiveTransportError.timeout))
+                return
+            }
+            self.startConfirmed(on: stream)
+        }
+    }
+
+    private func startConfirmed(on stream: XMPPStream) {
+        lock.lock()
+        let finished = didFinish
+        lock.unlock()
+        guard !finished else { return }
+        guard stream.isAuthenticated,
+              account.sendReadiness.snapshot.canFlushApplicationStanzas else {
+            finish(.failure(ArchiveTransportError.disconnected))
+            return
+        }
+
         account.messages.prepareArchiveTransportQueryBatch(
             queryId: request.queryID,
             priority: .interactive
@@ -1377,7 +1401,11 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             purpose: .engineSearchPage,
             queryId: request.queryID,
             searchText: request.query,
+            searchConversationType: request.scope.searchConversationTypeRaw,
+            searchUnfilteredAccount: request.scope.searchConversationTypeRaw == nil,
             flipPage: false,
+            start: request.start,
+            end: request.end,
             nextPage: request.pageCursor ?? "",
             max: min(max(1, request.pageSize), ArchivePageSizing.search),
             withCounter: false,
@@ -1421,7 +1449,7 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             ])
             return
         }
-        let message = ArchiveSearchMessage(
+        var message = ArchiveSearchMessage(
             primaryID: item.primary,
             archiveID: archiveID,
             messageID: item.messageId,
@@ -1436,6 +1464,7 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             groupAuthorNickname: item.groupchatAuthorNickname,
             groupAuthorAvatarURL: item.groupchatAuthorAvatarURL
         )
+        message.sourceArchiveJID = request.scope.archiveJID
         lock.lock()
         guard !didStartTerminal, !didFinish else {
             lock.unlock()
@@ -1578,6 +1607,9 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             acknowledgement?()
             return
         }
+        if event.errorDescription?.split(separator: " ").contains("feature-not-implemented") == true {
+            account.disco.invalidateArchiveSearchSupport(archive: request.scope.archiveJID)
+        }
         guard requestTerminalGate.claimPersistenceTerminal(),
               beginTerminal() else {
             acknowledgement?()
@@ -1702,6 +1734,13 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
         case .uiActionDisconnect, .requestStartFailed:
             return .disconnected
         case .serverError:
+            let parts = event.errorDescription?.split(separator: " ") ?? []
+            if parts.contains(where: { ["bad-request", "forbidden", "not-authorized", "feature-not-implemented"].contains(String($0)) }) {
+                return .protocolViolation
+            }
+            if parts.contains("item-not-found") {
+                return .malformedCursor
+            }
             return .serverError
         case .malformedResponse:
             return .protocolViolation

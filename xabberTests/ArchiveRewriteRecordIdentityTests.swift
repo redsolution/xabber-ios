@@ -27,7 +27,8 @@ final class ArchiveRewriteRecordIdentityTests: XCTestCase {
     }
 
     private func wire(query: String, cursor: String, offset: TimeInterval,
-        annotation: String = "", peerStanzaID: String = "authored-stanza"
+        annotation: String = "", peerStanzaID: String = "authored-stanza",
+        body: String = "same authored text"
     ) throws -> XMPPMessage {
         let stamp = firstDate.addingTimeInterval(offset).XMPPFormattedDate
         let xml = """
@@ -39,7 +40,7 @@ final class ArchiveRewriteRecordIdentityTests: XCTestCase {
                 <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(cursor)'/>
                 <time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='\(stamp)'/>
                 <origin-id xmlns='urn:xmpp:sid:0' id='shared-origin'/>
-                <body>same authored text</body>
+                <body>\(body)</body>
                 <stanza-id xmlns='urn:xmpp:sid:0' by='\(peer)' id='\(peerStanzaID)'/>
                 \(annotation)
               </message>
@@ -57,6 +58,105 @@ final class ArchiveRewriteRecordIdentityTests: XCTestCase {
         manager.archiveQueryIdPersistenceResolver = { $0 == query }
         manager.beginArchiveQueryBatch(queryId: query, priority: .interactive)
         return manager
+    }
+
+    func testArchiveReplayReadsStoredForwardWithNestedXMLLanguage() throws {
+        let annotation = """
+            <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='4'>
+              <forwarded xmlns='urn:xmpp:forward:0'>
+                <message xmlns='jabber:client' from='sender@example.test' to='peer@example.test' xml:lang='ru'>
+                  <body>text</body>
+                </message>
+              </forwarded>
+            </reference>
+            """
+        let initial = manager(query: "language-initial")
+        initial.receiveArchived(try wire(query: "language-initial", cursor: "language-row", offset: 0,
+                                         annotation: annotation, body: "text"))
+        XCTAssertEqual(initial.finishArchiveQueryBatchSummary(queryId: "language-initial").persistedRows, 1)
+        let replay = manager(query: "language-replay")
+        replay.receiveArchived(try wire(query: "language-replay", cursor: "language-row", offset: 0,
+                                        annotation: annotation, body: "text"))
+        XCTAssertEqual(replay.finishArchiveQueryBatchSummary(queryId: "language-replay").persistedRows, 1)
+        realmAnchor.refresh()
+        XCTAssertEqual(realmAnchor.objects(MessageStorageItem.self).count, 1)
+    }
+
+    func testVerifiedMAMReplacementKeepsIdentityAndSurvivesAnOlderArchivePage() throws {
+        let cursor = "rewrite-existing"
+        let originalQuery = "rewrite-original"
+        let original = manager(query: originalQuery)
+        original.receiveArchived(try wire(query: originalQuery, cursor: cursor, offset: 0))
+        XCTAssertEqual(original.finishArchiveQueryBatchSummary(queryId: originalQuery).persistedRows, 1)
+        let row = try XCTUnwrap(realmAnchor.objects(MessageStorageItem.self).first)
+        let primary = row.primary
+        let date = row.date
+
+        let editQuery = "rewrite-new"
+        let edited = manager(query: editQuery)
+        let stamp = firstDate.addingTimeInterval(60).XMPPFormattedDate
+        edited.receiveArchived(try wire(query: editQuery, cursor: cursor, offset: 0,
+            annotation: "<replaced xmlns='https://xabber.com/protocol/rewrite' stamp='\(stamp)'/>",
+            body: "edited text"), encryption: .plaintext, verifiedRewriteArchive: owner)
+        XCTAssertEqual(edited.finishArchiveQueryBatchSummary(queryId: editQuery).persistedRows, 1)
+        realmAnchor.refresh()
+        XCTAssertEqual(row.primary, primary)
+        XCTAssertEqual(row.date, date)
+        XCTAssertEqual(row.mamArchiveId, cursor)
+        XCTAssertEqual(row.body, "edited text")
+        XCTAssertEqual(row.editDate, firstDate.addingTimeInterval(60))
+
+        let oldQuery = "rewrite-stale"
+        let stale = manager(query: oldQuery)
+        stale.receiveArchived(try wire(query: oldQuery, cursor: cursor, offset: 0),
+            encryption: .plaintext, verifiedRewriteArchive: owner)
+        XCTAssertEqual(stale.finishArchiveQueryBatchSummary(queryId: oldQuery).persistedRows, 1)
+        realmAnchor.refresh()
+        XCTAssertEqual(row.body, "edited text")
+        let stanza = try XCTUnwrap(realmAnchor.object(ofType: MessageStanzaStorageItem.self,
+            forPrimaryKey: primary + "_stanza"))
+        XCTAssertTrue(stanza.stanza.contains("edited text"))
+    }
+
+    func testUnqualifiedMAMReplacementCannotChangeAnExistingRecord() throws {
+        let cursor = "rewrite-untrusted"
+        let originalQuery = "rewrite-clean"
+        let original = manager(query: originalQuery)
+        original.receiveArchived(try wire(query: originalQuery, cursor: cursor, offset: 0))
+        XCTAssertEqual(original.finishArchiveQueryBatchSummary(queryId: originalQuery).persistedRows, 1)
+
+        let editQuery = "rewrite-untrusted-request"
+        let candidate = manager(query: editQuery)
+        let stamp = firstDate.addingTimeInterval(60).XMPPFormattedDate
+        candidate.receiveArchived(try wire(query: editQuery, cursor: cursor, offset: 0,
+            annotation: "<replaced xmlns='https://xabber.com/protocol/rewrite' stamp='\(stamp)'/>",
+            body: "untrusted edit"), encryption: .plaintext)
+        XCTAssertEqual(candidate.finishArchiveQueryBatchSummary(queryId: editQuery).persistedRows, 0)
+        realmAnchor.refresh()
+        XCTAssertEqual(realmAnchor.objects(MessageStorageItem.self).first?.body, "same authored text")
+        XCTAssertNil(realmAnchor.objects(MessageStorageItem.self).first?.editDate)
+    }
+
+
+    func testLocalClearHidesUnseenOlderArchiveRowsButKeepsNewerRows() throws {
+        let boundary = firstDate.addingTimeInterval(30)
+        try MessageDeleteManager.hideConversation(owner: owner, jid: peer, type: .regular,
+                                                   through: boundary, in: realmAnchor)
+        // Both results arrive after confirmation. Only the older archive
+        // entry belongs to the locally cleared history.
+        let query = "archive-after-local-clear"
+        let manager = manager(query: query)
+        manager.receiveArchived(try wire(query: query, cursor: "old-result", offset: 0),
+                                encryption: .plaintext, verifiedRewriteArchive: owner)
+        manager.receiveArchived(try wire(query: query, cursor: "new-result", offset: 60,
+            peerStanzaID: "new-peer-id", body: "new message"),
+            encryption: .plaintext, verifiedRewriteArchive: owner)
+
+        let summary = manager.finishArchiveQueryBatchSummary(queryId: query)
+        realmAnchor.refresh()
+        XCTAssertEqual(summary.persistedRows, 1)
+        XCTAssertEqual(summary.skippedArchiveIds.map(\.rawValue), ["old-result"])
+        XCTAssertEqual(realmAnchor.objects(MessageStorageItem.self).first?.body, "new message")
     }
 
     private func resolveAndValidate(summary: MessageManager.ArchivePersistenceSummary,

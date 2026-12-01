@@ -329,6 +329,7 @@ extension Account: XMPPStreamDelegate {
             DDLogDebug("ignore stale primary stream didAuthenticate jid=\(self.jid)")
             return
         }
+        self.noteAuthenticatedArchiveIngressStream(sender)
         DDLogDebug("primary stream didAuthenticate jid=\(self.jid) resource=\(sender.myJID?.resource ?? "none") phase=\(self.connectionGate.snapshot().phase.rawValue)")
         self.logConnectionDiagnostics(
             event: "authentication_succeeded",
@@ -371,7 +372,8 @@ extension Account: XMPPStreamDelegate {
         let ackedIds = (resumedStanzaIds as? [Any])?.compactMap { $0 as? String } ?? []
         if didResume {
             self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds)
-            _ = self.primaryStreamStanzaTracker.noteResumeSucceeded(ackedIds: ackedIds)
+            let evidence = self.primaryStreamStanzaTracker.noteResumeSucceededWithTransmissionEvidence(ackedIds: ackedIds)
+            self.persistAcknowledgedDisplayedMarkers(evidence)
         } else {
             self.omemo.preparedOMEMO2TransportDidDisconnect(canResume: false)
             _ = self.primaryStreamStanzaTracker.noteResumeFailedOrFullReconnect()
@@ -523,6 +525,7 @@ extension Account: XMPPStreamDelegate {
             DDLogDebug("ignore stale primary stream disconnect jid=\(self.jid)")
             return
         }
+        self.noteDisconnectedArchiveIngressStream(sender)
         PrivacyProxyClient.shared.streamDidDisconnect(sender, owner: self.jid)
         self.cancelPendingGracefulDisconnect()
         DDLogDebug("primary stream didDisconnect jid=\(self.jid) error=\(self.disconnectErrorDescription(error)) phase=\(self.connectionGate.snapshot().phase.rawValue)")
@@ -534,7 +537,15 @@ extension Account: XMPPStreamDelegate {
         )
         self.cancelDelayedConnectTimer()
         self.notifications.invalidateNotificationSyncSession()
+        self.botWebAppSendPermits.clear()
+        self.botCallbackSendPermits.clear()
+        self.botCallbackAnswers.clear()
+        self.botWebAppLaunches.clear(owner: jid)
+        self.botCatalog.reset()
+        self.disco.clearBotDiscoveryRequests()
         self.push.clearSession()
+        self.messageSchedule.clearSession()
+        if sender === self.xmppStream { self.msgDeleteManager.clearSession() }
         self.vcards.clearSession()
         self.avatarManager.clearSession()
         self.omemo.clearSession()
@@ -577,7 +588,11 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, willSend iq: XMPPIQ) -> XMPPIQ? {
-        guard sender === self.xmppStream else { return iq }
+        guard sender === self.xmppStream else {
+            guard XMPPMessageScheduleManager.isRequest(iq) else { return iq }
+            self.messageSchedule.outgoingIQWasBlocked(iq)
+            return nil
+        }
         guard self.preparePrimaryStreamStanzaForSend(iq, finalDelegate: true) else { return nil }
         self.omemo.queuePreparedOMEMO2Transport(iq, finalDelegate: true)
         return iq
@@ -603,7 +618,14 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didReceive iq: XMPPIQ) -> Bool {
-        if sender === self.xmppStream,
+        if sender === self.xmppStream && sender.isAuthenticated,
+           self.botCatalog.receive(iq: iq, from: sender) {
+            return true
+        }
+        if sender === self.xmppStream && sender.isAuthenticated {
+            self.disco.observeBotIdentity(iq)
+        }
+        if sender === self.xmppStream, !self.messageSchedule.rejectsTrackedReplyAuthority(iq),
            let correlated = self.primaryStreamStanzaTracker.noteIQResponse(
             stanzaId: iq.elementID,
             type: iq.type
@@ -638,7 +660,7 @@ extension Account: XMPPStreamDelegate {
         }
         switch true {
             case didRouteCanonicalGroupIQ: break
-            case self.syncManager.read(withIQ: iq):
+            case self.syncManager.read(withIQ: iq, sourceStream: sender):
                 AccountManager.shared.markAsConnected(jid: jid)
                 _ = self.syncManager.checkNextPage(sender, in: iq)
                 break
@@ -659,8 +681,8 @@ extension Account: XMPPStreamDelegate {
             case self.cloudStorage.read(withIQ: iq): break
             case self.xTokens.read(withIQ: iq): break
             case self.blocked.read(withIQ: iq): break
-            case self.msgDeleteManager.read(withIQ: iq): break
-            case self.messageSchedule.read(withIQ: iq): break
+            case self.msgDeleteManager.read(withIQ: iq, sourceStream: sender): break
+            case sender === self.xmppStream && sender.isAuthenticated && self.messageSchedule.read(withIQ: iq): break
             case self.vcards.read(withIQ: iq):
                 _ = self.avatarManager.readFromVcard(iq)
                 break
@@ -697,6 +719,9 @@ extension Account: XMPPStreamDelegate {
         }
         if self.routeCanonicalGroupPresence(presence) {
             return
+        }
+        if sender.isAuthenticated {
+            self.presences.observeBotPresence(presence)
         }
         if self.presences.read(withPresence: presence) {
             return
@@ -748,6 +773,7 @@ extension Account: XMPPStreamDelegate {
     }
     
     func xmppStream(_ sender: XMPPStream, didReceive message: XMPPMessage) {
+        let liveIncomingGeneration = self.archiveEngineConnectionGeneration(for: sender)
 
         self.logConnectionDiagnostics(
             event: "stanza_receive_message",
@@ -764,10 +790,19 @@ extension Account: XMPPStreamDelegate {
         }
         //pass delayed message from offline storage, cos it doesnt have unique stanza id
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
+            if sender === self.xmppStream && sender.isAuthenticated,
+               !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message) {
+                _ = self.botCatalog.receive(message: message, from: sender, delayed: true)
+            }
+            return
+        }
+        if sender === self.xmppStream && sender.isAuthenticated,
+           !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message),
+           self.botCatalog.receive(message: message, from: sender) {
             return
         }
         let archiveDisposition = self.mam.observeOriginalArchiveResult(message, from: sender)
-        if case .excludedRegularProjection = archiveDisposition { return }
+        if archiveDisposition == .excludedRegularProjection || archiveDisposition == .rejectedSearchResult { return }
         let didObserveArchiveResult: Bool
         if case .tracked = archiveDisposition { didObserveArchiveResult = true }
         else { didObserveArchiveResult = false }
@@ -789,7 +824,10 @@ extension Account: XMPPStreamDelegate {
         }
         let context: OMEMOReceiveContext = isArchivedMessage(message) ? .archive :
             ((isCarbonCopy(message) || isCarbonForwarded(message)) ? .carbon : .live)
-        let prepared = self.omemo.prepareIncoming(message, context: context)
+        let authenticatedScheduleDelivery = sender === self.xmppStream && sender.isAuthenticated &&
+            (context != .archive || didObserveArchiveResult)
+        let prepared = self.omemo.prepareIncoming(message, context: context,
+            authenticatedScheduleDelivery: authenticatedScheduleDelivery)
         if didObserveArchiveResult, case .consumed(.duplicate) = prepared,
            let storage = self.omemo.omemo2Storage,
            let localID = try? storage.localBundle().deviceID,
@@ -801,24 +839,84 @@ extension Account: XMPPStreamDelegate {
             didIntentionallyConsumeArchiveResult = true
             return
         }
+        if context == .archive, let leaf = getArchivedMessageContainer(message),
+           SCEReceivePolicy.hasRewriteControl(leaf) {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        if message.type != "headline", SCEReceivePolicy.hasRewriteControl(message) { return }
         let encryption = prepared.provenance
         let authenticatedSender = prepared.authenticatedSender
         if case .failed = prepared {
+            if context == .live, self.msgDeleteManager.read(headline: message,
+                    encryption: encryption, sourceStream: sender) == true {
+                return
+            }
             // Only verified content may reach semantic routers. A failed
             // encrypted stanza still has a safe history/error projection.
             if self.mam.readMessage(message, encryption: encryption, authenticatedSender: authenticatedSender) {
                 didIntentionallyConsumeArchiveResult = true
             } else if isArchivedMessage(message) {
                 didRouteArchiveResultToPersistence = true
-                self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? self.mam.verifiedRewriteArchive(for: message, on: sender) : nil)
             } else if isCarbonCopy(message) {
-                self.messages.receiveCarbon(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                self.messages.receiveCarbon(message, encryption: encryption,
+                    authenticatedSender: authenticatedSender,
+                    authenticatedScheduleDelivery: authenticatedScheduleDelivery)
             } else if isCarbonForwarded(message) {
-                self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
             } else {
-                self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
             }
             return
+        }
+        // A BOTUI control is transient even when a server incorrectly returns
+        // it in history. Classify only the direct leaf of an authenticated
+        // transport; nested user forwards remain ordinary message content.
+        if sender === self.xmppStream, sender.isAuthenticated {
+            let controlLeaf: XMPPMessage?
+            if isArchivedMessage(message) {
+                let scopeIsValid = didObserveArchiveResult &&
+                    message.from?.bare == self.jid && message.from?.resource == nil &&
+                    message.to?.bare == self.jid && sender.myJID?.bare == self.jid
+                controlLeaf = scopeIsValid ? getArchivedMessageContainer(message) : nil
+            } else if isCarbonCopy(message) || isCarbonForwarded(message) {
+                let scopeIsValid = sender.myJID?.bare == self.jid &&
+                    message.from?.bare == self.jid && message.to?.bare == self.jid
+                if scopeIsValid && isCarbonCopy(message) {
+                    controlLeaf = getCarbonCopyMessageContainer(message)
+                } else if scopeIsValid {
+                    controlLeaf = getCarbonForwardedMessageContainer(message)
+                } else {
+                    controlLeaf = nil
+                }
+            } else {
+                controlLeaf = message.to?.bare == self.jid ? message : nil
+            }
+            if let controlLeaf, BotWebAppLaunch.isScopedControl(controlLeaf, owner: self.jid) {
+                if !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message),
+                   let generation = archiveEngineConnectionGeneration(for: sender),
+                   let localJID = sender.myJID?.full,
+                   (!encryption.isEncrypted || authenticatedSender?.owner == jid && authenticatedSender != nil) {
+                    _ = BotWebAppLaunch.receiveLive(controlLeaf, coordinator: botWebAppLaunches,
+                        owner: jid, localJID: localJID, stream: generation,
+                        authenticatedSender: authenticatedSender?.jid)
+                }
+                // The user-visible launch route is attached separately. A
+                // malformed or replayed service stanza is never chat history.
+                didIntentionallyConsumeArchiveResult = didObserveArchiveResult
+                return
+            }
+            if let controlLeaf, BotCallbackProtocol.isScopedControl(controlLeaf, owner: self.jid) {
+                if !isArchivedMessage(message), !isCarbonCopy(message), !isCarbonForwarded(message),
+                   let generation = archiveEngineConnectionGeneration(for: sender),
+                   let localJID = sender.myJID?.full {
+                    _ = botCallbackAnswers.receive(controlLeaf, owner: jid, localJID: localJID, generation: generation)
+                }
+                didIntentionallyConsumeArchiveResult = didObserveArchiveResult
+                return
+            }
         }
         if encryption.isAuthenticated,
            self.trustSharingManager.didReceivedListOfContactsDevices(message: message, encryption: encryption) {
@@ -881,7 +979,8 @@ extension Account: XMPPStreamDelegate {
                     return
                 } else {
                     didRouteArchiveResultToPersistence = true
-                    self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    self.messages.receiveArchived(message, encryption: encryption, authenticatedSender: authenticatedSender,
+                        verifiedRewriteArchive: didObserveArchiveResult ? self.mam.verifiedRewriteArchive(for: message, on: sender) : nil)
                 }
             } else if isPriorityMessage(message) {
                 if let bareMessage = getPriorityMessageContainer(message) {
@@ -911,7 +1010,9 @@ extension Account: XMPPStreamDelegate {
                 if self.chatMarkers.read(withMessage: message) {
                     return
                 } else {
-                    self.messages.receiveCarbon(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    self.messages.receiveCarbon(message, encryption: encryption,
+                        authenticatedSender: authenticatedSender,
+                        authenticatedScheduleDelivery: authenticatedScheduleDelivery)
                 }
                 
             } else if isCarbonForwarded(message) {
@@ -938,7 +1039,7 @@ extension Account: XMPPStreamDelegate {
                 if self.chatMarkers.read(withMessage: message) {
                     return
                 } else {
-                    self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    self.messages.receiveCarbonForwarded(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
                 }
             } else {
                 if let favoritesNode = AccountManager.shared.find(for: self.jid)?.favorites.node,
@@ -970,7 +1071,7 @@ extension Account: XMPPStreamDelegate {
                 } else if self.trustSharingManager.didReceivedListOfContactsDevices(message: message, encryption: encryption) {
                     return
                 } else {
-                    self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender)
+                    self.messages.receiveRuntime(message, encryption: encryption, authenticatedSender: authenticatedSender, liveIncomingConnectionGeneration: liveIncomingGeneration)
                 }
             }
         case .groupchat:
@@ -1007,10 +1108,11 @@ extension Account: XMPPStreamDelegate {
             if self.avatarManager.readMessage(message) {
                 return
             }
-            if self.msgDeleteManager.read(headline: message, encryption: encryption, authenticatedSender: authenticatedSender) {
+            if self.msgDeleteManager.read(headline: message, encryption: encryption, authenticatedSender: authenticatedSender, sourceStream: sender) {
                 return
             }
-            if self.messageSchedule.read(headline: message) {
+            if sender === self.xmppStream, sender.isAuthenticated,
+               self.messageSchedule.read(headline: message, localJID: sender.myJID?.full) {
                 return
             }
             if self.trustSharingManager.didReceivedTrustedSharingEvent(message: message) {
@@ -1027,14 +1129,63 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, willSend message: XMPPMessage) -> XMPPMessage? {
-        guard sender === self.xmppStream else { return message }
-        guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true) else { return nil }
+        let isBotCallback = !SCEReceivePolicy.children(of: message, named: "callback",
+                                                        xmlns: BotCallbackProtocol.namespace).isEmpty
+        let isTransientWebApp = BotWebAppTransientCommand.isReserved(message)
+        guard sender === self.xmppStream else {
+            if isTransientWebApp { botWebAppSendPermits.finish(message.elementID, sent: false) }
+            return isBotCallback || isTransientWebApp ? nil : message
+        }
+        let stanzaID = message.elementID ?? ""
+        let isNormalDisplayed = stanzaID.hasPrefix("ChatMarkers: ") &&
+            message.element(forName: "displayed", xmlns: "urn:xmpp:chat-markers:0") != nil
+        let isDeferredDisplayed = stanzaID.hasPrefix("deferred-displayed-")
+        if isBotCallback {
+            guard AccountManager.shared.find(for: jid) === self,
+                  botCallbackSendPermits.authorize(message, generation: archiveEngineConnectionGeneration(for: sender)) else {
+                cancelBotCallbackAnswer(message)
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+        }
+        if isTransientWebApp {
+            guard AccountManager.shared.find(for: jid) === self,
+                  botWebAppSendPermits.authorize(message, generation: archiveEngineConnectionGeneration(for: sender)) else {
+                botWebAppSendPermits.finish(message.elementID, sent: false)
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+        }
+        if isNormalDisplayed || isDeferredDisplayed {
+            guard AccountManager.shared.find(for: jid) === self,
+                  let realm = try? WRealm.safe() else {
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+            realm.refresh()
+            guard DeferredDisplayedMarkerStore.allowsNormalDisplayedAtWillSend(message, owner: jid, in: realm),
+                  DeferredDisplayedMarkerCoordinator.shared.allowsDeferredAtWillSend(
+                    message, owner: jid, generation: archiveEngineConnectionGeneration(for: sender), in: realm
+                  ) else {
+                _ = self.primaryStreamStanzaTracker.noteSendFiltered(id: message.elementID)
+                return nil
+            }
+        }
+        guard self.preparePrimaryStreamStanzaForSend(message, finalDelegate: true,
+            allowStartupDeferral: !(isNormalDisplayed || isDeferredDisplayed || isBotCallback || isTransientWebApp)) else {
+            if isBotCallback { cancelBotCallbackAnswer(message) }
+            if isTransientWebApp { botWebAppSendPermits.finish(message.elementID, sent: false) }
+            return nil
+        }
         self.omemo.queuePreparedOMEMO2Transport(message, finalDelegate: true)
         return message
     }
     
     func xmppStream(_ sender: XMPPStream, didSend message: XMPPMessage) {
         self.notePrimaryStreamStanzaDidSend(message, fromPrimaryStream: sender === self.xmppStream)
+        if sender === self.xmppStream, BotWebAppTransientCommand.isReserved(message) {
+            botWebAppSendPermits.finish(message.elementID, sent: true)
+        }
         self.logConnectionDiagnostics(
             event: "stanza_send_message",
             details: [
@@ -1060,6 +1211,15 @@ extension Account: XMPPStreamDelegate {
             error: error
         )
 //        self.messages.changeMessageState(message, to: .error)
+        if BotWebAppTransientCommand.isReserved(message) {
+            botWebAppSendPermits.finish(message.elementID, sent: false)
+            return
+        }
+        if !SCEReceivePolicy.children(of: message, named: "callback", xmlns: BotCallbackProtocol.namespace).isEmpty {
+            self.botCallbackSendPermits.cancel(message.elementID)
+            self.cancelBotCallbackAnswer(message)
+            return
+        }
         if self.sendCoordinator.localSendFailed(message: message, error: error) {
             return
         }
@@ -1067,6 +1227,7 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didFailToSend iq: XMPPIQ, error: Error) {
+        if sender === self.xmppStream { self.messageSchedule.outgoingIQWasBlocked(iq) }
         self.notePrimaryStreamStanzaDidFailToSend(iq, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_failed_iq",
@@ -1240,10 +1401,34 @@ extension Account: XMPPStreamManagementDelegate {
         self.logConnectionDiagnostics(event: "stream_management_ack_requested")
     }
 
+    private func persistAcknowledgedDisplayedMarkers(_ evidence: [PrimaryStreamAcknowledgedTransmission]) {
+        guard !evidence.isEmpty, AccountManager.shared.find(for: jid) === self else { return }
+        do {
+            let realm = try WRealm.safe()
+            guard !realm.isInWriteTransaction else { return }
+            var acknowledged = [DeferredDisplayedAcknowledgedMarker]()
+            try realm.write {
+                guard AccountManager.shared.find(for: jid) === self else { return }
+                acknowledged = DeferredDisplayedMarkerStore.acknowledgeTrackedMarkersAndCollect(evidence, owner: jid, in: realm)
+            }
+            if !acknowledged.isEmpty, AccountManager.shared.find(for: jid) === self,
+               archiveEngineConnectionGeneration(for: xmppStream) != nil {
+                DeferredDisplayedMarkerCoordinator.shared.kickPending(owner: jid)
+                for marker in acknowledged {
+                    SyncUnknownReadResolutionCoordinator.shared.schedule(marker, account: self)
+                }
+            }
+        } catch {
+            DDLogDebug("Unable to persist acknowledged displayed marker: \(error.localizedDescription)")
+        }
+    }
+
     func xmppStreamManagement(_ sender: XMPPStreamManagement, didReceiveAckForStanzaIds stanzaIds: [Any]) {
+        guard sender === self.sm else { return }
         let ackedIds = stanzaIds.compactMap { $0 as? String }
-        if sender === self.sm { self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds) }
-        _ = self.primaryStreamStanzaTracker.noteAck(ids: ackedIds)
+        self.omemo.acknowledgePreparedOMEMO2Transports(ackedIds)
+        let evidence = self.primaryStreamStanzaTracker.noteAckWithTransmissionEvidence(ids: ackedIds)
+        self.persistAcknowledgedDisplayedMarkers(evidence)
         self.primaryStreamAckRequestCoordinator.noteAcknowledgedStanzaIds(ackedIds)
         self.logConnectionDiagnostics(
             event: "stream_management_ack_received",

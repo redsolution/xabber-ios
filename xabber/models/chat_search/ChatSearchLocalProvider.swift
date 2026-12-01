@@ -201,6 +201,13 @@ final class ChatSearchLocalProvider {
             activeRequest?.isLoading == false
     }
 
+    func hasActiveRequest(queryId: String, generation: UInt64) -> Bool {
+        let identity = Identity(generation: generation, queryId: queryId)
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return activeRequest?.identity == identity
+    }
+
     func residentBufferedResultCount(queryId: String, generation: UInt64) -> Int {
         let identity = Identity(generation: generation, queryId: queryId)
         stateLock.lock()

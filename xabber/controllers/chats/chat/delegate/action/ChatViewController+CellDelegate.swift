@@ -28,8 +28,79 @@ import AVFoundation
 import Alamofire
 import MapKit
 import QuickLook
+import XMPPFramework
+import ObjectiveC
 
 enum ChatMediaOpeningKind: Equatable { case photo, video, file }
+
+/// A scene and chat lifetime token that can be checked without entering UIKit
+/// from the XMPP stream queue.
+final class BotInlineScopeLease {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var sceneID: String?
+    private var observer: NSObjectProtocol?
+
+    func begin(sceneID: String) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        if self.sceneID != sceneID {
+            generation &+= 1
+            self.sceneID = sceneID
+        }
+        return generation
+    }
+
+    func isCurrent(_ token: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == token
+    }
+
+    func invalidate() {
+        lock.lock()
+        generation &+= 1
+        lock.unlock()
+    }
+
+    /// Called only on the main thread before accepting a tap.
+    func watch(_ scene: UIWindowScene) -> UInt64 {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIScene.willDeactivateNotification, object: scene, queue: nil
+        ) { [weak self] _ in self?.invalidate() }
+        return begin(sceneID: scene.session.persistentIdentifier)
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+}
+
+private var botInlineLeaseAssociation: UInt8 = 0
+
+enum BotKeyboardInlineSelection {
+    static func read(_ handle: BotKeyboardInlineHandle, owner: String, peer: String,
+                     in realm: Realm) -> (BotKeyboard.Action, String?, String?)? {
+        if !realm.isInWriteTransaction { realm.refresh() }
+        guard realm.object(ofType: BlockStorageItem.self, forPrimaryKey: [peer, owner].prp()) == nil,
+              BotCatalogStore(owner: owner).snapshot(jid: peer, realm: realm)?.isBot == true,
+              let source = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: handle.sourcePrimary),
+              source.owner == owner, source.opponent == peer, source.conversationType == .regular,
+              !source.outgoing, !source.isDeleted, !source.isLocallyHiddenByReport,
+              source.deleteState == .visible,
+              source.effectiveAutoDeleteExpiresAt <= 0 || source.effectiveAutoDeleteExpiresAt > Date().timeIntervalSince1970,
+              source.botKeyboardRevision == handle.revision, handle.revision > 0,
+              let references = BotKeyboardReferenceAdmission.verifiedReferences(for: source, in: realm),
+              references.indices.contains(handle.referenceIndex) else { return nil }
+        let reference = references[handle.referenceIndex]
+        guard let keyboard = reference.botKeyboard, keyboard.kind == .inline else { return nil }
+        let matches = keyboard.rows.flatMap { $0 }.filter { $0.documentIndex == handle.buttonIndex }
+        guard matches.count == 1, let button = matches.first,
+              handle.matches(referencePrimary: reference.primary, button: button) else { return nil }
+        return (button.action, button.id, source.botKeyboardCallbackSourceID)
+    }
+}
 
 private struct ChatBoundMediaReference {
     let primary: String
@@ -37,7 +108,21 @@ private struct ChatBoundMediaReference {
 }
 
 extension ChatViewController {
+    var botInlineScopeLease: BotInlineScopeLease {
+        if let lease = objc_getAssociatedObject(self, &botInlineLeaseAssociation) as? BotInlineScopeLease {
+            return lease
+        }
+        let lease = BotInlineScopeLease()
+        objc_setAssociatedObject(self, &botInlineLeaseAssociation, lease, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return lease
+    }
+
+    func invalidateBotInlineScopeLease() {
+        (objc_getAssociatedObject(self, &botInlineLeaseAssociation) as? BotInlineScopeLease)?.invalidate()
+    }
+
     internal func cancelMediaOpening() {
+        (objc_getAssociatedObject(self, &botInlineLeaseAssociation) as? BotInlineScopeLease)?.invalidate()
         mediaOpenGeneration = UUID()
         mediaOpenTasks.forEach { $0.cancel() }
         mediaOpenTasks.removeAll()
@@ -316,6 +401,147 @@ extension ChatViewController: SensitiveContentFirstPaneViewControllerDelegate {
 }
 
 extension ChatViewController: MessageCellDelegate {
+    func beginBotWebAppAttempt(account: Account, peer: String, scene: UIWindowScene,
+                               appID: String? = nil,
+                               isCurrent: @escaping () -> Bool) -> BotWebAppLaunchFlights.Token? {
+        let owner = self.owner
+        let sceneID = scene.session.persistentIdentifier
+        let stream = account.xmppStream
+        guard BotWebAppLaunch.runtimeEnabled, stream.isAuthenticated, account.sendReadiness.snapshot.canFlushApplicationStanzas,
+              let generation = account.archiveEngineConnectionGeneration(for: stream) else { return nil }
+        let scope = BotWebAppLaunchFlights.Scope(owner: owner, bot: peer)
+        return account.botWebAppLaunches.begin(
+            scope: scope, stream: generation, scene: sceneID, appID: appID,
+            isCurrent: { [weak account, weak stream] in
+                guard let account, let stream, account.xmppStream === stream,
+                      stream.isAuthenticated, account.sendReadiness.snapshot.canFlushApplicationStanzas,
+                      account.archiveEngineConnectionGeneration(for: stream) == generation else { return false }
+                return isCurrent()
+            },
+            onFailure: { [weak self] _ in self?.showBotWebAppFailure() },
+            deliver: { [weak self, weak account] descriptor, requiresConfirmation in
+                guard let self, let account else { return }
+                BotMiniAppPresenter.present(descriptor, from: self, account: account,
+                                            owner: owner, bot: peer, sceneID: sceneID, appID: descriptor.trustedAppID,
+                                            requiresConfirmation: requiresConfirmation,
+                                            isCurrent: isCurrent) { result in
+                    switch result {
+                    case .presented:
+                        break
+                    case .unavailable:
+                        self.showBotWebAppFailure()
+                    case .unsupportedMethod:
+                        guard isCurrent(), self.presentedViewController == nil else { return }
+                        let alert = UIAlertController(title: nil, message: descriptor.fallback, preferredStyle: .alert)
+                        alert.addAction(UIAlertAction(title: L10n.text("common__action__ok", fallback: "OK"), style: .default))
+                        self.present(alert, animated: true)
+                    }
+                }
+            })
+    }
+
+    func showBotWebAppFailure() {
+        let message = L10n.text("chat_attachment_status_send_failed_title", fallback: "Send failed")
+        view.makeToast(message)
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
+    func didTapBotKeyboard(_ handle: BotKeyboardInlineHandle) {
+        guard Thread.isMainThread, conversationType == .regular,
+              let scene = viewIfLoaded?.window?.windowScene,
+              scene.activationState == .foregroundActive,
+              !isInSelectionMode.value, !inSearchMode.value,
+              let peer = XMPPJID(string: jid)?.bare,
+              let account = AccountManager.shared.find(for: owner) else { return }
+        let owner = self.owner
+        let sceneID = scene.session.persistentIdentifier
+        let lease = botInlineScopeLease
+        let token = lease.watch(scene)
+        let showFailure: () -> Void = { [weak self] in
+            guard let self else { return }
+            let message = L10n.text("chat_attachment_status_send_failed_title", fallback: "Send failed")
+            self.view.makeToast(message)
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
+
+        // A reused cell carries only an opaque handle. Resolve the action from
+        // the current Realm snapshot both now and after asynchronous work.
+        let currentSelection: () -> (BotKeyboard.Action, String?, String?)? = { [weak self, weak account] in
+            guard self != nil, let account, lease.isCurrent(token),
+                  AccountManager.shared.find(for: owner) === account,
+                  let realm = try? WRealm.safe() else { return nil }
+            return BotKeyboardInlineSelection.read(handle, owner: owner, peer: peer, in: realm)
+        }
+
+        guard let selection = currentSelection() else { showFailure(); return }
+        let isCurrent: () -> Bool = {
+            currentSelection()?.0 == selection.0
+        }
+        let uiIsCurrent: () -> Bool = { [weak self, weak scene] in
+            guard let self, let scene, Thread.isMainThread,
+                  self.owner == owner, XMPPJID(string: self.jid)?.bare == peer,
+                  self.conversationType == .regular,
+                  self.viewIfLoaded?.window?.windowScene === scene,
+                  scene.activationState == .foregroundActive,
+                  !self.isInSelectionMode.value, !self.inSearchMode.value else { return false }
+            return isCurrent()
+        }
+        switch selection.0 {
+        case .webapp(let command):
+            if !BotWebAppLaunch.runtimeEnabled {
+                let admitted = account.messages.sendBotKeyboardInline(to: peer, sourcePrimary: handle.sourcePrimary,
+                    revision: handle.revision, keyboardIndex: handle.referenceIndex,
+                    buttonIndex: handle.buttonIndex, isCurrent: isCurrent)
+                if admitted.isEmpty { showFailure() }
+                return
+            }
+            let appID = command.dropFirst().split(whereSeparator: { $0.isWhitespace }).first.map(String.init)
+            guard let attempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
+                                                      appID: appID,
+                                                      isCurrent: uiIsCurrent) else {
+                showFailure()
+                return
+            }
+            let admitted = account.messages.sendBotKeyboardInline(to: peer, sourcePrimary: handle.sourcePrimary,
+                revision: handle.revision, keyboardIndex: handle.referenceIndex,
+                buttonIndex: handle.buttonIndex, isCurrent: isCurrent)
+            if admitted.isEmpty {
+                account.botWebAppLaunches.cancelUnsent(attempt)
+                showFailure()
+            }
+        case .send, .command:
+            let admitted = account.messages.sendBotKeyboardInline(to: peer, sourcePrimary: handle.sourcePrimary,
+                revision: handle.revision, keyboardIndex: handle.referenceIndex,
+                buttonIndex: handle.buttonIndex, isCurrent: isCurrent)
+            if admitted.isEmpty { showFailure() }
+        case .url(let rawURL):
+            guard let url = BotButtonURLPolicy.validatedURL(rawURL) else { return }
+            YesNoPresenter().present(in: self,
+                title: L10n.text("open_this_link", fallback: "Open this link?"),
+                message: url.absoluteString,
+                yesText: L10n.text("common__action__open", fallback: "Open"),
+                noText: L10n.text("common__action__cancel", fallback: "Cancel"),
+                animated: true) { approved in
+                    guard approved, uiIsCurrent() else { return }
+                    UIApplication.shared.open(url, options: [:])
+                }
+        case .callback(let data):
+            guard let sourceID = selection.2 else { showFailure(); return }
+            let result = account.sendBotCallbackWithoutQueue(peer: peer, sourceID: sourceID,
+                buttonID: selection.1, data: data, sceneID: sceneID, isCurrent: isCurrent) { [weak self] answer in
+                    guard let self, uiIsCurrent() else { return }
+                    if answer.alert {
+                        let alert = UIAlertController(title: nil, message: answer.text, preferredStyle: .alert)
+                        alert.addAction(UIAlertAction(title: L10n.text("common__action__ok", fallback: "OK"), style: .default))
+                        self.present(alert, animated: true)
+                    } else {
+                        self.view.makeToast(answer.text)
+                    }
+                }
+            if result == nil { showFailure() }
+        }
+    }
+
     func isInSelection() -> Bool {
         return self.isInSelectionMode.value
     }
@@ -1027,7 +1253,13 @@ extension ChatViewController: MessageCellDelegate {
               let item = self.timelineSession?.snapshot.item(primary: primary) else {
             return false
         }
-        return item.outgoing && item.archivedId.isNotEmpty && item.displayAs == .text
+        guard item.outgoing, item.displayAs == .text,
+              let realm = try? WRealm.safe(),
+              let row = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+              !row.isDeleted, row.owner == owner, row.opponent == jid, row.conversationType == conversationType,
+              let archive = MessageDeleteManager.archiveJID(for: row),
+              let source = MessageDeleteManager.originalForRewrite(row, in: realm) else { return false }
+        return RewriteV3.target(in: source, by: archive) != nil
     }
     
     private func indexPathFor(_ cell: MessageCollectionViewCell) -> IndexPath? {

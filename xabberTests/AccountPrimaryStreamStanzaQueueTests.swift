@@ -572,6 +572,21 @@ final class AccountPrimaryStreamStanzaQueueTests: XCTestCase {
         XCTAssertTrue(manager.queryIds.contains(retriedRequestId))
     }
 
+    func testRosterAuthorityRequiresCorrelatedSuccessAndResetsOnNewRequest() throws {
+        let manager = RosterManager(withOwner: "bot-roster-\(UUID().uuidString)@example.com", initialRosterScheduler: AccountPrimaryStreamTestScheduler())
+        let stream = XMPPStream()
+        manager.request(stream)
+        let firstID = try XCTUnwrap(manager.queryIds.first)
+        manager.isInitialRosterReceived = true // timeout fallback alone is not an IQ result
+        XCTAssertFalse(manager.isInitialRosterAuthoritative)
+        XCTAssertTrue(manager.readResponse(XMPPIQ(iqType: .result, elementID: firstID)))
+        XCTAssertTrue(manager.isInitialRosterAuthoritative)
+        manager.request(stream)
+        XCTAssertFalse(manager.isInitialRosterAuthoritative)
+        XCTAssertFalse(manager.readResponse(XMPPIQ(iqType: .result, elementID: firstID)))
+        XCTAssertFalse(manager.isInitialRosterAuthoritative)
+    }
+
     func testClearingWithoutOutstandingInitialRosterDoesNotRetryAfterSMResume() {
         let scheduler = AccountPrimaryStreamTestScheduler()
         let manager = RosterManager(
@@ -663,6 +678,32 @@ final class AccountPrimaryStreamStanzaQueueTests: XCTestCase {
 
         XCTAssertEqual(removed.map(\.stanzaId), ["message-1"])
         XCTAssertEqual(harness.tracker.snapshotTrackedPrimaryStanzas().map(\.stanzaId), ["message-2"])
+    }
+
+    func testQueuedLegacyForwardRepairsUnboundLanguageBeforeTransport() throws {
+        let recorder = AccountPrimaryStreamSendCoordinatorRecorder()
+        let coordinator = makeSendCoordinator(isReady: { true }, recorder: recorder)
+        let request = AccountQueuedMessageSendRequest(
+            owner: "owner@example.com", conversationJid: "romeo@example.com", conversationType: .regular,
+            messagePrimary: "legacy-forward-primary", originId: "legacy-forward",
+            stanzaXML: """
+                <message xmlns='jabber:client' type='chat' from='owner@example.com' to='romeo@example.com' id='legacy-forward'>
+                  <body>literal default:lang</body><reference xmlns='https://xabber.com/protocol/references' type='mutable'>
+                    <forwarded xmlns='urn:xmpp:forward:0'><message xmlns='jabber:client' id='original' default:lang='ru'><body>W</body></message></forwarded>
+                  </reference>
+                </message>
+                """, createdAt: Date(timeIntervalSince1970: 1), replayRequired: true)
+
+        try coordinator.enqueueRegularMessage(request)
+
+        let sent = try XCTUnwrap(recorder.sentMessages.first)
+        let wire = sent.xmlString
+        XCTAssertFalse(wire.contains("default:lang="))
+        XCTAssertTrue(wire.contains(#"xml:lang="ru""#))
+        XCTAssertTrue(wire.contains("literal default:lang"))
+        let parser = XMLParser(data: Data(wire.utf8))
+        parser.shouldProcessNamespaces = true
+        XCTAssertTrue(parser.parse(), "Queued XML must be well formed: \(String(describing: parser.parserError))")
     }
 
     func testFailedResumeFullReconnectLetsSendCoordinatorReplayRegularMessageWithRetry() throws {

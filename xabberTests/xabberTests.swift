@@ -4655,29 +4655,67 @@ final class ChatVerificationTopBarStyleTests: XCTestCase {
         }
     }
 
-    func testIncomingVerificationPanelIsContentOnlyFortyFourPointLayout() throws {
-        let viewController = ChatViewController()
+    func testIncomingVerificationPanelMatchesComposerLayout() throws {
+        let viewController = makeChatForBannerLayout()
         let panel = viewController.makeRequestingVerificationPanel(isActionEnabled: true)
-        let bubble = ChatFloatingGlassBubbleView(contentHeight: NativeGlassBarStyle.minimumHeight)
+        viewController.showTopPanelBubble(with: panel)
+        viewController.view.layoutIfNeeded()
 
-        bubble.setHostedView(panel, contentHeight: NativeGlassBarStyle.minimumHeight)
-        bubble.frame = CGRect(x: 0, y: 0, width: 320, height: NativeGlassBarStyle.minimumHeight)
-        bubble.layoutIfNeeded()
-
-        let effectView = try XCTUnwrap(visualEffectViews(in: bubble).first)
         let actionButton = try XCTUnwrap(button(configuredTitle: "Accept verification request", in: panel))
+        let effectView = try XCTUnwrap(visualEffectViews(in: panel).first { actionButton.isDescendant(of: $0.contentView) })
+        let iconButton = try XCTUnwrap(buttons(in: panel).first {
+            $0 !== panel.closeButton && $0.superview === panel.closeButton.superview
+        })
 
-        XCTAssertTrue(panel.isDescendant(of: effectView.contentView))
-        XCTAssertFalse(panel.translatesAutoresizingMaskIntoConstraints)
-        XCTAssertEqual(panel.intrinsicContentSize.height, NativeGlassBarStyle.minimumHeight, accuracy: 0.001)
-        XCTAssertEqual(panel.frame.height, NativeGlassBarStyle.minimumHeight, accuracy: 0.001)
-        XCTAssertEqual(panel.frame.minX, 10, accuracy: 0.001)
-        XCTAssertEqual(effectView.contentView.bounds.maxX - panel.frame.maxX, 10, accuracy: 0.001)
-        XCTAssertEqual(visualEffectViews(in: panel).count, 0)
-        XCTAssertEqual(panel.layer.borderWidth, 0, accuracy: 0.001)
-        XCTAssertEqual(panel.layer.shadowOpacity, 0, accuracy: 0.001)
+        let rowFrame = panel.convert(panel.bounds, to: viewController.view)
+        let safeArea = viewController.view.safeAreaLayoutGuide.layoutFrame
+        XCTAssertEqual(rowFrame.minX - safeArea.minX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+        XCTAssertEqual(safeArea.maxX - rowFrame.maxX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+        XCTAssertEqual(rowFrame.height, NativeGlassBarStyle.minimumHeight, accuracy: 0.001)
+        XCTAssertEqual(viewController.floatingBubblesHeight, rowFrame.height, accuracy: 0.001)
+        XCTAssertEqual(iconButton.frame.size, CGSize(width: 44, height: 44))
+        XCTAssertEqual(panel.closeButton.frame.size, iconButton.frame.size)
+        XCTAssertEqual(effectView.frame.minX - iconButton.frame.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.001)
+        XCTAssertEqual(panel.closeButton.frame.minX - effectView.frame.maxX, NativeGlassBarStyle.interItemSpacing, accuracy: 0.001)
+        XCTAssertTrue(actionButton.isDescendant(of: effectView.contentView))
+        XCTAssertEqual(actionButton.bounds.width, effectView.bounds.width - 2 * NativeGlassBarStyle.contentInset, accuracy: 0.001)
+        XCTAssertFalse(iconButton.isUserInteractionEnabled)
+        XCTAssertEqual(panel.closeButton.accessibilityLabel, "Close".localizeString(id: "close", arguments: []))
         XCTAssertTrue(actionButton.isEnabled)
         XCTAssertEqual(actionButton.titleLabel?.lineBreakMode, .byTruncatingTail)
+
+        panel.closeButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(viewController.floatingBubblesHeight, 0)
+    }
+
+    func testSubscriptionPanelSizesActionsProportionallyWithMinimumTouchTargets() throws {
+        let viewController = makeChatForBannerLayout()
+        viewController.applyAllowSubscribtion()
+        let bannerStack = viewController.floatingBubblesStackView
+        let allow = try XCTUnwrap(button(
+            configuredTitle: "Incoming subscription request".localizeString(id: "incoming_subscription_request", arguments: []),
+            in: bannerStack
+        ))
+        let block = try XCTUnwrap(button(
+            configuredTitle: "Block".localizeString(id: "contact_bar_block", arguments: []),
+            in: bannerStack
+        ))
+        let totalIntrinsicWidth = allow.intrinsicContentSize.width + block.intrinsicContentSize.width
+        let blockShare = block.intrinsicContentSize.width / totalIntrinsicWidth
+        let minimum = NativeGlassBarStyle.buttonSize
+
+        for width: CGFloat in [320, 632] {
+            viewController.view.frame.size.width = width
+            viewController.view.layoutIfNeeded()
+
+            let availableWidth = width - 2 * (
+                ModernXabberInputView.edgeHorizontalInset + minimum +
+                NativeGlassBarStyle.interItemSpacing + NativeGlassBarStyle.contentInset
+            )
+            let expectedBlockWidth = min(max(availableWidth * blockShare, minimum), availableWidth - minimum)
+            XCTAssertEqual(block.bounds.width, expectedBlockWidth, accuracy: 1)
+            XCTAssertEqual(allow.bounds.width + block.bounds.width, availableWidth, accuracy: 1)
+        }
     }
 
     func testIncomingVerificationActionTargetsExistingFlow() throws {
@@ -4705,6 +4743,14 @@ final class ChatVerificationTopBarStyleTests: XCTestCase {
         XCTAssertFalse(actionButton.isEnabled)
     }
 
+    private func makeChatForBannerLayout() -> ChatViewController {
+        let viewController = ChatViewController()
+        viewController.view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        viewController.xabberInputView = ModernXabberInputView(frame: .zero)
+        viewController.setupFloatingGlassBubbles()
+        return viewController
+    }
+
     private func button(configuredTitle title: String, in view: UIView) -> UIButton? {
         buttons(in: view).first {
             $0.configuration?.title == title || $0.title(for: .normal) == title
@@ -4721,6 +4767,31 @@ final class ChatVerificationTopBarStyleTests: XCTestCase {
         view.subviews.reduce(view is UIVisualEffectView ? [view as! UIVisualEffectView] : []) { result, subview in
             result + visualEffectViews(in: subview)
         }
+    }
+}
+
+@MainActor
+final class BotAccountSelectorTests: XCTestCase {
+    func testSelectingSecondAccountReturnsItsJID() {
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        let selector = NewContactSelectAccountViewController()
+        var selected: String?
+        selector.configure(["one@example.org", "two@example.org"], title: "Account", header: nil, footer: nil, current: "one@example.org") { selected = $0 }
+        navigation.pushViewController(selector, animated: false)
+        selector.tableView(selector.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        XCTAssertEqual(selected, "two@example.org")
+    }
+
+    func testBackFromSelectorDoesNotChooseAnAccount() {
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let selector = NewContactSelectAccountViewController()
+        var didSelect = false
+        selector.configure(["one@example.org", "two@example.org"], title: "Account", header: nil, footer: nil, current: "one@example.org") { _ in didSelect = true }
+        navigation.pushViewController(selector, animated: false)
+        navigation.popViewController(animated: false)
+        XCTAssertFalse(didSelect)
+        XCTAssertTrue(navigation.topViewController === root)
     }
 }
 
@@ -4745,16 +4816,991 @@ final class CreateNewEntityBotTests: XCTestCase {
         )
     }
 
-    func testBotRosterPolicySkipsAlreadyMutualContacts() {
-        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(for: .both))
+    func testBotAccountSelectionRequiresAnAccount() {
+        XCTAssertEqual(CreateNewEntityBotAccountPolicy.initialSelection(from: []), .unavailable)
     }
 
-    func testBotRosterPolicyRequiresRosterEnsureWhenMissingOrNotMutual() {
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: nil))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: RosterStorageItem.Subsccribtion.none))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .to))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .from))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .undefined))
+    func testBotAccountSelectionUsesOnlyAvailableAccountOrAsksUser() {
+        XCTAssertEqual(CreateNewEntityBotAccountPolicy.initialSelection(from: ["one@example.org"]), .selected("one@example.org"))
+        XCTAssertEqual(CreateNewEntityBotAccountPolicy.initialSelection(from: ["one@example.org", "two@example.org"]), .choose(["one@example.org", "two@example.org"]))
+    }
+
+    func testBotAccountSelectionRejectsRemovedOwner() {
+        XCTAssertFalse(CreateNewEntityBotAccountPolicy.isAvailable("two@example.org", in: ["one@example.org"]))
+        XCTAssertTrue(CreateNewEntityBotAccountPolicy.isAvailable("two@example.org", in: ["one@example.org", "two@example.org"]))
+    }
+
+    func testBotRosterPolicyOnlyAddsMissingContact() {
+        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: false))
+        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: true))
+    }
+}
+
+@MainActor
+final class ComposerBotStartTests: XCTestCase {
+    func testStartReplacesInputInsideItsExistingGlassSurface() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 700, width: 390, height: 64))
+        host.view.addSubview(input)
+        input.textField.text = "draft"
+        input.botStartAction = {}
+        input.botStartVisible = true
+        input.botStartEnabled = true
+        input.layoutIfNeeded()
+
+        let inputSurface = try XCTUnwrap(input.contentView.superview)
+        XCTAssertTrue(input.botStartButton.superview === inputSurface)
+        XCTAssertTrue(input.contentView.isHidden, "The editor is replaced, not covered by a separate overlay")
+        XCTAssertFalse(input.botStartButton.isHidden)
+        XCTAssertEqual(input.botStartButton.frame, inputSurface.bounds)
+        XCTAssertGreaterThan(input.botStartButton.bounds.width, 150)
+        XCTAssertEqual(input.botStartButton.backgroundColor, .clear)
+        let center = input.botStartButton.convert(
+            CGPoint(x: input.botStartButton.bounds.midX, y: input.botStartButton.bounds.midY), to: input
+        )
+        XCTAssertTrue(input.hitTest(center, with: nil) === input.botStartButton)
+        XCTAssertEqual(input.textField.text, "draft")
+
+        input.botStartVisible = false
+        XCTAssertTrue(input.botStartButton.isHidden)
+        XCTAssertFalse(input.contentView.isHidden)
+        XCTAssertEqual(input.textField.text, "draft")
+    }
+
+    func testStartReplacementYieldsToNonComposerStatesAndReturns() {
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 0, width: 390, height: 64))
+        input.botStartAction = {}
+        input.botStartVisible = true
+        input.botStartEnabled = true
+        XCTAssertTrue(input.contentView.isHidden)
+
+        input.state = .search
+        XCTAssertTrue(input.botStartButton.isHidden)
+        XCTAssertFalse(input.contentView.isHidden)
+        input.state = .normal
+        XCTAssertFalse(input.botStartButton.isHidden)
+        XCTAssertTrue(input.contentView.isHidden)
+    }
+
+    func testDelayedStartRejectsReplacedStreamAndReconnectedGeneration() {
+        XCTAssertTrue(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 1, sameStream: true, authenticated: true))
+        XCTAssertFalse(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 2, sameStream: true, authenticated: true))
+        XCTAssertFalse(BotStartConnectionPolicy.isCurrent(expected: 1, actual: 1, sameStream: false, authenticated: true))
+        XCTAssertFalse(BotStartConnectionPolicy.isCurrent(expected: 1, actual: nil, sameStream: true, authenticated: false))
+    }
+
+    func testUncertainSubscriptionWaitsForRosterBeforeRetry() {
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: false), .requestSubscription)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true), .awaitRoster)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: true, requested: true), .sendStart)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: true, pending: false, requested: true), .sendStart)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true, allowRetry: true, rosterReady: false), .awaitRoster)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true, allowRetry: true, rosterReady: true), .requestSubscription)
+        XCTAssertEqual(BotStartSubscriptionDecision.decide(subscribed: false, pending: false, requested: true, allowRetry: true, rosterReady: true, sameSession: true), .awaitRoster)
+    }
+
+    func testStartActionKeepsDraftAndIsDisabledWhenBlocked() {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 200, width: 390, height: 50))
+        host.addSubview(input)
+        input.textField.text = "Draft message"
+        var calls = 0
+        input.botStartAction = { calls += 1 }
+        input.botStartVisible = true
+        input.botStartEnabled = true
+
+        input.botStartButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(input.textField.text, "Draft message")
+
+        input.botStartEnabled = false
+        input.botStartButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(input.textField.text, "Draft message")
+    }
+
+    func testStartButtonIsHiddenWhenNoActionOrNotRequested() {
+        let input = ModernXabberInputView(frame: .zero)
+        XCTAssertTrue(input.botStartButton.isHidden)
+        input.botStartVisible = true
+        XCTAssertTrue(input.botStartButton.isHidden)
+        input.botStartAction = {}
+        XCTAssertFalse(input.botStartButton.isHidden)
+        input.botStartVisible = false
+        XCTAssertTrue(input.botStartButton.isHidden)
+    }
+}
+
+final class ComposerBotCommandTests: XCTestCase {
+    private func commandButton(in view: UIView) -> UIButton? {
+        if let button = view as? UIButton, button.accessibilityIdentifier == "chat-bot-commands" {
+            return button
+        }
+        return view.subviews.lazy.compactMap { self.commandButton(in: $0) }.first
+    }
+
+    func testBotOpenPrecedesAttachmentAndExcludesMenuDuringTyping() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        composer.layoutIfNeeded()
+
+        let open = composer.botMiniAppButton
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(open.isHidden)
+        XCTAssertTrue(menu.isHidden)
+        XCTAssertEqual(open.title(for: .normal), L10n.text("common__action__open", fallback: "Open"))
+        XCTAssertLessThanOrEqual(open.frame.maxX, composer.attachButton.frame.minX)
+
+        composer.setComposerText("draft")
+        composer.layoutIfNeeded()
+        XCTAssertFalse(open.isHidden)
+        XCTAssertTrue(menu.isHidden)
+        XCTAssertLessThanOrEqual(open.frame.maxX, composer.attachButton.frame.minX)
+    }
+
+    func testBotOpenGlassIsNotRebuiltWhenTypingOrUpdatingReadiness() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        composer.accountPalette = MDCPalette.red
+        composer.layoutIfNeeded()
+        let initialUpdateCount = composer.botMiniAppAccentUpdateCount
+
+        composer.textField.text = "a"
+        composer.textViewDidChange()
+        composer.layoutIfNeeded()
+        composer.textField.text = "ab"
+        composer.textViewDidChange()
+        composer.updateComposerActionReadiness()
+        composer.layoutIfNeeded()
+        XCTAssertEqual(composer.botMiniAppAccentUpdateCount, initialUpdateCount)
+
+        composer.accountPalette = MDCPalette.indigo
+        XCTAssertGreaterThan(composer.botMiniAppAccentUpdateCount, initialUpdateCount)
+        if #available(iOS 26.0, *) {
+            XCTAssertTrue(composer.botMiniAppButton.configuration?.baseBackgroundColor?.isEqual(MDCPalette.indigo.tint700) == true)
+        }
+    }
+
+    func testBotOpenButtonUsesAccountColorWithWhiteTitleAndLeavesMenuNeutral() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        composer.layoutIfNeeded()
+
+        let open = composer.botMiniAppButton
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(open.isHidden)
+        XCTAssertTrue(menu.isHidden)
+
+        func assertOpenAccent(_ palette: MDCPalette, file: StaticString = #filePath, line: UInt = #line) {
+            if #available(iOS 26.0, *) {
+                let configuration = open.configuration
+                XCTAssertNotNil(configuration, file: file, line: line)
+                XCTAssertTrue(configuration?.baseBackgroundColor?.isEqual(palette.tint700) == true, file: file, line: line)
+                XCTAssertTrue(configuration?.baseForegroundColor?.isEqual(UIColor.white) == true, file: file, line: line)
+                XCTAssertEqual(configuration?.title, L10n.text("common__action__open", fallback: "Open"), file: file, line: line)
+                XCTAssertNotNil(configuration?.titleTextAttributesTransformer, file: file, line: line)
+            } else {
+                let effectView = open.subviews.compactMap { $0 as? UIVisualEffectView }.first
+                XCTAssertTrue(effectView?.contentView.backgroundColor?.isEqual(palette.tint700.withAlphaComponent(0.75)) == true, file: file, line: line)
+                XCTAssertTrue(open.titleColor(for: .normal)?.isEqual(UIColor.white) == true, file: file, line: line)
+            }
+        }
+
+        func assertMenuNeutral(file: StaticString = #filePath, line: UInt = #line) {
+            if #available(iOS 26.0, *) {
+                XCTAssertNotNil(menu.configuration, file: file, line: line)
+                XCTAssertNil(menu.configuration?.baseBackgroundColor, file: file, line: line)
+            } else {
+                let effectView = menu.subviews.compactMap { $0 as? UIVisualEffectView }.first
+                XCTAssertTrue(effectView?.contentView.backgroundColor?.isEqual(UIColor.clear) ?? true, file: file, line: line)
+                XCTAssertFalse(menu.titleColor(for: .normal)?.isEqual(UIColor.white) == true, file: file, line: line)
+            }
+        }
+
+        composer.accountPalette = MDCPalette.red
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.red)
+        assertMenuNeutral()
+
+        composer.frame = CGRect(x: 0, y: 600, width: 320, height: 64)
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.red)
+
+        composer.refreshComposerChrome()
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.red)
+        assertMenuNeutral()
+
+        composer.accountPalette = MDCPalette.indigo
+        composer.layoutIfNeeded()
+        assertOpenAccent(MDCPalette.indigo)
+        assertMenuNeutral()
+    }
+
+    func testBotMenuPrecedesAttachmentAndKeyboardPrecedesMicrophone() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        var keyboardTaps = 0
+        composer.botReplyKeyboardAvailable = true
+        composer.botReplyKeyboardAction = { _ in keyboardTaps += 1 }
+        composer.layoutIfNeeded()
+
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        let keyboard = composer.botReplyKeyboardButton
+        XCTAssertFalse(menu.isHidden)
+        XCTAssertTrue(composer.botMiniAppButton.isHidden)
+        XCTAssertFalse(keyboard.isHidden)
+        XCTAssertFalse(composer.recordButton.isHidden)
+        XCTAssertLessThanOrEqual(menu.frame.maxX, composer.attachButton.frame.minX)
+        let field = composer.contentView.convert(composer.contentView.bounds, to: composer)
+        XCTAssertLessThanOrEqual(composer.attachButton.frame.maxX, field.minX)
+        XCTAssertLessThanOrEqual(field.maxX, keyboard.frame.minX)
+        XCTAssertLessThanOrEqual(keyboard.frame.maxX, composer.recordButton.frame.minX)
+        XCTAssertNotNil(UIImage(named: "custom.rectangle.grid.2x2.square"))
+        XCTAssertNotNil(keyboard.image(for: .normal) ?? keyboard.configuration?.image)
+        keyboard.sendActions(for: .touchUpInside)
+        XCTAssertEqual(keyboardTaps, 1)
+
+        composer.setComposerText("draft")
+        composer.layoutIfNeeded()
+        XCTAssertFalse(menu.isHidden)
+        XCTAssertFalse(keyboard.isHidden)
+        let recordHidden = expectation(for: NSPredicate { _, _ in
+            composer.recordButton.isHidden
+        }, evaluatedWith: nil)
+        wait(for: [recordHidden], timeout: 2)
+        XCTAssertTrue(composer.recordButton.isHidden)
+        XCTAssertFalse(composer.sendButton.isHidden)
+        let editingField = composer.contentView.convert(composer.contentView.bounds, to: composer)
+        XCTAssertLessThanOrEqual(editingField.maxX, keyboard.frame.minX)
+        keyboard.sendActions(for: .touchUpInside)
+        XCTAssertEqual(keyboardTaps, 2)
+        composer.botReplyKeyboardAvailable = false
+        XCTAssertTrue(keyboard.isHidden)
+    }
+
+    func testBotShortcutFitsLargeTypeWithoutOverlappingAttachment() throws {
+        let host = UIViewController()
+        let child = UIViewController()
+        host.addChild(child)
+        host.view.addSubview(child.view)
+        child.view.frame = CGRect(x: 0, y: 0, width: 320, height: 844)
+        child.didMove(toParent: host)
+        let window = UIWindow(frame: child.view.frame)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 320, height: 64))
+        child.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [] }
+
+        host.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: .large), forChild: child)
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        composer.layoutIfNeeded()
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        let normalWidth = menu.bounds.width
+        host.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge), forChild: child)
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        composer.layoutIfNeeded()
+        XCTAssertEqual(composer.traitCollection.preferredContentSizeCategory, .accessibilityExtraExtraExtraLarge)
+        XCTAssertGreaterThan(menu.bounds.width, normalWidth)
+        XCTAssertLessThanOrEqual(menu.frame.maxX, composer.attachButton.frame.minX)
+        XCTAssertGreaterThan(composer.textField.bounds.width, 0)
+        let title = L10n.text("bot_command_menu", fallback: "Menu")
+        let label = try XCTUnwrap(menu.titleLabel)
+        let font = (label.attributedText?.length ?? 0) > 0
+            ? (label.attributedText?.attribute(.font, at: 0, effectiveRange: nil) as? UIFont ?? label.font)
+            : label.font
+        let resolvedFont = try XCTUnwrap(font)
+        XCTAssertGreaterThanOrEqual(menu.bounds.width + 0.1, (title as NSString).size(withAttributes: [.font: resolvedFont]).width + 8)
+        XCTAssertEqual(menu.accessibilityLabel, L10n.text("bot_commands", fallback: "Bot commands"))
+        XCTAssertGreaterThanOrEqual(composer.textField.bounds.width, 47)
+    }
+
+    func testBotShortcutsPreserveEditorAndControlsAtAccessibilitySizeAndRecoverOnWiderScreen() throws {
+        let host = UIViewController()
+        let child = UIViewController()
+        host.addChild(child)
+        host.view.addSubview(child.view)
+        child.view.frame = CGRect(x: 0, y: 0, width: 320, height: 844)
+        child.didMove(toParent: host)
+        let window = UIWindow(frame: child.view.frame)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge), forChild: child)
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 320, height: 64))
+        child.view.addSubview(composer)
+        composer.update(screenHeight: 844, keyboardHeight: 0)
+        composer.stickerOwner = "owner@example.org"
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [] }
+        composer.botReplyKeyboardAvailable = true
+        composer.botReplyKeyboardAction = { _ in }
+        host.view.layoutIfNeeded()
+        // The window and its trait override are installed in the same turn;
+        // UIKit finishes its initial constraint and appearance pass next turn.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        host.view.layoutIfNeeded()
+        composer.layoutIfNeeded()
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(menu.isHidden)
+        XCTAssertFalse(composer.stickerButton.isHidden)
+        XCTAssertFalse(composer.botReplyKeyboardButton.isHidden)
+        XCTAssertFalse(composer.recordButton.isHidden)
+        XCTAssertGreaterThanOrEqual(composer.textField.bounds.width, 47)
+        XCTAssertLessThanOrEqual(menu.frame.maxX, composer.attachButton.frame.minX)
+        XCTAssertLessThanOrEqual(composer.botReplyKeyboardButton.frame.maxX, composer.recordButton.frame.minX, "composer \(composer.bounds), keyboard \(composer.botReplyKeyboardButton.frame), record \(composer.recordButton.frame), transform \(composer.recordButton.transform), constraints \(composer.constraints.filter { $0.firstItem === composer.botReplyKeyboardButton || $0.secondItem === composer.botReplyKeyboardButton }), record constraints \(composer.recordButton.constraintsAffectingLayout(for: .horizontal)), record local \(composer.recordButton.constraints), record alignment insets \(composer.recordButton.alignmentRectInsets), record alignment rect \(composer.recordButton.alignmentRect(forFrame: composer.recordButton.frame)), keyboard alignment insets \(composer.botReplyKeyboardButton.alignmentRectInsets), keyboard alignment rect \(composer.botReplyKeyboardButton.alignmentRect(forFrame: composer.botReplyKeyboardButton.frame)), record ambiguous \(composer.recordButton.hasAmbiguousLayout), keyboard ambiguous \(composer.botReplyKeyboardButton.hasAmbiguousLayout), parent \(String(describing: composer.recordButton.superview)), autoresizes \(composer.recordButton.translatesAutoresizingMaskIntoConstraints)")
+        XCTAssertEqual(menu.accessibilityLabel, L10n.text("bot_commands", fallback: "Bot commands"))
+        XCTAssertEqual(menu.bounds.height, 44)
+        let compactWidth = menu.bounds.width
+
+        composer.frame.size.width = 768
+        composer.setNeedsLayout()
+        composer.layoutIfNeeded()
+        composer.layoutIfNeeded()
+        let preferred = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: composer.traitCollection)
+        let title = L10n.text("bot_command_menu", fallback: "Menu")
+        XCTAssertGreaterThan(menu.bounds.width, compactWidth)
+        XCTAssertGreaterThanOrEqual(menu.bounds.width, (title as NSString).size(withAttributes: [.font: preferred]).width + 24)
+        XCTAssertGreaterThan(composer.textField.bounds.width, 48)
+
+        composer.frame.size.width = 320
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        composer.setNeedsLayout()
+        composer.layoutIfNeeded()
+        composer.layoutIfNeeded()
+        XCTAssertFalse(composer.botMiniAppButton.isHidden)
+        XCTAssertTrue(menu.isHidden)
+        XCTAssertGreaterThanOrEqual(composer.textField.bounds.width, 47)
+        XCTAssertLessThanOrEqual(composer.botMiniAppButton.frame.maxX, composer.attachButton.frame.minX)
+        XCTAssertEqual(composer.botMiniAppButton.accessibilityLabel, L10n.text("mini_app_open", fallback: "Open mini app"))
+    }
+
+    private final class Touch: UITouch {
+        let target: UIView
+        init(target: UIView) {
+            self.target = target
+            super.init()
+        }
+        override var view: UIView? { target }
+    }
+
+    func testProgrammaticDraftAndClearUpdateBothButtonsWithoutEditingCallback() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.stickerOwner = "owner@example.org"
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [] }
+        let button = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(composer.textField.isFirstResponder)
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(composer.stickerButton.isHidden)
+
+        composer.setComposerText("draft")
+        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(composer.stickerButton.isHidden)
+        composer.clearComposer()
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(composer.stickerButton.isHidden)
+
+        composer.setComposerBody("group draft", references: [])
+        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(composer.stickerButton.isHidden)
+        composer.setComposerBody("", references: [])
+        XCTAssertFalse(button.isHidden)
+        XCTAssertFalse(composer.stickerButton.isHidden)
+    }
+
+    func testProgrammaticDraftRecalculatesWidthAndHeightWithScheduledMessages() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        func makeComposer(scheduled: Bool, y: CGFloat) -> ModernXabberInputView {
+            let composer = ModernXabberInputView(frame: CGRect(x: 0, y: y, width: 320, height: 64))
+            host.view.addSubview(composer)
+            composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+            composer.stickerOwner = "owner@example.org"
+            composer.botCommandsAllowed = true
+            composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+            composer.botCommandSuggestionsProvider = { [] }
+            composer.hasScheduledMessagesForCurrentChat = scheduled
+            composer.layoutIfNeeded()
+            return composer
+        }
+        let scheduled = makeComposer(scheduled: true, y: 600)
+        let regular = makeComposer(scheduled: false, y: 680)
+        XCTAssertFalse(scheduled.scheduledMessagesButton.isHidden)
+        XCTAssertLessThan(scheduled.textField.bounds.width, regular.textField.bounds.width)
+
+        let draft = String(repeating: "many words ", count: 28)
+        scheduled.setComposerText(draft)
+        regular.setComposerText(draft)
+        scheduled.layoutIfNeeded()
+        regular.layoutIfNeeded()
+        XCTAssertTrue(scheduled.scheduledMessagesButton.isHidden)
+        XCTAssertTrue(scheduled.stickerButton.isHidden)
+        XCTAssertEqual(scheduled.textField.bounds.width, regular.textField.bounds.width, accuracy: 0.5)
+        XCTAssertEqual(scheduled.intrinsicContentSize.height, scheduled.requiredInputTextViewHeight, accuracy: 1)
+        XCTAssertEqual(scheduled.intrinsicContentSize.height, regular.intrinsicContentSize.height, accuracy: 1)
+
+        scheduled.clearComposer()
+        scheduled.layoutIfNeeded()
+        XCTAssertFalse(scheduled.scheduledMessagesButton.isHidden)
+        XCTAssertFalse(scheduled.stickerButton.isHidden)
+        XCTAssertEqual(scheduled.intrinsicContentSize.height, scheduled.requiredInputTextViewHeight, accuracy: 1)
+    }
+
+    func testProgrammaticDraftRecalculatesHeightWithoutStickerVisibilityChange() {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 320, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: 844, keyboardHeight: 0, animate: false)
+        composer.layoutIfNeeded()
+        XCTAssertTrue(composer.stickerButton.isHidden)
+        composer.setComposerText(String(repeating: "many words ", count: 28))
+        composer.layoutIfNeeded()
+        XCTAssertGreaterThan(composer.intrinsicContentSize.height, ModernXabberInputView.minimumComposerHeight)
+        XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
+        composer.clearComposer()
+        composer.layoutIfNeeded()
+        XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
+    }
+
+    func testMenuRemainsVisibleDuringInputAndAutocomplete() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        let button = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(composer.textField.isFirstResponder)
+        XCTAssertFalse(button.isHidden)
+        for text in ["a", " ", "🦉", ""] {
+            composer.textField.text = text
+            composer.textViewDidChange(force: true)
+            XCTAssertFalse(button.isHidden, text.debugDescription)
+        }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.textViewDidChange(force: true)
+        XCTAssertFalse(button.isHidden)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertEqual(panel.tableViewRowCount, 1)
+    }
+
+    func testCommandButtonVisibilityDoesNotDependOnFocusOrCatalogContents() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [] }
+        composer.botCommandsAllowed = true
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+
+        let button = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(composer.textField.isFirstResponder)
+        XCTAssertFalse(button.isHidden, "Confirmed bot keeps the command button even without a catalog")
+        XCTAssertLessThanOrEqual(button.frame.maxX, composer.attachButton.frame.minX)
+
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "draft message"
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(button.isHidden)
+        XCTAssertTrue(composer.textField.resignFirstResponder())
+        XCTAssertFalse(button.isHidden, "Menu remains available after focus is lost")
+
+        composer.botCommandsAllowed = false
+        XCTAssertTrue(button.isHidden, "Non-bot and ineligible conversations do not show the button")
+        composer.botCommandsAllowed = true
+        XCTAssertFalse(button.isHidden)
+        composer.textField.text = ""
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(button.isHidden)
+        composer.botStartAction = {}
+        composer.botStartVisible = true
+        XCTAssertFalse(composer.botStartButton.isHidden)
+        XCTAssertFalse(button.isHidden, "Menu remains available next to Start")
+    }
+
+    func testCommandMenuOpensWithoutFocusAndPreservesDraftOnSelection() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+
+        let button = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(composer.textField.isFirstResponder)
+        XCTAssertFalse(button.isHidden)
+        button.sendActions(for: .touchUpInside)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertEqual(panel.tableViewRowCount, 1)
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h draft message"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(button.isHidden)
+        panel.tableView(UITableView(), didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(composer.textField.text, "/help draft message")
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertFalse(button.isHidden)
+    }
+
+    func testCommandMenuFiltersAfterOpeningAndButtonFollowsSelectionMode() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = {
+            [.init(node: "help", title: "Help", detail: nil), .init(node: "start", title: "Start", detail: nil)]
+        }
+        composer.botCommandsAllowed = true
+        let button = try XCTUnwrap(commandButton(in: composer))
+        button.sendActions(for: .touchUpInside)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertEqual(panel.tableViewRowCount, 2)
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/he"
+        composer.textField.selectedRange = NSRange(location: 3, length: 0)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertEqual(panel.tableViewRowCount, 1)
+        composer.showSelectionPanel()
+        XCTAssertTrue(button.isHidden)
+        XCTAssertTrue(panel.isHidden)
+        composer.hideSelectionPanel()
+        XCTAssertFalse(button.isHidden)
+        composer.textField.text = ""
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(button.isHidden)
+    }
+
+    func testMenuButtonPrecedesAttachmentAndDoesNotOverlapMenu() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        host.view.layoutIfNeeded()
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.refreshBotCommandSuggestions()
+
+        composer.layoutIfNeeded()
+        let button = try XCTUnwrap(commandButton(in: composer))
+        let buttonFrame = button.convert(button.bounds, to: composer)
+        let attachmentFrame = composer.attachButton.convert(composer.attachButton.bounds, to: composer)
+        XCTAssertGreaterThan(buttonFrame.width, 0)
+        XCTAssertLessThanOrEqual(buttonFrame.maxX, attachmentFrame.minX)
+        let touchPoint = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: host.view)
+        let hit = host.view.hitTest(touchPoint, with: nil)
+        XCTAssertTrue(hit === button || hit?.isDescendant(of: button) == true,
+                      "hit=\(String(describing: hit)), point=\(touchPoint), composer=\(composer.frame), button=\(button.convert(button.bounds, to: host.view))")
+        XCTAssertEqual(button.currentTitle, L10n.text("bot_command_menu", fallback: "Menu"))
+        XCTAssertEqual(button.tintColor, composer.attachButton.tintColor)
+        XCTAssertFalse(button.isDescendant(of: composer.contentView))
+
+        button.sendActions(for: .touchUpInside)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertFalse(button.convert(button.bounds, to: host.view).intersects(panel.frame))
+        let dismiss = try XCTUnwrap(host.view.gestureRecognizers?.first { $0.name == "chat-bot-commands-dismiss" })
+        XCTAssertFalse(dismiss.cancelsTouchesInView)
+        XCTAssertFalse(composer.gestureRecognizer(dismiss, shouldReceive: Touch(target: button)))
+        XCTAssertFalse(composer.gestureRecognizer(dismiss, shouldReceive: Touch(target: panel)))
+        XCTAssertTrue(composer.gestureRecognizer(dismiss, shouldReceive: Touch(target: host.view)))
+        _ = composer.perform(NSSelectorFromString("dismissBotCommandMenuFromOutside"))
+        XCTAssertTrue(panel.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertFalse(panel.isHidden)
+        button.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isHidden)
+    }
+
+    func testCommandPanelUsesInteractiveGlassWithReadableRows() throws {
+        let panel = ModernXabberInputView.BotCommandPanel(frame: CGRect(x: 0, y: 0, width: 280, height: 104))
+        panel.update([.init(node: "help", title: "Help", detail: "Description")])
+        let surface = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        XCTAssertTrue(surface.isUserInteractionEnabled)
+        if #available(iOS 26.0, *) {
+            XCTAssertTrue(surface.effect is UIGlassEffect)
+        } else {
+            XCTAssertTrue(surface.effect is UIBlurEffect)
+        }
+        let table = try XCTUnwrap(surface.contentView.subviews.compactMap { $0 as? UITableView }.first)
+        let cell = panel.tableView(table, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(cell.textLabel?.text, "/help — Help")
+        XCTAssertEqual(cell.detailTextLabel?.text, "Description")
+        XCTAssertEqual(table.backgroundColor, .clear)
+        XCTAssertEqual(cell.backgroundColor, .clear)
+    }
+
+    func testCommandMenuToggleSuppressesCurrentQueryUntilItChanges() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        host.view.layoutIfNeeded()
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.refreshBotCommandSuggestions()
+        let button = try XCTUnwrap(commandButton(in: composer))
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertFalse(button.isHidden)
+        _ = composer.perform(NSSelectorFromString("dismissBotCommandMenuFromOutside"))
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertFalse(button.isHidden)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertTrue(panel.isHidden)
+        composer.textField.text = "/he"
+        composer.textField.selectedRange = NSRange(location: 3, length: 0)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(panel.isHidden)
+        composer.textField.text = "/h"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.refreshBotCommandSuggestions()
+        XCTAssertFalse(panel.isHidden, "Returning to an earlier query after editing must show suggestions")
+        composer.removeFromSuperview()
+        XCTAssertFalse(host.view.gestureRecognizers?.contains { $0.name == "chat-bot-commands-dismiss" } ?? false)
+    }
+
+    func testCommandButtonRestoresTextSpaceAndSurvivesReattachment() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        host.view.layoutIfNeeded()
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        let button = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(button.isHidden)
+
+        composer.textField.text = "draft"
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        XCTAssertFalse(button.isHidden)
+        XCTAssertEqual(composer.textField.frame.minX, composer.contentView.bounds.minX, accuracy: 0.5)
+        XCTAssertEqual(composer.textField.text, "draft")
+
+        composer.removeFromSuperview()
+        host.view.addSubview(composer)
+        composer.textField.text = ""
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        XCTAssertFalse(button.isDescendant(of: composer.contentView))
+        XCTAssertFalse(button.isHidden)
+        XCTAssertLessThanOrEqual(button.frame.maxX, composer.attachButton.frame.minX)
+
+        composer.botStartAction = {}
+        composer.botStartVisible = true
+        composer.layoutIfNeeded()
+        XCTAssertFalse(composer.botStartButton.isHidden)
+        XCTAssertFalse(button.isHidden)
+    }
+
+    func testCommandMenuAtStartPreservesDraftAndRestoresStart() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: 844, keyboardHeight: 0, animate: false)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.setComposerText("draft")
+        composer.botStartAction = {}
+        composer.botStartVisible = true
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(menu.isHidden)
+        XCTAssertFalse(composer.botStartButton.isHidden)
+        menu.sendActions(for: .touchUpInside)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        panel.tableView(UITableView(), didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(composer.botStartButton.isHidden)
+        XCTAssertFalse(composer.contentView.isHidden)
+        XCTAssertEqual(composer.textField.text, "/help draft")
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "other@example.org", revision: 1)
+        XCTAssertFalse(composer.botStartButton.isHidden)
+        XCTAssertEqual(composer.textField.text, "/help draft")
+        composer.setComposerText("")
+        menu.sendActions(for: .touchUpInside)
+        panel.tableView(UITableView(), didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(composer.botStartButton.isHidden)
+        composer.setComposerText("")
+        XCTAssertFalse(composer.botStartButton.isHidden)
+    }
+
+    func testCommandMenuAndReplyKeyboardSwitchWhileStartIsVisible() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 390, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: 844, keyboardHeight: 0, animate: false)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.configureBotReplyPanel(rows: [[.init(id: "a", label: "A")]], placeholder: nil, onSelect: { _ in })
+        composer.botReplyPanelEnabled = true
+        composer.botReplyKeyboardAvailable = true
+        composer.botReplyKeyboardAction = { forceShow in
+            if !forceShow || !composer.botReplyPanel.isExpanded { composer.botReplyPanel.toggleExpanded() }
+        }
+        composer.botStartAction = {}
+        composer.botStartVisible = true
+        let menu = try XCTUnwrap(commandButton(in: composer))
+        XCTAssertFalse(composer.botReplyKeyboardButton.isHidden)
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        menu.sendActions(for: .touchUpInside)
+        let panel = try XCTUnwrap(host.view.subviews.compactMap { $0 as? ModernXabberInputView.BotCommandPanel }.first)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertTrue(composer.botReplyPanel.isHidden)
+        composer.botReplyKeyboardButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertFalse(composer.botReplyPanel.isHidden)
+        menu.sendActions(for: .touchUpInside)
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertTrue(composer.botReplyPanel.isHidden)
+    }
+
+    func testCommandButtonResizesMultilineEditorBesideMiniAppAndSend() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 320, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandsAllowed = true
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        composer.botMiniAppAction = {}
+        composer.botMiniAppAvailable = true
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h first line of text\nsecond line of text\nthird line of text"
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.textViewDidChange(force: true)
+        composer.layoutIfNeeded()
+
+        let button = try XCTUnwrap(commandButton(in: composer))
+        let field = composer.textField.convert(composer.textField.bounds, to: composer)
+        let send = composer.sendButton.convert(composer.sendButton.bounds, to: composer)
+        let miniApp = composer.botMiniAppButton.convert(composer.botMiniAppButton.bounds, to: composer)
+        XCTAssertTrue(button.isHidden)
+        XCTAssertFalse(composer.sendButton.isHidden)
+        XCTAssertFalse(composer.botMiniAppButton.isHidden)
+        XCTAssertGreaterThan(field.width, 40)
+        XCTAssertEqual(field.minX, composer.contentView.convert(composer.contentView.bounds, to: composer).minX, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(field.maxX, send.minX)
+        XCTAssertLessThanOrEqual(miniApp.maxX, composer.attachButton.frame.minX)
+        XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
+
+        composer.textField.text = "first line of text\nsecond line of text\nthird line of text"
+        composer.textField.selectedRange = NSRange(location: (composer.textField.text as NSString).length, length: 0)
+        composer.textViewDidChange(force: true)
+        composer.layoutIfNeeded()
+        XCTAssertTrue(button.isHidden)
+        XCTAssertEqual(composer.textField.frame.minX, composer.contentView.bounds.minX, accuracy: 0.5)
+        XCTAssertEqual(composer.intrinsicContentSize.height, composer.requiredInputTextViewHeight, accuracy: 1)
+    }
+
+    func testMenuButtonLeavesRoomForLongDraft() throws {
+        let host = UIViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let composer = ModernXabberInputView(frame: CGRect(x: 0, y: 600, width: 320, height: 64))
+        host.view.addSubview(composer)
+        composer.update(screenHeight: window.bounds.height, keyboardHeight: 0)
+        composer.botCommandScope = .init(owner: "owner@example.org", jid: "bot@example.org", revision: 1)
+        composer.botCommandSuggestionsProvider = { [.init(node: "help", title: "Help", detail: nil)] }
+        XCTAssertTrue(composer.textField.becomeFirstResponder())
+        composer.textField.text = "/h " + String(repeating: "words ", count: 30)
+        composer.textField.selectedRange = NSRange(location: 2, length: 0)
+        composer.textViewDidChange(force: true)
+        composer.layoutIfNeeded()
+
+        func fittingHeight() -> CGFloat {
+            composer.textField.sizeThatFits(CGSize(width: composer.textField.bounds.width, height: .greatestFiniteMagnitude)).height.rounded(.down)
+        }
+        let wideHeight = fittingHeight()
+        composer.botCommandsAllowed = true
+        composer.refreshBotCommandSuggestions()
+        composer.layoutIfNeeded()
+        XCTAssertGreaterThan(composer.textField.bounds.width, 40)
+        XCTAssertGreaterThanOrEqual(fittingHeight(), wideHeight)
+    }
+
+    func testCommandQueryRequiresInitialTokenAndCaretAtItsEnd() {
+        let value = NSAttributedString(string: "/поиск old")
+        XCTAssertEqual(ComposerBotCommandEditor.query(in: value, selectedRange: NSRange(location: 6, length: 0))?.prefix, "поиск")
+        XCTAssertNil(ComposerBotCommandEditor.query(in: value, selectedRange: NSRange(location: 3, length: 0)))
+        XCTAssertNil(ComposerBotCommandEditor.query(in: NSAttributedString(string: "text /find"), selectedRange: NSRange(location: 10, length: 0)))
+    }
+
+    func testSelectingCommandPreservesArgumentsAndAttributes() throws {
+        let source = NSMutableAttributedString(string: "/fi 🌍 city")
+        source.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 4, length: 2))
+        let query = try XCTUnwrap(ComposerBotCommandEditor.query(in: source, selectedRange: NSRange(location: 3, length: 0)))
+        let result = ComposerBotCommandEditor.insert(node: "Find", in: source, query: query, attributes: [:])
+        XCTAssertEqual(result.attributedText.string, "/Find 🌍 city")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 6, length: 0))
+        XCTAssertNotNil(result.attributedText.attribute(.underlineStyle, at: 6, effectiveRange: nil))
+    }
+
+    func testSelectingCommandAddsSpaceToEmptyInput() {
+        let value = NSAttributedString(string: "")
+        let query = ComposerBotCommandQuery(prefix: "", replacementRange: NSRange(location: 0, length: 0))
+        let result = ComposerBotCommandEditor.insert(node: "help", in: value, query: query, attributes: [:])
+        XCTAssertEqual(result.attributedText.string, "/help ")
+        XCTAssertEqual(result.selectedRange, NSRange(location: 6, length: 0))
+    }
+
+    func testCommandPanelSelectsTheDisplayedCommandAndClearsRemovedRows() {
+        let panel = ModernXabberInputView.BotCommandPanel(frame: .zero)
+        let table = UITableView()
+        let first = ComposerBotCommandSuggestion(node: "one", title: "First", detail: nil)
+        let second = ComposerBotCommandSuggestion(node: "two", title: "Second", detail: "Description")
+        var selected: ComposerBotCommandSuggestion?
+        panel.onSelect = { selected = $0 }
+
+        panel.update([first, second])
+        panel.tableView(table, didSelectRowAt: IndexPath(row: 1, section: 0))
+        XCTAssertEqual(selected, second)
+
+        panel.update([])
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertEqual(panel.tableView(table, numberOfRowsInSection: 0), 0)
     }
 }
 
@@ -5221,11 +6267,9 @@ final class CreateNewEntityNavigationTests: XCTestCase {
         XCTAssertNil(resolution.routePresenter)
     }
 
-    func testRosterPolicyStillSkipsOnlyMutualContacts() {
-        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(for: .both))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: nil))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .to))
-        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(for: .from))
+    func testRosterPolicyPreservesExistingContacts() {
+        XCTAssertFalse(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: true))
+        XCTAssertTrue(CreateNewEntityViewController.shouldEnsureRoster(hasRosterItem: false))
     }
 }
 
@@ -10092,6 +11136,360 @@ final class PresenceManagerRealmWriteTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCanonicalGroupPresenceStoresFullResourceAndMarksUnavailableOffline() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-presence-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "Group")
+        let first = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Stage</name></info></group><show>chat</show><status>discussion</status><priority>3</priority></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(first))
+        XCTAssertTrue(waitUntil { realm.refresh(); return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary)?.status == .chat })
+        let resource = try XCTUnwrap(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(resource.statusExt, ResourceStorageItem.pendingGroupStatusExt)
+        XCTAssertEqual(resource.statusMessage, "discussion")
+        XCTAssertEqual(resource.priority, 3)
+        XCTAssertTrue(realm.objects(GroupSelfMembershipStorageItem.self).isEmpty)
+        XCTAssertNil(realm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: group, owner: owner)))
+
+        let confirmedChat = LastChatsStorageItem()
+        confirmedChat.jid = "Stage@EXAMPLE.COM"
+        confirmedChat.conversationType = .group
+        confirmedChat.setPrimary(withOwner: owner)
+        try realm.write { realm.add(confirmedChat) }
+
+        let update = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'/><show>away</show><status>Changed</status></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(update))
+        XCTAssertTrue(waitUntil { realm.refresh(); return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary)?.status == .away })
+        XCTAssertEqual(resource.statusMessage, "Changed")
+        XCTAssertEqual(resource.statusExt, RosterItemEntity.groupchat.rawValue, "Mixed-case sync JID confirms the same group")
+        XCTAssertEqual(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND jid == %@", owner, group).count, 1)
+
+        let unavailable = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group' type='unavailable'><group xmlns='https://xabber.com/protocol/groups'/></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(unavailable))
+        XCTAssertTrue(waitUntil { realm.refresh(); return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: primary)?.status == .offline })
+    }
+
+    func testRejectedOrTombstonedGroupPresenceCannotCreateResource() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-presence-rejected-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).recordDeletion(owner: owner, groupJID: group)
+        let tombstoned = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Old</name></info></group></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(tombstoned))
+        let malformed = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='other@example.com/Group'><group xmlns='https://xabber.com/protocol/groups'/><group xmlns='https://xabber.com/protocol/groups'/></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(malformed))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        realm.refresh()
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@", owner).isEmpty)
+        XCTAssertTrue(realm.objects(GroupSnapshotStorageItem.self).isEmpty)
+    }
+
+    func testGroupSubscriptionPresenceDoesNotPretendResourceIsOnline() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-subscription-presence-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let subscribed = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence type='subscribed' from='stage@example.com/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Stage</name></info></group></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(subscribed))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        realm.refresh()
+        XCTAssertEqual(realm.objects(GroupSnapshotStorageItem.self).first?.name, "Stage")
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@", owner).isEmpty)
+    }
+
+    func testInactiveGroupPresenceCannotRecreateOnlineResource() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-inactive-presence-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(
+            GroupSnapshot(jid: group, settings: GroupSettings(state: .inactive)), owner: owner, groupJID: group)
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(group)/Group'><group xmlns='https://xabber.com/protocol/groups'/><show>chat</show></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        realm.refresh()
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@", owner).isEmpty)
+    }
+
+    func testNewSessionRemovesStaleGroupResources() throws {
+        let owner = "owner@example.com"
+        let manager = PresenceManager(withOwner: owner, withoutSubscribtion: true)
+        let realm = try WRealm.safe()
+        let resource = ResourceStorageItem()
+        resource.owner = owner
+        resource.jid = "stage@example.com"
+        resource.resource = "Group"
+        resource.primary = ResourceStorageItem.genPrimary(jid: resource.jid, owner: owner, resource: resource.resource)
+        resource.entity = .groupchat
+        resource.status = .online
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = "other@example.com"
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: pending.jid, owner: owner, resource: pending.resource)
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        pending.status = .online
+        let legacy = [RosterItemEntity.privateChat, .incognitoChat].enumerated().map { index, entity in
+            let row = ResourceStorageItem()
+            row.owner = owner
+            row.jid = "legacy-\(index)@example.com"
+            row.resource = "Group"
+            row.primary = ResourceStorageItem.genPrimary(jid: row.jid, owner: owner, resource: row.resource)
+            row.entity = entity
+            row.status = .online
+            return row
+        }
+        let server = ResourceStorageItem()
+        server.owner = owner
+        server.jid = "example.com"
+        server.resource = "server"
+        server.primary = ResourceStorageItem.genPrimary(jid: server.jid, owner: owner, resource: server.resource)
+        server.entity = .server
+        let serverPrimary = server.primary
+        try realm.write { realm.add([resource, pending] + legacy + [server]) }
+
+        manager.resetResourcesForNewSession(keepingCurrentResource: "phone")
+
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt == %@", owner, RosterItemEntity.groupchat.rawValue).isEmpty)
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt == %@", owner, ResourceStorageItem.pendingGroupStatusExt).isEmpty)
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt IN %@", owner, [RosterItemEntity.privateChat.rawValue, RosterItemEntity.incognitoChat.rawValue]).isEmpty)
+        XCTAssertNotNil(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: serverPrimary))
+    }
+
+    func testPendingGroupPresenceNeverReplacesOrSuppliesRosterContactResource() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let jid = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "pending-group-roster-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let roster = RosterStorageItem()
+        roster.owner = owner
+        roster.jid = jid
+        roster.primary = RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        try realm.write { realm.add(roster) }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(jid)/Group'><group xmlns='https://xabber.com/protocol/groups'><info><name>Stage</name></info></group><show>chat</show></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+        XCTAssertTrue(waitUntil {
+            realm.refresh()
+            return realm.object(ofType: ResourceStorageItem.self,
+                forPrimaryKey: ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "Group"))?.statusExt == ResourceStorageItem.pendingGroupStatusExt
+        })
+        XCTAssertNil(roster.getPrimaryResource(), "Provisional group presence is not a contact resource")
+
+        let contact = ResourceStorageItem()
+        contact.owner = owner
+        contact.jid = jid
+        contact.resource = "phone"
+        contact.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "phone")
+        contact.status = .away
+        try realm.write { realm.add(contact) }
+        XCTAssertEqual(roster.getPrimaryResource()?.resource, "phone")
+        XCTAssertEqual(roster.getPrimaryResource()?.status, .away)
+        XCTAssertTrue(realm.objects(GroupSelfMembershipStorageItem.self).isEmpty)
+    }
+
+    func testPendingGroupPresenceCannotOverwriteAContactWithTheSameFullJID() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let jid = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "pending-group-collision-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let roster = RosterStorageItem()
+        roster.owner = owner
+        roster.jid = jid
+        roster.primary = RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        let contact = ResourceStorageItem()
+        contact.owner = owner
+        contact.jid = jid
+        contact.resource = "Group"
+        contact.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "Group")
+        contact.status = .away
+        try realm.write {
+            realm.add(roster)
+            realm.add(contact)
+        }
+        let attempted = expectation(description: "group persistence attempted")
+        account.presences.presencePersistenceAttemptObserver = { attempted.fulfill() }
+        defer { account.presences.presencePersistenceAttemptObserver = nil }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: """
+        <presence from='\(jid)/Group'><group xmlns='https://xabber.com/protocol/groups'/><show>chat</show></presence>
+        """))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+        wait(for: [attempted], timeout: 2)
+        XCTAssertTrue(waitUntil { account.isActionQueueQuiescentForTests })
+        realm.refresh()
+        XCTAssertEqual(roster.getPrimaryResource()?.statusExt, RosterItemEntity.contact.rawValue)
+        XCTAssertEqual(roster.getPrimaryResource()?.status, .away)
+    }
+
+    func testRealContactPresenceReplacesPendingMarkerWithSameFullJID() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let jid = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "pending-to-contact-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(GroupSnapshot(jid: jid), owner: owner, groupJID: jid)
+        let roster = RosterStorageItem()
+        roster.owner = owner
+        roster.jid = jid
+        roster.primary = RosterStorageItem.genPrimary(jid: jid, owner: owner)
+        let chat = LastChatsStorageItem()
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = jid
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: jid, owner: owner, resource: "Group")
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        try realm.write {
+            realm.add(roster)
+            realm.add(chat)
+            realm.add(pending)
+        }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='\(jid)/Group'><show>chat</show></presence>"))
+        XCTAssertFalse(account.routeCanonicalGroupPresence(presence), "Unconfirmed group metadata cannot divert regular-chat status")
+        XCTAssertTrue(account.presences.read(withPresence: presence))
+        XCTAssertTrue(waitUntil {
+            realm.refresh()
+            return realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: pending.primary)?.statusExt == RosterItemEntity.contact.rawValue
+        })
+        XCTAssertEqual(roster.getPrimaryResource()?.status, .chat)
+    }
+
+    func testBareUnavailableMarksGroupResourcesOfflineWithoutLeaving() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-unavailable-test"))
+        AccountManager.shared.users.append(account)
+        defer { AccountManager.shared.users.removeAll { $0 === account } }
+        let realm = try WRealm.safe()
+        let repository = GroupRepository(realm: realm)
+        try repository.setSelfMembership(.both, memberID: "self", owner: owner, groupJID: group)
+        try repository.applySnapshot(GroupSnapshot(jid: group, info: GroupInfo(name: "Stage")), owner: owner, groupJID: group)
+        try realm.write {
+            for name in ["Group", "other"] {
+                let row = ResourceStorageItem()
+                row.owner = owner
+                row.jid = group
+                row.resource = name
+                row.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: name)
+                row.entity = .groupchat
+                row.status = .online
+                realm.add(row)
+            }
+        }
+
+        let unavailable = try XCTUnwrap(XMPPPresence(xmlString: "<presence from='\(group)' type='unavailable'/>"))
+        XCTAssertTrue(account.routeCanonicalGroupPresence(unavailable))
+        XCTAssertTrue(waitUntil {
+            realm.refresh()
+            let rows = realm.objects(ResourceStorageItem.self).filter("owner == %@ AND jid == %@", owner, group)
+            return rows.count == 2 && rows.allSatisfy { $0.status == .offline }
+        })
+        XCTAssertEqual(realm.objects(GroupSelfMembershipStorageItem.self).first?.stateRaw, GroupSelfMembershipState.both.rawValue)
+        XCTAssertEqual(realm.objects(GroupSnapshotStorageItem.self).first?.name, "Stage")
+    }
+
+    func testBareUnsubscribeForUnconfirmedGroupDoesNotDeleteProvisionalState() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-unconfirmed-unsubscribe-test"))
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(GroupSnapshot(jid: group), owner: owner, groupJID: group)
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = group
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "Group")
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        try realm.write { realm.add(pending) }
+
+        for type in ["unsubscribe", "unsubscribed"] {
+            let presence = try XCTUnwrap(XMPPPresence(xmlString: "<presence type='\(type)' from='\(group)/Group'/>"))
+            XCTAssertFalse(account.routeCanonicalGroupPresence(presence))
+            XCTAssertNotNil(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: pending.primary))
+            XCTAssertEqual(realm.objects(GroupSnapshotStorageItem.self).count, 1)
+            XCTAssertTrue(realm.objects(GroupSelfMembershipStorageItem.self).isEmpty)
+        }
+    }
+
+    func testBareUnsubscribedDeletesConfirmedGroupWithoutSelfMember() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let group = "stage@example.com"
+        let account = Account(jid: owner, queue: DispatchQueue(label: "group-confirmed-unsubscribe-test"))
+        let realm = try WRealm.safe()
+        try GroupRepository(realm: realm).applySnapshot(GroupSnapshot(jid: group), owner: owner, groupJID: group)
+        let chat = LastChatsStorageItem()
+        chat.jid = "Stage@EXAMPLE.COM"
+        chat.conversationType = .group
+        chat.setPrimary(withOwner: owner)
+        let chatPrimary = chat.primary
+        let pending = ResourceStorageItem()
+        pending.owner = owner
+        pending.jid = group
+        pending.resource = "Group"
+        pending.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "Group")
+        pending.statusExt = ResourceStorageItem.pendingGroupStatusExt
+        let contact = ResourceStorageItem()
+        contact.owner = owner
+        contact.jid = group
+        contact.resource = "phone"
+        contact.primary = ResourceStorageItem.genPrimary(jid: group, owner: owner, resource: "phone")
+        let contactPrimary = contact.primary
+        let message = MessageStorageItem()
+        message.primary = "mixed-case-group-message"
+        message.owner = owner
+        message.opponent = "Stage@EXAMPLE.COM"
+        message.conversationType = .group
+        try realm.write {
+            realm.add(chat)
+            realm.add(pending)
+            realm.add(contact)
+            realm.add(message)
+        }
+        let presence = try XCTUnwrap(XMPPPresence(xmlString: "<presence type='unsubscribed' from='\(group)/Group'/>"))
+
+        XCTAssertTrue(account.routeCanonicalGroupPresence(presence))
+
+        realm.refresh()
+        XCTAssertNil(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: chatPrimary))
+        XCTAssertTrue(realm.objects(GroupSnapshotStorageItem.self).isEmpty)
+        XCTAssertEqual(realm.objects(GroupSelfMembershipStorageItem.self).first?.stateRaw, GroupSelfMembershipState.none.rawValue)
+        XCTAssertTrue(realm.objects(ResourceStorageItem.self).filter("owner == %@ AND statusExt == %@", owner, ResourceStorageItem.pendingGroupStatusExt).isEmpty)
+        XCTAssertNotNil(realm.object(ofType: ResourceStorageItem.self, forPrimaryKey: contactPrimary))
+        XCTAssertNil(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: "mixed-case-group-message"))
+    }
+
     func testContactPresenceParseCreatesResourceOutsideWriteTransaction() throws {
         let owner = "owner@example.com"
         let contact = "contact@example.com"
@@ -13283,29 +14681,30 @@ final class NotificationsFeatureTests: XCTestCase {
         """)
     }
 
-    func testGroupchatEchoSelectsGroupTimeAfterForeignClockAndDatesMediaTogether() throws {
-        let stored = try insertOutgoingGroupchatMessage(messageId: "group-clock-echo")
-        let headline = try makeGroupchatMediaEcho(
-            messageId: stored.messageId,
-            dateMetadata: """
-            <time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>
-            <time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/>
-            """
-        )
+    func testGroupchatEchoUsesFirstClockRegardlessOfByAndDatesMediaTogether() throws {
+        let metadata = [
+            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/>"
+        ]
+        let expectedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2099-04-07T11:29:00Z"))
+        for (index, value) in metadata.enumerated() {
+            let stored = try insertOutgoingGroupchatMessage(primary: "group-clock-echo-\(index)", messageId: "group-clock-echo-\(index)")
+            let headline = try makeGroupchatMediaEcho(messageId: stored.messageId, dateMetadata: value)
 
-        ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
+            ReliableMessageDeliveryManager(withOwner: owner).parseEcho(headline)
 
-        let expectedDate = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-04-07T11:29:00Z"))
-        let realm = try WRealm.safe()
-        realm.refresh()
-        XCTAssertEqual(stored.state, .deliver)
-        XCTAssertEqual(stored.date, expectedDate)
-        XCTAssertEqual(stored.sentDate, expectedDate)
-        XCTAssertEqual(stored.references.first(where: { $0.kind == .media })?.sentDate, expectedDate)
-        let media = realm.object(ofType: MessageMediaAttachmentStorageItem.self,
-            forPrimaryKey: MessageMediaAttachmentStorageItem.genPrimary(jid: groupchatJid, owner: owner,
-                url: "https://files.example.com/echo-photo.jpg", messagePrimary: stored.primary))
-        XCTAssertEqual(media?.date, expectedDate)
+            let realm = try WRealm.safe()
+            realm.refresh()
+            XCTAssertEqual(stored.state, .deliver, "date profile \(index)")
+            XCTAssertEqual(stored.date, expectedDate, "date profile \(index)")
+            XCTAssertEqual(stored.sentDate, expectedDate, "date profile \(index)")
+            XCTAssertEqual(stored.references.first(where: { $0.kind == .media })?.sentDate, expectedDate, "date profile \(index)")
+            let media = realm.object(ofType: MessageMediaAttachmentStorageItem.self,
+                forPrimaryKey: MessageMediaAttachmentStorageItem.genPrimary(jid: groupchatJid, owner: owner,
+                    url: "https://files.example.com/echo-photo.jpg", messagePrimary: stored.primary))
+            XCTAssertEqual(media?.date, expectedDate, "date profile \(index)")
+        }
     }
 
     func testGroupchatEchoAdmitsDelayOnlyDateAndMediaTogether() throws {
@@ -13326,12 +14725,12 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(media?.date, expectedDate)
     }
 
-    func testGroupchatEchoInvalidOrForeignDatePreservesOutgoingRowWithoutMedia() throws {
+    func testGroupchatEchoMissingOrInvalidDatePreservesOutgoingRowWithoutMedia() throws {
         let dateMetadata = [
             "",
-            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='2099-04-07T11:29:00Z'/>",
             "<time xmlns='urn:foreign:clock' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/>",
-            "<time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2099-04-07T11:29:00Z'/>"
+            "<time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='invalid'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2026-04-07T11:29:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='foreign@example.com' stamp='invalid'/>"
         ]
         for (index, metadata) in dateMetadata.enumerated() {
             let stored = try insertOutgoingGroupchatMessage(primary: "invalid-echo-\(index)", messageId: "invalid-date-\(index)")
@@ -15337,6 +16736,20 @@ final class MessageReceiverBatchingTests: XCTestCase {
             throw NSError(domain: "MessageReceiverBatchingTests", code: 1)
         }
         return XMPPMessage(from: root)
+    }
+
+    func testIdenticalLiveMessagesFromDifferentConnectionGenerationsRemainDistinctInQueue() throws {
+        let message = try makeMessage(id: "same-message")
+        let date = Date(timeIntervalSince1970: 1)
+        let old = MessageManager.MessageQueueItem(message, messageId: "same-message", archivedFrom: nil,
+            isRead: false, date: date, state: .deliver, queryId: nil,
+            countsAsRuntimeUnread: true, liveIncomingConnectionGeneration: 101)
+        let current = MessageManager.MessageQueueItem(message, messageId: "same-message", archivedFrom: nil,
+            isRead: false, date: date, state: .deliver, queryId: nil,
+            countsAsRuntimeUnread: true, liveIncomingConnectionGeneration: 102)
+
+        XCTAssertNotEqual(old, current)
+        XCTAssertEqual(Set([old, current]).count, 2)
     }
 
     func testEnqueueCollectionBatchesIntoMessagesQueue() throws {
@@ -17405,6 +18818,160 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
         return (queryId, XMPPIQ(from: try XCTUnwrap(sentElement)))
     }
 
+    func testSearchFinalWithoutQueryIDOrCountCompletesRegisteredIQ() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let completed = expectation(description: "search final")
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: "search-page", searchText: "garden",
+            flipPage: false, requestCallbacks: .init(onEndPage: { queryID, _, _, _, _ in
+                XCTAssertEqual(queryID, "search-page")
+                completed.fulfill()
+            }))
+        let element = try XCTUnwrap(DDXMLDocument(xmlString: """
+            <iq type='result' from='owner@example.com' id='search-page'>
+              <fin xmlns='urn:xmpp:mam:2' complete='true'>
+                <set xmlns='http://jabber.org/protocol/rsm'/>
+              </fin>
+            </iq>
+            """, options: 0).rootElement())
+        XCTAssertTrue(manager.read(stream, withIQ: XMPPIQ(from: element)))
+        wait(for: [completed], timeout: 1)
+    }
+
+    func testSearchRejectsFinalFromWrongArchiveOrMismatchedQuery() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let completed = expectation(description: "accepted final")
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: "search-validation", searchText: "garden",
+            flipPage: false, requestCallbacks: .init(onEndPage: { _, _, _, _, _ in completed.fulfill() }))
+        func final(_ from: String, query: String?) throws -> XMPPIQ {
+            let queryAttribute = query.map { " queryid='\($0)'" } ?? ""
+            let xml = """
+                <iq type='result' from='\(from)' id='search-validation'>
+                  <fin xmlns='urn:xmpp:mam:2' complete='true'\(queryAttribute)>
+                    <set xmlns='http://jabber.org/protocol/rsm'/>
+                  </fin>
+                </iq>
+                """
+            return XMPPIQ(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        }
+        XCTAssertFalse(manager.read(stream, withIQ: try final("other@example.com", query: nil)))
+        XCTAssertFalse(manager.read(stream, withIQ: try final(owner, query: "different")))
+        XCTAssertTrue(manager.read(stream, withIQ: try final(owner, query: nil)))
+        wait(for: [completed], timeout: 1)
+    }
+
+    func testSearchIgnoresForgedErrorBeforeAcceptingArchiveError() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let failed = expectation(description: "archive error")
+        var failures = 0
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: "search-error", searchText: "garden",
+            flipPage: false, requestCallbacks: .init(onFailure: { event in
+                failures += 1
+                XCTAssertEqual(event.queryId, "search-error")
+                XCTAssertTrue(event.errorDescription?.contains("forbidden") == true)
+                failed.fulfill()
+            }))
+        func error(_ sender: String) throws -> XMPPIQ {
+            let xml = """
+                <iq type='error' from='\(sender)' id='search-error'>
+                  <error type='auth'><forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/></error>
+                </iq>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            return XMPPIQ(from: element)
+        }
+        XCTAssertFalse(manager.read(stream, withIQ: try error("other@example.com")))
+        XCTAssertNotNil(queuedTask(manager, queryId: "search-error"))
+        XCTAssertTrue(manager.read(stream, withIQ: try error(owner)))
+        wait(for: [failed], timeout: 1)
+        XCTAssertEqual(failures, 1)
+    }
+
+    func testSearchRejectsSpoofedAndMalformedResultsBeforeRecording() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let query = "archive.engine.search.mock"
+        manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+            purpose: .engineSearchPage, queryId: query, searchText: "garden", flipPage: false)
+        func result(from: String, namespace: String, uid: String) throws -> XMPPMessage {
+            let xml = """
+                <message from='\(from)' to='owner@example.com/ios'>
+                  <result xmlns='\(namespace)' queryid='\(query)' id='\(uid)'>
+                    <forwarded xmlns='urn:xmpp:forward:0'>
+                      <delay xmlns='urn:xmpp:delay' stamp='2026-11-24T12:00:00Z'/>
+                      <message xmlns='jabber:client' from='romeo@example.com' to='owner@example.com' type='chat'>
+                        <body>garden</body>
+                      </message>
+                    </forwarded>
+                  </result>
+                </message>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            return XMPPMessage(from: element)
+        }
+        XCTAssertEqual(manager.observeOriginalArchiveResult(try result(from: "other@example.com", namespace: "urn:xmpp:mam:2", uid: "one"), from: stream), .rejectedSearchResult)
+        XCTAssertEqual(manager.observeOriginalArchiveResult(try result(from: owner, namespace: "urn:xmpp:mam:1", uid: "one"), from: stream), .rejectedSearchResult)
+        XCTAssertEqual(manager.observeOriginalArchiveResult(try result(from: owner, namespace: "urn:xmpp:mam:2", uid: ""), from: stream), .rejectedSearchResult)
+        XCTAssertNotEqual(manager.observeOriginalArchiveResult(try result(from: owner, namespace: "urn:xmpp:mam:2", uid: "one"), from: stream), .rejectedSearchResult)
+        XCTAssertEqual(manager.archiveTransportAccountingSnapshot(queryId: query)?.resultArchiveIDs, ["one"])
+    }
+
+    func testTwoInterleavedSearchesRouteMessagesWithoutInnerIDsAndIndependentFinals() throws {
+        let manager = MessageArchiveManager(withOwner: owner)
+        let stream = CapturingXMPPStream()
+        let gotRows = expectation(description: "both detached search rows")
+        gotRows.expectedFulfillmentCount = 2
+        let gotFinals = expectation(description: "both search finals")
+        gotFinals.expectedFulfillmentCount = 2
+        var rows: [String: String] = [:]
+        for query in ["archive.engine.search.one", "archive.engine.search.two"] {
+            manager.requestArchive(stream, jid: jid, isContinues: false, conversationType: .regular,
+                purpose: .engineSearchPage, queryId: query, searchText: "garden", flipPage: false,
+                requestCallbacks: .init(onMessage: { item, queryID in
+                    rows[queryID] = item.mamArchiveId
+                    XCTAssertEqual(item.body, "garden")
+                    gotRows.fulfill()
+                }, onEndPage: { _, _, _, _, _ in gotFinals.fulfill() }))
+        }
+        for (query, uid) in [("archive.engine.search.two", "uid-2"), ("archive.engine.search.one", "uid-1")] {
+            let xml = """
+                <message from='owner@example.com' to='owner@example.com/ios'>
+                  <result xmlns='urn:xmpp:mam:2' queryid='\(query)' id='\(uid)'>
+                    <forwarded xmlns='urn:xmpp:forward:0'>
+                      <delay xmlns='urn:xmpp:delay' stamp='2026-11-24T12:00:00Z'/>
+                      <message xmlns='jabber:client' from='romeo@example.com' to='owner@example.com' type='chat'>
+                        <body>garden</body>
+                      </message>
+                    </forwarded>
+                  </result>
+                </message>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            let message = XMPPMessage(from: element)
+            XCTAssertNotEqual(manager.observeOriginalArchiveResult(message, from: stream), .rejectedSearchResult)
+            XCTAssertTrue(manager.readMessage(message))
+        }
+        wait(for: [gotRows], timeout: 2)
+        XCTAssertEqual(rows, ["archive.engine.search.one": "uid-1", "archive.engine.search.two": "uid-2"])
+        for query in ["archive.engine.search.one", "archive.engine.search.two"] {
+            let xml = """
+                <iq type='result' from='owner@example.com' id='\(query)'>
+                  <fin xmlns='urn:xmpp:mam:2' complete='true'>
+                    <set xmlns='http://jabber.org/protocol/rsm'/>
+                  </fin>
+                </iq>
+                """
+            let element = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+            XCTAssertTrue(manager.read(stream, withIQ: XMPPIQ(from: element)))
+        }
+        wait(for: [gotFinals], timeout: 2)
+    }
+
     func testArchiveProducingPurposesAreClassifiedExplicitly() {
         let archiveProducing: [MessageArchiveManager.RequestPurpose] = [
             .bootstrap,
@@ -17518,11 +19085,16 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
 
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [type.rawValue])
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [jid])
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["typed search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), ["typed search"])
+            let query = try XCTUnwrap(request.iq.element(forName: "query", xmlns: "urn:xmpp:mam:2:search"))
+            XCTAssertEqual(query.attributeStringValue(forName: "queryid"), request.queryId)
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "FORM_TYPE"), ["urn:xmpp:mam:2:search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), [])
+            XCTAssertEqual(request.iq.to?.bare, owner)
         }
     }
 
-    func testAccountWideSearchRequestXMLOmitsOrdinaryTypeButKeepsEncryptedType() throws {
+    func testAccountWideSearchRequestXMLOmitsConversationType() throws {
         let types: [ClientSynchronizationManager.ConversationType] = [.regular, .omemo]
         for (index, type) in types.enumerated() {
             let manager = MessageArchiveManager(withOwner: owner)
@@ -17533,9 +19105,9 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
             )
 
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"),
-                type == .regular ? [] : [type.rawValue])
+                [])
             XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [])
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["account-wide search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), ["account-wide search"])
         }
     }
 
@@ -17578,8 +19150,8 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
                 manager: manager, jid: jid, conversationType: type,
                 text: "standard search", queryId: "standard-search-\(typeIndex)"
             )
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [])
-            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), ["standard search"])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "conversation-type"), [type.rawValue])
+            XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), ["standard search"])
         }
     }
 
@@ -17696,7 +19268,7 @@ final class MessageArchiveRequestClassificationTests: XCTestCase {
 
         XCTAssertEqual(request.queryId, "saved-search")
         XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "with"), [favoritesJid])
-        XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "withtext"), [searchText])
+        XCTAssertEqual(dataFormFieldValues(in: request.iq, named: "text"), [searchText])
         XCTAssertEqual(
             dataFormFieldValues(in: request.iq, named: "conversation-type"),
             [ClientSynchronizationManager.ConversationType.saved.rawValue]
@@ -21026,6 +22598,37 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testAnimatedLoadedSearchFinishesOnlyAfterRealScrollPositioning() {
+        let controller = makeLoadedSearchController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        controller.datasource = (0..<80).map { index in
+            makeDatasource(primary: "row-\(index)", archivedId: "archive-\(index)", messageId: "message-\(index)")
+        }
+        controller.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: controller.datasource)
+        controller.syncCurrentPage(with: ChatDatasetWindow(minIndex: 0, maxIndex: controller.datasource.count))
+        controller.messagesCollectionView.reloadData()
+        controller.view.layoutIfNeeded()
+        controller.messagesCollectionView.layoutIfNeeded()
+        controller.messagesCollectionView.setContentOffset(.zero, animated: false)
+
+        let positioned = expectation(description: "animated search anchor positioned")
+        let request = makeRequest(archivedId: "archive-45", messageId: "message-45", source: .search)
+        controller.queueOpenMessageRequest(request, hooks: ChatAnchorExecutionHooks(
+            direction: .up,
+            animatedScroll: true,
+            onFailed: { XCTFail("Loaded message must not be reported deleted") },
+            onPositioned: { positioned.fulfill() }
+        ))
+        wait(for: [positioned], timeout: 5)
+        XCTAssertEqual(controller.anchorTransactionGate.snapshot.lastTerminalOutcome, .positioned)
+        XCTAssertNil(controller.activeAnchorExecutionState)
+    }
+
+    @MainActor
     func testLoadedAnchorWaitsForForeignDatasourceLaneAndOwnsViewportUntilTerminalDrain() throws {
         let controller = makeLoadedSearchController()
         let freshness = ArchiveFreshnessToken.sessionMAM(
@@ -21469,6 +23072,7 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         transportMessageID: String? = nil,
         sourceFrom: String = "romeo@example.com",
         sourceTo: String = "owner@example.com",
+        archiveOwner: String = "owner@example.com",
         extraSourceXML: String = ""
     ) throws -> XMPPMessage {
         let resultID = resultID ?? "archive-\(index)"
@@ -21476,15 +23080,15 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         let stamp = date?.XMPPFormattedDate ?? "2026-06-04T10:00:00Z"
         let transportMessageID = transportMessageID ?? "message-\(index)"
         let deliveryTime = coherentServerTriple
-            ? "<time xmlns='https://xabber.com/protocol/delivery' by='owner@example.com' stamp='\(stamp)'/>"
+            ? "<time xmlns='https://xabber.com/protocol/delivery' by='\(archiveOwner)' stamp='\(stamp)'/>"
             : ""
         return try XMPPMessage(from: makeElement(xml: """
-        <message to='owner@example.com' from='owner@example.com'>
+        <message to='\(archiveOwner)' from='\(archiveOwner)'>
           <result xmlns='urn:xmpp:mam:2' queryid='\(queryId)' id='\(resultID)'>
             <forwarded xmlns='urn:xmpp:forward:0'>
               <message xmlns='jabber:client' from='\(sourceFrom)' to='\(sourceTo)' type='chat' id='\(transportMessageID)'>
-                <archived xmlns='urn:xmpp:mam:tmp' by='owner@example.com' id='\(stanzaID)'/>
-                <stanza-id xmlns='urn:xmpp:sid:0' by='owner@example.com' id='\(stanzaID)'/>
+                <archived xmlns='urn:xmpp:mam:tmp' by='\(archiveOwner)' id='\(stanzaID)'/>
+                <stanza-id xmlns='urn:xmpp:sid:0' by='\(archiveOwner)' id='\(stanzaID)'/>
                 \(deliveryTime)
                 <origin-id xmlns='urn:xmpp:sid:0' id='message-\(index)'/>
                 <body>\(body ?? String(index))</body>
@@ -22225,169 +23829,64 @@ final class MessageManagerQueueSynchronizationTests: XCTestCase {
         )
     }
 
-    func testQueuedRetractAndRewriteWaitForAllInteractiveChunksWithoutDrainingOrdinaryBacklog() throws {
-        let owner = "owner@example.com"
-        let interactiveQueryId = "mutation-during-interactive-query"
+    func testInvalidatedInteractiveArchiveDoesNotCommitRowsQueuedBeforeCorrection() throws {
+        let owner = "owner-\(UUID().uuidString.lowercased())@example.com"
+        let key = ArchiveConversationKey(owner: owner, jid: "romeo@example.com", conversationType: .regular)
+        let oldQuery = "before-rewrite-\(UUID().uuidString)"
+        let newQuery = "after-rewrite-\(UUID().uuidString)"
         let manager = MessageManager(withOwner: owner, activeStream: false)
-        let deleteManager = MessageDeleteManager(withOwner: owner)
         manager.unsubscribeReceiver()
-        manager.messagePersistenceChunkSize = 500
-        manager.archiveQueryIdPersistenceResolver = { $0 == interactiveQueryId }
-        manager.beginArchiveQueryBatch(
-            queryId: interactiveQueryId,
-            priority: .interactive
-        )
-        deleteManager.queuedMessageManagerResolver = { _ in manager }
+        defer { manager.unsubscribeReceiver() }
+        manager.archiveQueryIdPersistenceResolver = { $0 == oldQuery || $0 == newQuery }
 
-        for index in 1...205 {
-            manager.enqueue(try makeQueueItem(index: index))
+        manager.beginArchiveQueryBatch(queryId: oldQuery, priority: .interactive)
+        RewriteArchiveFence.register(owner: owner, queryID: oldQuery)
+        manager.receiveArchived(try makeArchivedMessage(index: 10_001, queryId: oldQuery, sourceTo: owner, archiveOwner: owner))
+        RewriteArchiveFence.invalidate(key)
+
+        let oldPageFlushed = expectation(description: "stale archive batch finished")
+        manager.sealArchiveQueryBatch(queryId: oldQuery, priority: .interactive) { summary in
+            XCTAssertEqual(summary.persistedRows, 0)
+            XCTAssertEqual(summary.failed, 1)
+            oldPageFlushed.fulfill()
         }
-        for index in 1...201 {
-            manager.receiveArchived(try makeArchivedMessage(
-                index: 10_000 + index,
-                queryId: interactiveQueryId
-            ))
+        wait(for: [oldPageFlushed], timeout: 10)
+
+        manager.beginArchiveQueryBatch(queryId: newQuery, priority: .interactive)
+        RewriteArchiveFence.register(owner: owner, queryID: newQuery)
+        manager.receiveArchived(try makeArchivedMessage(index: 10_002, queryId: newQuery, sourceTo: owner, archiveOwner: owner))
+        let newPageFlushed = expectation(description: "replacement archive batch finished")
+        manager.sealArchiveQueryBatch(queryId: newQuery, priority: .interactive) { summary in
+            XCTAssertEqual(summary.persistedRows, 1)
+            newPageFlushed.fulfill()
         }
-
-        let retract = try XMPPMessage(from: makeElement(xml: """
-        <message type='headline' from='example.com' to='\(owner)'>
-          <retract-message xmlns='https://xabber.com/protocol/rewrite#notify'
-                           conversation='romeo@example.com'
-                           type='regular'
-                           id='archive-10001'
-                           version='1'/>
-        </message>
-        """))
-        let rewrite = try XMPPMessage(from: makeElement(xml: """
-        <message type='headline' from='example.com' to='\(owner)'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify'
-                   conversation='romeo@example.com'
-                   type='regular'
-                   id='archive-10002'
-                   version='2'>
-            <message xmlns='jabber:client'
-                     from='romeo@example.com'
-                     to='\(owner)'
-                     type='chat'
-                     id='message-10002'>
-              <stanza-id xmlns='urn:xmpp:sid:0'
-                         by='\(owner)'
-                         id='archive-10002'/>
-              <origin-id xmlns='urn:xmpp:sid:0' id='message-10002'/>
-              <replaced xmlns='https://xabber.com/protocol/rewrite'
-                        stamp='2026-06-04T10:01:00Z'/>
-              <body>edited-target</body>
-            </message>
-          </replace>
-        </message>
-        """))
-
-        let firstOrdinaryChunkStarted = expectation(
-            description: "first ordinary chunk started"
-        )
-        let notificationsAccepted = expectation(
-            description: "queued mutation notifications accepted"
-        )
-        let interactiveFlushFinished = expectation(
-            description: "interactive persistence finished before mutations"
-        )
-        let allowFirstOrdinaryChunk = DispatchSemaphore(value: 0)
-        let eventsLock = NSLock()
-        var events: [String] = []
-        var didBlockFirstChunk = false
-        manager.messagePersistenceChunkObserver = { size, _ in
-            eventsLock.lock()
-            events.append("chunk:\(size)")
-            let shouldBlock = !didBlockFirstChunk
-            didBlockFirstChunk = true
-            eventsLock.unlock()
-            if shouldBlock {
-                firstOrdinaryChunkStarted.fulfill()
-                XCTAssertEqual(
-                    allowFirstOrdinaryChunk.wait(timeout: .now() + 5),
-                    .success
-                )
-            }
-        }
-        defer {
-            allowFirstOrdinaryChunk.signal()
-            manager.messagePersistenceChunkObserver = nil
-            manager.unsubscribeReceiver()
-        }
-
-        manager.subscribeReceiver()
-        wait(for: [firstOrdinaryChunkStarted], timeout: 2)
-
-        // Put both notifications ahead of the persistence pump. The legacy
-        // nil-query storeMessagesNow() executes inline here and drains all 306
-        // remaining rows before the sealed interactive request gets a turn.
-        manager.queue.async {
-            XCTAssertTrue(deleteManager.read(headline: retract))
-            XCTAssertTrue(deleteManager.read(headline: rewrite))
-            notificationsAccepted.fulfill()
-        }
-        manager.sealArchiveQueryBatch(
-            queryId: interactiveQueryId,
-            priority: .interactive
-        ) { summary in
-            XCTAssertEqual(summary.persistedRows, 201)
-            eventsLock.lock()
-            events.append("interactive-finished")
-            eventsLock.unlock()
-            interactiveFlushFinished.fulfill()
-        }
-        allowFirstOrdinaryChunk.signal()
-
-        wait(
-            for: [notificationsAccepted, interactiveFlushFinished],
-            timeout: 10
-        )
-        XCTAssertTrue(
-            waitUntil(timeout: 10) {
-                manager.performMessageQueueSync {
-                    manager.queuedMessages.isEmpty &&
-                    !manager.hasPendingMessages(forQueryId: interactiveQueryId) &&
-                    !manager.isQueuedMessagesDrainScheduled &&
-                    manager.deferredQueuedMutationPersistenceRequests.isEmpty
-                }
-            }
-        )
-
-        eventsLock.lock()
-        let recordedEvents = events
-        eventsLock.unlock()
-        XCTAssertEqual(
-            recordedEvents,
-            [
-                "chunk:100",
-                "chunk:100",
-                "chunk:100",
-                "chunk:1",
-                "interactive-finished",
-                "chunk:100",
-                "chunk:5",
-            ],
-            "queued retract/rewrite must wait for every interactive chunk and must not trigger an unscoped drain"
-        )
+        wait(for: [newPageFlushed], timeout: 10)
 
         let realm = try WRealm.safe()
         realm.refresh()
-        XCTAssertNil(
-            realm.objects(MessageStorageItem.self)
-                .filter("owner == %@ AND archivedId == %@", owner, "archive-10001")
-                .first
+        XCTAssertEqual(Array(realm.objects(MessageStorageItem.self).map(\.archivedId)), ["archive-10002"])
+    }
+
+    func testRewriteFenceSeparatesOwnersPeersAndConversationTypes() {
+        let owner = "owner-\(UUID().uuidString)@example.com"
+        let affected = ArchiveConversationKey(owner: owner, jid: "peer@example.com", conversationType: .regular)
+        let omemo = ArchiveConversationKey(owner: owner, jid: "peer@example.com", conversationType: .omemo)
+        let otherPeer = ArchiveConversationKey(owner: owner, jid: "other@example.com", conversationType: .regular)
+        let otherOwner = ArchiveConversationKey(
+            owner: "second-\(owner)", jid: "peer@example.com", conversationType: .regular
         )
-        XCTAssertEqual(
-            realm.objects(MessageStorageItem.self)
-                .filter("owner == %@ AND archivedId == %@", owner, "archive-10002")
-                .first?
-                .body,
-            "edited-target"
-        )
-        XCTAssertEqual(
-            realm.objects(MessageStorageItem.self).count,
-            405
-        )
+        RewriteArchiveFence.register(owner: owner, queryID: "before")
+        RewriteArchiveFence.invalidate(affected)
+        RewriteArchiveFence.register(owner: owner, queryID: "after")
+        RewriteArchiveFence.register(owner: owner, queryID: "before")
+
+        XCTAssertFalse(RewriteArchiveFence.permits(affected, queryIDs: ["before"]))
+        XCTAssertFalse(RewriteArchiveFence.permits(affected, queryIDs: ["untracked"]))
+        XCTAssertFalse(RewriteArchiveFence.permits(affected, queryIDs: ["before", "after"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(affected, queryIDs: ["after"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(omemo, queryIDs: ["before"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(otherPeer, queryIDs: ["before"]))
+        XCTAssertTrue(RewriteArchiveFence.permits(otherOwner, queryIDs: ["before"]))
     }
 
     func testAlreadyEnqueuedOrdinaryDrainYieldsWhenInteractiveBatchSealsBeforeExecution() throws {
@@ -26118,7 +27617,7 @@ final class ClientSynchronizationManagerTests: XCTestCase {
           <query xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
             <conversation pinned='0' stamp='1776840442469439' status='active' type='urn:xabber:xen:0' jid='notifications.redsolution.com'>
               <metadata node='https://xabber.com/protocol/rewrite'>
-                <retract version='263'/>
+                <query xmlns='https://xabber.com/protocol/rewrite' version='263'/>
               </metadata>
               <metadata node='https://xabber.com/protocol/synchronization'>
                 <unread after='1776509222888890' count='5'/>
@@ -30774,28 +32273,29 @@ final class MessageDeleteManagerRegressionTests: XCTestCase {
         XMPPIQ(from: try makeElement(xml: xml))
     }
 
-    func testSuccessfulDeleteReadClearsQueryTracking() throws {
-        let manager = MessageDeleteManager(withOwner: "owner@example.com")
-        let elementId = "RRR: success"
+    private final class RewriteTestStream: XMPPStream {
+        var sent: XMPPIQ?
+        override var isAuthenticated: Bool { true }
+        override func send(_ element: DDXMLElement) { sent = XMPPIQ(from: element) }
+    }
 
-        manager.queryIds.insert(elementId)
-        manager.itemsQuery.insert(
-            MessageDeleteManager.Item(
-                "",
-                kind: .retract,
-                messageId: "message-1",
-                iqId: elementId,
-                callback: nil
-            )
-        )
+    func testSuccessfulDeleteReadCorrelatesSenderAndCompletesOnce() throws {
+        let owner = "owner@example.com"
+        let manager = MessageDeleteManager(withOwner: owner)
+        let stream = RewriteTestStream()
+        stream.myJID = XMPPJID(string: owner + "/phone")
+        var outcomes: [Bool] = []
 
-        let iq = try makeIQ(xml: """
-        <iq type='result' id='\(elementId)'/>
-        """)
-
-        XCTAssertTrue(manager.read(withIQ: iq))
-        XCTAssertEqual(manager.queryIds.count, 0)
-        XCTAssertEqual(manager.itemsQuery.count, 0)
+        manager.deleteAllMessages(stream, jid: "romeo@example.com", conversationType: .regular) { _, success in
+            outcomes.append(success)
+        }
+        let id = try XCTUnwrap(stream.sent?.elementID)
+        let foreign = try makeIQ(xml: "<iq type='result' id='\(id)' from='attacker@example.net'/>")
+        let accepted = try makeIQ(xml: "<iq type='result' id='\(id)' from='\(owner)'/>")
+        XCTAssertFalse(manager.read(withIQ: foreign, sourceStream: stream))
+        XCTAssertTrue(manager.read(withIQ: accepted, sourceStream: stream))
+        XCTAssertFalse(manager.read(withIQ: accepted, sourceStream: stream))
+        XCTAssertEqual(outcomes, [true])
     }
 
     func testRewriteNotificationPersistsNewMediaIndexRow() throws {
@@ -30818,18 +32318,25 @@ final class MessageDeleteManagerRegressionTests: XCTestCase {
         stored.date = Date(timeIntervalSince1970: 10)
         stored.sentDate = stored.date
         stored.conversationType = .regular
+        stored.originalStanza = try XMPPMessage(from: makeElement(xml: """
+        <message xmlns='jabber:client' from='\(opponent)' to='\(owner)' type='chat' id='rewrite-media-message-1'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(archivedID)'/>
+          <body>before edit</body>
+        </message>
+        """))
         try realm.write {
             realm.add(stored, update: .modified)
+            stored.storeStanza(in: realm)
         }
 
         let sourceURL = "https://files.example.com/rewrite-photo.jpg"
         let rewrite = try XMPPMessage(from: makeElement(xml: """
-        <message type='headline' from='example.com' to='\(owner)'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify'
+        <message xmlns='jabber:client' type='headline' from='example.com' to='\(owner)'>
+          <replace xmlns='https://xabber.com/protocol/rewrite'
                    conversation='\(opponent)'
-                   type='regular'
-                   id='\(archivedID)'
                    version='2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(archivedID)'/>
+            <replacement>
             <message xmlns='jabber:client'
                      from='\(opponent)'
                      to='\(owner)'
@@ -30852,6 +32359,7 @@ final class MessageDeleteManagerRegressionTests: XCTestCase {
                 </file-sharing>
               </reference>
             </message>
+            </replacement>
           </replace>
         </message>
         """))
@@ -31879,11 +33387,12 @@ final class FavoritesFeatureTests: XCTestCase {
             archivedId: "archive-saved-delete-all-omemo"
         )
 
-        MessageDeleteManager(withOwner: owner).deleteAllMessages(
-            CapturingXMPPStream(),
+        try MessageDeleteManager.hideConversation(
+            owner: owner,
             jid: favoritesJid,
-            conversationType: .saved,
-            callback: nil
+            type: .saved,
+            through: .distantFuture,
+            in: WRealm.safe()
         )
 
         XCTAssertTrue(currentSaved.isDeleted)
@@ -31894,7 +33403,7 @@ final class FavoritesFeatureTests: XCTestCase {
         XCTAssertFalse(encrypted.isDeleted)
     }
 
-    func testSavedDeleteAllUsesServerRewriteWhenAvailable() throws {
+    func testSavedDeleteAllDeclinesUnknownArchiveAuthority() throws {
         try seedLastChat(jid: favoritesJid, conversationType: .saved)
         try seedMessage(
             opponent: favoritesJid,
@@ -31912,20 +33421,13 @@ final class FavoritesFeatureTests: XCTestCase {
             stream,
             jid: favoritesJid,
             conversationType: .saved,
-            callback: nil
+            callback: { _, success in XCTAssertFalse(success) }
         )
 
-        let iq = XMPPIQ(from: try XCTUnwrap(sentElement))
-        let retract = try XCTUnwrap(iq.element(forName: "retract-all"))
-        XCTAssertEqual(retract.attributeStringValue(forName: "conversation"), favoritesJid)
-        XCTAssertEqual(
-            retract.attributeStringValue(forName: "type"),
-            ClientSynchronizationManager.ConversationType.saved.rawValue
-        )
-        XCTAssertTrue(["0", "false"].contains(retract.attributeStringValue(forName: "symmetric") ?? ""))
+        XCTAssertNil(sentElement)
     }
 
-    func testSavedIndividualRetractUsesFavoritesConversation() throws {
+    func testSavedIndividualRetractHidesLocallyWithoutSendingToUnknownAuthority() throws {
         let message = try seedMessage(
             opponent: favoritesJid,
             conversationType: .saved,
@@ -31942,17 +33444,11 @@ final class FavoritesFeatureTests: XCTestCase {
             stream,
             primary: message.primary,
             symmetric: false,
-            callback: nil
+            callback: { _, success in XCTAssertFalse(success) }
         )
 
-        let iq = XMPPIQ(from: try XCTUnwrap(sentElement))
-        let retract = try XCTUnwrap(iq.element(forName: "retract-message"))
-        XCTAssertEqual(retract.attributeStringValue(forName: "conversation"), favoritesJid)
-        XCTAssertEqual(
-            retract.attributeStringValue(forName: "type"),
-            ClientSynchronizationManager.ConversationType.saved.rawValue
-        )
-        XCTAssertEqual(retract.attributeStringValue(forName: "id"), "archive-saved-individual-retract")
+        XCTAssertNil(sentElement)
+        XCTAssertTrue(message.isDeleted)
     }
 
     func testBuildForwardMessageTargetsFavoritesNodeAndAddsForwardReference() throws {
@@ -32155,8 +33651,11 @@ final class FavoritesFeatureTests: XCTestCase {
         let stored = try receiveSaved(try makeNestedForwardedSavedMessage())
 
         let stanzas = try favoritesManager().buildForwardMessages(for: [stored.primary])
-        let payloads = try stanzas.map { try firstForwardedPayload(in: $0) }
+        let payloads = stanzas.flatMap { stanza in
+            admittedInlineForwardReferences(in: stanza).compactMap { inlineForwardPayloadMessage(from: $0)?.message }
+        }
 
+        XCTAssertEqual(stanzas.count, 1)
         XCTAssertEqual(payloads.map(\.elementID), ["nested-original-1", "inner-nested-wrapper-1"])
         XCTAssertTrue(payloads.allSatisfy { admittedInlineForwardReferences(in: $0).isEmpty })
         XCTAssertFalse(stanzas.contains { $0.xmlString.contains("saved-nested-1") })
@@ -32165,7 +33664,7 @@ final class FavoritesFeatureTests: XCTestCase {
         let ownCarrier = try XCTUnwrap(stanzas.last)
         let ownInline = try XCTUnwrap(parseInlineMessages(
             ownCarrier, parentId: "reforward-carrier", jid: favoritesJid, owner: owner
-        ).first)
+        ).last)
         XCTAssertEqual(ownInline.body, "Nested saved forward")
     }
 
@@ -32953,6 +34452,7 @@ final class FavoritesFeatureTests: XCTestCase {
             body: "Saved media message",
             id: "saved-display-media-1",
             innerId: "inner-display-media-1",
+            innerStamp: "2026-03-24T12:34:56Z",
             innerChildren: """
             <reference xmlns='https://xabber.com/protocol/references' begin='0' end='0' type='mutable'>
               <file-sharing xmlns='https://xabber.com/protocol/files'>

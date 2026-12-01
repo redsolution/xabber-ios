@@ -23,6 +23,124 @@ import XMPPFramework
 import RealmSwift
 import CryptoKit
 
+/// One-shot, session-scoped correlation for a full synchronization query used
+/// only to recover an existing read boundary. A push or an older normal sync
+/// request cannot stand in for the query begun by the read coordinator.
+final class ClientSyncDeferredReadFrontierRequests {
+    struct Request {
+        let owner: String
+        let jid: String
+        let type: ClientSynchronizationManager.ConversationType
+        let stream: XMPPStream
+        let generation: UInt64
+        let expires: Date
+        let acknowledgedMarker: DeferredDisplayedAcknowledgedMarker?
+        let verifiedPage: ValidatedArchiveTransportPage?
+        let completion: SyncUnknownRetryScheduler.Completion?
+    }
+    private let lock = NSLock()
+    private var requests: [String: Request] = [:]
+
+    func begin(id: String, owner: String, jid: String,
+        type: ClientSynchronizationManager.ConversationType, stream: XMPPStream,
+        generation: UInt64, acknowledgedMarker: DeferredDisplayedAcknowledgedMarker? = nil,
+        verifiedPage: ValidatedArchiveTransportPage? = nil,
+        completion: SyncUnknownRetryScheduler.Completion? = nil) -> Bool {
+        guard !id.isEmpty, !owner.isEmpty, !jid.isEmpty, type == .regular, generation > 0,
+              (acknowledgedMarker == nil) == (verifiedPage == nil) else { return false }
+        if let marker = acknowledgedMarker {
+            guard marker.owner == owner, marker.jid == jid, marker.conversationType == type.rawValue,
+                  let segment = verifiedPage?.segment, segment.isVerified,
+                  segment.fingerprint == "session:\(generation)",
+                  let target = ArchiveCursor(rawValue: marker.archiveID), segment.contains(target) else { return false }
+        }
+        lock.lock(); defer { lock.unlock() }
+        requests = requests.filter { $0.value.expires > Date() }
+        guard requests[id] == nil, requests.count < 100,
+              !requests.values.contains(where: { $0.stream === stream && $0.generation == generation &&
+                  $0.owner == owner && $0.jid == jid && $0.type == type &&
+                  $0.acknowledgedMarker?.stanzaID == acknowledgedMarker?.stanzaID }) else { return false }
+        requests[id] = Request(owner: owner, jid: jid, type: type, stream: stream,
+                               generation: generation, expires: Date().addingTimeInterval(30),
+                               acknowledgedMarker: acknowledgedMarker, verifiedPage: verifiedPage,
+                               completion: completion)
+        return true
+    }
+
+    func consume(_ iq: XMPPIQ, stream: XMPPStream, generation: UInt64) -> Request? {
+        guard let id = iq.elementID, iq.iqType == .result else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard let request = requests[id], request.stream === stream,
+              request.generation == generation, request.expires > Date() else { return nil }
+        requests.removeValue(forKey: id)
+        return request
+    }
+}
+
+enum ClientSyncDeferredReadFrontierParser {
+    static func after(in iq: XMPPIQ, owner: String, jid: String,
+        type: ClientSynchronizationManager.ConversationType) -> String? {
+        guard iq.iqType == .result, type == .regular,
+              let ownerJID = XMPPJID(string: owner),
+              let peerJID = XMPPJID(string: jid), peerJID.bare == jid,
+              let query = iq.element(forName: "query", xmlns: ClientSynchronizationManager.primaryNamespace)
+                ?? iq.element(forName: "synchronization", xmlns: ClientSynchronizationManager.primaryNamespace) else { return nil }
+        if let from = iq.from, from.bare != ownerJID.bare && from.bare != ownerJID.domain { return nil }
+        if let to = iq.to, to.bare != ownerJID.bare { return nil }
+        let conversations = query.elements(forName: "conversation").filter {
+            $0.attributeStringValue(forName: "jid").flatMap(XMPPJID.init(string:))?.bare == peerJID.bare &&
+            $0.attributeStringValue(forName: "type") == type.rawValue &&
+            $0.attributeStringValue(forName: "status") != "deleted" && $0.element(forName: "deleted") == nil
+        }
+        guard conversations.count == 1 else { return nil }
+        let metadata = conversations[0].elements(forName: "metadata").filter {
+            $0.attributeStringValue(forName: "node") == ClientSynchronizationManager.primaryNamespace
+        }
+        guard metadata.count == 1 else { return nil }
+        let unread = metadata[0].elements(forName: "unread")
+        guard unread.count == 1, let after = unread[0].attributeStringValue(forName: "after"),
+              !after.isEmpty else { return nil }
+        return after
+    }
+
+    /// Sync's stanza ID and the outer MAM result cursor are distinct opaque
+    /// namespaces. Bind them through one scoped stored stanza with an explicit
+    /// owner-issued stanza-id, never by spelling or timestamp comparison.
+    static func cursor(forAfter after: String, owner: String, jid: String,
+        type: ClientSynchronizationManager.ConversationType, in realm: Realm) -> ArchiveCursor? {
+        guard !after.isEmpty, type == .regular else { return nil }
+        let candidates = realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND archivedId == %@ AND mamArchiveId != ''",
+            owner, jid, type.rawValue, after)
+        var result: ArchiveCursor?
+        for row in candidates {
+            guard !row.isInvalidated, !row.isDeleted, !row.isLocallyHiddenByReport,
+                  row.archivedId.utf8.elementsEqual(after.utf8), !row.messageId.isEmpty,
+                  let stanza = realm.object(ofType: MessageStanzaStorageItem.self,
+                    forPrimaryKey: "\(row.primary)_stanza"), stanza.owner == owner,
+                  stanza.messageId.utf8.elementsEqual(row.messageId.utf8),
+                  let root = try? DDXMLDocument(xmlString: stanza.stanza, options: 0).rootElement(),
+                  root.name == "message",
+                  let from = root.attributeStringValue(forName: "from").flatMap(XMPPJID.init(string:))?.bare,
+                  let to = root.attributeStringValue(forName: "to").flatMap(XMPPJID.init(string:))?.bare,
+                  (from == owner && to == jid) || (from == jid && to == owner) else { continue }
+            let ids = root.elements(forName: "stanza-id").filter {
+                $0.xmlns() == "urn:xmpp:sid:0" &&
+                $0.attributeStringValue(forName: "by").flatMap(XMPPJID.init(string:))?.bare == owner &&
+                $0.attributeStringValue(forName: "id")?.utf8.elementsEqual(after.utf8) == true
+            }
+            guard ids.count == 1, let cursor = ArchiveCursor(rawValue: row.mamArchiveId) else { continue }
+            let cursorRows = realm.objects(MessageStorageItem.self).filter(
+                "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND mamArchiveId == %@",
+                owner, jid, type.rawValue, cursor.rawValue)
+            guard cursorRows.count == 1 else { return nil }
+            guard result == nil else { return nil }
+            result = cursor
+        }
+        return result
+    }
+}
+
 private enum ClientSyncEventVersion {
     static func number(_ value: String?) -> UInt64? {
         guard let value else { return nil }
@@ -443,6 +561,7 @@ struct ClientSyncPageApplier {
 }
 
 class ClientSynchronizationManager: AbstractXMPPManager {
+    private let deferredReadFrontierRequests = ClientSyncDeferredReadFrontierRequests()
     private struct SyncUnreadState {
         let count: Int
         let afterId: String?
@@ -584,6 +703,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     internal var beforeApplyingSyncPayload: (() throws -> Void)?
     internal var beforePreparingSyncPage: (() -> Void)?
     internal var beforeRecordingSnapshotPush: (() -> Void)?
+    internal var didCommitUnknownReadResolution: (() -> Void)?
     internal var beforeCommittingSyncPage: (() -> Void)?
     internal var syncRequestObserver: ((SyncRequestDiagnostics) -> Void)?
     internal var initialPresenceSendAttemptObserver: (() -> Void)?
@@ -1048,6 +1168,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     private func applySyncPayload(
         conversations: [ClientSyncConversationValue],
         expectedGeneration: UInt64,
+        isAccountServer: Bool,
         isInitialServerSnapshot: Bool = false
     ) throws -> SyncPayloadApplyResult {
         try beforeApplyingSyncPayload?()
@@ -1062,8 +1183,9 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         guard materializedConversations.count == conversations.count else {
             throw SyncSessionApplyError.invalidated
         }
+        let authorityPrefix = isAccountServer ? "server:" : "unverified:"
         let fingerprints = Dictionary(uniqueKeysWithValues: materializedConversations.map {
-            (ObjectIdentifier($0), Self.syncFingerprint($0.xmlString))
+            (ObjectIdentifier($0), authorityPrefix + Self.syncFingerprint($0.xmlString))
         })
         let encryptedPrimaries = Set(zip(materializedConversations, conversations).compactMap { element, value -> String? in
             guard value.containsEncryptedWire || Self.isEncryptedSyncConversation(element) || value.lastMessageEncryption != .plaintext else { return nil }
@@ -1084,6 +1206,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         var completedBatch = false
         defer { if !completedBatch { ClientSyncPageBatch.shared.cancel(batch) } }
         var committedFingerprints: [String: String] = [:]
+        var changedArchiveHeads: Set<ArchiveConversationKey> = []
         let result = try ClientSyncPageApplier.apply(
             owner: owner,
             realm: realm,
@@ -1103,7 +1226,11 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 committedFingerprints[primary] = fingerprint
                 return true
             },
-            applyConversationState: self.applyListConversationState(_:realm:),
+            applyConversationState: { conversation, realm in
+                self.applyListConversationState(conversation, realm: realm, isAccountServer: isAccountServer) { key in
+                    changedArchiveHeads.insert(key)
+                }
+            },
             commitTransaction: { realm in
                 try self.commitSyncPageTransaction(
                     realm,
@@ -1155,6 +1282,8 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                     forPrimaryKey: primary
                   ),
                   let messageElement = Self.syncLastMessage(from: Self.syncMetadata(from: conversation)),
+                  !isHiddenRewritePreview(messageElement, jid: jid, type: conversationType,
+                                          isAccountServer: isAccountServer, in: realm),
                   let projection = LastChatListSyncPreviewParser.projection(
                     owner: owner,
                     conversationPrimary: primary,
@@ -1175,6 +1304,21 @@ class ClientSynchronizationManager: AbstractXMPPManager {
             throw SyncSessionApplyError.invalidated
         }
         routeCanonicalGroupSynchronization(from: acceptedCurrentConversations)
+        if isAccountServer, let account = AccountManager.shared.find(for: owner) {
+            let hints = acceptedCurrentConversations
+                .filter { RewriteV3.syncVersion(in: $0) != nil }
+                .map(\.xmlString)
+            if !hints.isEmpty {
+                account.action { [weak self] user, stream in
+                    guard self?.isCurrentSyncSessionGeneration(expectedGeneration) == true else { return }
+                    for xml in hints {
+                        if let conversation = try? DDXMLElement(xmlString: xml) {
+                            user.msgDeleteManager.observeSyncRewriteVersion(conversation: conversation, stream: stream)
+                        }
+                    }
+                }
+            }
+        }
         if appliedFingerprints.count > 4096 { appliedFingerprints.removeAll(keepingCapacity: true) }
         encryptedPrimaries.forEach { appliedFingerprints.removeValue(forKey: $0) }
         appliedFingerprints.merge(committedFingerprints
@@ -1188,6 +1332,16 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         }
         ClientSyncPageBatch.shared.commit(batch, changedConversationPrimaries: result.changedConversationPrimaries)
         completedBatch = true
+        if !changedArchiveHeads.isEmpty, let account = AccountManager.shared.find(for: owner) {
+            let changedHeads = changedArchiveHeads
+            Task { [weak self, weak account] in
+                guard let self, let account,
+                      self.isCurrentSyncSessionGeneration(expectedGeneration) else { return }
+                for key in changedHeads {
+                    await account.archiveEngine.syncHeadDidChange(for: key)
+                }
+            }
+        }
         if didBecomeRecentsReady { notifyStartupRecentsReadinessDidChange() }
         return SyncPayloadApplyResult(
             applySummary: result.summary
@@ -1463,7 +1617,39 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     private static func syncLastMessage(from metadata: DDXMLElement?) -> DDXMLElement? {
         guard let last = metadata?.element(forName: "last-message") else { return nil }
         let messages = SCEReceivePolicy.children(of: last, named: "message", xmlns: "jabber:client")
-        return messages.count == 1 ? messages[0] : nil
+        guard messages.count == 1, !SCEReceivePolicy.hasRewriteControl(messages[0]) else { return nil }
+        return messages[0]
+    }
+
+    private func isHiddenRewritePreview(_ element: DDXMLElement, jid: String,
+                                        type: ConversationType, isAccountServer: Bool, in realm: Realm) -> Bool {
+        if isAccountServer, let date = Self.archivedMessageDate(from: element, owner: owner),
+           MessageDeleteManager.isHiddenByLocalClear(
+                .init(owner: owner, jid: jid, conversationType: type), archivedAt: date, in: realm) {
+            return true
+        }
+        let archive = [.group, .channel].contains(type) ? jid : owner
+        if MessageDeleteManager.isHiddenByCorrection(owner: owner, conversation: jid,
+                                                      message: element, archive: archive, in: realm) { return true }
+        let target = RewriteV3.target(in: element, by: archive)
+        let origin = RewriteV3.origin(in: element)
+        guard target != nil || origin != nil else { return false }
+        let rows = realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@",
+                    owner, jid, type.rawValue)
+        let exact = target.flatMap { rows.filter("archivedId == %@", $0.id).first }
+        let matchingOrigin = origin.flatMap { origin -> MessageStorageItem? in
+            let matches = rows.filter("messageId == %@", origin)
+            guard matches.count == 1, let match = matches.first,
+                  target == nil || match.archivedId.isEmpty else { return nil }
+            return match
+        }
+        guard let stored = exact ?? matchingOrigin else { return false }
+        if stored.isDeleted { return true }
+        guard let storedEdit = stored.editDate else { return false }
+        let incomingEdit = SCEReceivePolicy.children(of: element, named: "replaced", xmlns: RewriteV3.namespace)
+            .first?.attributeStringValue(forName: "stamp")?.xmppDate
+        return incomingEdit.map { $0 < storedEdit } ?? true
     }
 
     private static func normalizedArchiveId(_ value: String?) -> String? {
@@ -1471,6 +1657,11 @@ class ClientSynchronizationManager: AbstractXMPPManager {
             return nil
         }
         return value
+    }
+
+    private func syncMessageStanzaID(_ message: XMPPMessage, jid: String) -> String? {
+        Self.normalizedArchiveId(getStanzaId(message, owner: owner) ??
+            getStanzaId(message, owner: GroupStorageKey.bareJID(jid)))
     }
 
     private func unreadState(from conversation: DDXMLElement) -> SyncUnreadState? {
@@ -1481,13 +1672,8 @@ class ClientSynchronizationManager: AbstractXMPPManager {
 
         let lastMessageArchiveId = Self.syncLastMessage(from: metadata)
             .flatMap { messageElement in
-                let message = XMPPMessage(from: messageElement)
-                let conversationJID = conversation
-                    .attributeStringValue(forName: "jid")
-                    .map { GroupStorageKey.bareJID($0) }
-                let archiveId = getStanzaId(message, owner: self.owner) ??
-                    conversationJID.flatMap { getStanzaId(message, owner: $0) }
-                return Self.normalizedArchiveId(archiveId)
+                syncMessageStanzaID(XMPPMessage(from: messageElement),
+                                    jid: conversation.attributeStringValue(forName: "jid") ?? "")
             }
 
         return SyncUnreadState(
@@ -1800,6 +1986,81 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         false
     }
     
+    /// Full, independent snapshot: never reuse an earlier in-flight sync or a
+    /// locally persisted after value as proof for a newly visible message.
+    @discardableResult
+    func requestDeferredReadFrontier(jid: String, conversationType: ConversationType,
+        generation: UInt64, acknowledgedMarker: DeferredDisplayedAcknowledgedMarker? = nil,
+        verifiedPage: ValidatedArchiveTransportPage? = nil,
+        completion: SyncUnknownRetryScheduler.Completion? = nil) -> Bool {
+        guard isAvailable, conversationType == .regular,
+              let account = AccountManager.shared.find(for: owner),
+              let target = XMPPJID(string: owner),
+              account.archiveEngineConnectionGeneration(for: account.xmppStream) == generation else { return false }
+        let stream = account.xmppStream
+        guard stream.isAuthenticated else { return false }
+        if let marker = acknowledgedMarker {
+            guard let realm = try? WRealm.safe(),
+                  DeferredDisplayedMarkerStore.matchesAcknowledgedMarker(marker, in: realm) else { return false }
+        }
+        let id = stream.generateUUID
+        guard deferredReadFrontierRequests.begin(id: id, owner: owner, jid: jid,
+            type: conversationType, stream: stream, generation: generation,
+            acknowledgedMarker: acknowledgedMarker, verifiedPage: verifiedPage, completion: completion) else { return false }
+        let query = DDXMLElement(name: "query", xmlns: Self.primaryNamespace)
+        let set = DDXMLElement(name: "set", xmlns: "http://jabber.org/protocol/rsm")
+        set.addChild(DDXMLElement(name: "max", stringValue: "500"))
+        query.addChild(set)
+        stream.send(XMPPIQ(iqType: .get, to: target, elementID: id, child: query))
+        return true
+    }
+
+    /// The IQ must arrive on the same live authenticated primary stream. The
+    /// existing entry point remains for local tests and non-witness handling.
+    func read(withIQ iq: XMPPIQ, sourceStream: XMPPStream) -> Bool {
+        guard let account = AccountManager.shared.find(for: owner),
+              account.xmppStream === sourceStream, sourceStream.isAuthenticated,
+              let generation = account.archiveEngineConnectionGeneration(for: sourceStream) else { return false }
+        if let request = deferredReadFrontierRequests.consume(iq, stream: sourceStream, generation: generation) {
+            guard request.owner == owner, isAvailable,
+                  let after = ClientSyncDeferredReadFrontierParser.after(in: iq, owner: owner,
+                    jid: request.jid, type: request.type),
+                  let realm = try? WRealm.safe(),
+                  let cursor = ClientSyncDeferredReadFrontierParser.cursor(forAfter: after, owner: owner,
+                    jid: request.jid, type: request.type, in: realm),
+                  AccountManager.shared.find(for: owner) === account,
+                  account.archiveEngineConnectionGeneration(for: sourceStream) == generation else {
+                request.completion?(.retry)
+                return true
+            }
+            if let marker = request.acknowledgedMarker, let page = request.verifiedPage {
+                do {
+                    var resolvedCount = 0
+                    try realm.write {
+                        guard AccountManager.shared.find(for: owner) === account,
+                              account.archiveEngineConnectionGeneration(for: sourceStream) == generation else { return }
+                        resolvedCount = SyncUnknownReadResolver.resolve(marker: marker, page: page,
+                            after: cursor, generation: generation, in: realm)
+                    }
+                    if resolvedCount > 0 {
+                        didCommitUnknownReadResolution?()
+                        DeferredDisplayedMarkerCoordinator.shared.kickPending(owner: owner)
+                    }
+                } catch {
+                    DDLogDebug("Unable to resolve acknowledged read membership: \(error.localizedDescription)")
+                }
+                let remaining = !realm.objects(MessageStorageItem.self).filter(
+                    "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND isRead == true AND liveUnreadMembershipUnknown == true",
+                    owner, request.jid, request.type.rawValue).isEmpty
+                request.completion?(remaining ? .retry : .resolved)
+            }
+            DeferredDisplayedMarkerCoordinator.shared.noteProvenXabberReadFrontier(owner: owner,
+                jid: request.jid, conversationType: request.type, generation: generation, cursor: cursor)
+            return true
+        }
+        return read(withIQ: iq)
+    }
+
     override func read(withIQ iq: XMPPIQ) -> Bool {
         switch true {
         case readPush(iq): return true
@@ -1822,11 +2083,13 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         }
 
         let expectedGeneration = currentSyncSessionGeneration()
-        let conversations = prepareSyncConversations(query, serverContext: syncServerContext(for: iq))
+        let serverContext = syncServerContext(for: iq)
+        let conversations = prepareSyncConversations(query, serverContext: serverContext)
         do {
             let applyResult = try applySyncPayload(
                 conversations: conversations,
-                expectedGeneration: expectedGeneration
+                expectedGeneration: expectedGeneration,
+                isAccountServer: serverContext == .accountServer
             )
             guard isCurrentSyncSessionGeneration(expectedGeneration) else {
                 return true
@@ -1860,7 +2123,9 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     
     private final func applyListConversationState(
         _ conversation: DDXMLElement,
-        realm: Realm
+        realm: Realm,
+        isAccountServer: Bool,
+        archiveHeadChanged: (ArchiveConversationKey) -> Void
     ) -> Bool {
         guard let jid = conversation.attributeStringValue(forName: "jid"),
               jid.isNotEmpty else {
@@ -1968,9 +2233,11 @@ class ClientSynchronizationManager: AbstractXMPPManager {
             afterId: nil,
             lastMessageArchiveId: nil
         )
-        // XEP-SYNC owns the list counter, but it must not rewrite runtime
-        // message buckets. Live ingress will build new runtime contribution
-        // state after this authoritative list snapshot.
+        // The snapshot owns the displayed aggregate. Retain ambiguous live
+        // rows separately until their membership is proven, so a later exact
+        // read cannot accidentally subtract the same message twice.
+        LastChatUnreadCounter.preserveUnresolvedLiveRowsForSnapshot(
+            owner: owner, jid: jid, conversationType: conversationType, in: realm)
         instance.syncUnreadCount = unread.count
         instance.syncUnreadAfterId = unread.afterId
         instance.syncSnapshotLastArchiveId = unread.lastMessageArchiveId
@@ -1986,13 +2253,40 @@ class ClientSynchronizationManager: AbstractXMPPManager {
             .element(forName: "delivered")?
             .attributeStringValue(forName: "id")
 
-        let messageElement = Self.syncLastMessage(from: metadata)
+        let messageElement = Self.syncLastMessage(from: metadata).flatMap {
+            isHiddenRewritePreview($0, jid: jid, type: conversationType, isAccountServer: isAccountServer, in: realm) ? nil : $0
+        }
         let syncStamp = conversation.attributeDoubleValue(forName: "stamp")
         if let messageElement {
             let message = XMPPMessage(from: messageElement)
             let previousLastMessageID = instance.lastMessageId
-            instance.lastMessageId = getOriginId(message) ??
-                message.elementID ??
+            let originID = Self.normalizedArchiveId(getOriginId(message)) ??
+                Self.normalizedArchiveId(message.elementID)
+            let stanzaID = syncMessageStanzaID(message, jid: jid)
+            if isAccountServer, stanzaID != nil || originID != nil {
+                let previousHead = instance.archiveSyncHead
+                if let previousHead, previousHead.refersToSameMessage(stanzaID: stanzaID, messageID: originID) {
+                    let head = ChatArchiveSyncHead(stanzaID: stanzaID ?? previousHead.stanzaID,
+                        messageID: originID ?? previousHead.messageID,
+                        awaitsFirstPage: previousHead.awaitsFirstPage, revision: previousHead.revision)
+                    if head != previousHead { instance.archiveSyncHead = head }
+                } else {
+                    let key = ArchiveConversationKey(owner: owner, jid: jid, conversationType: conversationType)
+                    var head = ChatArchiveSyncHead(stanzaID: stanzaID, messageID: originID,
+                        awaitsFirstPage: true)
+                    // Live MAM may already have proved this exact head. This
+                    // check decides readiness only; it cannot grant a scope.
+                    head.awaitsFirstPage = !RealmArchiveCoverageRepository.hasProvenFirstPage(
+                        for: key, matching: head, in: realm)
+                    instance.archiveSyncHead = head
+                    instance.isSynced = !head.awaitsFirstPage
+                    instance.isInitialArchiveLoaded = !head.awaitsFirstPage
+                    if head.awaitsFirstPage {
+                        archiveHeadChanged(key)
+                    }
+                }
+            }
+            instance.lastMessageId = originID ??
                 getStanzaId(message, owner: owner) ??
                 ""
             if let messageDate = Self.archivedMessageDate(
@@ -2281,6 +2575,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 let applyResult = try self.applySyncPayload(
                     conversations: page.conversations,
                     expectedGeneration: expectedGeneration,
+                    isAccountServer: serverContext == .accountServer,
                     isInitialServerSnapshot: trackedRequest.diagnostics.after == nil && serverContext == .accountServer
                 )
                 guard self.isCurrentSyncSessionGeneration(expectedGeneration) else {

@@ -22,6 +22,21 @@ import Foundation
 import UIKit
 import Punycode
 
+/// Validation for URLs supplied by interactive bot buttons.
+enum BotButtonURLPolicy {
+    static func validatedURL(_ value: String) -> URL? {
+        guard !value.isEmpty,
+              value.rangeOfCharacter(from: .controlCharacters) == nil,
+              let components = URLComponents(string: value),
+              components.scheme?.lowercased() == "https",
+              components.user == nil,
+              components.password == nil,
+              let host = components.host, !host.isEmpty,
+              let url = components.url else { return nil }
+        return url
+    }
+}
+
 extension ChatViewController: MessageLabelDelegate {
     
     func didSelectAddress(_ addressComponents: [String : String]) {

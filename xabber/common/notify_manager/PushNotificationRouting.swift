@@ -634,7 +634,7 @@ enum LocalMessageNotificationPreviewFactory {
         )
     }
 
-    private static func canonicalConversationType(
+    internal static func canonicalConversationType(
         _ rawValue: String,
         parsedType: String?
     ) -> String {
@@ -768,9 +768,9 @@ enum PushNotificationArchiveParser {
         // A typed hint cannot turn a call or destructive server control into a visible headline.
         guard !nodes.contains(where: {
             ["propose", "accept", "reject", "retract", "proceed", "finish", "displayed"].contains($0.localName ?? "")
+                || ($0.localName == "webapp-launch" && $0.uri == "https://xabber.com/protocol/webapp")
                 || ($0.localName == "revoke" && $0.uri == "https://xabber.com/protocol/devices")
-                || (["replace", "retract-message", "retract-user", "retract-all"].contains($0.localName ?? "")
-                    && ["https://xabber.com/protocol/rewrite", "https://xabber.com/protocol/rewrite#notify"].contains($0.uri ?? ""))
+                || SCEReceivePolicy.isRewriteControl($0)
         }) else { return nil }
         let invites = nodes.filter { $0.localName == "invite" }
         let trusts = nodes.filter { $0.localName == "trust" }
@@ -799,6 +799,7 @@ enum PushNotificationArchiveParser {
 
     static func parseArchivedMessage(_ archiveMessage: DDXMLElement, owner: String,
                                      archiveResultID: String? = nil) -> PushNotificationPreview? {
+        guard !SCEReceivePolicy.hasRewriteControl(archiveMessage) else { return nil }
         // A transport wrapper cannot hide ciphertext carried by its parent.
         // Only an authenticated app projection may expose such content.
         if SCEReceivePolicy.hasOMEMO2(archiveMessage) {
@@ -809,6 +810,12 @@ enum PushNotificationArchiveParser {
             return nil
         }
         let message = envelope.message
+        guard !SCEReceivePolicy.hasRewriteControl(message) else { return nil }
+        if directChildren(of: message).contains(where: {
+            $0.localName == "webapp-launch" && $0.uri == "https://xabber.com/protocol/webapp"
+        }) {
+            return nil
+        }
         if SCEReceivePolicy.hasOMEMO2(message) {
             return parseVisibleMessage(message, archiveMessage: archiveMessage, owner: owner,
                                        timestamp: envelope.timestamp, unverifiedOMEMO: true, archiveResultID: archiveResultID)
@@ -846,7 +853,9 @@ enum PushNotificationArchiveParser {
     }
 
     fileprivate static func parseVerifiedProjection(_ projection: DDXMLElement, owner: String) -> PushNotificationPreview? {
-        guard let envelope = messageEnvelope(in: projection) else { return nil }
+        guard !SCEReceivePolicy.hasRewriteControl(projection),
+              let envelope = messageEnvelope(in: projection),
+              !SCEReceivePolicy.hasRewriteControl(envelope.message) else { return nil }
         return parseVisibleMessage(envelope.message, archiveMessage: projection, owner: owner,
                                    timestamp: envelope.timestamp)
     }
@@ -856,7 +865,8 @@ enum PushNotificationArchiveParser {
         guard depth < 3, notifications.count == 1, let notification = notifications.first,
               let forwarded = forwardedElement(in: notification),
               let innerMessage = forwardedMessage(in: forwarded),
-              let innerEnvelope = messageEnvelope(in: innerMessage) else { return nil }
+              let innerEnvelope = messageEnvelope(in: innerMessage),
+              !SCEReceivePolicy.hasRewriteControl(innerEnvelope.message) else { return nil }
         let hasNestedTransport = innerEnvelope.message.children(named: "notification", xmlns: XMLNS.xen).contains {
             SCEReceivePolicy.hasOMEMO2($0) || !$0.children(named: "forwarded").isEmpty
         }

@@ -40,16 +40,16 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
         )
     }
 
-    func testDefaultPreparationGuardRunsAfterFirstFrameFallbackDeadline() {
+    func testDefaultPreparationGuardRunsAfterCommittedFirstFrameDeadline() {
         XCTAssertGreaterThan(
             LastChatsNavigationSingleFlightCoordinator.defaultPreparationTimeout,
             StackedNavigationPresentationTimingPolicy
-                .asynchronousPreparationFallbackDelay,
-            "the outer navigation guard must not cancel the 450-ms destination fallback before it commits skeleton"
+                .committedFirstFramePreparationDeadline,
+            "the destination must cancel and report failure before its navigation token is retired"
         )
         XCTAssertLessThanOrEqual(
             LastChatsNavigationSingleFlightCoordinator.defaultPreparationTimeout,
-            1,
+            6,
             "the outer guard remains a short emergency bound"
         )
     }
@@ -1052,6 +1052,8 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             })
             defer { releaseForegroundNavigationHost(host) }
             let navigationController = host.navigationController
+            let controlledDestination = ControlledExpandedSplitChatViewController()
+            controller.compactChatDestinationFactory = { controlledDestination }
             let request = makeExactNotificationRequest(
                 target: romeo,
                 archivedId: "archive-initial-deferred"
@@ -1096,23 +1098,13 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             XCTAssertFalse(accepted)
             let destination = try XCTUnwrap(preparedDestination)
             XCTAssertEqual(ownedOpenMessageRequest(in: destination), request)
-            switch try XCTUnwrap(controller.chatNavigationSingleFlight.state?.phase) {
-            case .preparing:
-                XCTAssertTrue(
-                    controller.retainedCompactChatNavigationDestination?.controller === destination
-                )
-                XCTAssertEqual(navigationController.viewControllers.count, 1)
-            case .presented:
-                XCTAssertNil(controller.retainedCompactChatNavigationDestination)
-                XCTAssertEqual(navigationController.viewControllers.count, 2)
-                XCTAssertTrue(navigationController.topViewController === destination)
-            case .pushing:
-                XCTAssertTrue(
-                    controller.retainedCompactChatNavigationDestination?.controller === destination
-                )
-                XCTAssertEqual(navigationController.viewControllers.count, 2)
-                XCTAssertTrue(navigationController.topViewController === destination)
-            }
+            XCTAssertEqual(controller.chatNavigationSingleFlight.state?.phase, .preparing)
+            XCTAssertTrue(
+                controller.retainedCompactChatNavigationDestination?.controller === destination
+            )
+            XCTAssertEqual(navigationController.viewControllers.count, 1)
+            XCTAssertTrue(scheduled.isEmpty)
+            controlledDestination.releaseNextPreparation()
 
             XCTAssertTrue(waitUntil {
                 controller.chatNavigationSingleFlight.state?.phase == .presented &&
@@ -1120,7 +1112,7 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
                     scheduled.count == 1
             })
             simulateCommittedStableChatOpenPresentation(on: destination)
-            scheduled.removeFirst()()
+            try XCTUnwrap(scheduled.first)()
             wait(for: [retried], timeout: 1)
             XCTAssertEqual(retryCount, 1)
             XCTAssertTrue(retryAccepted)
@@ -1131,6 +1123,75 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             XCTAssertEqual(navigationController.viewControllers.count, 2)
             XCTAssertTrue(navigationController.topViewController === destination)
             controller.resetChatNavigationTransaction(cancelled: true)
+        }
+    }
+
+    @MainActor
+    func testCompactChatStaysOnSourcePastLegacyFallbackUntilLocalRowsCommit() throws {
+        try withInterfaceType(.tabs) {
+            let previousConfiguration = Realm.Configuration.defaultConfiguration
+            Realm.Configuration.defaultConfiguration = .init(
+                inMemoryIdentifier: "GuardedCompactFirstFrame-\(UUID())"
+            )
+            defer { Realm.Configuration.defaultConfiguration = previousConfiguration }
+            let realm = try WRealm.safe()
+            let (host, controller) = try makeForegroundNavigationHost(rootFactory: {
+                LastChatsViewController()
+            })
+            let destination = ChatViewController()
+            defer {
+                controller.resetChatNavigationTransaction(cancelled: true)
+                releaseForegroundNavigationHost(host)
+                destination.performTerminalChatResourceTeardownForTesting()
+            }
+            controller.compactChatDestinationFactory = { destination }
+            let releaseMapping = DispatchSemaphore(value: 0)
+            destination.datasetMappingQueue.async(flags: .barrier) {
+                _ = releaseMapping.wait(timeout: .now() + 5)
+            }
+            defer { releaseMapping.signal() }
+
+            XCTAssertTrue(controller.stackNewChat(
+                owner: romeo.owner,
+                jid: romeo.jid,
+                conversationType: romeo.conversationType,
+                openMessageRequest: nil,
+                navigationSource: .standard
+            ))
+
+            let legacyDeadlinePassed = expectation(description: "legacy fallback deadline passed")
+            DispatchQueue.main.asyncAfter(deadline: .now() +
+                StackedNavigationPresentationTimingPolicy.asynchronousPreparationFallbackDelay + 0.05) {
+                legacyDeadlinePassed.fulfill()
+            }
+            wait(for: [legacyDeadlinePassed], timeout: 2)
+            XCTAssertEqual(controller.chatNavigationSingleFlight.state?.phase, .preparing)
+            XCTAssertTrue(host.navigationController.topViewController === controller)
+            XCTAssertTrue(destination.datasource.isEmpty)
+
+            let row = MessageStorageItem()
+            row.primary = "compact-first-frame"
+            row.owner = romeo.owner
+            row.opponent = romeo.jid
+            row.conversationType = romeo.conversationType
+            row.messageId = row.primary
+            row.archivedId = "1000"
+            row.mamArchiveId = row.archivedId
+            row.body = "The first visible message"
+            row.legacyBody = row.body
+            row.date = Date(timeIntervalSince1970: 1000)
+            row.sentDate = row.date
+            row.historyPositionOrdinal = 1
+            try realm.write { realm.add(row) }
+            releaseMapping.signal()
+
+            XCTAssertTrue(waitUntil(timeout: 2) {
+                controller.chatNavigationSingleFlight.state?.phase == .presented &&
+                    host.navigationController.topViewController === destination
+            })
+            XCTAssertEqual(destination.datasource.last(where: { !$0.isFakeMessage })?.primary, row.primary)
+            XCTAssertEqual(destination.messagesCollectionView.numberOfSections, destination.datasource.count)
+            XCTAssertFalse(destination.showSkeletonObserver.value)
         }
     }
 
@@ -2188,6 +2249,8 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
     func testInactiveSupplementaryActivationStillRequiresForegroundKeyWindowAndActualModalTransitionGuards() throws {
         let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
         defer { releaseForegroundExpandedSplitHost(host) }
+        let controlledDestination = ControlledExpandedSplitChatViewController()
+        host.controller.expandedSplitChatDestinationFactory = { controlledDestination }
         let supplementaryNavigation = try XCTUnwrap(
             host.controller.navigationController
         )
@@ -2223,6 +2286,7 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             navigationSource: .notification,
             configure: nil
         ))
+        controlledDestination.releaseNextPreparation()
         XCTAssertTrue(waitUntil {
             host.controller.expandedSplitChatNavigationTransaction?.phase ==
                 .waitingForEligibility
@@ -2273,6 +2337,8 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
     func testPersistentGuardRejectionCoalescesOnePendingIntentAndPerformsZeroRecursivePreparation() throws {
         let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
         defer { releaseForegroundExpandedSplitHost(host) }
+        let controlledDestination = ControlledExpandedSplitChatViewController()
+        host.controller.expandedSplitChatDestinationFactory = { controlledDestination }
         let coveringModal = UIViewController()
         host.detailNavigationController.present(coveringModal, animated: false)
         defer { coveringModal.dismiss(animated: false) }
@@ -2300,6 +2366,7 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             openMessageRequest: request,
             navigationSource: .notification
         ))
+        controlledDestination.releaseNextPreparation()
         XCTAssertTrue(waitUntil {
             host.controller.expandedSplitChatNavigationTransaction?.phase ==
                 .waitingForEligibility
@@ -2320,6 +2387,7 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
 
         XCTAssertEqual(attempts, [false])
+        XCTAssertEqual(controlledDestination.preparationCount, 1)
         XCTAssertEqual(retryDispatchCount, 0)
         XCTAssertEqual(effects.deliveryCount(for: request), 1)
         XCTAssertTrue(
@@ -2333,6 +2401,8 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
     func testProductionShowStackedOwnsExpandedSplitPresentationAndNativeCompletion() throws {
         let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
         defer { releaseForegroundExpandedSplitHost(host) }
+        let controlledDestination = ControlledExpandedSplitChatViewController()
+        host.controller.expandedSplitChatDestinationFactory = { controlledDestination }
         var attempts: [Bool] = []
         var stableAcknowledgementCount = 0
         var scheduled: [() -> Void] = []
@@ -2368,6 +2438,15 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             openMessageRequest: request,
             navigationSource: .notification
         ))
+        XCTAssertEqual(
+            host.controller.expandedSplitChatNavigationTransaction?.phase,
+            .preparing
+        )
+        XCTAssertTrue(
+            host.splitViewController.viewController(for: .secondary)
+                === host.detailNavigationController
+        )
+        controlledDestination.releaseNextPreparation()
 
         XCTAssertTrue(waitUntil(timeout: 2) {
             let secondary = host.splitViewController.viewController(for: .secondary)
@@ -2383,7 +2462,7 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             installedSecondary.topViewController as? ChatViewController
         )
         simulateCommittedStableChatOpenPresentation(on: destination)
-        scheduled.removeFirst()()
+        try XCTUnwrap(scheduled.first)()
         XCTAssertTrue(waitUntil { stableAcknowledgementCount == 1 })
         XCTAssertEqual(attempts, [false])
         XCTAssertEqual(stableAcknowledgementCount, 1)
@@ -2401,6 +2480,8 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
         )
         let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
         defer { releaseForegroundExpandedSplitHost(host) }
+        let controlledDestination = ControlledExpandedSplitChatViewController()
+        host.controller.expandedSplitChatDestinationFactory = { controlledDestination }
         let previousSecondary = host.splitViewController.viewController(
             for: .secondary
         )
@@ -2456,6 +2537,15 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             navigationSource: .notification,
             configure: nil
         ))
+        XCTAssertEqual(
+            host.controller.expandedSplitChatNavigationTransaction?.phase,
+            .preparing
+        )
+        XCTAssertTrue(
+            host.splitViewController.viewController(for: .secondary)
+                === previousSecondary
+        )
+        controlledDestination.releaseNextPreparation()
 
         XCTAssertTrue(waitUntil(timeout: 2) {
             let secondary = host.splitViewController.viewController(
@@ -2472,7 +2562,7 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
                 as? ChatViewController
         )
         simulateCommittedStableChatOpenPresentation(on: destination)
-        scheduled.removeFirst()()
+        try XCTUnwrap(scheduled.first)()
         XCTAssertTrue(waitUntil { stableAcknowledgementCount == 1 })
         XCTAssertEqual(presentationAttempts, [false])
         XCTAssertEqual(stableAcknowledgementCount, 1)
@@ -3086,6 +3176,8 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
     func testExpandedSplitPreparationDoesNotCommitDuringSecondaryNavigationTransitionOrModal() throws {
         let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
         defer { releaseForegroundExpandedSplitHost(host) }
+        let controlledDestination = ControlledExpandedSplitChatViewController()
+        host.controller.expandedSplitChatDestinationFactory = { controlledDestination }
         let transitionDelegate = SlowModalTransitioningDelegate(
             duration: 1.25
         )
@@ -3115,6 +3207,7 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             ),
             navigationSource: .notification
         ))
+        controlledDestination.releaseNextPreparation()
         XCTAssertTrue(waitUntil(timeout: 1) {
             host.controller.expandedSplitChatNavigationTransaction?.phase ==
                 .waitingForEligibility

@@ -110,7 +110,11 @@ extension MessageManager {
         let archiveCursorID: String
         let isDeleted: Bool
         let outcome: ArchivePersistenceOutcome
+        var scheduledDeliveryID: String? = nil
         var logicalDuplicateProof: ArchiveLogicalDuplicateProof? = nil
+        var isLiveIncomingForTimeline = false
+        var liveIncomingConnectionGeneration: UInt64?
+        var resolvedPendingLocalDeletion = false
     }
 
     private func updateArchivePersistenceSummary(
@@ -146,6 +150,7 @@ extension MessageManager {
                             summary.updatedExisting += 1
                         case .skipped:
                             summary.skipped += 1
+                            if item.isDeleted { summary.recordSkippedArchiveId(item.archiveCursorID) }
                         case .logicalDuplicate:
                             if let proof = item.logicalDuplicateProof,
                                Data(proof.queryID.utf8) == Data(queryId.utf8) {
@@ -178,12 +183,37 @@ extension MessageManager {
                 }
             }
         }
-        guard let account = AccountManager.shared.find(for: owner) else { return }
+        if outcomes.contains(where: { $0.resolvedPendingLocalDeletion }) {
+            AccountManager.shared.find(for: owner)?.action { account, stream in
+                account.msgDeleteManager.drainPendingLocalDeletes(stream)
+            }
+        }
+        let account = AccountManager.shared.find(for: owner)
+        let incomingRows = outcomes.filter {
+            $0.isLiveIncomingForTimeline && $0.queryIds.isEmpty &&
+                ($0.outcome == .savedNew || $0.outcome == .updatedExisting) && !$0.isDeleted &&
+                $0.liveIncomingConnectionGeneration != nil
+        }
+        let incomingByGeneration = Dictionary(grouping: incomingRows) { $0.liveIncomingConnectionGeneration! }
+        if let account, !incomingByGeneration.isEmpty {
+            Task { [archiveEngine = account.archiveEngine] in
+                for (generation, generationRows) in incomingByGeneration {
+                    let byConversation = Dictionary(grouping: generationRows) {
+                        ArchiveConversationKey(owner: $0.owner, jid: $0.opponent, conversationType: $0.conversationType)
+                    }
+                    for (conversation, rows) in byConversation {
+                        await archiveEngine.liveIncomingDidPersist(ChatTimelineLiveIncomingAdmission(
+                            conversation: conversation, primaryIDs: rows.map(\.primaryID),
+                            connectionGeneration: generation
+                        ))
+                    }
+                }
+            }
+        }
         let liveRows = outcomes.filter {
             $0.queryIds.isEmpty &&
                 ($0.outcome == .savedNew || $0.outcome == .updatedExisting) &&
-                !$0.isDeleted &&
-                ArchiveCursor(rawValue: $0.archiveCursorID) != nil
+                !$0.isDeleted
         }
         liveRows.forEach { row in
             let conversation = ArchiveConversationKey(
@@ -191,6 +221,13 @@ extension MessageManager {
                 jid: row.opponent,
                 conversationType: row.conversationType
             )
+            if let id = row.scheduledDeliveryID {
+                localOutgoingAdmissionPublisher(.init(
+                    conversation: conversation, primaryID: row.primaryID,
+                    source: .scheduledDelivery(id: id)
+                ))
+            }
+            guard ArchiveCursor(rawValue: row.archiveCursorID) != nil, let account else { return }
             Task { [archiveEngine = account.archiveEngine] in
                 await archiveEngine.liveMessageDidPersist(
                     conversation: conversation,
@@ -370,11 +407,15 @@ extension MessageManager {
                 guard let stored = realm.object(
                     ofType: MessageStorageItem.self,
                     forPrimaryKey: primary
-                ) else {
+                ), stored.outgoing,
+                   stored.systemMetadata?[XMPPMessageScheduleManager.metadataKey] != nil else {
                     return nil
                 }
                 let detached = MessageStorageItem()
                 detached.owner = stored.owner
+                detached.opponent = stored.opponent
+                detached.outgoing = stored.outgoing
+                detached.conversationType = stored.conversationType
                 detached.systemMetadata = stored.systemMetadata
                 return detached
             }
@@ -1243,6 +1284,10 @@ extension MessageManager {
                 lhs.queryId == rhs.queryId &&
                 lhs.mamResultID == rhs.mamResultID &&
                 lhs.isMAMArchiveResult == rhs.isMAMArchiveResult &&
+                lhs.verifiedRewriteArchive == rhs.verifiedRewriteArchive &&
+                lhs.liveIncomingConnectionGeneration == rhs.liveIncomingConnectionGeneration &&
+                lhs.liveIncomingIngressKind == rhs.liveIncomingIngressKind &&
+                lhs.scheduledDeliveryID == rhs.scheduledDeliveryID &&
                 lhs.encryption == rhs.encryption &&
                 lhs.authenticatedSender == rhs.authenticatedSender
         }
@@ -1252,6 +1297,7 @@ extension MessageManager {
         var message: XMPPMessage
         let encryption: MessageEncryptionProvenance
         let authenticatedSender: OMEMOAuthenticatedSender?
+        let scheduledDeliveryID: String?
         var state: MessageStorageItem.MessageSendingState = MessageStorageItem.MessageSendingState.none
         var originalFrom: String = ""
         var archivedFrom: String? = nil
@@ -1261,13 +1307,16 @@ extension MessageManager {
         var queryId: String? = nil
         var mamResultID: String? = nil
         var isMAMArchiveResult: Bool = false
+        var verifiedRewriteArchive: String?
         var groupchatUserCard: DDXMLElement? = nil
         var readDate: Date? = nil
         var messageId: String? = nil
         var shouldPersistArchiveQueryId: Bool = false
         var countsAsRuntimeUnread: Bool = false
+        let liveIncomingConnectionGeneration: UInt64?
+        let liveIncomingIngressKind: String
         
-        init(_ message: XMPPMessage, messageId: String?, archivedFrom: String?, isRead: Bool, date: Date, state: MessageStorageItem.MessageSendingState, forceUnreadState: Bool? = nil, clientSyncMessage: Bool = false, queryId: String?, mamResultID: String? = nil, isMAMArchiveResult: Bool = false, shouldPersistArchiveQueryId: Bool = false, countsAsRuntimeUnread: Bool = false, groupchatUserCard: DDXMLElement? = nil, readDate: Date? = nil, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+        init(_ message: XMPPMessage, messageId: String?, archivedFrom: String?, isRead: Bool, date: Date, state: MessageStorageItem.MessageSendingState, forceUnreadState: Bool? = nil, clientSyncMessage: Bool = false, queryId: String?, mamResultID: String? = nil, isMAMArchiveResult: Bool = false, shouldPersistArchiveQueryId: Bool = false, countsAsRuntimeUnread: Bool = false, liveIncomingConnectionGeneration: UInt64? = nil, liveIncomingIngressKind: String = "", groupchatUserCard: DDXMLElement? = nil, readDate: Date? = nil, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, scheduledDeliveryID: String? = nil) {
             if SCEReceivePolicy.hasOMEMO2(message), !encryption.isAuthenticated {
                 self.message = XMPPMessage(from: SCEReceivePolicy.sanitized(message, content: nil))
                 self.encryption = encryption.isEncrypted ? encryption : .unverifiedOMEMO
@@ -1276,6 +1325,7 @@ extension MessageManager {
                 self.encryption = encryption
             }
             self.authenticatedSender = self.encryption == .authenticatedSCE(profile: .omemo2) ? authenticatedSender : nil
+            self.scheduledDeliveryID = scheduledDeliveryID
             self.archivedFrom = archivedFrom
             self.isRead = isRead
             self.date = date
@@ -1288,6 +1338,8 @@ extension MessageManager {
             self.isMAMArchiveResult = isMAMArchiveResult
             self.shouldPersistArchiveQueryId = shouldPersistArchiveQueryId
             self.countsAsRuntimeUnread = countsAsRuntimeUnread
+            self.liveIncomingConnectionGeneration = liveIncomingConnectionGeneration
+            self.liveIncomingIngressKind = liveIncomingIngressKind
             self.readDate = readDate
             self.messageId = messageId
         }
@@ -1298,6 +1350,10 @@ extension MessageManager {
             hasher.combine(queryId)
             hasher.combine(mamResultID)
             hasher.combine(isMAMArchiveResult)
+            hasher.combine(verifiedRewriteArchive)
+            hasher.combine(liveIncomingConnectionGeneration)
+            hasher.combine(liveIncomingIngressKind)
+            hasher.combine(scheduledDeliveryID)
             hasher.combine(encryption)
             hasher.combine(authenticatedSender)
         }
@@ -1550,7 +1606,9 @@ extension MessageManager {
         receiveArchived(message, encryption: .plaintext)
     }
 
-    public func receiveArchived(_ message: XMPPMessage, encryption: MessageEncryptionProvenance, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+    public func receiveArchived(_ message: XMPPMessage, encryption: MessageEncryptionProvenance,
+                                authenticatedSender: OMEMOAuthenticatedSender? = nil,
+                                verifiedRewriteArchive: String? = nil) {
         guard isArchivedMessage(message) else {
             return
         }
@@ -1611,7 +1669,7 @@ extension MessageManager {
 
             let shouldPersistArchiveQueryId =
                 self.shouldPersistArchiveQueryId(queryId)
-            let didQueue = enqueue(MessageQueueItem(
+            let item = MessageQueueItem(
                 archivedMessage,
                 messageId: getOriginId(archivedMessage),
                 archivedFrom: message.from?.bare,
@@ -1628,7 +1686,9 @@ extension MessageManager {
                     shouldPersistArchiveQueryId,
                 encryption: encryption,
                 authenticatedSender: authenticatedSender
-            ))
+            )
+            item.verifiedRewriteArchive = verifiedRewriteArchive
+            let didQueue = enqueue(item)
             if didQueue {
                 self.updateArchivePersistenceSummary(for: queryId) { summary in
                     summary.queued += 1
@@ -1637,11 +1697,23 @@ extension MessageManager {
         }
     }
     
-    public func receiveCarbon(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+    public func receiveCarbon(
+        _ message: XMPPMessage,
+        encryption: MessageEncryptionProvenance = .plaintext,
+        authenticatedSender: OMEMOAuthenticatedSender? = nil,
+        authenticatedScheduleDelivery: Bool = false
+    ) {
         if let messageBare = getCarbonCopyMessageContainer(message) {
             if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(messageBare)),
                routeCanonicalGroupMessage(message) == .consumed { return }
             guard let receivedDate = getReceivedMessageDate(message, owner: owner) else { return }
+            let scheduledDeliveryID: String?
+            if authenticatedScheduleDelivery, message.from?.full == owner,
+               messageBare.from?.full == owner, let peer = messageBare.to?.bare, peer != owner {
+                scheduledDeliveryID = XMPPMessageScheduleManager.deliveredMarker(from: messageBare)?.id
+            } else {
+                scheduledDeliveryID = nil
+            }
             enqueue(MessageQueueItem(messageBare,
                                      messageId: getOriginId(messageBare),
                                      archivedFrom: messageBare.from?.bare,
@@ -1650,7 +1722,8 @@ extension MessageManager {
                                      state: .sended,
                                      queryId: getMAMQueryId(message),
                                      encryption: encryption,
-                                     authenticatedSender: authenticatedSender))
+                                     authenticatedSender: authenticatedSender,
+                                     scheduledDeliveryID: scheduledDeliveryID))
 //            do {
 //                let conversationType = conversationTypeByMessage(message)
 //                let realm = try WRealm.safe()
@@ -1680,7 +1753,7 @@ extension MessageManager {
         }
     }
     
-    public func receiveCarbonForwarded(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+    public func receiveCarbonForwarded(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, liveIncomingConnectionGeneration: UInt64? = nil) {
         if let messageBare = getCarbonForwardedMessageContainer(message) {
             if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(messageBare)),
                routeCanonicalGroupMessage(message) == .consumed { return }
@@ -1693,12 +1766,14 @@ extension MessageManager {
                                      state: .sended,
                                      queryId: getMAMQueryId(message),
                                      countsAsRuntimeUnread: true,
+                                     liveIncomingConnectionGeneration: liveIncomingConnectionGeneration,
+                                     liveIncomingIngressKind: "carbon",
                                      encryption: encryption,
                                      authenticatedSender: authenticatedSender))
         }
     }
     
-    public func receiveRuntime(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+    public func receiveRuntime(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, liveIncomingConnectionGeneration: UInt64? = nil) {
         if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(message)),
            routeCanonicalGroupMessage(message) == .consumed {
             return
@@ -1712,6 +1787,8 @@ extension MessageManager {
                                  state: .sended,
                                  queryId: getMAMQueryId(message),
                                  countsAsRuntimeUnread: true,
+                                 liveIncomingConnectionGeneration: liveIncomingConnectionGeneration,
+                                 liveIncomingIngressKind: "direct",
                                  encryption: encryption,
                                  authenticatedSender: authenticatedSender))
     }
@@ -1874,7 +1951,7 @@ extension MessageManager {
         }
 
         func select(message: XMPPMessage, peer: String, cursor: ArchiveCursor, date: Date,
-                    queryID: String?) -> Decision {
+                    queryID: String?, verifiedRewriteArchive: String?) -> Decision {
             let messageID = getUniqueMessageId(message, owner: owner)
             let basePrimary = MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
             let cursorKey = CursorKey(peer: Data(peer.utf8), cursor: cursor)
@@ -1925,6 +2002,12 @@ extension MessageManager {
                         report(sourceCode: 1, selectedFork: exact.isFork)
                     }
                     return Decision(primary: exact.isFork ? exact.primary : nil)
+                }
+                if verifiedRewriteArchive == owner, exact.wireQueryID == nil,
+                   let original = exact.message,
+                   RewriteV3.hasSameArchiveTarget(original, message, archive: owner),
+                   RewriteV3.replacementStamp(in: original) != nil || RewriteV3.replacementStamp(in: message) != nil {
+                    return Decision(primary: exact.primary)
                 }
                 if exact.isFork {
                     // Reusing a proved fork requires positive source equality.
@@ -2012,8 +2095,8 @@ extension MessageManager {
                 forPrimaryKey: stored.primary + "_stanza")
             let sourceMessage: XMPPMessage?
             if let stanza, stanza.owner == owner, stanza.messageId == stored.messageId,
-               let element = try? DDXMLElement(xmlString: stanza.stanza) {
-                sourceMessage = XMPPMessage(from: element)
+               let message = try? ForwardStanzaCompatibility.message(xml: stanza.stanza) {
+                sourceMessage = message
             } else {
                 sourceMessage = nil
             }
@@ -2208,7 +2291,8 @@ extension MessageManager {
                let rawCursor = item.mamResultID, let cursor = ArchiveCursor(rawValue: rawCursor) {
                 plaintextArchiveCursor = cursor
                 let decision = archivePrimaries.select(message: item.message, peer: opponent,
-                    cursor: cursor, date: item.date, queryID: item.queryId)
+                    cursor: cursor, date: item.date, queryID: item.queryId,
+                    verifiedRewriteArchive: item.verifiedRewriteArchive)
                 if let witness = decision.duplicateWitness {
                     logicalDuplicateWitnesses.append(witness)
                     return
@@ -2243,6 +2327,8 @@ extension MessageManager {
             instance.envelopeContainer = envelopeContainer
             if item.isMAMArchiveResult {
                 instance.shouldReconcileMAMArchiveIdentity = true
+                instance.verifiedRewriteArchive = item.verifiedRewriteArchive
+                instance.incomingAuthenticatedSender = item.authenticatedSender
                 if let mamResultID = item.mamResultID,
                    mamResultID.isNotEmpty {
                     instance.mamArchiveId = mamResultID
@@ -2261,6 +2347,10 @@ extension MessageManager {
                queryId.isNotEmpty {
                 archiveQueryIdsByPrimary[instance.primary, default: []].append(queryId)
             }
+            instance.isLiveIncomingForTimeline = item.countsAsRuntimeUnread &&
+                !item.originalOutgoing && !item.clientSyncMessage && !item.isMAMArchiveResult
+            instance.liveIncomingConnectionGeneration = item.liveIncomingConnectionGeneration
+            instance.liveIncomingIngressKind = item.liveIncomingIngressKind
             instance.countsAsRuntimeUnread = item.countsAsRuntimeUnread &&
                 !item.originalOutgoing &&
                 !instance.isRead &&
@@ -2288,6 +2378,7 @@ extension MessageManager {
             
             instance.previousId = getPreviousId(item.message)
             XMPPMessageScheduleManager.applyDeferredMetadata(to: instance, source: item.message)
+            instance.authenticatedScheduledDeliveryID = item.scheduledDeliveryID
 //            print("PIPELINED", item.message)
             
             
@@ -2642,6 +2733,12 @@ extension MessageManager {
     ) -> (ArchivePersistenceOutcomeItem, MessageStorageItem.SaveSideEffects?) {
         message.updatePrimary()
         let queryIds = self.archiveQueryIds(for: message, runtimeQueryIds: runtimeQueryIds)
+        let conversation = ArchiveConversationKey(owner: message.owner, jid: message.opponent,
+            conversationType: message.conversationType)
+        if message.shouldReconcileMAMArchiveIdentity,
+           !RewriteArchiveFence.permits(conversation, queryIDs: queryIds.isEmpty ? [""] : queryIds) {
+            return (failedOutcome(for: message, runtimeQueryIds: queryIds), nil)
+        }
         let existing = realm.object(
             ofType: MessageStorageItem.self,
             forPrimaryKey: message.primary
@@ -2700,11 +2797,66 @@ extension MessageManager {
             }
         }
 
+        let archive = MessageDeleteManager.archiveJID(for: message)
+        let hiddenByLocalClear = expectedMAMArchiveID != nil && archive != nil &&
+            message.verifiedRewriteArchive == archive &&
+            MessageDeleteManager.isHiddenByLocalClear(conversation, archivedAt: message.date, in: realm)
+        let hiddenByServerCorrection = message.originalStanza.flatMap { original in
+            archive.map { MessageDeleteManager.isHiddenByCorrection(owner: message.owner,
+                conversation: message.opponent, message: original, archive: $0, in: realm) }
+        } ?? false
+        let existingHidden: MessageStorageItem?
+        if let existing, existing.isDeleted, existing.owner == message.owner,
+           existing.opponent == message.opponent,
+           existing.conversationType == message.conversationType {
+            existingHidden = existing
+        } else {
+            existingHidden = nil
+        }
+        if hiddenByServerCorrection || hiddenByLocalClear || existingHidden != nil {
+            var resolvedPending = false
+            if !hiddenByServerCorrection, let existingHidden, let expectedMAMArchiveID,
+               let archive, message.verifiedRewriteArchive == archive, let newSource = message.originalStanza,
+               MessageDeleteManager.hasPendingLocalDeletion(existingHidden),
+               let oldSource = MessageDeleteManager.originalForRewrite(existingHidden, in: realm),
+               RewriteV3.target(in: oldSource, by: archive) == nil,
+               let oldOrigin = RewriteV3.origin(in: oldSource),
+               RewriteV3.origin(in: newSource) == oldOrigin,
+               let target = RewriteV3.target(in: newSource, by: archive),
+               existingHidden.outgoing == message.outgoing,
+               (existingHidden.archivedId.isEmpty || existingHidden.archivedId == target.id),
+               (existingHidden.mamArchiveId.isEmpty || existingHidden.mamArchiveId == expectedMAMArchiveID),
+               !existingHidden.conversationType.isEncrypted || message.incomingEncryption.isAuthenticated {
+                existingHidden.archivedId = target.id
+                existingHidden.mamArchiveId = expectedMAMArchiveID
+                message.storeStanza(in: realm)
+                resolvedPending = true
+            }
+            return (ArchivePersistenceOutcomeItem(queryIds: queryIds, primaryID: message.primary,
+                owner: message.owner, opponent: message.opponent, conversationType: message.conversationType,
+                archiveCursorID: message.mamArchiveCursorID, isDeleted: true,
+                outcome: .skipped, resolvedPendingLocalDeletion: resolvedPending), nil)
+        }
+
+        if let existing, let expectedMAMArchiveID, let archive,
+           message.verifiedRewriteArchive == archive,
+           existing.owner == message.owner, existing.opponent == message.opponent,
+           existing.conversationType == message.conversationType, existing.outgoing == message.outgoing,
+           existing.mamArchiveId.isEmpty || ArchiveCursor(rawValue: existing.mamArchiveId) == ArchiveCursor(rawValue: expectedMAMArchiveID),
+           let source = message.originalStanza, let stamp = RewriteV3.replacementStamp(in: source),
+           existing.editDate.map({ stamp > $0 }) ?? true,
+           let original = MessageDeleteManager.originalForRewrite(existing, in: realm),
+           RewriteV3.hasSameArchiveTarget(original, source, archive: archive) {
+            _ = MessageDeleteManager.applyReplacement(source, to: existing, source: archive,
+                encryption: message.incomingEncryption, authenticatedSender: message.incomingAuthenticatedSender,
+                in: realm, replayFingerprint: message.incomingReplayFingerprint)
+        }
+
         let sideEffects = message.applyMessagePersistence(in: realm, silentNotifications: silentNotifications,
             historyIndexContext: historyIndexContext)
 
         if sideEffects?.shouldStoreStanza == true ||
-            message.incomingEncryption == .authenticatedSCE(profile: .omemo2) {
+            (message.incomingEncryption == .authenticatedSCE(profile: .omemo2) && existing?.editDate == nil) {
             // Existing rows also acquire proof after their first verified replay.
             message.storeStanza(in: realm)
         }
@@ -2737,6 +2889,16 @@ extension MessageManager {
                 ])
                 return (failedOutcome(for: message, runtimeQueryIds: queryIds), nil)
             }
+            let scheduledDeliveryID: String?
+            if let id = message.authenticatedScheduledDeliveryID, durable.outgoing,
+               durable.owner == message.owner, durable.opponent == message.opponent,
+               durable.conversationType == message.conversationType,
+               !durable.isLocallyHiddenByReport,
+               XMPPMessageScheduleManager.deliveredScheduleID(in: durable) == id {
+                scheduledDeliveryID = id
+            } else {
+                scheduledDeliveryID = nil
+            }
             return (
                 ArchivePersistenceOutcomeItem(
                     queryIds: queryIds,
@@ -2746,7 +2908,10 @@ extension MessageManager {
                     conversationType: durable.conversationType,
                     archiveCursorID: durable.mamArchiveCursorID,
                     isDeleted: durable.isDeleted,
-                    outcome: outcome
+                    outcome: outcome,
+                    scheduledDeliveryID: scheduledDeliveryID,
+                    isLiveIncomingForTimeline: message.isLiveIncomingForTimeline && !durable.outgoing,
+                    liveIncomingConnectionGeneration: message.liveIncomingConnectionGeneration
                 ),
                 sideEffects
             )
@@ -2780,7 +2945,9 @@ extension MessageManager {
                 conversationType: .regular, archiveCursorID: witness.duplicateCursor.rawValue,
                 isDeleted: false, outcome: .failed)
         }
-        guard Data(witness.owner.utf8) == Data(owner.utf8), witness.queryID.isNotEmpty,
+        let key = ArchiveConversationKey(owner: witness.owner, jid: witness.peer, conversationType: .regular)
+        guard RewriteArchiveFence.permits(key, queryIDs: [witness.queryID]),
+              Data(witness.owner.utf8) == Data(owner.utf8), witness.queryID.isNotEmpty,
               witness.canonicalCursor != witness.duplicateCursor,
               witness.canonicalWireDate < witness.duplicateWireDate,
               batch.archiveQueryIdsByPrimary[witness.canonicalPrimary]?.contains(where: {
@@ -2807,8 +2974,8 @@ extension MessageManager {
                     forPrimaryKey: stored.primary + "_stanza"),
               Data(stanza.owner.utf8) == Data(witness.owner.utf8),
               Data(stanza.messageId.utf8) == Data(witness.logicalMessageID.utf8),
-              let element = try? DDXMLElement(xmlString: stanza.stanza),
-              let source = ArchivePlaintextMAMSource.make(message: XMPPMessage(from: element),
+              let message = try? ForwardStanzaCompatibility.message(xml: stanza.stanza),
+              let source = ArchivePlaintextMAMSource.make(message: message,
                     archiveOwner: witness.owner, expectedArchiveID: nil, expectedDate: stanza.timestamp),
               source.transportTransparentFingerprint == witness.transparentSourceFingerprint else { return failed(6) }
         guard realm.objects(MessageStorageItem.self).filter(

@@ -85,6 +85,24 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
         XCTAssertTrue(realm.objects(ConversationArchiveCoverageStorageItem.self).isEmpty)
     }
 
+    func testLatestPageCannotAccountForTwoArchiveSlotsWithTheSamePersistedCursor() async throws {
+        let repository = makeRepository()
+        let request = makeRequest(queryID: "latest-has-unaccounted-slot")
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: request.queryID)
+        try persistMessage(primary: "p20", archivedID: "20", mamArchiveID: "20")
+        try persistMessage(primary: "p10", archivedID: "10", mamArchiveID: "20")
+        let page = try validatedPage(request: request, primaryIDs: ["p20", "p10"])
+
+        do {
+            _ = try await repository.commit(page, request: request, freshnessToken: token)
+            XCTFail("Two rows for cursor 20 do not prove the unaccounted cursor 10")
+        } catch {
+            XCTAssertEqual(error as? ArchiveCoverageRepositoryError, .malformedPersistedArchiveID)
+        }
+        let admission = try await repository.verifiedAdmission(for: currentTailIntent(.latest), freshnessToken: token)
+        XCTAssertNil(admission)
+    }
+
 
     func testConflictingOpaqueOrderDoesNotReplacePreviouslyCommittedProof() async throws {
         let repository = makeRepository()
@@ -939,6 +957,255 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
         )
     }
 
+    func testChangedSyncHeadInvalidatesCachedLatestAndRequiresItsPersistedMAMPage() async throws {
+        let repository = makeRepository()
+        let token = try await seedCurrentTailCoverage(repository)
+        try setUnsynchronizedHead(rawArchiveID: "raw-head")
+
+        let staleAdmission = try await repository.verifiedAdmission(
+            for: currentTailIntent(.latest), freshnessToken: token
+        )
+        XCTAssertNil(staleAdmission)
+
+        let staleRequest = makeRequest(queryID: "stale-latest-after-sync-head")
+        let stalePage = try validatedPage(request: staleRequest, primaryIDs: ["p20", "p10"])
+        do {
+            _ = try await repository.commit(stalePage, request: staleRequest, freshnessToken: token)
+            XCTFail("A page missing the announced head cannot publish a verified latest window")
+        } catch {
+            XCTAssertFalse(try syncHeadChat().isSynced)
+        }
+
+        // A raw stanza reference is not an outer MAM result ID.
+        try persistMessage(primary: "head-primary", archivedID: "raw-head", mamArchiveID: "opaque-mam-head")
+        var request = makeRequest(queryID: "latest-includes-changed-sync-head")
+        request.firstPageSyncClaim = .init(revision: try syncHeadChat().archiveSyncHead?.revision)
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: ["opaque-mam-head", "20", "10"], primaryIDs: ["head-primary", "p20", "p10"],
+            complete: true), for: request)
+        let result = try await repository.commit(page, request: request, freshnessToken: token)
+        guard case .verified(let snapshot) = result else { return XCTFail("Expected current latest proof") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20", "head-primary"])
+        XCTAssertTrue(try syncHeadChat().isSynced)
+    }
+
+    func testPreviouslyProvedFirstPageSuppressesRedirtyOnlyAtItsActualVerifiedTail() async throws {
+        _ = try await seedCurrentTailCoverage(makeRepository())
+        retainedRealm.refresh()
+        let previousTail = ChatArchiveSyncHead(stanzaID: "20", messageID: "m20", awaitsFirstPage: true)
+        let olderMessage = ChatArchiveSyncHead(stanzaID: "10", messageID: "m10", awaitsFirstPage: true)
+        let unknown = ChatArchiveSyncHead(stanzaID: "not-in-ledger", messageID: nil, awaitsFirstPage: true)
+
+        XCTAssertTrue(RealmArchiveCoverageRepository.hasProvenFirstPage(for: conversation, matching: previousTail, in: retainedRealm))
+        XCTAssertFalse(RealmArchiveCoverageRepository.hasProvenFirstPage(for: conversation, matching: olderMessage, in: retainedRealm))
+        XCTAssertFalse(RealmArchiveCoverageRepository.hasProvenFirstPage(for: conversation, matching: unknown, in: retainedRealm))
+    }
+
+    func testSynchronizedUnreadAdmissionReusesProvenFirstPageAcrossConnections() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "10")!))
+
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+
+        guard case .verified(let snapshot) = admission else { return XCTFail("Expected synchronized local coverage") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20"])
+        XCTAssertEqual(snapshot.target, intent.locator)
+        XCTAssertEqual(snapshot.freshnessToken.connectionGeneration, 42)
+    }
+
+    func testSynchronizedLatestAdmissionReusesProvenFirstPageAcrossConnections() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.latest)
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+        guard case .verified(let snapshot) = admission else { return XCTFail("Expected synchronized local latest") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20"])
+        XCTAssertEqual(snapshot.target, .latest)
+    }
+
+    func testProductionUnreadOpenUsesSynchronizedRealmCoverageWithoutTransport() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = configuration
+        let account = Account(jid: conversation.owner, queue: DispatchQueue(label: "archive-local-open-test"))
+        AccountManager.shared.users.append(account)
+        defer {
+            AccountManager.shared.users.removeAll { $0 === account }
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let transport = SynchronizedOpeningTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: account.canonicalGroupOpenAdmissionCoordinator)
+        account.archiveEngine = engine
+        await engine.connectionDidBecomeReady(generation: 42)
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.pendingOpenMessageRequest = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "10")
+        XCTAssertFalse(controller.isViewLoaded, "The early route requires an unloaded controller")
+        XCTAssertEqual(controller.localUnreadBoundaryArchiveCursor(boundaryId: "10"),
+            ArchiveCursor(rawValue: "10"), "The stored boundary must resolve before archive admission")
+
+        controller.prepareArchiveEngineRequestBeforeLoadingViewIfNeeded()
+        XCTAssertNotNil(controller.archiveEnginePresentationDemandTask,
+            "The production early-open route must create presentation demand")
+        await controller.archiveEnginePresentationDemandTask?.value
+        var result = await engine.currentState(for: conversation)
+        for _ in 0..<400 {
+            if case .verified = result { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+            result = await engine.currentState(for: conversation)
+        }
+        guard case .verified(let snapshot) = result else {
+            return XCTFail("The real unread opening route must admit the synchronized local window, got \(String(describing: result))")
+        }
+        XCTAssertEqual(snapshot.target, .firstUnread(after: ArchiveCursor(rawValue: "10")!))
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20"])
+        let requestCount = await transport.requestCount
+        let referenceCount = await transport.referenceCount
+        XCTAssertEqual(requestCount, 0)
+        XCTAssertEqual(referenceCount, 0)
+        controller.stopArchiveEnginePresentationSubscription()
+    }
+
+    func testChangedSyncHeadRejectsPreviouslyIssuedLocalFreshness() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "10")!))
+        let candidate = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let token = try XCTUnwrap(candidate)
+        try setUnsynchronizedHead(rawArchiveID: "new-head")
+
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: token)
+        XCTAssertNil(admission)
+    }
+
+    func testSynchronizedUnreadAdmissionRejectsBoundaryOutsideProvenFirstPage() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "missing-boundary")!))
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+        XCTAssertNil(admission)
+    }
+
+    func testSynchronizedUnreadAdmissionRejectsNoIncomingAfterBoundary() async throws {
+        let repository = makeRepository()
+        _ = try await seedCurrentTailCoverage(repository)
+        try markTailSynchronized()
+        let intent = currentTailIntent(.firstUnread(after: ArchiveCursor(rawValue: "20")!))
+        let token = try await repository.synchronizedHeadFreshness(for: intent, connectionGeneration: 42)
+        let admission = try await repository.verifiedAdmission(for: intent, freshnessToken: try XCTUnwrap(token))
+        XCTAssertNil(admission)
+    }
+
+    private func markTailSynchronized() throws {
+        let chat = try syncHeadChat()
+        try retainedRealm.write {
+            chat.archiveSyncHead = ChatArchiveSyncHead(stanzaID: "20", messageID: "m20", awaitsFirstPage: false)
+            chat.isSynced = true
+            chat.isInitialArchiveLoaded = true
+        }
+    }
+
+    func testChangedSyncHeadRejectsOldEmptyAndDoesNotBecomeReadyOnOlderPaging() async throws {
+        let repository = makeRepository()
+        let token = try await seedCurrentTailCoverage(repository)
+        try setUnsynchronizedHead(rawArchiveID: "raw-head")
+
+        let older = directionalRequest(queryID: "older-after-sync-head", locator: .older(before: ArchiveCursor(rawValue: "10")!),
+            fingerprint: token.fingerprint)
+        try persistMessage(primary: "p5", archivedID: "5")
+        let olderPage = try ArchiveTransportReceiptValidator.validate(receipt(request: older,
+            archiveIDs: ["5"], primaryIDs: ["p5"], complete: true), for: older)
+        _ = try await repository.commit(olderPage, request: older, freshnessToken: token)
+        XCTAssertFalse(try syncHeadChat().isSynced)
+
+        let latest = makeRequest(queryID: "empty-after-sync-head")
+        let emptyPage = try ArchiveTransportReceiptValidator.validate(receipt(request: latest,
+            archiveIDs: [], primaryIDs: [], complete: true), for: latest)
+        do {
+            _ = try await repository.commit(emptyPage, request: latest, freshnessToken: token)
+            XCTFail("An empty receipt cannot clear a head announced after preparation")
+        } catch {
+            XCTAssertFalse(try syncHeadChat().isSynced)
+        }
+        let admission = try await repository.verifiedAdmission(for: currentTailIntent(.latest), freshnessToken: token)
+        XCTAssertNil(admission)
+    }
+
+    func testLatestEmptyThatStartedForCurrentSyncRevisionCanResolveMissingHead() async throws {
+        let repository = makeRepository()
+        let token = try await seedCurrentTailCoverage(repository)
+        try setUnsynchronizedHead(rawArchiveID: "raw-head")
+        var request = makeRequest(queryID: "complete-empty-with-current-sync-head")
+        request.firstPageSyncClaim = .init(revision: try syncHeadChat().archiveSyncHead?.revision)
+        let page = try ArchiveTransportReceiptValidator.validate(receipt(request: request,
+            archiveIDs: [], primaryIDs: [], complete: true), for: request)
+
+        let result = try await repository.commit(page, request: request, freshnessToken: token)
+
+        XCTAssertEqual(result, .authoritativeEmpty)
+        XCTAssertEqual(try syncHeadChat().archiveSyncHead?.awaitsFirstPage, false)
+        XCTAssertTrue(try syncHeadChat().isSynced)
+    }
+
+    func testShortIncompleteLatestStaysDirtyUntilItsContiguousContinuationFinishes() async throws {
+        let repository = makeRepository()
+        let token = try await seedCurrentTailCoverage(repository)
+        try setUnsynchronizedHead(rawArchiveID: "raw-head")
+        let claim = try await repository.firstPageSyncClaim(for: conversation)
+        XCTAssertTrue(claim.awaitsFirstPage)
+
+        try persistMessage(primary: "p40", archivedID: "raw-head", mamArchiveID: "40")
+        var latest = makeRequest(queryID: "short-first-page")
+        latest.firstPageSyncClaim = claim
+        let shortPage = try ArchiveTransportReceiptValidator.validate(receipt(request: latest,
+            archiveIDs: ["40"], primaryIDs: ["p40"], complete: false), for: latest)
+        _ = try await repository.commit(shortPage, request: latest, freshnessToken: token)
+        XCTAssertFalse(try syncHeadChat().isSynced)
+
+        try persistMessage(primary: "p30", archivedID: "30")
+        var continuation = directionalRequest(queryID: "continue-short-first-page",
+            locator: .older(before: ArchiveCursor(rawValue: "40")!), fingerprint: token.fingerprint)
+        continuation.firstPageSyncClaim = claim
+        let rest = try ArchiveTransportReceiptValidator.validate(receipt(request: continuation,
+            archiveIDs: ["30", "20", "10"], primaryIDs: ["p30", "p20", "p10"], complete: true), for: continuation)
+        guard case .verified(let snapshot) = try await repository.commit(rest, request: continuation,
+            freshnessToken: token) else { return XCTFail("Expected contiguous latest proof") }
+        XCTAssertEqual(snapshot.messagePrimaryIDs, ["p10", "p20", "p30", "p40"])
+        XCTAssertTrue(try syncHeadChat().isSynced)
+    }
+
+    private func setUnsynchronizedHead(rawArchiveID: String) throws {
+        let chat = try syncHeadChat()
+        let realm = try XCTUnwrap(chat.realm)
+        try realm.write {
+            chat.lastMessage = nil
+            chat.lastMessageId = "message-\(rawArchiveID)"
+            chat.syncSnapshotLastArchiveId = rawArchiveID
+            chat.archiveSyncHead = ChatArchiveSyncHead(stanzaID: rawArchiveID, messageID: chat.lastMessageId, awaitsFirstPage: true)
+            chat.isSynced = false
+        }
+    }
+
+    private func syncHeadChat() throws -> LastChatsStorageItem {
+        retainedRealm.refresh()
+        return try XCTUnwrap(retainedRealm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversation.jid, owner: conversation.owner,
+                conversationType: conversation.conversationType)))
+    }
+
     func testLatestAdmissionRequiresFreshMAMForCurrentNormallyPersistedLiveTail() async throws {
         let repository = makeRepository()
         let token = try await seedCurrentTailCoverage(repository)
@@ -1416,6 +1683,31 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
             message.date = Date(timeIntervalSince1970: TimeInterval(archivedID) ?? 0)
             realm.add(message, update: .modified)
         }
+    }
+}
+
+private actor SynchronizedOpeningTransportSpy: ArchiveTransport {
+    private(set) var requestCount = 0
+    private(set) var referenceCount = 0
+
+    func resolveStanzaReference(_ request: ArchiveStanzaReferenceResolutionRequest,
+        priority: ArchiveIntentPriority) async throws -> ArchiveCursor? {
+        referenceCount += 1
+        throw ArchiveTransportError.protocolViolation
+    }
+
+    func request(_ request: ArchiveTransportRequest,
+        priority: ArchiveIntentPriority) async throws -> ArchiveTransportReceipt {
+        requestCount += 1
+        throw ArchiveTransportError.protocolViolation
+    }
+
+    func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64,
+        to priority: ArchiveIntentPriority) async {}
+
+    func searchPage(_ request: ArchiveSearchTransportRequest,
+        priority: ArchiveIntentPriority) async throws -> ArchiveSearchTransportReceipt {
+        throw ArchiveTransportError.protocolViolation
     }
 }
 

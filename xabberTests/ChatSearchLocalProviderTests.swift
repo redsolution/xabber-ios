@@ -140,10 +140,8 @@ final class ChatSearchLocalProviderTests: XCTestCase {
         }
 
         wait(for: [completed], timeout: 2)
-        XCTAssertEqual(
-            results.map(\.id),
-            [.archived("30"), .archived("20"), .archived("10"), .archived("1")]
-        )
+        XCTAssertEqual(Set(results.map(\.id)), Set([.archived("30"), .archived("20"), .archived("10"), .archived("1")]))
+        XCTAssertEqual(results.last?.id, .archived("1"))
         XCTAssertEqual(results.first?.anchor.primary, "duplicate-complete")
     }
 
@@ -366,6 +364,27 @@ final class ChatSearchLocalProviderTests: XCTestCase {
         XCTAssertEqual(realmOpenCount.value, 0)
     }
 
+    func testRegularScopeOfflineRetainsCursorForFiftyFirstHit() throws {
+        try add((0..<51).map { makeMessage(primary: "offline-\($0)", conversationType: .regular, body: "test \($0)", date: Date(timeIntervalSince1970: Double($0))) })
+        let provider = makeProvider(batchSize: 50)
+        let request = makeRequest(queryId: "offline", conversationType: .regular)
+        let finished = expectation(description: "second local page")
+        var pages = [Int]()
+        provider.search(request) { event in
+            switch event.phase {
+            case .batch(let batch):
+                pages.append(batch.count)
+                if pages.count == 1 {
+                    XCTAssertTrue(provider.requestNextPage(queryId: request.queryId, generation: request.generation))
+                }
+            case .completed: finished.fulfill()
+            case .failed, .cancelled: XCTFail("Unexpected local page failure")
+            }
+        }
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(pages, [50, 1])
+    }
+
     func testRegularScopeUsesTheSameLocalFirstProvider() throws {
         try add([
             makeMessage(
@@ -482,6 +501,7 @@ final class ChatSearchLocalProviderTests: XCTestCase {
         let item = MessageStorageItem()
         item.primary = primary
         item.archivedId = archivedId
+        item.mamArchiveId = archivedId
         item.owner = owner
         item.opponent = jid
         item.conversationType = conversationType

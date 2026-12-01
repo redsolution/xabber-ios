@@ -89,6 +89,37 @@ final class ForwardOwnMediaProjectionTests: XCTestCase {
                        (row.systemMetadata?["forwardOwnReferencePrimaryIDs"] as? [String])?.first)
     }
 
+    func testUploadDescriptorExceedingLimitDoesNotFinalizeOrQueuePreparedCarrier() throws {
+        let source = try persistSource(media: false)
+        let manager = makeManager()
+        let primary = try XCTUnwrap(manager.willSendMediaMessage([mediaReference()], to: peer,
+            forwarded: [source], conversationType: .regular, body: "caption", legacyBody: "caption"))
+        let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+        let before = try XCTUnwrap(MessageManager.preparedForwardingContent(for: row, in: realm)).xmlString
+        let file = try XCTUnwrap(row.references.first { $0.kind == .media })
+        try realm.write {
+            let uploadedURL = "https://files.example.test/" + String(repeating: "a", count: 33_000)
+            var metadata = file.metadata ?? [:]
+            metadata["uri"] = uploadedURL
+            file.metadata = metadata
+            file.url = uploadedURL
+            file.isUploaded = true
+        }
+
+        manager.retrySending(item: primary)
+
+        XCTAssertEqual(row.systemMetadata?["forwardUploadPending"] as? Bool, true)
+        XCTAssertEqual(row.state, .error)
+        XCTAssertEqual(row.messageErrorCode, "forward-preparation")
+        XCTAssertEqual(try XCTUnwrap(MessageManager.preparedForwardingContent(for: row, in: realm)).xmlString, before)
+        XCTAssertTrue(realm.objects(OutgoingMessageQueueItem.self).isEmpty)
+
+        manager.retrySending(item: primary)
+
+        XCTAssertEqual(row.state, .error)
+        XCTAssertTrue(realm.objects(OutgoingMessageQueueItem.self).isEmpty)
+    }
+
     func testHideSenderCarriedRemoteFileIsAlreadyUploadedAndKeepsEncryptionMetadata() throws {
         let source = try persistSource(media: true)
         let manager = makeManager()

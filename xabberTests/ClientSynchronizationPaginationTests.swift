@@ -1169,7 +1169,6 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             "<time xmlns='urn:foreign:delivery' stamp='2026-03-24T12:34:56Z'/>",
             "<time xmlns='https://xabber.com/protocol/delivery' stamp='invalid'/>",
             "<delay xmlns='urn:xmpp:delay' stamp='2026-02-30T12:34:56Z'/>",
-            "<time xmlns='https://xabber.com/protocol/delivery' stamp='2026-03-24T12:34:56Z'/><time xmlns='https://xabber.com/protocol/delivery' stamp='2026-03-24T12:34:56Z'/>",
         ]
         var conversations = metadata.enumerated().map { index, timeXML in
             conversationXML(
@@ -1290,7 +1289,62 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
     }
 
-    func testSyncMessageDateUsesQualifiedTagsAndActualOwnerForFederatedTime() throws {
+    func testSyncOnlyDirtiesArchiveWhenTheLastMessageIdentityChanges() throws {
+        prepareManagedAccount()
+        prepareCompletedSyncBaseline()
+        let jid = "archive-head@example.com"
+        let realm = try WRealm.safe()
+        let manager = makeManager()
+        let primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)
+
+        func accept(_ conversation: String, step: Int) throws {
+            let iq = try makeIQ("""
+            <iq type='set' id='archive-head-\(step)'>
+              <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='179240596861424\(step)'>
+                \(conversation)
+              </synchronization>
+            </iq>
+            """)
+            XCTAssertTrue(manager.read(withIQ: iq))
+        }
+
+        // Last-message is independent of the unread aggregate.
+        let first = conversationXML(jid: jid, messageId: "one", archiveId: "wire-one", stamp: "1792405968614241")
+            .replacingOccurrences(of: "<unread count='0'/>", with: "")
+        try accept(first, step: 1)
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary))
+        let firstHead = try XCTUnwrap(chat.archiveSyncHead)
+        XCTAssertEqual(firstHead.stanzaID, "wire-one")
+        XCTAssertEqual(firstHead.messageID, "one")
+        XCTAssertTrue(firstHead.awaitsFirstPage)
+        XCTAssertFalse(chat.isSynced)
+
+        try realm.write {
+            var resolved = firstHead
+            resolved.awaitsFirstPage = false
+            chat.archiveSyncHead = resolved
+            chat.isSynced = true
+            // A locally admitted live message can advance the list preview
+            // without changing the last accepted sync identity.
+            chat.lastMessageId = "live-preview"
+        }
+        try accept(unreadConversationXML(jid: jid, unread: 3, after: "wire-one", stamp: "1792405968614242"), step: 2)
+        XCTAssertEqual(chat.archiveSyncHead?.revision, firstHead.revision)
+        XCTAssertEqual(chat.archiveSyncHead?.awaitsFirstPage, false)
+        XCTAssertTrue(chat.isSynced)
+
+        try accept(conversationXML(jid: jid, messageId: "one", archiveId: "wire-one", stamp: "1792405968614243", body: "Edited preview"), step: 3)
+        XCTAssertEqual(chat.archiveSyncHead?.revision, firstHead.revision)
+        XCTAssertTrue(chat.isSynced)
+
+        try accept(conversationXML(jid: jid, messageId: "two", archiveId: "wire-two", stamp: "1792405968614244"), step: 4)
+        XCTAssertNotEqual(chat.archiveSyncHead?.revision, firstHead.revision)
+        XCTAssertEqual(chat.archiveSyncHead?.stanzaID, "wire-two")
+        XCTAssertEqual(chat.archiveSyncHead?.awaitsFirstPage, true)
+        XCTAssertFalse(chat.isSynced)
+    }
+
+    func testSyncMessageDateUsesFirstQualifiedTimeRegardlessOfBy() throws {
         prepareManagedAccount()
         prepareCompletedSyncBaseline()
         let manager = makeManager()
@@ -1298,19 +1352,21 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         let ownTime = "<time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='2026-03-24T12:34:56.123456Z'/>"
         let peerTime = "<time xmlns='https://xabber.com/protocol/delivery' by='peer@example.com' stamp='2026-03-24T12:34:55Z'/>"
         let queueDelay = "<delay xmlns='urn:xmpp:delay' stamp='2026-03-24T13:34:56Z'/>"
-        let metadata = [
-            "<delay xmlns='urn:xmpp:delay' stamp='2026-03-24T12:34:56.123456Z'/>",
-            ownTime + peerTime,
-            peerTime + ownTime,
-            ownTime + queueDelay,
+        let metadata: [(String, TimeInterval)] = [
+            ("<delay xmlns='urn:xmpp:delay' stamp='2026-03-24T12:34:56.123456Z'/>", 1_774_355_696.123456),
+            (ownTime + peerTime, 1_774_355_696.123456),
+            (peerTime + ownTime, 1_774_355_695),
+            (ownTime + queueDelay, 1_774_355_696.123456),
+            (peerTime, 1_774_355_695),
+            (peerTime + peerTime, 1_774_355_695),
         ]
-        let conversations = metadata.enumerated().map { index, timeXML in
+        let conversations = metadata.enumerated().map { index, item in
             conversationXML(
                 jid: "qualified-message-time-\(index)@example.com",
                 messageId: "qualified-message-\(index)",
                 archiveId: "1774355696000000",
                 stamp: stamp,
-                messageTimeXML: timeXML
+                messageTimeXML: item.0
             )
         }
         let push = try makeIQ("""
@@ -1325,12 +1381,63 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
 
         let chats = try WRealm.safe().objects(LastChatsStorageItem.self).filter("owner == %@", owner)
         XCTAssertEqual(chats.count, metadata.count)
-        for chat in chats {
-            XCTAssertEqual(chat.messageDate.timeIntervalSince1970, 1_774_355_696.123456, accuracy: 0.000001, chat.jid)
+        for (index, item) in metadata.enumerated() {
+            let jid = "qualified-message-time-\(index)@example.com"
+            let chat = try XCTUnwrap(chats.first(where: { $0.jid == jid }))
+            XCTAssertEqual(chat.messageDate.timeIntervalSince1970, item.1, accuracy: 0.000001, chat.jid)
             XCTAssertEqual(chat.updateTS, 1_792_405_968_614_223, accuracy: 1, chat.jid)
         }
         XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), stamp)
         XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
+    }
+
+    func testRepeatedGroupSyncRepairsEpochDateForSameLastMessage() throws {
+        prepareManagedAccount()
+        prepareCompletedSyncBaseline()
+        let groupJID = "group-date@example.com"
+        let messageID = "existing-group-message"
+        let realm = try WRealm.safe()
+        try realm.write {
+            let chat = LastChatsStorageItem()
+            chat.jid = groupJID
+            chat.conversationType = .group
+            chat.setPrimary(withOwner: owner)
+            chat.lastMessageId = messageID
+            chat.messageDate = Date(timeIntervalSince1970: 0)
+            chat.updateTS = 1_700_000_000_000_000
+            realm.add(chat)
+        }
+        let manager = makeManager()
+        let stamp = "1795495693976165"
+        let push = try makeIQ("""
+        <iq type='set' id='group-time-repair'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='\(stamp)'>
+            <conversation jid='\(groupJID)' type='https://xabber.com/protocol/groups' stamp='\(stamp)' status='active'>
+              <metadata node='https://xabber.com/protocol/synchronization'>
+                <unread count='2'/>
+                <last-message>
+                  <message xmlns='jabber:client' from='\(groupJID)' to='\(owner)' type='chat' id='\(messageID)'>
+                    <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupJID)' id='1795495693913218'/>
+                    <time xmlns='https://xabber.com/protocol/delivery' by='\(groupJID)' stamp='2026-11-24T04:48:13.913218Z'/>
+                    <body>Group message</body>
+                  </message>
+                </last-message>
+              </metadata>
+            </conversation>
+          </synchronization>
+        </iq>
+        """)
+
+        XCTAssertTrue(manager.read(withIQ: push))
+
+        let chat = try XCTUnwrap(realm.object(
+            ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: groupJID, owner: owner, conversationType: .group)
+        ))
+        XCTAssertEqual(chat.lastMessageId, messageID)
+        XCTAssertEqual(chat.messageDate.timeIntervalSince1970, 1_795_495_693.913218, accuracy: 0.000001)
+        XCTAssertEqual(chat.updateTS, 1_795_495_693_976_165, accuracy: 1)
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), stamp)
     }
 
     func testInitialSnapshotProjectsEveryTimelineConversationTypeAsListOnly() throws {
@@ -1780,17 +1887,20 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         try realm.write { realm.add(stored, update: .modified) }
         let message = XMPPMessage(from: try makeElement("""
         <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(jid)'
-                   type='urn:xmpp:omemo:2' id='edited-archive' version='2'>
-            <message xmlns='jabber:client' from='\(jid)' to='\(owner)' id='edited-provenance'>
+          <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(jid)' version='2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='edited-archive'/>
+            <replacement><message xmlns='jabber:client' from='\(jid)' to='\(owner)' id='edited-provenance'>
               <encrypted xmlns='urn:xmpp:omemo:2'><header sid='42'/></encrypted>
               <body>Checked new text</body>
               <replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-10-02T00:00:00Z'/>
               <omemo-result__system result='true'/>
-            </message>
+            </message></replacement>
           </replace>
         </message>
         """))
+        stored.originalStanza = try XMPPMessage(xmlString: "<message xmlns='jabber:client'><stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='edited-archive'/></message>")
+        try realm.write { stored.storeStanza(in: realm) }
+        stored.originalStanza = nil
         let manager = MessageDeleteManager(withOwner: owner)
         XCTAssertTrue(manager.readRewriteNotify(message))
         XCTAssertEqual(stored.body, "Original text")
@@ -1835,7 +1945,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count, 1)
     }
 
-    func testSCEPrefixedRetractUserAndAllUseExpandedQName() throws {
+    func testLegacyRetractUserIsIgnoredAndPrefixedV3RetractAllIsAccepted() throws {
         let manager = MessageDeleteManager(withOwner: owner)
         let user = XMPPMessage(from: try makeElement("""
         <message xmlns='jabber:client' type='headline' from='example.com' to='\(owner)'>
@@ -1843,11 +1953,11 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
                           conversation='retract-peer@example.com' version='user-version'/>
         </message>
         """))
-        XCTAssertTrue(manager.readRetractUserNotify(user))
-        XCTAssertEqual(manager.version, "user-version")
+        XCTAssertFalse(manager.read(headline: user))
+        XCTAssertEqual(manager.version, "")
         let all = XMPPMessage(from: try makeElement("""
         <message xmlns='jabber:client' type='headline' from='example.com' to='\(owner)'>
-          <r:retract-all xmlns:r='https://xabber.com/protocol/rewrite#notify'
+          <r:retract-all xmlns:r='https://xabber.com/protocol/rewrite'
                         conversation='retract-peer@example.com' type='urn:xabber:chat' version='all-version'/>
         </message>
         """))

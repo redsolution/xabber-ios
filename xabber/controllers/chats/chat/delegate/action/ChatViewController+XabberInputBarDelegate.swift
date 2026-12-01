@@ -25,6 +25,7 @@ import Realm
 import YubiKit
 import CocoaLumberjack
 import AVFoundation
+import XMPPFramework
 
 
 extension ChatViewController: UIPickerViewDelegate {
@@ -56,6 +57,7 @@ extension ChatViewController: XabberInputBarDelegate {
 
     func composerTextViewDidBeginEditing(_ textView: InputTextView) {
         guard textView === self.xabberInputView?.textField else { return }
+        self.preserveArchivePresentationDuringInteraction()
         self.composerFirstFocusRecoveryState.noteEditingBegan()
     }
 
@@ -844,22 +846,25 @@ extension ChatViewController: XabberInputBarDelegate {
     }
     
     func attachmentButtonTouchUp() {
+        self.preserveArchivePresentationDuringInteraction()
         NSLog("ATTACHMENT_TAP event=delegate_entry")
         self.showImagePicker()
     }
     
     func onTextDidChange(to text: String?) {
         self.draftMessageText.accept(text)
+        self.refreshBotStartVisibility()
     }
 
-    func sendButtonLongPressMenuRequested(sourceView: UIView, payload: ComposerMessagePayload) {
-        guard !self.showSkeletonObserver.value else { return }
+    func sendButtonLongPressMenuRequested(sourceView: UIView, payload _: ComposerMessagePayload) {
+        guard !self.showSkeletonObserver.value, !self.isComposerSendAdmissionInFlight else { return }
         let menuState = ChatSendOptionsMenuPolicy.makeMenuState(scheduleContext: ChatScheduleActionContext(
             scheduleAvailable: self.scheduledMessageService.isScheduleAvailable(owner: self.owner),
             isEditingMessage: self.editMessageId.value?.isNotEmpty == true,
             hasRecordedAudio: self.recordedReferenceObject != nil,
             hasUnsupportedMediaAttachment: false,
-            conversationType: self.conversationType
+            conversationType: self.conversationType,
+            omemo2Ready: self.canScheduleOMEMO2
         ))
         self.sendOptionsContextMenu?.closeMenu(withAnimation: false)
 
@@ -871,7 +876,7 @@ extension ChatViewController: XabberInputBarDelegate {
             guard let self else { return false }
             return ChatSendOptionsContextMenuBuilder.handleSelection(value) { [weak self] in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                    self?.showScheduleDatePicker(for: payload)
+                    self?.showScheduleDatePicker()
                 }
             }
         }
@@ -892,10 +897,21 @@ extension ChatViewController: XabberInputBarDelegate {
         self.openScheduledMessagesModal()
     }
 
-    private func showScheduleDatePicker(for payload: ComposerMessagePayload) {
+    private func showScheduleDatePicker() {
+        guard !self.isComposerSendAdmissionInFlight else { return }
+        let payload = self.xabberInputView.currentPayload()
         guard self.canSchedulePayload(payload, showError: true) else { return }
+        let owner = self.owner
+        let jid = self.jid
+        let conversationType = self.conversationType
+        let composerText = NSAttributedString(attributedString: self.xabberInputView.textField.attributedText ?? NSAttributedString())
+        let forwarded = self.attachedMessagesIds.value
+        let forwardIntent = self.composerForwardIntent
         let picker = ScheduledMessageDatePickerViewController { [weak self] selectedDate in
-            self?.sendScheduledMessage(payload: payload, deliverAt: selectedDate)
+            guard let self, self.owner == owner, self.jid == jid, self.conversationType == conversationType,
+                  self.attachedMessagesIds.value == forwarded, self.composerForwardIntent == forwardIntent,
+                  self.xabberInputView.textField.attributedText?.isEqual(to: composerText) == true else { return }
+            self.sendScheduledMessage(payload: payload, deliverAt: selectedDate)
         }
         self.present(picker, animated: true)
     }
@@ -906,7 +922,8 @@ extension ChatViewController: XabberInputBarDelegate {
             isEditingMessage: self.editMessageId.value?.isNotEmpty == true,
             hasRecordedAudio: self.recordedReferenceObject != nil,
             hasUnsupportedMediaAttachment: false,
-            conversationType: self.conversationType
+            conversationType: self.conversationType,
+            omemo2Ready: self.canScheduleOMEMO2
         ))
         guard payload.body.trimmingCharacters(in: .whitespacesAndNewlines).isNotEmpty,
               menuState.schedule.isEnabled else {
@@ -918,8 +935,19 @@ extension ChatViewController: XabberInputBarDelegate {
         return true
     }
 
-    private func sendScheduledMessage(payload: ComposerMessagePayload, deliverAt: Date) {
+    internal func sendScheduledMessage(payload: ComposerMessagePayload, deliverAt: Date) {
+        guard !self.isComposerSendAdmissionInFlight else { return }
         guard self.canSchedulePayload(payload, showError: true) else { return }
+        guard deliverAt > Date() else {
+            ToastPresenter().presentError(message: self.scheduleErrorMessage(for: XMPPMessageScheduleManager.ScheduleError.notAcceptable))
+            return
+        }
+        let composerText = NSAttributedString(attributedString: self.xabberInputView.textField.attributedText ?? NSAttributedString())
+        let draft = self.draftMessageText.value
+        let forwardedIDs = self.forwardedIds.value
+        let forwardIntent = self.composerForwardIntent
+        let editedMessage = self.editMessageId.value
+        let recordingSession = self.activeAudioRecordingSessionID
         let request = ChatScheduledMessageSendRequest(
             owner: self.owner,
             conversation: self.jid,
@@ -927,46 +955,211 @@ extension ChatViewController: XabberInputBarDelegate {
             deliverAt: deliverAt,
             body: payload.body,
             references: payload.references,
-            forwardedMessagePrimaries: self.attachedMessagesIds.value
+            forwardedMessagePrimaries: self.attachedMessagesIds.value,
+            groupMentionIntent: payload.groupMentionIntent,
+            groupMentionSenderRole: payload.groupMentionSenderRole,
+            groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
         )
+        self.isComposerSendAdmissionInFlight = true
+        let complete: (Result<XMPPMessageScheduleManager.ScheduledEntry, XMPPMessageScheduleManager.ScheduleError>) -> Void = { [weak self] result in
+            let applyResult = {
+                guard let self else { return }
+                self.isComposerSendAdmissionInFlight = false
+                guard self.owner == request.owner, self.jid == request.conversation,
+                      self.conversationType == request.conversationType else { return }
+                switch result {
+                case .success:
+                    let composerUnchanged = self.xabberInputView.textField.attributedText?.isEqual(to: composerText) == true
+                        && self.draftMessageText.value == draft
+                        && self.attachedMessagesIds.value == request.forwardedMessagePrimaries
+                        && self.forwardedIds.value == forwardedIDs
+                        && self.composerForwardIntent == forwardIntent
+                        && self.editMessageId.value == editedMessage
+                        && self.activeAudioRecordingSessionID == recordingSession
+                        && self.recordedReferenceObject == nil
+                    self.completeScheduledMessageSend(clearComposer: composerUnchanged)
+                case .failure(let error):
+                    ToastPresenter().presentError(message: self.scheduleErrorMessage(for: error))
+                    switch error {
+                    case .timeout, .disconnected, .invalidResponse:
+                        self.presentScheduledMessagesIfVisible()
+                    default:
+                        break
+                    }
+                }
+            }
+            if Thread.isMainThread { applyResult() }
+            else { DispatchQueue.main.async(execute: applyResult) }
+        }
         let coordinator = ChatScheduledMessageSendCoordinator(service: self.scheduledMessageService)
         _ = coordinator.schedule(
             request,
-            onSuccess: { [weak self] _ in
-                DispatchQueue.main.async {
-                    self?.completeScheduledMessageSend()
-                }
-            },
-            onFailure: { [weak self] error in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    ToastPresenter().presentError(message: self.scheduleErrorMessage(for: error))
-                }
-            }
+            onSuccess: { complete(.success($0)) },
+            onFailure: { complete(.failure($0)) }
         )
     }
 
-    private func completeScheduledMessageSend() {
-        self.xabberInputView.clearComposer()
-        self.xabberInputView.textViewDidChange()
-        self.draftMessageText.accept(nil)
-        self.clearAttachments()
-        self.unreadMessagePositionId = nil
+    private var canScheduleOMEMO2: Bool {
+        self.conversationType == .omemo
+            && self.scheduledMessageService.validateOMEMO2ScheduleRoute(owner: self.owner, conversation: self.jid) == nil
+    }
+
+    func stickerPickerButtonTouchUp() {
+        let context = self.makeAttachmentFlowContext()
+        guard !showSkeletonObserver.value, presentedViewController == nil,
+              chatAttachmentFlowCoordinator == nil, xabberInputView.state == .normal,
+              !inSearchMode.value, !isInSelectionMode.value,
+              [.regular, .group, .saved, .omemo].contains(context.conversationType) else { return }
+        if let group = canonicalGroupProjectionState, context.conversationType == .group,
+           !group.capabilities.sendMedia {
+            ToastPresenter().presentError(message: L10n.text(
+                "chat__stickers__media_forbidden", fallback: "Stickers are unavailable in this chat."
+            ))
+            return
+        }
+        if inlineStickerPanel != nil {
+            setInlineStickerPanelVisible(true)
+            return
+        }
+        let picker = ChatStickerPickerViewController(
+            owner: context.owner,
+            canSchedule: { [weak self] in self?.canScheduleSticker(in: context) == true },
+            onSend: { [weak self] sticker in
+                guard let self, self.isInlineStickerPanelVisible,
+                      self.isCurrentStickerContext(context) else { return }
+                self.sendStickerImmediately(sticker)
+            },
+            onSchedule: { [weak self] sticker in
+                guard let self, self.isInlineStickerPanelVisible, self.presentedViewController == nil,
+                      self.canScheduleSticker(in: context) else { return }
+                let datePicker = ScheduledMessageDatePickerViewController { [weak self] date in
+                    guard let self, self.canScheduleSticker(in: context) else { return }
+                    self.sendScheduledSticker(sticker, deliverAt: date)
+                }
+                self.present(datePicker, animated: true)
+            },
+            onKeyboard: { [weak self] in
+                self?.setInlineStickerPanelVisible(false, focusComposer: true)
+            },
+            onCollapse: { [weak self] in
+                self?.setInlineStickerPanelVisible(false)
+            },
+            onSettings: { [weak self] in
+                guard let self, self.isInlineStickerPanelVisible, self.isCurrentStickerContext(context),
+                      let navigation = self.navigationController,
+                      navigation.topViewController === self else { return }
+                let settings = ChatStickerPackSettingsViewController(owner: context.owner)
+                self.stickerPackSettingsController = settings
+                navigation.pushViewController(settings, animated: true)
+            }
+        )
+        installInlineStickerPanel(picker)
+        setInlineStickerPanelVisible(true)
+    }
+
+    func stickerSuggestionTouchUp(_ sticker: ChatStickerDescriptor) {
+        guard !showSkeletonObserver.value else { return }
+        sendStickerImmediately(sticker, consumeSuggestion: true)
+    }
+
+    private func isCurrentStickerContext(_ context: ChatAttachmentFlowContext) -> Bool {
+        self.owner == context.owner && self.jid == context.jid && self.conversationType == context.conversationType
+    }
+
+    private func canScheduleSticker(in context: ChatAttachmentFlowContext) -> Bool {
+        isCurrentStickerContext(context) && !isComposerSendAdmissionInFlight &&
+            scheduledMessageService.validateScheduledAttachmentRoute(
+                owner: context.owner, conversation: context.jid, conversationType: context.conversationType
+            ) == nil
+    }
+
+    private func sendStickerImmediately(_ sticker: ChatStickerDescriptor, consumeSuggestion: Bool = false) {
+        let context = self.makeAttachmentFlowContext()
+        let sentEmoji = consumeSuggestion ? self.xabberInputView.currentPayload().body : nil
+        AccountChatScheduledMessageService().sendStickerImmediately(
+            sticker, owner: context.owner, conversation: context.jid, conversationType: context.conversationType
+        ) { [weak self] accepted in
+            DispatchQueue.main.async {
+                if accepted {
+                    ChatStickerCatalogue.shared.recordStickerUse(sticker, owner: context.owner)
+                }
+                guard let self, self.isCurrentStickerContext(context) else { return }
+                if accepted {
+                    if let sentEmoji, self.xabberInputView.currentPayload().body == sentEmoji {
+                        self.xabberInputView.clearComposer()
+                        self.xabberInputView.textViewDidChange()
+                        self.draftMessageText.accept(nil)
+                    }
+                    self.requestOutgoingAutoScrollAfterDatasourceUpdate()
+                    FeedbackManager.shared.generate(feedback: .success)
+                } else {
+                    ToastPresenter().presentError(message: L10n.text("scheduled_message_sticker_send_failed", fallback: "Could not send sticker."))
+                }
+            }
+        }
+    }
+
+    internal func sendScheduledSticker(_ sticker: ChatStickerDescriptor, deliverAt: Date) {
+        let context = self.makeAttachmentFlowContext()
+        guard canScheduleSticker(in: context) else { return }
+        isComposerSendAdmissionInFlight = true
+        ChatScheduledMessageSendCoordinator(service: scheduledMessageService).scheduleSticker(
+            sticker, owner: context.owner, conversation: context.jid,
+            conversationType: context.conversationType, deliverAt: deliverAt
+        ) { [weak self] result in
+            let applyResult = {
+                guard let self else { return }
+                self.isComposerSendAdmissionInFlight = false
+                guard self.isCurrentStickerContext(context) else { return }
+                switch result {
+                case .success:
+                    self.completeScheduledMessageSend(
+                        clearComposer: false, openScheduledList: !self.isInlineStickerPanelVisible
+                    )
+                case .failure(let error):
+                    ToastPresenter().presentError(message: self.scheduleErrorMessage(for: error))
+                    if !self.isInlineStickerPanelVisible,
+                       [.timeout, .disconnected, .invalidResponse].contains(error) {
+                        self.presentScheduledMessagesIfVisible()
+                    }
+                }
+            }
+            if Thread.isMainThread { applyResult() }
+            else { DispatchQueue.main.async(execute: applyResult) }
+        }
+    }
+
+    private func completeScheduledMessageSend(clearComposer: Bool, openScheduledList: Bool = true) {
+        if clearComposer {
+            self.xabberInputView.clearComposer()
+            self.xabberInputView.textViewDidChange()
+            self.draftMessageText.accept(nil)
+            self.clearAttachments()
+            self.unreadMessagePositionId = nil
+        }
         self.refreshScheduledMessagesComposerButtonState()
         FeedbackManager.shared.generate(feedback: .success)
+        if openScheduledList {
+            self.presentScheduledMessagesIfVisible()
+        }
+    }
+
+    internal func presentScheduledMessagesIfVisible() {
+        guard self.viewIfLoaded?.window != nil, self.presentedViewController == nil else { return }
         self.openScheduledMessagesModal()
     }
 
-    private func openScheduledMessagesModal() {
+    internal func openScheduledMessagesModal(from presenter: UIViewController? = nil) {
         let vc = ScheduledMessagesViewController()
         vc.owner = self.owner
         vc.jid = self.jid
         vc.conversationType = self.conversationType
         vc.scheduledMessageService = self.scheduledMessageService
+        vc.actionCoordinator = self.scheduledMessageActionCoordinator
         vc.onDidDisappear = { [weak self] in
             self?.refreshScheduledMessagesComposerButtonState()
         }
-        showModal(vc, parent: self)
+        showModal(vc, parent: presenter ?? self)
     }
 
     private func scheduleErrorMessage(for reason: ChatSendOptionsDisabledReason?) -> String {
@@ -978,6 +1171,9 @@ extension ChatViewController: XabberInputBarDelegate {
         case .unsupportedMedia:
             return "Only text messages can be scheduled right now.".localizeString(id: "schedule_media_unavailable_error", arguments: [])
         case .encryptedConversation:
+            if self.conversationType == .omemo {
+                return self.scheduleErrorMessage(for: XMPPMessageScheduleManager.ScheduleError.forbidden)
+            }
             return "Scheduled messages are unavailable in encrypted chats.".localizeString(id: "schedule_encrypted_unavailable_error", arguments: [])
         case .silentSendUnsupported, .none:
             return "Could not schedule message.".localizeString(id: "schedule_send_failed_error", arguments: [])
@@ -988,6 +1184,11 @@ extension ChatViewController: XabberInputBarDelegate {
         switch error {
         case .unavailable:
             return "Scheduled messages are unavailable on this server.".localizeString(id: "schedule_unavailable_error", arguments: [])
+        case .timeout, .disconnected, .invalidResponse:
+            return L10n.text(
+                "scheduled_message_unknown_outcome",
+                fallback: "The server may have accepted the message. Check Scheduled Messages before trying again."
+            )
         default:
             return "Could not schedule message.".localizeString(id: "schedule_send_failed_error", arguments: [])
         }
@@ -1037,6 +1238,9 @@ extension ChatViewController: XabberInputBarDelegate {
         let forwardedIDs = self.forwardedIds.value
         let editedMessage = self.editMessageId.value
         let recordingSession = self.activeAudioRecordingSessionID
+        var webAppAttempt: BotWebAppLaunchFlights.Token?
+        var webAppAccount: Account?
+        var webAppScope: BotWebAppLaunchFlights.Scope?
         self.isComposerSendAdmissionInFlight = true
         if primary == nil {
             self.beginSendToLocalRowSignpost()
@@ -1045,6 +1249,9 @@ extension ChatViewController: XabberInputBarDelegate {
         let autoScrollRequest = primary == nil ? self.pendingOutgoingAutoScrollRequest : nil
 
         let completion: (String) -> Void = { [weak self] messageID in
+            if messageID.isEmpty, let attempt = webAppAttempt {
+                webAppAccount?.botWebAppLaunches.cancelUnsent(attempt)
+            }
             let applyAdmission = {
                 guard let self else { return }
                 self.isComposerSendAdmissionInFlight = false
@@ -1090,36 +1297,75 @@ extension ChatViewController: XabberInputBarDelegate {
             completion("")
             return
         }
-        account.action { user, _ in
-            guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
-                completion("")
-                return
+        if primary == nil, conversationType == .regular,
+           let node = currentBotWebAppNode(for: payload.body),
+           let scene = viewIfLoaded?.window?.windowScene, scene.activationState == .foregroundActive,
+           let peer = XMPPJID(string: jid)?.bare {
+            let commandText = payload.body
+            let current: () -> Bool = { [weak self, weak account, weak scene] in
+                guard let self, let account, let scene, Thread.isMainThread,
+                      AccountManager.shared.find(for: owner) === account,
+                      self.owner == owner, XMPPJID(string: self.jid)?.bare == peer,
+                      self.conversationType == .regular,
+                      self.viewIfLoaded?.window?.windowScene === scene,
+                      scene.activationState == .foregroundActive,
+                      self.currentBotWebAppNode(for: commandText) == node else { return false }
+                return true
             }
-            user.messages.readLastMessage(jid: jid, conversationType: conversationType)
-            if let primary {
-                let accepted = user.messages.editSimpleMessage(
+            webAppAccount = account
+            webAppScope = BotWebAppLaunchFlights.Scope(owner: owner, bot: peer)
+            if forwarded.isEmpty, payload.references.isEmpty {
+                webAppAttempt = beginBotWebAppAttempt(account: account, peer: peer, scene: scene,
+                                                     appID: node, isCurrent: current)
+            }
+        }
+        let send = {
+            account.action { user, _ in
+                guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
+                    completion("")
+                    return
+                }
+                user.messages.readLastMessage(jid: jid, conversationType: conversationType)
+                if let primary {
+                    let accepted = user.messages.editSimpleMessage(
+                        payload.body,
+                        primary: primary,
+                        references: payload.references,
+                        groupMentionIntent: payload.groupMentionIntent,
+                        groupMentionSenderRole: payload.groupMentionSenderRole,
+                        groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted,
+                        completion: { [weak self] error, success in
+                            completion(success ? primary : "")
+                            if let error {
+                                DispatchQueue.main.async { self?.showToast(error: error) }
+                            }
+                        }
+                    )
+                    if !accepted { completion("") }
+                    return
+                }
+                let messageID = user.messages.sendSimpleMessage(
                     payload.body,
-                    primary: primary,
+                    to: jid,
+                    forwarded: forwarded,
+                    conversationType: conversationType,
                     references: payload.references,
+                    forwardIntent: forwardIntent,
                     groupMentionIntent: payload.groupMentionIntent,
                     groupMentionSenderRole: payload.groupMentionSenderRole,
                     groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
                 )
-                completion(accepted ? primary : "")
-                return
+                completion(messageID)
             }
-            let messageID = user.messages.sendSimpleMessage(
-                payload.body,
-                to: jid,
-                forwarded: forwarded,
-                conversationType: conversationType,
-                references: payload.references,
-                forwardIntent: forwardIntent,
-                groupMentionIntent: payload.groupMentionIntent,
-                groupMentionSenderRole: payload.groupMentionSenderRole,
-                groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
-            )
-            completion(messageID)
+        }
+        if let scope = webAppScope {
+            BotWebAppComposerAdmission.perform(scope: scope, attempt: webAppAttempt,
+                coordinator: account.botWebAppLaunches, send: send, blocked: {
+                    completion("")
+                    self.showBotWebAppFailure()
+                })
+        } else {
+            send()
         }
     }
 }

@@ -58,135 +58,52 @@ extension ChatViewController {
         self.reduceSearchPresentationState(
             .debounceElapsed(generation: self.searchPresentationState.generation)
         )
-        if request.provider == .localEncrypted {
-            guard let context = self.beginInChatSearchQueryIfNeeded(
-                text: normalizedValue,
-                queryId: "Local search:\(request.generation):\(NanoID.new(8))"
-            ) else {
-                return
-            }
-            searchSessionGenerationByQueryId[context.queryId] = request.generation
-            searchOlderPageNavigationGate.reset(generation: request.generation)
-            self.searchMessagesQueue = []
-            self.searchResultPresentations = []
-            let localRequest = ChatSearchLocalProvider.Request(
-                generation: request.generation,
-                queryId: context.queryId,
-                query: normalizedValue,
-                mappingContext: inChatSearchResultMappingContext
-            )
-            searchLocalProvider.search(localRequest) { [weak self] event in
-                guard let self,
-                      event.generation == request.generation,
-                      event.queryId == context.queryId,
-                      self.searchSession.isCurrentRequest(request),
-                      self.isCurrentInChatSearchQuery(queryId: context.queryId) else {
-                    return
+        guard let context = beginInChatSearchQueryIfNeeded(text: normalizedValue,
+            queryId: "search.\(UUID().uuidString)") else { return }
+        searchSessionGenerationByQueryId[context.queryId] = request.generation
+        searchOlderPageNavigationGate.reset(generation: request.generation)
+        let account = AccountManager.shared.find(for: owner)
+        let needsArchive = request.provider != .localEncrypted && account != nil
+        searchArchivePhase = needsArchive ? .pending : .unavailable
+        let localRequest = ChatSearchLocalProvider.Request(generation: request.generation,
+            queryId: context.queryId, query: normalizedValue, mappingContext: inChatSearchResultMappingContext)
+        var startedArchive = false
+        searchLocalProvider.search(localRequest) { [weak self, weak account] event in
+            guard let self, event.generation == request.generation, event.queryId == context.queryId,
+                  self.searchSession.isCurrentRequest(request), self.isCurrentInChatSearchQuery(queryId: context.queryId) else { return }
+            switch event.phase {
+            case .batch(let results):
+                self.localSearchResults = ChatSearchResultCollection.orderedAndDeduplicated(self.localSearchResults + results)
+                _ = self.appendDetachedInChatSearchResultsIfCurrent(results, queryId: context.queryId)
+                self.applySearchResults()
+                if self.searchArchivePhase != .paging {
+                    _ = self.offerLocalSearchPage(queryId: context.queryId, generation: request.generation)
                 }
-                switch event.phase {
-                case .batch(let results):
-                    _ = self.appendDetachedInChatSearchResultsIfCurrent(
-                        results,
-                        queryId: context.queryId
-                    )
-                    if self.searchLocalProvider.hasPendingPage(
-                        queryId: context.queryId,
-                        generation: request.generation
-                    ) {
-                        self.offerOlderSearchResultsCursor(
-                            "local:\(self.searchMessagesQueue.count)",
-                            queryId: context.queryId,
-                            generation: request.generation
-                        )
+                self.consumePendingOlderSearchResultNavigationIfReady(queryId: context.queryId)
+            case .completed:
+                if self.searchArchivePhase == .unavailable || self.searchArchivePhase == .complete {
+                    if self.searchResultPresentations.isEmpty, self.searchArchivePhase == .unavailable, !self.conversationType.isEncrypted {
+                        _ = self.handleInChatSearchQueryFailure(queryId: context.queryId)
+                    } else {
+                        _ = self.finishInChatSearchQueryIfCurrent(queryId: context.queryId, emptyList: self.searchResultPresentations.isEmpty)
                     }
-                    self.consumePendingOlderSearchResultNavigationIfReady(
-                        queryId: context.queryId
-                    )
-                case .completed:
-                    _ = self.finishInChatSearchQueryIfCurrent(
-                        queryId: context.queryId,
-                        emptyList: self.searchResultPresentations.isEmpty
-                    )
-                case .failed(let failure):
-                    DDLogDebug("ChatViewController: local search failed: \(failure)")
-                    _ = self.handleInChatSearchQueryFailure(queryId: context.queryId)
-                case .cancelled:
-                    break
                 }
-            }
-        } else {
-            guard let context = self.beginInChatSearchQueryIfNeeded(
-                text: normalizedValue,
-                queryId: "MAM search:\(request.generation):\(NanoID.new(8))"
-            ) else {
+            case .failed:
+                if self.searchArchivePhase == .unavailable {
+                    _ = self.handleInChatSearchQueryFailure(queryId: context.queryId)
+                }
+            case .cancelled:
                 return
             }
-            searchSessionGenerationByQueryId[context.queryId] = request.generation
-            searchOlderPageNavigationGate.reset(generation: request.generation)
-            self.applySearchPanelStateFromPresentation()
-            let startRemotePage: () -> Void = { [weak self] in
-                guard let self,
-                      self.searchSession.isCurrentRequest(request),
-                      self.isCurrentInChatSearchQuery(queryId: context.queryId) else {
-                    return
-                }
-                guard let account = AccountManager.shared.find(for: self.owner) else {
-                    self.handleInChatSearchQueryFailure(queryId: context.queryId)
-                    return
-                }
-                let intent = ArchiveSearchIntent(
-                    clientQueryID: context.queryId,
-                    conversation: self.archiveEngineConversationKey,
-                    query: context.text
-                )
-                self.beginArchiveSearchInteractiveCriticalSection(
-                    queryID: context.queryId
-                )
-                Task {
-                    _ = await account.archiveEngine.startSearch(intent)
-                }
-            }
-            var didStartRemotePage = false
-            let startRemotePageOnce: () -> Void = {
-                guard !didStartRemotePage else { return }
-                didStartRemotePage = true
-                startRemotePage()
-            }
-            let localRequest = ChatSearchLocalProvider.Request(
-                generation: request.generation,
-                queryId: context.queryId,
-                query: normalizedValue,
-                mappingContext: inChatSearchResultMappingContext
-            )
-            searchLocalProvider.search(localRequest) { [weak self] event in
-                guard let self,
-                      event.generation == request.generation,
-                      event.queryId == context.queryId,
-                      self.searchSession.isCurrentRequest(request),
-                      self.isCurrentInChatSearchQuery(queryId: context.queryId) else {
-                    return
-                }
-                switch event.phase {
-                case .batch(let results):
-                    _ = self.appendDetachedInChatSearchResultsIfCurrent(
-                        results,
-                        queryId: context.queryId
-                    )
-                    self.applySearchResults(emptyList: false)
-                    startRemotePageOnce()
-                    _ = self.searchLocalProvider.cancel(
-                        queryId: context.queryId,
-                        generation: request.generation
-                    )
-                case .completed, .failed:
-                    startRemotePageOnce()
-                case .cancelled:
-                    break
-                }
-            }
+            guard !startedArchive, needsArchive, let account else { return }
+            startedArchive = true
+            self.beginArchiveSearchInteractiveCriticalSection(queryID: context.queryId)
+            let intent = ArchiveSearchIntent(clientQueryID: context.queryId,
+                conversation: self.archiveEngineConversationKey, query: context.text)
+            Task { _ = await account.archiveEngine.startSearch(intent) }
         }
     }
-    
+
     internal func bindInitialMessageOverlayVisibility() {
         self.shouldShowInitialMessage
             .asObservable()
@@ -206,9 +123,24 @@ extension ChatViewController {
             .disposed(by: self.bag)
     }
 
+    internal func refreshSearchAfterRewrite(affected: Set<ArchiveConversationKey>) {
+        let state = searchPresentationState
+        guard affected.contains(archiveEngineConversationKey), state.isActive, state.query.isNotEmpty else { return }
+        applySearchSessionEffects(searchSession.cancel())
+        clearInChatSearchQuery(clearResults: true, panelState: nil)
+        reduceSearchPresentationState(.queryChanged(state.query))
+        reduceSearchPresentationState(.draftChanged(state.draftQuery))
+        acceptSearchSessionQuery(state.query, flushImmediately: true)
+    }
+
     internal func subscribe() throws {
         NotifyManager.shared.currentDialog = [self.jid, self.owner].prp()
         self.bag = DisposeBag()
+        NotificationCenter.default.rx.notification(MessageDeleteManager.archiveSearchHistoryDidChange)
+            .subscribe(onNext: { [weak self] notification in
+                guard let affected = notification.userInfo?["conversations"] as? Set<ArchiveConversationKey> else { return }
+                self?.refreshSearchAfterRewrite(affected: affected)
+            }).disposed(by: bag)
         self.groupProjectionObserver?.invalidate()
         self.groupProjectionObserver = nil
         self.canonicalGroupProjectionState = nil
@@ -317,22 +249,7 @@ extension ChatViewController {
             .asObservable()
             .debounce(.milliseconds(40), scheduler: MainScheduler.asyncInstance)
             .observe(on: MainScheduler.asyncInstance)
-            .subscribe { value in
-//                self.showFloatingDateObserver.accept(false)
-                let shouldShow = ChatScrollDownButtonVisibilityPolicy.shouldShow(
-                    contentOffsetY: value,
-                    isNearBottom: self.isNearBottom(),
-                    isSearchMode: self.inSearchMode.value
-                )
-                if shouldShow {
-                    if !self.shouldShowScrollDownButton.value {
-                        self.shouldShowScrollDownButton.accept(true)
-                    }
-                } else {
-                    if self.shouldShowScrollDownButton.value {
-                        self.shouldShowScrollDownButton.accept(false)
-                    }
-                }
+            .subscribe { _ in
                 self.refreshUnreadMentionsNavigatorState(animated: true)
             }
             .disposed(by: bag)
@@ -393,7 +310,8 @@ extension ChatViewController {
         Observable
             .collection(from: realm
                                 .objects(ResourceStorageItem.self)
-                                .filter("owner == %@ AND jid == %@", self.owner, self.jid)
+                                .filter("owner == %@ AND jid == %@ AND statusExt != %@", self.owner, self.jid,
+                                        ResourceStorageItem.pendingGroupStatusExt)
                                 .sorted(by: [SortDescriptor(keyPath: "timestamp", ascending: false),
                                              SortDescriptor(keyPath: "priority", ascending: false)]))
             .observe(on: MainScheduler.asyncInstance)

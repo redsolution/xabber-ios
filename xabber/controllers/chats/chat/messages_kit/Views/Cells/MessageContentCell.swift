@@ -552,7 +552,7 @@ public class MessageContentCell: MessageCollectionViewCell {
             radiusRU: radius.rightUpper,
             radiusRB: radius.rightBottom,
             radiusLB: radius.leftBottom,
-            padding: 8,
+            padding: ChatMessageBubbleGeometry.tailPadding,
             topCorner: attributes.avatarPosition.vertical == .messageTop
         )
     }

@@ -33,6 +33,14 @@ extension LastChatsViewController: UITableViewDataSource {
                 fatalError()
             }
             chatSearchResultsController.configureSearchResultCell(cell, at: indexPath)
+            #if DEBUG || CHAT_PERFORMANCE_LAB
+            if GlobalSearchMockFixture.isEnabled,
+               ProcessInfo.processInfo.arguments.contains("--xabber-global-search-native-route"),
+               let item = chatSearchResultsController.item(at: indexPath),
+               case .remoteArchive = item.searchProvenance?.provider {
+                cell.accessibilityIdentifier = "fixture.global.native.result.\(item.messageArchiveId ?? "unknown")"
+            }
+            #endif
             return cell
         }
 
@@ -102,6 +110,20 @@ extension LastChatsViewController: UITableViewDataSource {
             hasErrorInChat: item.hasErrorInChat,
             verAction: item.isVerificationActionRequired
         )
+        if item.hasBotMiniApp {
+            let owner = item.owner
+            let jid = item.jid
+            let displayName = item.username
+            let color = AccountColorManager.shared.colorForKey(item.botMiniAppColorKey).primary
+            cell.setMiniAppAction(color: color) { [weak self] in
+                self?.openBotMiniApp(owner: owner, jid: jid, displayName: displayName)
+            }
+        } else {
+            cell.setMiniAppAction(nil)
+        }
+        if let thumbnail = item.stickerThumbnail {
+            cell.applyStickerThumbnail(thumbnail, accessibilityLabel: item.message)
+        }
         cell.setMask()
         #if DEBUG || CHAT_PERFORMANCE_LAB
         cell.accessibilityIdentifier =

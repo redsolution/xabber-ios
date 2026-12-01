@@ -229,6 +229,51 @@ final class SavedMessagesEntryPointTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCompactPhoneSectionRoutesInstallBackGestureAndReturnToChats() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            throw XCTSkip("This route is specific to iPhone.")
+        }
+        let previousInterfaceType = CommonConfigManager.shared.config.interface_type
+        CommonConfigManager.shared.config.interface_type = CommonConfigManager.InterfaceType.split.rawValue
+        defer { CommonConfigManager.shared.config.interface_type = previousInterfaceType }
+
+        for key in ["chat", "calls", "notifications", "mentions", "contacts", "groups", "archive", "saved"] {
+            let host = try makeForegroundCompactSavedRouteHost()
+            defer { releaseForegroundCompactSavedRouteHost(host) }
+            host.leftMenu.previousSelectedKey = nil
+
+            XCTAssertTrue(host.leftMenu.didSelectRootScreenBy(key: key), key)
+            let navigation = try XCTUnwrap(
+                host.splitViewController.viewController(for: .supplementary) as? UINavigationController,
+                key
+            )
+            let recognizer = navigation.view.gestureRecognizers?
+                .compactMap { $0 as? UIPanGestureRecognizer }
+                .first { $0.delegate is LeftMenuRootBackGestureCoordinator }
+
+            if key == "chat" {
+                XCTAssertNil(recognizer, "The main Chats root must not receive a return gesture")
+                XCTAssertTrue(navigation.viewControllers.first === host.chatsController)
+                continue
+            }
+
+            let backGesture = try XCTUnwrap(recognizer, key)
+            let coordinator = try XCTUnwrap(backGesture.delegate as? LeftMenuRootBackGestureCoordinator, key)
+            XCTAssertTrue(waitUntil(timeout: 3) {
+                coordinator.gestureRecognizerShouldBegin(backGesture)
+            }, "The \(key) route must allow the edge gesture after presentation")
+
+            let translation: CGFloat = coordinator.leadingEdge == .right ? -250 : 250
+            coordinator.finishSwipe(translation: translation, velocity: 0, state: .ended)
+            XCTAssertTrue(waitUntil(timeout: 3) {
+                guard let chatsNavigation = host.splitViewController.viewController(for: .supplementary)
+                    as? UINavigationController else { return false }
+                return chatsNavigation.viewControllers.first === host.chatsController &&
+                    host.leftMenu.previousSelectedKey == "chat"
+            }, "A completed edge gesture from \(key) must return to the main Chats root")
+        }
+    }
+
     func testLeftMenuShowsSavedMessagesWhenFavoritesServiceAvailable() {
         let item = LeftMenuSavedMessagesEntryPolicy.menuItem(
             enabledAccountJids: ["owner@example.com"],
@@ -2808,3 +2853,221 @@ private final class LayoutRecordingViewController: UIViewController {
 }
 
 private final class QuietPresentationViewController: UIViewController, LeftMenuFirstPresentationQuieting {}
+
+@MainActor
+final class LeftMenuRootBackGestureCoordinatorTests: XCTestCase {
+    private final class Fixture {
+        let root = UIViewController()
+        let navigationController: UINavigationController
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        var returnCount = 0
+        var returnResult = true
+        lazy var coordinator = LeftMenuRootBackGestureCoordinator(
+            navigationController: navigationController,
+            rootController: root,
+            returnToChats: { [weak self] in
+                guard let self else { return false }
+                self.returnCount += 1
+                return self.returnResult
+            }
+        )
+
+        init() {
+            navigationController = UINavigationController(rootViewController: root)
+            window.rootViewController = navigationController
+            window.isHidden = false
+            window.layoutIfNeeded()
+            root.loadViewIfNeeded()
+        }
+
+        deinit {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
+    func testInstallationPolicyOnlyAllowsPhoneSplitSecondaryRoots() {
+        for isPhone in [false, true] {
+            for isSplit in [false, true] {
+                for isChatsRoot in [false, true] {
+                    XCTAssertEqual(
+                        LeftMenuRootBackGestureCoordinator.shouldInstall(
+                            isPhone: isPhone,
+                            isSplit: isSplit,
+                            isChatsRoot: isChatsRoot
+                        ),
+                        isPhone && isSplit && !isChatsRoot,
+                        "phone=\(isPhone), split=\(isSplit), chats=\(isChatsRoot)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testBackGestureOnlyAcceptsTouchesAtTheLeadingEdge() {
+        let width: CGFloat = 390
+        for x in [CGFloat(0), 20, 30] {
+            XCTAssertTrue(LeftMenuRootBackGestureCoordinator.shouldReceiveTouch(x: x, width: width, edge: .left))
+        }
+        for x in [CGFloat(31), 120, 390, -1, 391] {
+            XCTAssertFalse(LeftMenuRootBackGestureCoordinator.shouldReceiveTouch(x: x, width: width, edge: .left))
+        }
+        for x in [CGFloat(390), 370, 360] {
+            XCTAssertTrue(LeftMenuRootBackGestureCoordinator.shouldReceiveTouch(x: x, width: width, edge: .right))
+        }
+        for x in [CGFloat(359), 270, 0, -1, 391] {
+            XCTAssertFalse(LeftMenuRootBackGestureCoordinator.shouldReceiveTouch(x: x, width: width, edge: .right))
+        }
+        XCTAssertFalse(LeftMenuRootBackGestureCoordinator.shouldReceiveTouch(x: 0, width: 0, edge: .left))
+    }
+
+    func testBackDirectionRequiresLeadingToTrailingHorizontalMotion() {
+        XCTAssertTrue(LeftMenuRootBackGestureCoordinator.isBackDirection(velocity: CGPoint(x: 100, y: 20), edge: .left))
+        XCTAssertFalse(LeftMenuRootBackGestureCoordinator.isBackDirection(velocity: CGPoint(x: -100, y: 20), edge: .left))
+        XCTAssertTrue(LeftMenuRootBackGestureCoordinator.isBackDirection(velocity: CGPoint(x: -100, y: 20), edge: .right))
+        XCTAssertFalse(LeftMenuRootBackGestureCoordinator.isBackDirection(velocity: CGPoint(x: 100, y: 20), edge: .right))
+        for edge in [UIRectEdge.left, .right] {
+            XCTAssertFalse(LeftMenuRootBackGestureCoordinator.isBackDirection(velocity: CGPoint(x: 20, y: 100), edge: edge))
+            XCTAssertTrue(LeftMenuRootBackGestureCoordinator.isBackDirection(velocity: .zero, edge: edge))
+        }
+    }
+
+    func testRightToLeftUsesRightEdgeAndNegativeTranslation() {
+        let fixture = Fixture()
+        fixture.navigationController.view.semanticContentAttribute = .forceRightToLeft
+        fixture.coordinator.install()
+
+        XCTAssertEqual(fixture.coordinator.leadingEdge, .right)
+        XCTAssertTrue(fixture.coordinator.gestureRecognizerShouldBegin(fixture.coordinator.gestureRecognizer))
+        fixture.coordinator.finishSwipe(translation: -250, velocity: 0, state: .ended)
+
+        XCTAssertEqual(fixture.returnCount, 1)
+    }
+
+    func testRightToLeftInheritedFromWindowUsesRightEdge() {
+        let fixture = Fixture()
+        fixture.window.semanticContentAttribute = .forceRightToLeft
+        fixture.window.layoutIfNeeded()
+        fixture.coordinator.install()
+
+        XCTAssertEqual(fixture.navigationController.view.semanticContentAttribute, .unspecified)
+        XCTAssertEqual(fixture.coordinator.leadingEdge, .right)
+        fixture.coordinator.finishSwipe(translation: -250, velocity: 0, state: .ended)
+        XCTAssertEqual(fixture.returnCount, 1)
+    }
+
+    func testInstallationAddsOneLeftEdgeRecognizerWithoutChangingNativePop() {
+        let fixture = Fixture()
+        let nativePop = fixture.navigationController.interactivePopGestureRecognizer
+        let oldDelegate = nativePop?.delegate
+        let wasEnabled = nativePop?.isEnabled
+
+        fixture.coordinator.install()
+        fixture.coordinator.install()
+
+        let recognizer = fixture.coordinator.gestureRecognizer
+        XCTAssertEqual(fixture.coordinator.leadingEdge, .left)
+        XCTAssertNotNil(recognizer.view)
+        XCTAssertEqual(recognizer.view?.gestureRecognizers?.filter { $0 === recognizer }.count, 1)
+        XCTAssertTrue(nativePop?.delegate === oldDelegate)
+        XCTAssertEqual(nativePop?.isEnabled, wasEnabled)
+        XCTAssertTrue(fixture.navigationController.viewControllers.first === fixture.root)
+    }
+
+    func testOtherNavigationPanWaitsForBackEdgeOnlyAtActiveRoot() {
+        let fixture = Fixture()
+        fixture.coordinator.install()
+        let navigationPan = UIPanGestureRecognizer()
+        fixture.navigationController.view.addGestureRecognizer(navigationPan)
+        let externalView = UIView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+        fixture.window.addSubview(externalView)
+        let externalPan = UIPanGestureRecognizer()
+        externalView.addGestureRecognizer(externalPan)
+        let edge = fixture.coordinator.gestureRecognizer
+
+        XCTAssertTrue(fixture.coordinator.gestureRecognizer(edge, shouldBeRequiredToFailBy: navigationPan))
+        XCTAssertFalse(fixture.coordinator.gestureRecognizer(edge, shouldBeRequiredToFailBy: externalPan))
+
+        fixture.navigationController.setViewControllers([fixture.root, UIViewController()], animated: false)
+        XCTAssertFalse(fixture.coordinator.gestureRecognizer(edge, shouldBeRequiredToFailBy: navigationPan))
+    }
+
+    func testCompletedSwipeReturnsToChatsOnlyOnce() {
+        let fixture = Fixture()
+        fixture.coordinator.install()
+        XCTAssertTrue(fixture.coordinator.gestureRecognizerShouldBegin(fixture.coordinator.gestureRecognizer))
+
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .ended)
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .ended)
+
+        XCTAssertEqual(fixture.returnCount, 1)
+    }
+
+    func testFailedReturnCanBeRetriedAndSuccessfulReturnIsOnlySentOnce() {
+        let fixture = Fixture()
+        fixture.returnResult = false
+        fixture.coordinator.install()
+
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .ended)
+        XCTAssertEqual(fixture.returnCount, 1)
+        XCTAssertTrue(fixture.coordinator.gestureRecognizerShouldBegin(fixture.coordinator.gestureRecognizer))
+
+        fixture.returnResult = true
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .ended)
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .ended)
+        XCTAssertEqual(fixture.returnCount, 2)
+    }
+
+    func testReversedSwipeDoesNotReturnAndCanBeRetriedFromEitherEdge() {
+        let cases: [(UISemanticContentAttribute, CGFloat)] = [
+            (.forceLeftToRight, 1),
+            (.forceRightToLeft, -1)
+        ]
+        for (semantic, direction) in cases {
+            let fixture = Fixture()
+            fixture.navigationController.view.semanticContentAttribute = semantic
+            fixture.coordinator.install()
+
+            fixture.coordinator.finishSwipe(
+                translation: direction * 250,
+                velocity: direction * -600,
+                state: .ended
+            )
+            XCTAssertEqual(fixture.returnCount, 0, "Reversing the swipe must cancel navigation")
+            XCTAssertTrue(fixture.coordinator.gestureRecognizerShouldBegin(fixture.coordinator.gestureRecognizer))
+
+            fixture.coordinator.finishSwipe(
+                translation: direction * 250,
+                velocity: direction * 50,
+                state: .ended
+            )
+            XCTAssertEqual(fixture.returnCount, 1, "A subsequent completed swipe must still work")
+        }
+    }
+
+    func testCancelledAndInsufficientSwipesDoNotNavigate() {
+        let fixture = Fixture()
+        fixture.coordinator.install()
+
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .cancelled)
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .failed)
+        fixture.coordinator.finishSwipe(translation: 10, velocity: 0, state: .ended)
+
+        XCTAssertEqual(fixture.returnCount, 0)
+    }
+
+    func testNestedNavigationKeepsNativePopAndDoesNotReturnToChats() {
+        let fixture = Fixture()
+        fixture.coordinator.install()
+        let child = UIViewController()
+        fixture.navigationController.setViewControllers([fixture.root, child], animated: false)
+
+        XCTAssertFalse(fixture.coordinator.gestureRecognizerShouldBegin(fixture.coordinator.gestureRecognizer))
+        fixture.coordinator.finishSwipe(translation: 250, velocity: 0, state: .ended)
+
+        XCTAssertEqual(fixture.returnCount, 0)
+        XCTAssertTrue(fixture.navigationController.topViewController === child)
+        XCTAssertTrue(fixture.navigationController.popViewController(animated: false) === child)
+        XCTAssertTrue(fixture.navigationController.topViewController === fixture.root)
+    }
+}

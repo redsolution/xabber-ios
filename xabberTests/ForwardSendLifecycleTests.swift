@@ -35,6 +35,30 @@ final class ForwardSendLifecycleTests: XCTestCase {
         super.tearDown()
     }
 
+    func testLegacyLanguagePrefixSurvivesReplyAdmissionAndQueue() throws {
+        let source = try persistSource(id: "legacy-language", at: 1, xml: """
+            <message xmlns='jabber:client' from='author@example.test' to='\(owner)' type='chat' id='legacy-language' default:lang='ru'>
+              <body>W</body>
+            </message>
+            """)
+        let manager = try makeManager()
+        var admissions: [ChatTimelineLocalOutgoingAdmission] = []
+        manager.localOutgoingAdmissionPublisher = { admissions.append($0) }
+
+        let result = manager.sendForwardingMessage("reply", to: peer, forwarded: [source],
+                                                   conversationType: .regular, intent: .reply)
+
+        guard case .admitted = result else { return XCTFail("Expected reply admission") }
+        let row = try XCTUnwrap(try admittedRows(admissions).first)
+        let message = try XCTUnwrap(MessageManager.preparedForwardingContent(for: row, in: realm))
+        let original = try XCTUnwrap(try forwardedMessages(message).first)
+        XCTAssertEqual(original.attributeStringValue(forName: "xml:lang"), "ru")
+        XCTAssertEqual(original.element(forName: "body", xmlns: "jabber:client")?.stringValue, "W")
+        let queued = try XCTUnwrap(realm.objects(OutgoingMessageQueueItem.self).filter("messagePrimary == %@", row.primary).first)
+        XCTAssertTrue(queued.stanzaXML.contains(#"xml:lang="ru""#))
+        XCTAssertFalse(queued.stanzaXML.contains("default:lang="))
+    }
+
     func testMultiunitAdmissionPublishesChronologicalCarriersWithDistinctTransportIDs() throws {
         let newer = try donatedSource(id: "newer", body: "second secret", at: 2)
         let older = try donatedSource(id: "older", body: "first secret", at: 1)
@@ -68,6 +92,7 @@ final class ForwardSendLifecycleTests: XCTestCase {
 
     func testEntireBatchAndFinalStanzasExistBeforeFirstLocalAdmissionPublication() throws {
         let selected = try donatedSource(id: "selected", body: "original", at: 1)
+        let second = try donatedSource(id: "second", body: "other original", at: 2)
         let manager = try makeManager()
         var rowCounts: [Int] = []
         var stanzaCounts: [Int] = []
@@ -81,10 +106,10 @@ final class ForwardSendLifecycleTests: XCTestCase {
         }
 
         XCTAssertFalse(manager.sendSimpleMessage("typed comment", to: peer,
-            forwarded: [selected], conversationType: .regular).isEmpty)
+            forwarded: [selected, second], conversationType: .regular).isEmpty)
 
-        XCTAssertEqual(rowCounts, [2, 2])
-        XCTAssertEqual(stanzaCounts, [2, 2], "Publication must never expose a partially prepared batch")
+        XCTAssertEqual(rowCounts, [3, 3, 3])
+        XCTAssertEqual(stanzaCounts, [3, 3, 3], "Publication must never expose a partially prepared batch")
     }
 
     func testExplicitReplyIntentAdmitsOneCarrierWithOriginalAndNewComment() throws {
@@ -190,7 +215,7 @@ final class ForwardSendLifecycleTests: XCTestCase {
             body: "caption", legacyBody: "caption"))
 
         let rows = try admittedRows(admissions)
-        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(primary, rows.last?.primary, "Upload continuation belongs to the final new-media carrier")
         let media = try XCTUnwrap(rows.last)
         XCTAssertEqual(media.state, .uploading)
@@ -204,7 +229,7 @@ final class ForwardSendLifecycleTests: XCTestCase {
         let donor = try XCTUnwrap(MessageManager.preparedForwardingContent(for: donorRow, in: realm))
         let final = try XCTUnwrap(MessageManager.preparedForwardingContent(for: media, in: realm))
         XCTAssertEqual(try forwardedMessages(donor).first?.attributeStringValue(forName: "id"), "original-selected")
-        XCTAssertTrue(try forwardedMessages(final).isEmpty)
+        XCTAssertEqual(try forwardedMessages(final).map { $0.attributeStringValue(forName: "id") }, ["original-selected"])
         XCTAssertTrue(final.body?.contains("caption") == true)
         XCTAssertTrue(final.body?.contains(try XCTUnwrap(attachment.url)) == true)
         XCTAssertEqual(directReferences(final).filter {
@@ -212,6 +237,37 @@ final class ForwardSendLifecycleTests: XCTestCase {
         }.count, 1)
         XCTAssertEqual(media.systemMetadata?["forwardBatchPrimaryIDs"] as? [String], admissions.map(\.primaryID))
         XCTAssertEqual(media.systemMetadata?["forwardUploadPending"] as? Bool, true)
+    }
+
+    func testNewFileWithoutCaptionUsesCurrentLevelStickerCarrier() throws {
+        let selected = try donatedSource(id: "selected-sticker", body: "original", at: 1)
+        let stored = try XCTUnwrap(realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: selected + "_stanza"))
+        let source = try XMPPMessage(xmlString: stored.stanza)
+        source.addChild(try DDXMLElement(xmlString: """
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='0'>
+              <sticker xmlns='https://xabber.com/protocol/stickers' name='Party'>
+                <file-sharing xmlns='https://xabber.com/protocol/files'><file><name>party.webp</name><media-type>image/webp</media-type></file>
+                  <sources><uri>https://files.example.test/party.webp</uri></sources></file-sharing>
+              </sticker>
+            </reference>
+            """))
+        try realm.write { stored.stanza = source.xmlString }
+        let manager = try makeManager()
+        var admissions: [ChatTimelineLocalOutgoingAdmission] = []
+        manager.localOutgoingAdmissionPublisher = { admissions.append($0) }
+
+        let primary = try XCTUnwrap(manager.willSendMediaMessage([uploadedAttachment()], to: peer,
+            forwarded: [selected], conversationType: .regular))
+
+        XCTAssertEqual(admissions.count, 2)
+        XCTAssertEqual(primary, admissions.last?.primaryID)
+        let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+        let raw = try XCTUnwrap(MessageManager.preparedForwardingContent(for: row, in: realm))
+        let forwarded = try XCTUnwrap(try forwardedMessages(raw).first)
+        XCTAssertEqual(forwarded.attributeStringValue(forName: "id"), "carrier-selected-sticker")
+        XCTAssertNotNil(SCEReceivePolicy.children(of: forwarded, named: "reference", xmlns: referencesNS)
+            .first { getReferenceType($0) == "sticker" })
+        XCTAssertEqual(row.references.filter { $0.kind == .media }.count, 1)
     }
 
     func testRetryKeepsFrozenContentAfterSourceMutationDeletionAndReturnedCloneMutation() throws {
@@ -252,7 +308,7 @@ final class ForwardSendLifecycleTests: XCTestCase {
     }
 
     func testGateClosingAfterPreparationLeavesAllCarriersRecoverableWithoutReadmission() throws {
-        let selected = try donatedSource(id: "selected", body: "original", at: 1)
+        let selected = try donatedSource(id: "selected", body: "original", at: 1, ownText: "existing comment")
         let memory = Memory()
         let manager = try makeManager(memory: memory)
         var admissions: [ChatTimelineLocalOutgoingAdmission] = []
@@ -313,7 +369,7 @@ final class ForwardSendLifecycleTests: XCTestCase {
         let firstSent = expectation(description: "encrypted prepared carrier")
         stream.onMessage = { _ in firstSent.fulfill() }
 
-        let carrierID = account.messages.sendSimpleMessage("", to: f.bob.owner,
+        let carrierID = account.messages.sendSimpleMessage("encrypted comment", to: f.bob.owner,
             forwarded: [selected], conversationType: .omemo)
         wait(for: [firstSent], timeout: 3)
 
@@ -321,6 +377,8 @@ final class ForwardSendLifecycleTests: XCTestCase {
         let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: try XCTUnwrap(admissions.first).primaryID))
         let firstWire = try XCTUnwrap(stream.messages.first)
         let firstClean = try verified(firstWire, by: f.bob)
+        XCTAssertTrue(firstClean.body?.hasSuffix("encrypted comment") == true)
+        XCTAssertFalse(firstWire.body?.contains("encrypted comment") == true)
         try assertEncryptedCarrier(firstWire, clean: firstClean, row: row, sender: f.alice.owner, recipient: f.bob.owner)
         XCTAssertEqual(carrierID, row.messageId)
         let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
@@ -391,7 +449,7 @@ final class ForwardSendLifecycleTests: XCTestCase {
     }
 
     func testOMEMOForwardBatchPreservesAuthoredTagsBeforePublicationWithoutRetimingOriginals() throws {
-        let original = try donatedSource(id: "dated-original", body: "old original", at: 123.456)
+        let original = try donatedSource(id: "dated-original", body: "old original", at: 123.456, ownText: "existing comment")
         let manager = try makeManager()
         var captured: [(Date, Date, String?)] = []
         manager.localOutgoingAdmissionPublisher = { [self] admission in
@@ -449,7 +507,8 @@ final class ForwardSendLifecycleTests: XCTestCase {
     }
 
     private func donatedSource(id: String, body: String, at time: TimeInterval,
-                               sourceOwner: String? = nil, includeCard: Bool = false) throws -> String {
+                               sourceOwner: String? = nil, includeCard: Bool = false,
+                               ownText: String = "") throws -> String {
         let account = sourceOwner ?? owner
         let fallback = "> Alice:\n> \(body)\n"
         let end = fallback.xmlEscaping(reverse: false).unicodeScalars.count
@@ -462,7 +521,7 @@ final class ForwardSendLifecycleTests: XCTestCase {
             """ : ""
         return try persistSource(id: id, at: time, sourceOwner: account, xml: """
             <message xmlns='jabber:client' from='relay@example.test/desktop' to='\(account)/phone' type='chat' id='carrier-\(id)'>
-              <body>\(fallback.xmlEscaping(reverse: false))</body>
+              <body>\((fallback + ownText).xmlEscaping(reverse: false))</body>
               <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='\(end)'>
                 <forwarded xmlns='urn:xmpp:forward:0'><delay xmlns='urn:xmpp:delay' stamp='2023-11-14T22:13:20Z'/>
                   <message xmlns='jabber:client' from='author@example.test/laptop' to='relay@example.test/desktop' type='chat' id='original-\(id)'>

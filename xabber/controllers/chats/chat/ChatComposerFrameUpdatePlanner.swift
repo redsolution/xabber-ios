@@ -10,7 +10,8 @@ struct ChatComposerKeyboardLayoutMetrics: Equatable {
         visualHeight: CGFloat,
         visibleKeyboardHeight: CGFloat,
         bottomSafeAreaHeight: CGFloat,
-        searchOwnsKeyboard: Bool
+        searchOwnsKeyboard: Bool,
+        stickerPanelHeight: CGFloat? = nil
     ) -> ChatComposerKeyboardLayoutMetrics {
         let resolvedVisualHeight = max(0, visualHeight)
         guard !searchOwnsKeyboard else {
@@ -20,14 +21,45 @@ struct ChatComposerKeyboardLayoutMetrics: Equatable {
             )
         }
 
-        let resolvedKeyboardHeight = max(0, visibleKeyboardHeight)
-        let lowerObstruction = resolvedKeyboardHeight > 0
-            ? resolvedKeyboardHeight
-            : max(0, bottomSafeAreaHeight)
+        if let stickerPanelHeight {
+            return ChatComposerKeyboardLayoutMetrics(
+                visualHeight: resolvedVisualHeight,
+                collectionObstructionHeight: max(0, stickerPanelHeight) + max(0, bottomSafeAreaHeight)
+            )
+        }
+
+        let lowerObstruction = max(0, visibleKeyboardHeight, bottomSafeAreaHeight)
         return ChatComposerKeyboardLayoutMetrics(
             visualHeight: resolvedVisualHeight,
             collectionObstructionHeight: resolvedVisualHeight + lowerObstruction
         )
+    }
+}
+
+enum ChatStickerPanelLayout {
+    static func contentHeight(
+        viewHeight: CGFloat,
+        topSafeAreaHeight: CGFloat,
+        bottomSafeAreaHeight: CGFloat,
+        dockedKeyboardHeight: CGFloat?,
+        composerHeight: CGFloat
+    ) -> CGFloat {
+        let contentSpace = max(0, viewHeight - topSafeAreaHeight - bottomSafeAreaHeight)
+        let composerHeight = max(0, composerHeight)
+        if let dockedKeyboardHeight, dockedKeyboardHeight > bottomSafeAreaHeight {
+            return min(dockedKeyboardHeight - bottomSafeAreaHeight + composerHeight, contentSpace)
+        }
+        let fallbackHeight = min(contentSpace * 0.42, 360)
+        return min(fallbackHeight + composerHeight, contentSpace * 0.55)
+    }
+
+    static func dockedKeyboardHeight(in bounds: CGRect, keyboardFrame: CGRect) -> CGFloat? {
+        let overlap = bounds.intersection(keyboardFrame)
+        guard !overlap.isNull, overlap.height >= 150, overlap.width >= bounds.width * 0.9,
+              keyboardFrame.maxY >= bounds.maxY - 1 else {
+            return nil
+        }
+        return overlap.height
     }
 }
 
@@ -96,6 +128,7 @@ enum ChatComposerFrameUpdateSource: Equatable {
     case containerBounds
     case keyboardFrame
     case composerHeight
+    case stickerPanel
 }
 
 enum ChatComposerFrameAnchorRestoration: Equatable {
@@ -141,7 +174,8 @@ struct ChatComposerFrameUpdatePlanner {
             actions.append(.invalidateLayout)
         }
 
-        let shouldForceLayout = request.source != .keyboardFrame || request.anchorRestoration == .visibleAnchor
+        let usesInsetOnlyAlignment = request.source == .keyboardFrame || request.source == .stickerPanel
+        let shouldForceLayout = !usesInsetOnlyAlignment || request.anchorRestoration == .visibleAnchor
         if shouldForceLayout {
             actions.append(.layoutIfNeeded)
             actions.append(.updateInsets(request.inputHeight))
@@ -157,7 +191,7 @@ struct ChatComposerFrameUpdatePlanner {
         case .none:
             break
         case .bottom:
-            if request.source == .keyboardFrame {
+            if usesInsetOnlyAlignment {
                 actions.append(.alignBottomToCurrentInsets)
             } else {
                 actions.append(.scrollToBottom)

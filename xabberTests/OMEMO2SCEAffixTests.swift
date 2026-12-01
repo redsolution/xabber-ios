@@ -306,69 +306,78 @@ final class OMEMO2SCEAffixTests: XCTestCase {
         XCTAssertEqual(try OmemoManager.originalSendingTime(for: message), OMEMOOriginalSendingTime(date: date, source: .xabberDelivery))
     }
 
-    func testFederatedDeliverySelectsAccountTimeRegardlessOfElementOrder() throws {
-        let sender = "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2026-10-19T09:51:22.314988Z'/>"
-        let recipient = "<time xmlns='https://xabber.com/protocol/delivery' by='\(bob)' stamp='2026-10-19T09:51:22.351830Z'/>"
-        for metadata in [sender + recipient, recipient + sender] {
-            let message = try incoming(metadata)
-            for (owner, stamp) in [(alice, "2026-10-19T09:51:22.314988Z"), (bob, "2026-10-19T09:51:22.351830Z")] {
-                XCTAssertEqual(try OmemoManager.originalSendingTime(for: message, owner: owner),
-                               OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp(stamp), source: .xabberDelivery))
+    func testDeliveryTimeIgnoresByForSingleMarker() throws {
+        let stamp = "2026-11-24T04:48:13.913218Z"
+        let expected = OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp(stamp), source: .xabberDelivery)
+        let attributes = ["", "by='\(bob)'", "by='group@example.test'", "by=''", "by='not a jid'", "by='\(alice)/phone'", "xmlns:p='urn:foreign' p:by='\(bob)'"]
+        for attribute in attributes {
+            let message = try incoming("<time xmlns='https://xabber.com/protocol/delivery' \(attribute) stamp='\(stamp)'/>")
+            for owner in [nil, alice, bob] as [String?] {
+                XCTAssertEqual(try OmemoManager.originalSendingTime(for: message, owner: owner), expected, "\(attribute), owner: \(String(describing: owner))")
             }
         }
     }
 
-    func testFederatedDeliveryRejectsDuplicateAccountAuthority() throws {
-        let own = "<time xmlns='https://xabber.com/protocol/delivery' by='\(bob)' stamp='2004-01-25T06:05:00Z'/>"
-        let peer = "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2004-01-25T06:05:01Z'/>"
-        XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(own + peer + own), owner: bob))
-    }
-
-    func testFederatedDeliveryCannotSelectAuthorityWithoutAccountContext() throws {
-        let metadata = "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2004-01-25T06:05:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(bob)' stamp='2004-01-25T06:05:01Z'/>"
-        XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(metadata)))
-    }
-
-    func testFederatedDeliveryDoesNotTreatQualifiedOrResourceByAsAccountAuthority() throws {
-        let peer = "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2004-01-25T06:05:00Z'/>"
-        for attribute in ["xmlns:p='urn:foreign' p:by='\(bob)'", "by='\(bob)/phone'"] {
-            let metadata = "<time xmlns='https://xabber.com/protocol/delivery' \(attribute) stamp='2004-01-25T06:05:00Z'/>"
-            XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(peer + metadata), owner: bob))
-        }
-    }
-
-    func testFederatedAccountTimeStillRequiresMatchingArchiveDelay() throws {
-        let metadata = "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2004-01-25T06:05:00Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(bob)' stamp='2004-01-25T06:05:01Z'/>"
-        for (stamp, accepted) in [("2004-01-25T06:05:01Z", true), ("2004-01-25T06:05:00Z", false)] {
-            let message = try transport("mam", inner: metadata, delay: "<delay xmlns='urn:xmpp:delay' stamp='\(stamp)'/>")
-            if accepted {
-                XCTAssertEqual(try OmemoManager.originalSendingTime(for: message, owner: bob)?.date,
-                               try Omemo2PayloadCodec.timestamp(stamp))
-            } else {
-                XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: message, owner: bob))
+    func testMultipleDeliveryTimesSelectFirstRegardlessOfByAndOwner() throws {
+        let firstStamp = "2026-10-19T09:51:22.314988Z"
+        let secondStamp = "2026-10-19T09:51:22.351830Z"
+        for firstBy in ["", "by='\(alice)'", "by='\(bob)'", "by=''"] {
+            for secondBy in ["", "by='\(alice)'", "by='\(bob)'", "by=''"] {
+                let first = "<time xmlns='https://xabber.com/protocol/delivery' \(firstBy) stamp='\(firstStamp)'/>"
+                let second = "<time xmlns='https://xabber.com/protocol/delivery' \(secondBy) stamp='\(secondStamp)'/>"
+                for owner in [nil, alice, bob] as [String?] {
+                    let selected = try OmemoManager.originalSendingTime(for: incoming(first + second), owner: owner)
+                    XCTAssertEqual(selected, OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp(firstStamp), source: .xabberDelivery))
+                    let reversed = try OmemoManager.originalSendingTime(for: incoming(second + first), owner: owner)
+                    XCTAssertEqual(reversed, OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp(secondStamp), source: .xabberDelivery))
+                }
             }
         }
     }
 
-    func testFederatedDeliveryRejectsMalformedOrAmbiguousAuthorities() throws {
-        let own = "<time xmlns='https://xabber.com/protocol/delivery' by='\(bob)' stamp='2004-01-25T06:05:00Z'/>"
+    func testMultipleDeliveryTimesValidateEveryTimestampWithoutInspectingBy() throws {
+        let first = "<time xmlns='https://xabber.com/protocol/delivery' by='\(bob)' stamp='2004-01-25T06:05:00Z'/>"
         for other in [
-            "<time xmlns='https://xabber.com/protocol/delivery' stamp='2004-01-25T06:05:00Z'/>",
-            "<time xmlns='https://xabber.com/protocol/delivery' by='' stamp='2004-01-25T06:05:00Z'/>",
-            "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='bad'/>",
-            "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2004-01-25T06:05:00Z'><nested/></time>"
+            "<time xmlns='https://xabber.com/protocol/delivery' by='' stamp='bad'/>",
+            "<time xmlns='https://xabber.com/protocol/delivery' stamp='2004-01-25T06:05:00Z'><nested/></time>"
         ] {
-            XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(own + other), owner: bob), other)
+            XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(first + other), owner: bob), other)
         }
-        let peer = "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2004-01-25T06:05:00Z'/>"
-        XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(own + peer + peer), owner: bob))
-        XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(own + peer), owner: "other@example.test"))
+        XCTAssertEqual(try OmemoManager.originalSendingTime(for: incoming(first + first), owner: bob)?.date,
+                       try Omemo2PayloadCodec.timestamp("2004-01-25T06:05:00Z"))
     }
 
-    func testDirectQueueDelayDoesNotConflictWithAccountArchiveTime() throws {
+    func testForwardedArchiveDelaySelectsMatchingDeliveryRegardlessOfOrderAndBy() throws {
+        let firstStamp = "2004-01-25T06:05:00Z"
+        let secondStamp = "2004-01-25T06:05:01Z"
+        for by in ["", "by='\(alice)'", "by='\(bob)'", "by=''"] {
+            let first = "<time xmlns='https://xabber.com/protocol/delivery' \(by) stamp='\(firstStamp)'/>"
+            let second = "<time xmlns='https://xabber.com/protocol/delivery' \(by) stamp='\(secondStamp)'/>"
+            for metadata in [first + second, second + first] {
+                for stamp in [firstStamp, secondStamp] {
+                    let delay = "<delay xmlns='urn:xmpp:delay' stamp='\(stamp)'/>"
+                    let message = try transport("mam", inner: metadata, delay: delay)
+                    let selected = try OmemoManager.originalSendingTime(for: message, owner: bob)
+                    XCTAssertEqual(selected, OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp(stamp), source: .xabberDelivery))
+                }
+                let unmatched = try transport("mam", inner: metadata, delay: "<delay xmlns='urn:xmpp:delay' stamp='2004-01-25T06:05:02Z'/>")
+                XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: unmatched, owner: bob))
+            }
+        }
+    }
+
+    func testSCEStillValidatesProtectedTimeAgainstDeliveryIgnoringBy() throws {
+        let delivery = "<time xmlns='https://xabber.com/protocol/delivery' by='group@example.test' stamp='2004-01-25T06:05:00Z'/>"
+        let selected = try XCTUnwrap(OmemoManager.originalSendingTime(for: incoming(delivery), owner: bob))
+        let opened = try open(affixes: timeAffix(selected.date), original: selected)
+        XCTAssertEqual(opened.timeValidation, .verified(selected))
+        XCTAssertThrowsError(try open(affixes: timeAffix(selected.date.addingTimeInterval(301)), original: selected))
+    }
+
+    func testDirectQueueDelayDoesNotConflictWithFirstDeliveryTime() throws {
         let metadata = "<time xmlns='https://xabber.com/protocol/delivery' by='\(alice)' stamp='2026-10-19T09:58:52.729233Z'/><time xmlns='https://xabber.com/protocol/delivery' by='\(bob)' stamp='2026-10-19T09:58:52.766391Z'/><delay xmlns='urn:xmpp:delay' from='example.test' stamp='2026-10-19T09:58:52.806892Z'>Resent</delay>"
         XCTAssertEqual(try OmemoManager.originalSendingTime(for: incoming(metadata), owner: bob),
-                       OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp("2026-10-19T09:58:52.766391Z"), source: .xabberDelivery))
+                       OMEMOOriginalSendingTime(date: try Omemo2PayloadCodec.timestamp("2026-10-19T09:58:52.729233Z"), source: .xabberDelivery))
     }
 
     func testDirectQueueDelayDoesNotOverrideForwardedArchiveTime() throws {
@@ -416,8 +425,7 @@ final class OMEMO2SCEAffixTests: XCTestCase {
     }
 
     func testOriginalSendingTimeDuplicateKnownMetadataIsRejected() throws {
-        for metadata in ["<time xmlns='https://xabber.com/protocol/delivery' stamp='2004-01-25T06:05:00Z'/>",
-                         "<delay xmlns='urn:xmpp:delay' stamp='2004-01-25T06:05:00Z'/>"] {
+        for metadata in ["<delay xmlns='urn:xmpp:delay' stamp='2004-01-25T06:05:00Z'/>"] {
             XCTAssertThrowsError(try OmemoManager.originalSendingTime(for: incoming(metadata + metadata)), metadata)
         }
         let delay = "<delay xmlns='urn:xmpp:delay' stamp='2004-01-25T06:05:00Z'/>"

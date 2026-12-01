@@ -256,8 +256,7 @@ final class GroupStanzaRouterTests: XCTestCase {
     func testKnownGroupBareTerminalPresenceCompletesLeaveWithoutGroupPayload() throws {
         let fixtures: [(type: String, expectedReply: GroupPresenceReply?)] = [
             ("unsubscribed", nil),
-            ("unsubscribe", .unsubscribed),
-            ("unavailable", nil)
+            ("unsubscribe", .unsubscribed)
         ]
 
         for fixture in fixtures {
@@ -276,6 +275,41 @@ final class GroupStanzaRouterTests: XCTestCase {
             XCTAssertEqual(input.requiredReply, fixture.expectedReply)
             XCTAssertEqual(input.eventsAfterReply, [])
         }
+    }
+
+    func testKnownGroupUnavailableDoesNotSignalLeavingGroup() throws {
+        for from in ["stage@example.com", "stage@example.com/Group"] {
+          for metadata in ["", "<status>Offline</status>"] {
+            let stanza = try presence("<presence xmlns='jabber:client' type='unavailable' from='\(from)'>\(metadata)</presence>")
+            guard case let .reducer(input)? = try GroupStanzaRouter.route(stanza, knownGroupJIDs: [group]) else {
+                return XCTFail("Known group unavailable must remain on the group presence route")
+            }
+            XCTAssertEqual(input.events, [])
+            XCTAssertNil(input.requiredReply)
+          }
+        }
+    }
+
+    func testKnownGroupAvailableWithCapabilitiesAndVCardUpdateUsesGroupRoute() throws {
+        let stanza = try presence("""
+        <presence from='stage@example.com/Group'>
+          <c xmlns='http://jabber.org/protocol/caps' node='example'/>
+          <x xmlns='vcard-temp:x:update'><photo>abc</photo></x>
+          <extension xmlns='urn:example:future'><value>ignored</value></extension><show>chat</show>
+        </presence>
+        """)
+        guard case let .reducer(input)? = try GroupStanzaRouter.route(stanza, knownGroupJIDs: [group]) else {
+            return XCTFail("Known group status metadata must not fall into the contact route")
+        }
+        XCTAssertTrue(input.events.isEmpty)
+        XCTAssertNil(try GroupStanzaRouter.route(stanza, knownGroupJIDs: []))
+    }
+
+    func testKnownGroupStatusRejectsNestedGroupLookalike() throws {
+        let stanza = try presence("""
+        <presence from='stage@example.com/Group'><x xmlns='urn:foreign'><group xmlns='https://xabber.com/protocol/groups'/></x></presence>
+        """)
+        XCTAssertThrowsError(try GroupStanzaRouter.route(stanza, knownGroupJIDs: [group]))
     }
 
     func testBareTerminalPresenceIsIgnoredWithoutKnownGroupAdmission() throws {

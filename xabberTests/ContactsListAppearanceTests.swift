@@ -1132,6 +1132,40 @@ final class ContactsListAppearanceTests: XCTestCase {
         XCTAssertEqual(spy.categoryFilters, ["all"])
     }
 
+    func testCategoryCirclesHeaderAppearsOnlyWhenSectionHasRows() {
+        for isGroup in [false, true] {
+            let controller = ContactsCategoryViewController()
+            controller.isGroup = isGroup
+            controller.loadViewIfNeeded()
+            controller.datasource[3] = []
+
+            XCTAssertNil(controller.tableView(controller.tableView, titleForHeaderInSection: 3))
+
+            controller.datasource[3] = [ContactsCategoryViewController.Datasource(
+                title: "Friends", icon: "tag", key: "Friends", subtitle: "0",
+                color: .tintColor, isImportant: false, value: 0, isHeader: false
+            )]
+            XCTAssertEqual(
+                controller.tableView(controller.tableView, titleForHeaderInSection: 3),
+                L10n.text("contact_circle", fallback: "Circles")
+            )
+            XCTAssertNil(controller.tableView(controller.tableView, titleForHeaderInSection: 2))
+        }
+    }
+
+    func testContactsAndGroupsIntroCardsUseSystemBackground() {
+        for isGroup in [false, true] {
+            let controller = ContactsCategoryViewController()
+            controller.isGroup = isGroup
+            controller.loadViewIfNeeded()
+            let cell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+
+            XCTAssertEqual(cell.backgroundColor, .systemBackground)
+            XCTAssertNil(cell.backgroundConfiguration?.visualEffect)
+            assertInformationalHeaderDoesNotAcceptSelectionFeedback(cell)
+        }
+    }
+
     func testContactsCategoryCircleSelectionKeepsPlainSelectedBackground() {
         let owner = "contacts-circle-\(UUID().uuidString)@example.com"
         registerAccountColor(owner: owner, colorKey: "orange")
@@ -1559,7 +1593,7 @@ final class ContactsListAppearanceTests: XCTestCase {
         )
     }
 
-    func testContactsCompactSplitUsesBottomActionsAndClearsNavbarDuplicates() throws {
+    func testContactsCompactSplitShowsPhoneCategoryMenuAndBottomActions() throws {
         let controller = ContactsViewController()
         let navigationController = UINavigationController(rootViewController: controller)
         let container = embedInTraitContainer(navigationController, horizontalSizeClass: .compact)
@@ -1567,13 +1601,16 @@ final class ContactsListAppearanceTests: XCTestCase {
         container.loadViewIfNeeded()
 
         XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.accessibilityIdentifier, "contacts_back_to_chats_button")
-        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.isEmpty ?? true)
+        XCTAssertEqual(
+            controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier) ?? [],
+            UIDevice.current.userInterfaceIdiom == .phone ? ["\(controller.isGroup ? "groups" : "contacts")_filter_menu_button"] : []
+        )
         XCTAssertFalse(controller.isContactsCompactBottomBarHidden)
         XCTAssertEqual(controller.contactsCompactBottomBarFilterButton.accessibilityIdentifier, "contacts_online_filter_button")
         XCTAssertEqual(controller.contactsCompactBottomBarPrimaryButton.accessibilityIdentifier, "contacts_add_contact_bottom_button")
     }
 
-    func testGroupsCompactSplitUsesBottomActionsAndClearsNavbarDuplicates() throws {
+    func testGroupsCompactSplitShowsPhoneCategoryMenuAndBottomActions() throws {
         let controller = ContactsViewController()
         controller.isGroup = true
         let navigationController = UINavigationController(rootViewController: controller)
@@ -1582,10 +1619,75 @@ final class ContactsListAppearanceTests: XCTestCase {
         container.loadViewIfNeeded()
 
         XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.accessibilityIdentifier, "groups_back_to_chats_button")
-        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.isEmpty ?? true)
+        XCTAssertEqual(
+            controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier) ?? [],
+            UIDevice.current.userInterfaceIdiom == .phone ? ["\(controller.isGroup ? "groups" : "contacts")_filter_menu_button"] : []
+        )
         XCTAssertFalse(controller.isContactsCompactBottomBarHidden)
         XCTAssertEqual(controller.contactsCompactBottomBarFilterButton.accessibilityIdentifier, "groups_online_filter_button")
         XCTAssertEqual(controller.contactsCompactBottomBarPrimaryButton.accessibilityIdentifier, "groups_create_group_bottom_button")
+    }
+
+    func testPhoneContactsAndGroupsMenusIncludeCategoriesAndCircles() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        addEnabledAccount(owner: "owner@example.com")
+        addCircle(name: "Friends", owner: "owner@example.com")
+
+        for isGroup in [false, true] {
+            let controller = ContactsViewController()
+            controller.isGroup = isGroup
+            let navigationController = UINavigationController(rootViewController: controller)
+            let container = embedInTraitContainer(navigationController, horizontalSizeClass: .compact)
+            container.loadViewIfNeeded()
+            controller.configureBars()
+            let button = try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first)
+            XCTAssertEqual(button.image, UIImage(systemName: "line.3.horizontal.decrease"))
+            let menus = try XCTUnwrap(button.menu).children.compactMap { $0 as? UIMenu }
+            let actions = menus.flatMap { $0.children.compactMap { $0 as? UIAction } }
+            let expected = isGroup
+                ? [L10n.text("contacts__list__groups", fallback: "Groups"), L10n.text("contacts__list__public_groups", fallback: "Public Groups"), L10n.text("contacts__list__incognito_groups", fallback: "Incognito Groups"), L10n.text("contacts__list__private_chats", fallback: "Private Chats"), L10n.text("groupchat_invitations", fallback: "Invitations")]
+                : [L10n.text("contacts", fallback: "Contacts"), L10n.text("contacts__list__contact_requests", fallback: "Contact Requests"), L10n.text("contacts__list__outgoing_requests", fallback: "Outgoing Requests")]
+            XCTAssertTrue(Set(expected).isSubset(of: Set(actions.map(\.title))))
+            XCTAssertEqual(actions.first(where: { $0.title == "Friends" })?.state, .off)
+            controller.shouldFilterBy(groups: ["Friends"])
+            controller.configureBars()
+            let updated = try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first?.menu)
+            let circle = updated.children.compactMap { $0 as? UIMenu }
+                .flatMap { $0.children.compactMap { $0 as? UIAction } }
+                .first { $0.title == "Friends" }
+            XCTAssertEqual(circle?.state, .on)
+        }
+    }
+
+    func testPhoneCategoryAndCircleSelectionMatchesSidebarBehavior() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        for isGroup in [false, true] {
+            let controller = ContactsViewController()
+            controller.isGroup = isGroup
+            controller.loadViewIfNeeded()
+            controller.selectCategoryFromFilterMenu(isGroup ? "invitations" : "requests")
+            controller.toggleCircleFromFilterMenu("Friends")
+            controller.toggleCircleFromFilterMenu("Family")
+            XCTAssertEqual(controller.category, "all")
+            XCTAssertEqual(controller.filteredGroups, Set(["Friends", "Family"]))
+            controller.toggleCircleFromFilterMenu("Friends")
+            XCTAssertEqual(controller.filteredGroups, Set(["Family"]))
+            controller.selectCategoryFromFilterMenu(isGroup ? "public" : "subscribtions")
+            XCTAssertTrue(controller.filteredGroups.isEmpty)
+            XCTAssertEqual(controller.category, isGroup ? "public" : "subscribtions")
+        }
+    }
+
+    func testCompactIPadDoesNotShowPhoneFilterMenu() {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        for isGroup in [false, true] {
+            let controller = ContactsViewController()
+            controller.isGroup = isGroup
+            let navigation = UINavigationController(rootViewController: controller)
+            let container = embedInTraitContainer(navigation, horizontalSizeClass: .compact)
+            container.loadViewIfNeeded()
+            XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.isEmpty ?? true)
+        }
     }
 
     func testContactsCompactBottomFilterReceivesHitWhenSearchHostIsCollapsed() {
@@ -1688,7 +1790,10 @@ final class ContactsListAppearanceTests: XCTestCase {
 
         parent.loadViewIfNeeded()
         XCTAssertFalse(controller.isContactsCompactBottomBarHidden)
-        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.isEmpty ?? true)
+        XCTAssertEqual(
+            controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier) ?? [],
+            UIDevice.current.userInterfaceIdiom == .phone ? ["\(controller.isGroup ? "groups" : "contacts")_filter_menu_button"] : []
+        )
 
         parent.setOverrideTraitCollection(
             UITraitCollection(horizontalSizeClass: .regular),

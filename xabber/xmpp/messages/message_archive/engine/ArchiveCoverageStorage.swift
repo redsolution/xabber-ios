@@ -94,7 +94,7 @@ final class ConversationArchiveCoverageStorageItem: Object {
 
     /// Legacy fields are a write-only compatibility view. Archive admission
     /// must read `ConversationArchiveCoverageStorageItem` exclusively.
-    func projectCompatibility(in realm: Realm) {
+    func projectCompatibility(in realm: Realm, provesFirstPage: Bool = false) {
         let verified = segments.filter(\.isVerified)
         guard verified.isNotEmpty else { return }
 
@@ -120,8 +120,10 @@ final class ConversationArchiveCoverageStorageItem: Object {
         legacy.updatedAt = Date()
 
         if let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary) {
-            chat.isSynced = true
-            chat.isInitialArchiveLoaded = true
+            if provesFirstPage {
+                chat.isSynced = true
+                chat.isInitialArchiveLoaded = true
+            }
             chat.fullArchiveLoaded = legacy.olderArchiveEndReached
             chat.lastLoadedMessageHistoryId = legacy.oldestLoadedArchiveId
         }

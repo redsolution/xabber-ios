@@ -26,6 +26,7 @@ enum SCEReceivePolicy {
     static let omemo = "urn:xmpp:omemo:2"
     static let sce = "urn:xmpp:sce:1"
     static let client = "jabber:client"
+    static let schedule = "https://xabber.com/protocol/schedule"
     static let mamNamespaces: Set<String> = ["urn:xmpp:mam:0", "urn:xmpp:mam:1", "urn:xmpp:mam:2", "urn:xmpp:mam:3"]
     static let carbonNamespaces: Set<String> = ["urn:xmpp:carbons:0", "urn:xmpp:carbons:1", "urn:xmpp:carbons:2"]
 
@@ -39,15 +40,31 @@ enum SCEReceivePolicy {
         }
     }
 
-    /// The server rewrite codec uses its own namespace for the embedded
-    /// message; earlier client history also contains jabber:client messages.
-    /// This transport exception applies only inside a recognized notification.
-    static func rewriteMessages(in wrapper: DDXMLElement) -> [DDXMLElement] {
-        guard matches(wrapper, name: "replace", namespace: "https://xabber.com/protocol/rewrite#notify") else { return [] }
-        let namespaces: Set<String> = [client, "https://xabber.com/protocol/rewrite", "https://xabber.com/protocol/rewrite#notify"]
-        return (wrapper.children?.compactMap { $0 as? DDXMLElement } ?? []).filter {
-            $0.localName == "message" && namespaces.contains($0.uri ?? "")
-        }
+    static let rewrite = "https://xabber.com/protocol/rewrite"
+    private static let rewriteControls: Set<String> = [
+        "replace", "retract-message", "retract-all", "retract-archive", "invalidate", "query"
+    ]
+
+    static func isRewriteControl(_ element: DDXMLElement) -> Bool {
+        element.uri == rewrite && rewriteControls.contains(element.localName ?? "")
+    }
+
+    static func hasRewriteControl(_ stanza: DDXMLElement) -> Bool {
+        (stanza.children ?? []).compactMap { $0 as? DDXMLElement }.contains(where: isRewriteControl)
+    }
+
+    /// Returns the original nested element so the receive path can rebuild
+    /// decrypted content in place without losing the correction's target SID.
+    static func rewriteReplacement(in operation: DDXMLElement) -> (container: DDXMLElement, message: DDXMLElement)? {
+        guard matches(operation, name: "replace", namespace: rewrite) else { return nil }
+        let elements = (operation.children ?? []).compactMap { $0 as? DDXMLElement }
+        let wrappers = elements.filter { $0.localName == "replacement" }
+        guard wrappers.count == 1, let wrapper = wrappers.first, wrapper.uri == rewrite,
+              !elements.contains(where: { $0.localName == "message" }) else { return nil }
+        let payload = (wrapper.children ?? []).compactMap { $0 as? DDXMLElement }
+        guard payload.count == 1, let message = payload.first,
+              matches(message, name: "message", namespace: client) else { return nil }
+        return (wrapper, message)
     }
 
     static func hasOMEMO2(_ element: DDXMLElement) -> Bool {
@@ -68,8 +85,20 @@ enum SCEReceivePolicy {
         case "urn:xmpp:eme:0": return name == "encryption"
         case "urn:xmpp:delay": return name == "delay"
         case "https://xabber.com/protocol/delivery": return ["time", "received", "retry"].contains(name)
+        case schedule: return name == "deferred" && isScheduledDeliveryMetadata(element)
         default: return false
         }
+    }
+
+    static func isScheduledDeliveryMetadata(_ element: DDXMLElement) -> Bool {
+        let attributes = element.attributes ?? []
+        return matches(element, name: "deferred", namespace: schedule) &&
+            attributes.count == 2 &&
+            attributes.allSatisfy { ($0.uri ?? "").isEmpty && ["id", "deliver-at"].contains($0.name ?? "") } &&
+            element.attribute(forName: "id")?.stringValue?.isEmpty == false &&
+            element.attribute(forName: "deliver-at")?.stringValue?.isEmpty == false &&
+            !(element.children ?? []).contains { $0 is DDXMLElement } &&
+            (element.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Known semantic names cannot acquire meaning through an unrelated URI.
@@ -79,9 +108,7 @@ enum SCEReceivePolicy {
         if name == "omemo-result__system" || isServerProcessed(element) { return false }
         if matches(element, name: "envelope", namespace: sce) { return false }
         // Decrypted peer content cannot impersonate a server mutation event.
-        // The authenticated edit marker uses rewrite without the #notify suffix.
-        if element.uri == "https://xabber.com/protocol/rewrite#notify" &&
-            ["replace", "retract-message", "retract-user", "retract-all"].contains(name) { return false }
+        if isRewriteControl(element) { return false }
         let namespaces: [String: Set<String>] = [
             "body": [client], "subject": [client], "thread": [client],
             "reference": ["https://xabber.com/protocol/references", "urn:xmpp:reference:0"],
@@ -94,9 +121,8 @@ enum SCEReceivePolicy {
             "gone": ["http://jabber.org/protocol/chatstates"], "composing": ["http://jabber.org/protocol/chatstates"],
             "paused": ["http://jabber.org/protocol/chatstates"],
             "replaced": ["https://xabber.com/protocol/rewrite"], "replace": ["urn:xmpp:message-correct:0"],
-            "retract-message": ["https://xabber.com/protocol/rewrite#notify"],
-            "retract-user": ["https://xabber.com/protocol/rewrite#notify"],
-            "retract-all": ["https://xabber.com/protocol/rewrite#notify"],
+            "retract-message": [], "retract-all": [],
+            "retract-archive": [], "invalidate": [],
             "time-signature": ["urn:xmpp:x509:0"],
             "propose": ["urn:xmpp:jingle-message:0"], "accept": ["urn:xmpp:jingle-message:0"],
             "reject": ["urn:xmpp:jingle-message:0"], "retract": ["urn:xmpp:jingle-message:0", "urn:xmpp:message-retract:0", "urn:xmpp:message-retract:1"],
@@ -106,7 +132,7 @@ enum SCEReceivePolicy {
             "addresses": ["http://jabber.org/protocol/address"], "address": ["http://jabber.org/protocol/address"],
             "encryption": ["urn:xmpp:eme:0"],
             "previous-id": ["http://xabber.com/protocol/previous"],
-            "deferred": ["https://xabber.com/protocol/schedule"]
+            "deferred": []
         ]
         return namespaces[name].map { $0.contains(element.uri ?? "") } ?? true
     }
@@ -122,16 +148,40 @@ enum SCEReceivePolicy {
 
     /// Internal consumers historically address tags by their unprefixed name.
     /// Canonicalize prefixes, preserving each expanded QName and all values.
+    static func copyDeclaredNamespaces(from element: DDXMLElement, to copy: DDXMLElement) {
+        for namespace in element.namespaces ?? [] {
+            guard let name = namespace.name, !name.isEmpty else { continue }
+            // The XML prefix is predefined and KissXML cannot copy its
+            // implicit namespace node. Its attributes remain on the element.
+            if name == "xml" && namespace.stringValue == "http://www.w3.org/XML/1998/namespace" {
+                continue
+            }
+            if let copied = namespace.copy() as? DDXMLNode {
+                copy.addNamespace(copied)
+            } else if let value = namespace.stringValue,
+                      let recreated = DDXMLNode.namespace(withName: name, stringValue: value) as? DDXMLNode {
+                copy.addNamespace(recreated)
+            }
+        }
+    }
+
     static func canonicalElementCopy(_ element: DDXMLElement) -> DDXMLElement {
         let name = element.localName ?? element.name ?? ""
         let candidate: DDXMLElement? = DDXMLElement(name: name, xmlns: element.uri ?? "")
         guard let copy = candidate else {
             return element.copy() as! DDXMLElement
         }
-        for namespace in element.namespaces ?? [] where namespace.name?.isEmpty == false {
-            copy.addNamespace(namespace.copy() as! DDXMLNode)
+        copyDeclaredNamespaces(from: element, to: copy)
+        for attribute in element.attributes ?? [] {
+            // KissXML's detached attribute copy drops its namespace prefix.
+            // Preserve the qualified name so XML serialization can bind it
+            // to the declarations copied above (or the predefined xml prefix).
+            if let name = attribute.name, name.contains(":"), let value = attribute.stringValue {
+                copy.addAttribute(withName: name, stringValue: value)
+            } else {
+                copy.addAttribute(attribute.copy() as! DDXMLNode)
+            }
         }
-        for attribute in element.attributes ?? [] { copy.addAttribute(attribute.copy() as! DDXMLNode) }
         for child in element.children ?? [] {
             if let child = child as? DDXMLElement { copy.addChild(canonicalElementCopy(child)) }
             else { copy.addChild(child.copy() as! DDXMLNode) }

@@ -8,6 +8,7 @@
 
 import XCTest
 import RealmSwift
+import XMPPFramework
 @testable import xabber
 
 final class XEPMessageScheduleUITests: XCTestCase {
@@ -32,6 +33,87 @@ final class XEPMessageScheduleUITests: XCTestCase {
     }
 
     private var previousRealmConfiguration: Realm.Configuration!
+
+    @MainActor
+    func testScheduledAttachmentPreviewUsesVisibleBodyAndExistingMarkup() throws {
+        let item = richScheduledItem()
+
+        let content = ScheduledMessageDisplayContent(item: item)
+
+        XCTAssertEqual(content.body, "Important")
+        XCTAssertEqual(content.attachments.map(\.title), ["report.pdf"])
+        XCTAssertEqual(content.attachments.first?.kind, .file)
+        let body = content.attributedBody(font: .systemFont(ofSize: 17), color: .label, mentionColor: .systemBlue)
+        let font = try XCTUnwrap(body.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
+    }
+
+    @MainActor
+    func testRemovingAllAttachmentsFromAnEditedCaptionProducesAnExplicitEmptySelection() throws {
+        let content = try XCTUnwrap(ScheduledMessageContent.read(richScheduledItem()))
+        var draft = ScheduledMessageEditDraft(content: content)
+        let original = try XCTUnwrap(draft.attachments.first)
+
+        draft.remove(original.id)
+
+        XCTAssertTrue(draft.canSave)
+        XCTAssertEqual(draft.action, .editContent(body: "Important", retainedAttachmentIDs: [], addedAttachmentXML: []))
+
+        draft.body = " "
+        XCTAssertFalse(draft.canSave)
+    }
+
+    @MainActor
+    func testScheduledAttachmentPreviewRejectsLocalURLsAndProtectedMetadata() {
+        let reference = MessageReferenceStorageItem()
+        reference.kind = .media
+        reference.url = "file:///private/secret.pdf"
+        XCTAssertNil(ScheduledMessageAttachmentPresentation(reference: reference).url)
+
+        reference.url = "https://example.test/secret.pdf"
+        reference.metadata = ["encryption-key": "malformed"]
+        XCTAssertNil(ScheduledMessageAttachmentPresentation(reference: reference).url)
+    }
+
+    @MainActor
+    func testScheduledStickerPreviewUsesStickerKindWithoutManifest() {
+        let reference = MessageReferenceStorageItem()
+        reference.kind = .sticker
+        reference.url = "https://stickers.example.test/party.webp"
+        reference.metadata = ["media-type": "image/webp"]
+
+        let preview = ScheduledMessageAttachmentPresentation(reference: reference)
+
+        XCTAssertEqual(preview.kind, .sticker)
+        XCTAssertEqual(preview.url?.absoluteString, reference.url)
+    }
+
+    private func richScheduledItem() -> ScheduledMessageListItem {
+        let uri = "https://example.test/report.pdf"
+        return ScheduledMessageListItem(
+            scheduledId: "rich",
+            deliverAt: Date(),
+            status: .pending,
+            bodyPreview: "Important\n\(uri)",
+            owner: "me@example.test",
+            conversation: "peer@example.test",
+            messageXML: """
+            <message xmlns='jabber:client' to='peer@example.test' type='chat'>
+              <body>Important
+            \(uri)</body>
+              <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='9'>
+                <bold xmlns='https://xabber.com/protocol/markup'/>
+              </reference>
+              <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='10' end='\(10 + uri.count)'>
+                <file-sharing xmlns='https://xabber.com/protocol/files'>
+                  <file><name>report.pdf</name><media-type>application/pdf</media-type><size>125</size></file>
+                  <sources><uri>\(uri)</uri></sources>
+                </file-sharing>
+              </reference>
+            </message>
+            """
+        )
+    }
 
     override func setUp() {
         super.setUp()
@@ -198,6 +280,54 @@ final class XEPMessageScheduleUITests: XCTestCase {
         XCTAssertTrue(sourceFrame.contains(sendFrame))
     }
 
+    @MainActor
+    func testSendOptionsMenuPreviewKeepsTheComposerGlassCorners() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+
+        let inputView = ModernXabberInputView(frame: CGRect(x: 16, y: 460, width: window.bounds.width - 32, height: 49))
+        host.view.addSubview(inputView)
+        inputView.setComposerText("Scheduled text")
+        inputView.textViewDidChange(force: true)
+        inputView.layoutIfNeeded()
+        let sourceView = inputView.sendOptionsMenuSourceView
+        let glassView = try XCTUnwrap(sourceView.subviews.compactMap { $0 as? UIVisualEffectView }.first)
+        let menu = ContextMenu(window: window)
+        ChatSendOptionsContextMenuBuilder.configure(menu)
+        let state = ChatSendOptionsMenuPolicy.makeMenuState(scheduleContext: ChatScheduleActionContext(
+            scheduleAvailable: true,
+            isEditingMessage: false,
+            hasRecordedAudio: false,
+            hasUnsupportedMediaAttachment: false,
+            conversationType: .regular
+        ))
+        menu.items = ChatSendOptionsContextMenuBuilder.makeItems(menuState: state)
+        let delegate = ContextMenuDelegateSpy()
+        let didAppear = expectation(description: "Send options preview appeared")
+        menu.onViewAppear = { _ in didAppear.fulfill() }
+
+        menu.showMenu(viewTargeted: sourceView, delegate: delegate, animated: false)
+        wait(for: [didAppear], timeout: 1)
+        defer { menu.closeMenu(withAnimation: false) }
+
+        let preview = try XCTUnwrap(window.subviews.compactMap { $0 as? UIImageView }.first)
+        XCTAssertEqual(preview.image?.size, sourceView.bounds.size)
+        XCTAssertGreaterThan(glassView.layer.cornerRadius, 0)
+        XCTAssertEqual(preview.layer.cornerRadius, glassView.layer.cornerRadius)
+        XCTAssertEqual(preview.layer.cornerCurve, glassView.layer.cornerCurve)
+        XCTAssertTrue(preview.clipsToBounds)
+    }
+
     func testContextMenuDisabledRowsCannotBeSelectedOrInvokeTap() {
         let menu = ContextMenu(window: UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844)))
         menu.items = [[
@@ -270,6 +400,71 @@ final class XEPMessageScheduleUITests: XCTestCase {
         XCTAssertTrue(policy.confirmTitle(for: today, now: now).hasPrefix("Send today at "))
         XCTAssertTrue(policy.confirmTitle(for: tomorrow, now: now).hasPrefix("Send tomorrow at "))
         XCTAssertTrue(policy.confirmTitle(for: later, now: now).hasPrefix("Send on "))
+    }
+
+    func testDatePolicyStartsAnHourAheadPreservesFutureSeedAndClampsExpiredSeed() throws {
+        let now = makeDate(year: 2026, month: 6, day: 15, hour: 23, minute: 5, second: 30)
+        let timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let policy = ScheduledMessageDatePolicy(locale: Locale(identifier: "en_US"), timeZone: timeZone)
+        let original = now.addingTimeInterval(7200)
+
+        XCTAssertEqual(policy.initialDate(preferred: nil, now: now), now.addingTimeInterval(3570))
+        XCTAssertEqual(policy.initialDate(preferred: original, now: now), original.addingTimeInterval(-30))
+        XCTAssertEqual(policy.initialDate(preferred: now, now: now), now.addingTimeInterval(90))
+    }
+
+    func testDatePolicyPreservesSecondOccurrenceOfRepeatedMinute() throws {
+        let timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let policy = ScheduledMessageDatePolicy(locale: Locale(identifier: "en_US"), timeZone: timeZone)
+        let secondOccurrence = makeDate(year: 2026, month: 11, day: 1, hour: 9, minute: 30, second: 45)
+
+        XCTAssertEqual(policy.normalizedToMinute(secondOccurrence), secondOccurrence.addingTimeInterval(-45))
+    }
+
+    func testReschedulePickerKeepsSeedAndRefreshesEstimateWhenSelectionChanges() throws {
+        var now = makeDate(year: 2026, month: 6, day: 15, hour: 18, minute: 0)
+        let scheduled = now.addingTimeInterval(10_800)
+        let timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let policy = ScheduledMessageDatePolicy(locale: Locale(identifier: "en_US"), timeZone: timeZone)
+        let controller = ScheduledMessageDatePickerViewController(
+            initialDate: scheduled,
+            policy: policy,
+            nowProvider: { now },
+            onConfirm: { _ in XCTFail("Editing the picker does not confirm delivery.") }
+        )
+        controller.loadViewIfNeeded()
+        let controls = controller.view.subviews.flatMap(\.subviews)
+        let picker = try XCTUnwrap(controls.compactMap { $0 as? UIDatePicker }.first)
+        let countdown = try XCTUnwrap(controls.first {
+            $0.accessibilityIdentifier == ScheduledMessageDatePickerViewController.countdownIdentifier
+        } as? UILabel)
+
+        XCTAssertEqual(picker.date, scheduled)
+        XCTAssertEqual(countdown.text, "in 3 hours")
+
+        now = now.addingTimeInterval(3600)
+        XCTAssertEqual(countdown.text, "in 3 hours")
+        picker.date = scheduled.addingTimeInterval(1800)
+        picker.sendActions(for: .valueChanged)
+        XCTAssertEqual(countdown.text, "in 2 hours")
+    }
+
+    func testScheduledDaySectionsSortByDeliveryAndRespectLocalMidnight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 5 * 3600))
+        let beforeMidnight = makeDate(year: 2026, month: 6, day: 15, hour: 18, minute: 55)
+        let midnight = makeDate(year: 2026, month: 6, day: 15, hour: 19, minute: 0)
+        let later = midnight.addingTimeInterval(60)
+        let rows: [ScheduledMessageListItem] = [
+            .init(scheduledId: "late", deliverAt: later, status: .failed, bodyPreview: "Late"),
+            .init(scheduledId: "midnight", deliverAt: midnight, status: .pending, bodyPreview: "Midnight"),
+            .init(scheduledId: "early", deliverAt: beforeMidnight, status: .pending, bodyPreview: "Early")
+        ]
+
+        let sections = ScheduledMessageDaySection.make(from: rows, calendar: calendar)
+
+        XCTAssertEqual(sections.map(\.day), [calendar.startOfDay(for: beforeMidnight), midnight])
+        XCTAssertEqual(sections.map { $0.items.map(\.scheduledId) }, [["early"], ["midnight", "late"]])
     }
 
     func testScheduleCoordinatorSuccessUsesScheduleServiceAndDoesNotSendRegularMessage() throws {
@@ -403,6 +598,114 @@ final class XEPMessageScheduleUITests: XCTestCase {
             ofType: XMPPMessageScheduleStorageItem.self,
             forPrimaryKey: XMPPMessageScheduleStorageItem.genPrimary(owner: owner, scheduledId: "scheduled-1")
         ))
+    }
+
+    @MainActor
+    func testRescheduleKeepsTheVisibleRowInPlaceUntilItsReplacementIsConfirmed() async throws {
+        let owner = "alice@example.test"
+        let conversation = "bob@example.test"
+        let calendar = L10n.formatters.calendar
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: Date()))
+        let oldDate = try XCTUnwrap(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: tomorrow))
+        let newDate = oldDate.addingTimeInterval(180)
+        let messageXML = "<message xmlns='jabber:client' to='\(conversation)' type='chat'><body>Draft</body></message>"
+        let realm = try WRealm.safe()
+        func store(_ id: String, date: Date) throws {
+            let row = XMPPMessageScheduleStorageItem()
+            row.configure(
+                owner: owner, scheduledId: id, conversation: conversation, conversationType: .regular,
+                deliverAt: date, status: .pending, messageXML: messageXML
+            )
+            try realm.write { realm.add(row) }
+        }
+        try store("original", date: oldDate)
+        let rows = realm.objects(XMPPMessageScheduleStorageItem.self)
+        let originalWasRemoved = expectation(description: "Realm published the cancel")
+        let token = rows.observe { change in
+            if case .update(let rows, let deletions, _, _) = change, rows.isEmpty, !deletions.isEmpty {
+                originalWasRemoved.fulfill()
+            }
+        }
+        defer { token.invalidate() }
+
+        let service = FakeScheduledMessageService()
+        let cancelRequested = expectation(description: "Cancel requested")
+        let replacementRequested = expectation(description: "Replacement requested")
+        service.onCancelRequest = { cancelRequested.fulfill() }
+        service.onPreparedScheduleRequest = { replacementRequested.fulfill() }
+        defer {
+            service.cancelCallback?(.failure(.sendRejected))
+            service.preparedScheduleCallback?(.failure(.sendRejected))
+        }
+        let journalDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: journalDirectory) }
+        let list = ScheduledMessagesViewController()
+        list.owner = owner
+        list.jid = conversation
+        list.scheduledMessageService = service
+        list.actionCoordinator = ScheduledMessageActionCoordinator(
+            service: service, journal: ScheduledMessageActionJournal(directory: journalDirectory)
+        )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = UINavigationController(rootViewController: list)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        window.layoutIfNeeded()
+        let table = try XCTUnwrap(list.view.subviews.compactMap { $0 as? UITableView }.first)
+        let indexPath = IndexPath(row: 0, section: 0)
+        let originalCell = try XCTUnwrap(table.cellForRow(at: indexPath))
+        let originalFrame = originalCell.convert(originalCell.bounds, to: list.view)
+        let originalLabel = originalCell.accessibilityLabel
+        let originalValue = originalCell.accessibilityValue
+        let reschedule = try XCTUnwrap(originalCell.accessibilityCustomActions?.first {
+            $0.name == L10n.text("scheduled_message_reschedule", fallback: "Reschedule")
+        })
+        XCTAssertTrue(reschedule.actionHandler?(reschedule) == true)
+        let picker = try XCTUnwrap(list.presentedViewController as? ScheduledMessageDatePickerViewController)
+        let pickerControls = picker.view.subviews.flatMap(\.subviews)
+        let wheel = try XCTUnwrap(pickerControls.compactMap { $0 as? UIDatePicker }.first)
+        let confirm = try XCTUnwrap(pickerControls.first {
+            $0.accessibilityIdentifier == ScheduledMessageDatePickerViewController.confirmButtonIdentifier
+        } as? UIButton)
+        wheel.date = newDate
+        confirm.sendActions(for: .touchUpInside)
+
+        await fulfillment(of: [cancelRequested], timeout: 3)
+        window.layoutIfNeeded()
+        XCTAssertEqual(originalCell.convert(originalCell.bounds, to: list.view), originalFrame)
+        let cancelled = try XCTUnwrap(service.cancelCallback)
+        let original = try XCTUnwrap(rows.first)
+        try realm.write { realm.delete(original) }
+        cancelled(.success("original"))
+        await fulfillment(of: [originalWasRemoved, replacementRequested], timeout: 3)
+        window.layoutIfNeeded()
+        XCTAssertEqual(table.numberOfSections, 1)
+        XCTAssertTrue(table.cellForRow(at: indexPath) === originalCell)
+        XCTAssertEqual(originalCell.accessibilityValue, originalValue)
+        XCTAssertEqual(originalCell.convert(originalCell.bounds, to: list.view), originalFrame)
+
+        let replacement = try XCTUnwrap(service.preparedScheduleCallback)
+        try store("replacement", date: newDate)
+        replacement(.success(.init(
+            scheduledId: "replacement", conversation: conversation, conversationType: .regular,
+            deliverAt: newDate, status: .pending, messageXML: messageXML
+        )))
+        let time = L10n.formatters.dateFormatter(timeStyle: .short).string(from: newDate)
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.layoutIfNeeded()
+            return table.cellForRow(at: indexPath)?.accessibilityValue?.hasPrefix(time) == true
+        }, object: nil)
+        await fulfillment(of: [updated], timeout: 3)
+        let newCell = try XCTUnwrap(table.cellForRow(at: indexPath))
+        XCTAssertEqual(newCell.convert(newCell.bounds, to: list.view), originalFrame)
+        XCTAssertEqual(newCell.accessibilityLabel, originalLabel)
     }
 
     func testChatControllerRefreshShowsScheduledMessagesButtonAfterScheduleRowExists() throws {
@@ -901,7 +1204,11 @@ private final class FakeScheduledMessageService: ChatScheduledMessageServicing {
     var nextQueryId: String? = "query-1"
     var scheduleRequests: [ChatScheduledMessageSendRequest] = []
     var scheduleCallback: XMPPMessageScheduleManager.ScheduleCallback?
+    var preparedScheduleCallback: XMPPMessageScheduleManager.ScheduleCallback?
     var cancelledIds: [String] = []
+    var cancelCallback: XMPPMessageScheduleManager.CancelCallback?
+    var onCancelRequest: (() -> Void)?
+    var onPreparedScheduleRequest: (() -> Void)?
     var sendSimpleMessageCallCount = 0
 
     func isScheduleAvailable(owner: String) -> Bool {
@@ -936,7 +1243,20 @@ private final class FakeScheduledMessageService: ChatScheduledMessageServicing {
         callback: XMPPMessageScheduleManager.CancelCallback?
     ) -> String? {
         cancelledIds.append(scheduledId)
+        cancelCallback = callback
+        onCancelRequest?()
         return "cancel-1"
+    }
+
+    func schedulePreparedMessage(
+        _ payload: XMPPMessage,
+        for item: ScheduledMessageListItem,
+        deliverAt: Date,
+        callback: XMPPMessageScheduleManager.ScheduleCallback?
+    ) -> String? {
+        preparedScheduleCallback = callback
+        onPreparedScheduleRequest?()
+        return "prepared-1"
     }
 }
 

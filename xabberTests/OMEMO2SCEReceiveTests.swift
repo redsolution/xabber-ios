@@ -216,22 +216,51 @@ final class OMEMO2SCEReceiveTests: XCTestCase {
         }
     }
 
-    func testEncryptedRewriteUsesProtectedContentAndProtectedEditMarker() throws {
+    func testEncryptedRewriteUsesProtectedContentAndArchiveEditMarker() throws {
         let f = try fixture()
         let inner = try packet(f, content: "<body xmlns='jabber:client'>verified edit</body><replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-09-30T10:00:00Z'/>")
         addInjection(inner)
-        inner.addChild(try DDXMLElement(xmlString: "<replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2001-01-01T00:00:00Z'/>"))
-        let wire = XMPPMessage(from: try DDXMLElement(xmlString: "<message xmlns='jabber:client' type='headline' from='relay.example.test' to='\(f.bob.owner)'><replace xmlns='https://xabber.com/protocol/rewrite#notify' id='server-id' conversation='\(f.alice.owner)' type='omemo' version='7'>\(inner.xmlString)</replace></message>"))
+        inner.addChild(try DDXMLElement(xmlString: "<replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-09-30T10:00:15Z'/>"))
+        let wire = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(f.bob.owner)' to='\(f.bob.owner)'>
+          <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(f.alice.owner)' version='7'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(f.bob.owner)' id='server-id'/>
+            <replacement>\(inner.xmlString)</replacement>
+          </replace>
+        </message>
+        """)
         guard case let .verified(clean, proof, _) = f.bob.prepareIncoming(wire) else { return XCTFail("Expected verified edit") }
-        let replace = try XCTUnwrap(SCEReceivePolicy.children(of: clean, named: "replace", xmlns: "https://xabber.com/protocol/rewrite#notify").first)
-        let leaf = try XCTUnwrap(SCEReceivePolicy.children(of: replace, named: "message", xmlns: "jabber:client").first)
+        let replace = try XCTUnwrap(SCEReceivePolicy.children(of: clean, named: "replace", xmlns: SCEReceivePolicy.rewrite).first)
+        let leaf = try XCTUnwrap(SCEReceivePolicy.rewriteReplacement(in: replace)?.message)
         XCTAssertEqual(replace.attributeStringValue(forName: "version"), "7")
-        XCTAssertEqual(replace.attributeStringValue(forName: "id"), "server-id")
+        XCTAssertEqual(RewriteV3.target(in: replace, by: f.bob.owner)?.id, "server-id")
         XCTAssertTrue(proof.isAuthenticated)
         XCTAssertEqual(leaf.element(forName: "body")?.stringValue, "verified edit")
         XCTAssertEqual(SCEReceivePolicy.children(of: leaf, named: "replaced", xmlns: "https://xabber.com/protocol/rewrite").count, 1)
-        XCTAssertEqual(leaf.element(forName: "replaced")?.attributeStringValue(forName: "stamp"), "2026-09-30T10:00:00Z")
+        XCTAssertEqual(leaf.element(forName: "replaced")?.attributeStringValue(forName: "stamp"), "2026-09-30T10:00:15Z")
         XCTAssertNil(leaf.element(forName: "reference"))
+    }
+
+    func testMalformedV3ReplacementCannotConsumeIncomingRatchet() throws {
+        let f = try fixture()
+        let inner = try packet(f, content: "<body xmlns='jabber:client'>cleartext</body>")
+        let duplicate = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(f.bob.owner)' to='\(f.bob.owner)'>
+          <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(f.alice.owner)' version='7'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(f.bob.owner)' id='archive'/>
+            <replacement>\(inner.xmlString)\(inner.xmlString)</replacement>
+          </replace>
+        </message>
+        """)
+        let before = f.memory.records[f.bob.owner]
+
+        guard case .consumed(.invalidTransport) = f.bob.prepareIncoming(duplicate) else {
+            return XCTFail("Duplicate replacement payloads must fail before decryption")
+        }
+        XCTAssertEqual(f.memory.records[f.bob.owner], before)
+        guard case .verified = f.bob.prepareIncoming(inner) else {
+            return XCTFail("The original encrypted message is still eligible")
+        }
     }
 
     func testControlAndReplayNeverReturnDisplayableContentAcrossTransportPaths() throws {
@@ -246,10 +275,14 @@ final class OMEMO2SCEReceiveTests: XCTestCase {
             case "sent", "received": wrapped = "<\(kind) xmlns='urn:xmpp:carbons:2'>\(forward)</\(kind)>"
             case "forwarded": wrapped = forward
             case "priority": wrapped = "<priority-message xmlns='https://xabber.com/protocol/priority'>\(forward)</priority-message>"
-            case "rewrite": wrapped = "<replace xmlns='https://xabber.com/protocol/rewrite#notify'>\(inner.xmlString)</replace>"
+            case "rewrite":
+                wrapped = "<replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(f.alice.owner)' version='v'><stanza-id xmlns='urn:xmpp:sid:0' by='\(f.bob.owner)' id='archive'/><replacement>\(inner.xmlString)</replacement></replace>"
             default: wrapped = ""
             }
-            let wire = kind == "live" ? inner : XMPPMessage(from: try DDXMLElement(xmlString: "<message xmlns='jabber:client' from='\(f.bob.owner)' to='\(f.bob.owner)'>\(wrapped)</message>"))
+            let type = kind == "rewrite" ? "headline" : "chat"
+            let wire = kind == "live" ? inner : try XMPPMessage(
+                xmlString: "<message xmlns='jabber:client' type='\(type)' from='\(f.bob.owner)' to='\(f.bob.owner)'>\(wrapped)</message>"
+            )
             let control = f.bob.prepareIncoming(wire)
             guard case .consumed(.control) = control else { return XCTFail("Expected control for \(kind)") }
             XCTAssertNil(control.message)
@@ -463,7 +496,7 @@ final class OMEMO2SCEReceiveTests: XCTestCase {
         }
     }
 
-    func testMalformedAndDuplicateOriginalTimeMetadataFailBeforeRatchetCommit() throws {
+    func testMalformedOriginalTimeAndDuplicateDelayFailBeforeRatchetCommit() throws {
         for source in ["delivery", "delay"] {
             for stamp in ["not-a-date", "2020-01-02T03:04:05", "2020-02-30T03:04:05Z"] {
                 let f = try fixture()
@@ -476,15 +509,44 @@ final class OMEMO2SCEReceiveTests: XCTestCase {
                 guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Expected malformed \(source): \(stamp)") }
                 XCTAssertEqual(f.memory.records[f.bob.owner], before)
             }
+        }
+        let f = try fixture()
+        let message = try timedPacket(f, encryptedAt: historicalSendingTime)
+        for _ in 0..<2 {
+            message.addChild(try DDXMLElement(xmlString: "<delay xmlns='urn:xmpp:delay' stamp='\(historicalSendingTime.XMPPFormattedDate)'/>"))
+        }
+        let before = f.memory.records[f.bob.owner]
+        guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Duplicate original delay is ambiguous") }
+        XCTAssertEqual(f.memory.records[f.bob.owner], before)
+    }
+
+    func testMalformedSecondDeliveryTimeFailsBeforeRatchetCommit() throws {
+        let f = try fixture()
+        let message = try timedPacket(f, encryptedAt: historicalSendingTime)
+        message.addChild(try deliveryTime(historicalSendingTime))
+        message.addChild(try DDXMLElement(xmlString: "<time xmlns='https://xabber.com/protocol/delivery' by='' stamp='not-a-date'/>"))
+        let before = f.memory.records[f.bob.owner]
+
+        guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Expected invalid second delivery time to fail") }
+        XCTAssertEqual(f.memory.records[f.bob.owner], before)
+    }
+
+    func testMultipleDeliveryTimesUseArchiveDelayBeforeSCEValidation() throws {
+        for matchingFirst in [true, false] {
             let f = try fixture()
             let message = try timedPacket(f, encryptedAt: historicalSendingTime)
-            for _ in 0..<2 {
-                message.addChild(source == "delivery" ? try deliveryTime(historicalSendingTime) :
-                    try DDXMLElement(xmlString: "<delay xmlns='urn:xmpp:delay' stamp='\(historicalSendingTime.XMPPFormattedDate)'/>"))
+            let matching = try deliveryTime(historicalSendingTime)
+            matching.addAttribute(withName: "by", stringValue: "group@example.test")
+            let other = try deliveryTime(historicalSendingTime.addingTimeInterval(3_600))
+            other.addAttribute(withName: "by", stringValue: f.bob.owner)
+            for element in matchingFirst ? [matching, other] : [other, matching] { message.addChild(element) }
+            let wire = try timedTransport(f, kind: "mam", message: message, forwardedAt: historicalSendingTime)
+
+            guard case let .verified(clean, proof, _) = f.bob.prepareIncoming(wire, context: .archive) else {
+                return XCTFail("Expected verified SCE message for either delivery time order")
             }
-            let before = f.memory.records[f.bob.owner]
-            guard case .failed = f.bob.prepareIncoming(message) else { return XCTFail("Duplicate original \(source) is ambiguous") }
-            XCTAssertEqual(f.memory.records[f.bob.owner], before)
+            XCTAssertTrue(proof.isAuthenticated)
+            XCTAssertEqual(getArchivedMessageContainer(clean)?.body, "historical authenticated content")
         }
     }
 

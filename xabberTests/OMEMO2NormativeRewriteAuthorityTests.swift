@@ -16,6 +16,7 @@ final class OMEMO2NormativeRewriteAuthorityTests: XCTestCase {
     private struct Fixture {
         let sender: OmemoManager
         let receiver: OmemoManager
+        let memory: Memory
     }
     private var previousConfiguration: Realm.Configuration!
 
@@ -46,35 +47,44 @@ final class OMEMO2NormativeRewriteAuthorityTests: XCTestCase {
         assertRejectedMutation(packet, fixture: f, item: item)
     }
 
-    func testTrustedOwnerWrapperPreservesProtectedLegacyReplacementMarkerPriority() throws {
+    func testOtherResourceOfOwnerCannotIssueArchiveReplacement() throws {
+        let f = try fixture()
+        let item = try storedMessage(owner: f.receiver.owner, jid: f.sender.owner)
+        let packet = try packet(f, item: item, outerFrom: f.receiver.owner + "/phone", outerTo: f.receiver.owner)
+
+        assertRejectedMutation(packet, fixture: f, item: item)
+    }
+
+    func testTrustedOwnerWrapperUsesArchiveReplacementTimestamp() throws {
         let f = try fixture()
         let item = try storedMessage(owner: f.receiver.owner, jid: f.sender.owner)
         let protectedDate = Date().addingTimeInterval(-20)
         let protectedStamp = protectedDate.XMPPFormattedDate
+        let archiveStamp = Date().XMPPFormattedDate
         let packet = try packet(f, item: item, outerFrom: f.receiver.owner, outerTo: f.receiver.owner,
-                                protectedStamp: protectedStamp, externalStamp: Date().XMPPFormattedDate)
-        guard case let .verified(clean, proof, _) = f.receiver.prepareIncoming(packet) else {
+                                protectedStamp: protectedStamp, externalStamp: archiveStamp)
+        guard case let .verified(clean, proof, sender) = f.receiver.prepareIncoming(packet) else {
             return XCTFail("Expected an authenticated replacement under the owning server wrapper")
         }
         let rewrite = MessageDeleteManager(withOwner: f.receiver.owner)
 
-        XCTAssertTrue(rewrite.readRewriteNotify(clean, encryption: proof))
+        XCTAssertTrue(rewrite.readRewriteNotify(clean, encryption: proof, authenticatedSender: sender))
 
         XCTAssertEqual(item.body, "authenticated correction")
-        XCTAssertEqual(item.editDate, protectedStamp.xmppDate)
+        XCTAssertEqual(item.editDate, archiveStamp.xmppDate)
         XCTAssertEqual(rewrite.version, "replacement-version")
     }
 
     private func assertRejectedMutation(_ packet: XMPPMessage, fixture: Fixture, item: MessageStorageItem,
                                         file: StaticString = #filePath, line: UInt = #line) {
-        guard case let .verified(clean, proof, _) = fixture.receiver.prepareIncoming(packet) else {
-            return XCTFail("The peer ciphertext is authentic; transport authority is a separate check", file: file, line: line)
-        }
         let rewrite = MessageDeleteManager(withOwner: fixture.receiver.owner)
         let beforeVersion = rewrite.version
+        let beforeProtected = fixture.memory.records[fixture.receiver.owner]
+        guard case .consumed(.invalidTransport) = fixture.receiver.prepareIncoming(packet) else {
+            return XCTFail("A forged correction must be rejected before decryption", file: file, line: line)
+        }
 
-        XCTAssertTrue(rewrite.readRewriteNotify(clean, encryption: proof), file: file, line: line)
-
+        XCTAssertEqual(fixture.memory.records[fixture.receiver.owner], beforeProtected, file: file, line: line)
         XCTAssertEqual(item.body, "original history", file: file, line: line)
         XCTAssertNil(item.editDate, file: file, line: line)
         XCTAssertEqual(rewrite.version, beforeVersion, file: file, line: line)
@@ -88,8 +98,15 @@ final class OMEMO2NormativeRewriteAuthorityTests: XCTestCase {
         item.archivedId = "victim-archive"
         item.conversationType = .omemo
         item.body = "original history"; item.legacyBody = item.body
+        let source = MessageStanzaStorageItem()
+        source.set(item.messageId, for: owner, with: """
+        <message xmlns='jabber:client' from='\(jid)' to='\(owner)' type='chat' id='\(item.messageId)'>
+          <body>original history</body>
+          <stanza-id xmlns='urn:xmpp:sid:0' id='\(item.archivedId)' by='\(owner)'/>
+        </message>
+        """, at: item.date, primary: item.primary)
         let realm = try WRealm.safe()
-        try realm.write { realm.add(item) }
+        try realm.write { realm.add(item); realm.add(source, update: .modified) }
         return item
     }
 
@@ -99,7 +116,7 @@ final class OMEMO2NormativeRewriteAuthorityTests: XCTestCase {
         let payload = try XCTUnwrap(f.sender.prepareStanzaContent(message: "authenticated correction", date: Date(),
             jid: f.receiver.owner, additionalContent: [marker], ignoreTimeSignature: true))
         let encrypted = try XCTUnwrap(f.sender.encryptMessage(message: payload, to: f.receiver.owner))
-        let leaf = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(f.sender.owner)' to='\(f.receiver.owner)' type='chat' id='peer-ciphertext'/>")
+        let leaf = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(f.sender.owner)' to='\(f.receiver.owner)' type='chat' id='\(item.messageId)'/>")
         leaf.addChild(encrypted)
         // This generated incoming copy includes the receiving account clock;
         // wrapper authority and protected rewrite markers are asserted separately.
@@ -109,9 +126,9 @@ final class OMEMO2NormativeRewriteAuthorityTests: XCTestCase {
         }
         return try XMPPMessage(xmlString: """
         <message xmlns='jabber:client' from='\(outerFrom)' to='\(outerTo)' type='headline'>
-          <replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(item.opponent)'
-                   type='urn:xmpp:omemo:2' id='\(item.archivedId)' version='replacement-version'>
-            \(leaf.xmlString)
+          <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(item.opponent)' version='replacement-version'>
+            <stanza-id xmlns='urn:xmpp:sid:0' id='\(item.archivedId)' by='\(f.receiver.owner)'/>
+            <replacement>\(leaf.xmlString)</replacement>
           </replace>
         </message>
         """)
@@ -150,6 +167,6 @@ final class OMEMO2NormativeRewriteAuthorityTests: XCTestCase {
             """)
             XCTAssertTrue(manager.onContactDeviceListReceiveHeadline(headline))
         }
-        return Fixture(sender: sender, receiver: receiver)
+        return Fixture(sender: sender, receiver: receiver, memory: memory)
     }
 }

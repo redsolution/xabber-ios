@@ -1,4 +1,5 @@
 import XCTest
+import RealmSwift
 @testable import xabber
 
 @MainActor
@@ -170,6 +171,79 @@ final class ChatArchiveEngineUIContractTests: XCTestCase {
             controller.searchMessagesQueue.contains { $0.archivedId == "100" },
             "An engine-evicted result must not survive in the legacy presentation queue"
         )
+    }
+
+    func testRemoteTerminalDoesNotCancelLocalPageAlreadyLoading() throws {
+        for remoteFailed in [false, true] {
+            let controller = makeController()
+            controller.loadViewIfNeeded()
+            controller.inSearchMode.accept(true)
+            controller.reduceSearchPresentationState(.activate)
+            controller.reduceSearchPresentationState(.queryChanged("needle"))
+            _ = try XCTUnwrap(controller.beginInChatSearchQueryIfNeeded(text: "needle", queryId: "engine-search"))
+            let scope = ChatSearchSession.Scope(owner: controller.owner, jid: controller.jid,
+                conversationTypeRawValue: controller.conversationType.rawValue, isEncrypted: false)
+            _ = controller.searchSession.accept(query: "needle", scope: scope)
+            _ = controller.searchSession.flush()
+            let generation = controller.searchSession.generation
+            controller.searchSessionGenerationByQueryId["engine-search"] = generation
+            let queue = DispatchQueue(label: "chat-search-paused-local-\(UUID())")
+            let configuration = Realm.Configuration(inMemoryIdentifier: UUID().uuidString)
+            let realm = try Realm(configuration: configuration)
+            let row = MessageStorageItem()
+            row.primary = "local"
+            row.owner = controller.owner
+            row.opponent = controller.jid
+            row.conversationType = .regular
+            row.body = "needle"
+            try realm.write { realm.add(row) }
+            controller.searchLocalProvider = ChatSearchLocalProvider(realmConfiguration: configuration, workQueue: queue)
+            queue.suspend()
+            let request = ChatSearchLocalProvider.Request(generation: generation, queryId: "engine-search",
+                query: "needle", mappingContext: controller.inChatSearchResultMappingContext)
+            let completed = expectation(description: "local page survives remote terminal")
+            controller.searchLocalProvider.search(request) { event in
+                switch event.phase {
+                case .batch(let results):
+                    XCTAssertTrue(controller.appendDetachedInChatSearchResultsIfCurrent(results, queryId: request.queryId))
+                case .completed:
+                    completed.fulfill()
+                case .failed, .cancelled:
+                    XCTFail("The local page must finish after the remote terminal")
+                }
+            }
+
+            let terminal = ArchiveSearchSnapshot(clientQueryID: "engine-search", generation: 1,
+                query: "needle", residentPages: [], cursorStack: [], requestAttempt: 1,
+                continuationCursor: nil, isComplete: true, isLoading: false)
+            if remoteFailed {
+                controller.receiveArchiveEngineSearchState(.retryableFailure(terminal,
+                    ArchiveSearchFailure(message: "unsupported", canRetry: false)))
+            } else {
+                controller.receiveArchiveEngineSearchState(.results(terminal))
+            }
+
+            XCTAssertEqual(controller.currentSearchQueryId, "engine-search", "Local page must keep the query active")
+            queue.resume()
+            wait(for: [completed], timeout: 3)
+            XCTAssertEqual(controller.searchResultPresentations.map(\.id), [.primary("local")])
+        }
+    }
+
+    func testRewriteRefreshesOnlySubmittedSearchForSameConversationAndKeepsDraft() {
+        let controller = makeController()
+        controller.loadViewIfNeeded()
+        controller.acceptSearchSessionQuery("needle", flushImmediately: true)
+        controller.reduceSearchPresentationState(.draftChanged("unsubmitted edit"))
+        let generation = controller.searchSession.generation
+        let other = ArchiveConversationKey(owner: controller.owner, jid: "other@example.org", conversationType: .regular)
+        controller.refreshSearchAfterRewrite(affected: [other])
+        XCTAssertEqual(controller.searchSession.generation, generation)
+        controller.refreshSearchAfterRewrite(affected: [controller.archiveEngineConversationKey])
+        XCTAssertGreaterThan(controller.searchSession.generation, generation)
+        XCTAssertEqual(controller.searchPresentationState.query, "needle")
+        XCTAssertEqual(controller.searchPresentationState.draftQuery, "unsubmitted edit")
+        controller.acceptSearchSessionQuery(nil, flushImmediately: true)
     }
 
     func testInitialArchiveWindowDoesNotPromoteSyncUnreadAfterToMAMFirstUnreadCursor() throws {

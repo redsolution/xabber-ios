@@ -20,7 +20,7 @@ One active `ChatSearchPresentationState`/session generation owns the independent
 
 Provider boundaries are fixed:
 
-- Regular and group text search uses paged MAM `withtext`. Search persistence is query scoped and does not advance normal archive coverage, archive-end proof or history cursors.
+- Regular and group text search uses the paged XEP-MAMEXT search namespace after disco#info confirms support for the specific archive. Successful feature snapshots are cached per account and archive in UserDefaults for 30 days. Local results remain available when server search is unavailable. Search persistence is query scoped and does not advance normal archive coverage, archive-end proof or history cursors.
 - Encrypted text search uses `ChatSearchLocalProvider` only. It performs exact owner/JID/conversation-type filtering off-main and returns detached newest-first deduplicated results.
 - Both providers emit detached presentation values and typed terminal outcomes. Cancellation/query replacement rejects stale batches, final IQs and scheduled continuation work.
 - On-demand older-page navigation expedites only the existing MAM continuation for the active generation/cursor. UI never constructs another search stanza.
@@ -36,7 +36,7 @@ Calendar selection is a timestamp-navigation feature, not a result filter:
 1. The local timestamp resolver first considers displayed detached candidates, then reads the injected Realm configuration off-main.
 2. Encrypted conversations always resolve locally or return no message.
 3. Incomplete regular/group history may return `.needsRemote` with bounded nearest candidates.
-4. Remote fallback uses a distinct MAM timestamp lookup with at most two one-message requests: earliest at/after exact `start`, then latest before exact `end` only when needed. These requests never contain `withtext`.
+4. Remote fallback uses a distinct MAM timestamp lookup with at most two one-message requests: earliest at/after exact `start`, then latest before exact `end` only when needed. These requests are ordinary MAM timestamp lookups without a text-search field.
 5. Success opens a `.search` anchor with `highlight=false` and `markReadOnVisible=false`. Empty, failure, cancel, background, duplicate Done and stale-generation paths are terminal.
 
 Timestamp resolution does not mutate normal archive coverage, history cursors or the active text-search paging session.

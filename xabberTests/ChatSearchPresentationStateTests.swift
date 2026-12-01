@@ -100,6 +100,16 @@ final class ChatSearchPresentationStateTests: XCTestCase {
         XCTAssertEqual(errorState.resultPhase, .error)
     }
 
+    func testMergedArchiveResultsKeepPositionedSelectionAndListSurface() {
+        var state = activeResultsState(count: 2)
+        state.reduce(.resultCommitted(index: 0, generation: state.generation))
+        state.reduce(.openList)
+        state.reduce(.residentSelectionUpdated(count: 3, index: 1, generation: state.generation))
+        XCTAssertEqual(state.committedResultIndex, 1)
+        XCTAssertEqual(state.resultCount, 3)
+        XCTAssertEqual(state.surfaceMode, .list)
+    }
+
     func testListRequiresCommittedCurrentResultAndPreservesSearchData() {
         var state = activeResultsState(count: 3)
         let generation = state.generation

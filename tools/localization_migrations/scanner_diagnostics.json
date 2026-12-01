@@ -2,6 +2,36 @@
   "migrations": [],
   "exclusions": [
     {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "title",
+      "value": "Open mini app fixture",
+      "reason": "Debug-only UI test fixture action."
+    },
+    {
+      "path": "xabber/xmpp/bots/BotWebAppLaunch.swift",
+      "sink": "description",
+      "value": "BotWebAppLaunch.Descriptor(redacted)",
+      "reason": "Redacted internal diagnostic description, not user-visible text."
+    },
+    {
+      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
+      "sink": "body",
+      "value": "MessageManager.BotKeyboard",
+      "reason": "Internal NSError domain, not user-visible text."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "fixture setup failed: %@",
+      "reason": "Debug-only UI test fixture diagnostic."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "inline=%@ second=%@ reply=%@ receipt=%@",
+      "reason": "Debug-only UI test fixture state."
+    },
+    {
       "path": "xabber/common/XMPPBackgroundTask/XMPPBackgroundTask+Delegate.swift",
       "sink": "disconnectErrorDescription",
       "value": "none",
@@ -458,12 +488,6 @@
       "reason": "OMEMO XML namespace/payload field token; not UI copy."
     },
     {
-      "path": "xabber/xmpp/omemo/OmemoManagerTest.swift",
-      "sink": "message",
-      "value": "Test crypto message",
-      "reason": "Non-target OMEMO test fixture message; not production UI copy."
-    },
-    {
       "path": "xabber/xmpp/presence/PresenceManager.swift",
       "sink": "parseStatusMessage",
       "value": "status",
@@ -480,12 +504,6 @@
       "sink": "text",
       "value": "urn:ietf:params:xml:ns:xmpp-stanzas",
       "reason": "XMPP/VoIP stanza field or namespace token; not UI copy."
-    },
-    {
-      "path": "xabber/xmpp/voip/VoIPManager/VoIPManager.swift",
-      "sink": "body",
-      "value": "FAIL 0",
-      "reason": "VoIP wire-protocol token or diagnostic body; not UI copy."
     },
     {
       "path": "xabber/xmpp/voip/VoIPManager/VoIPManager.swift",
@@ -510,24 +528,6 @@
       "sink": "message",
       "value": "chat",
       "reason": "XMPP stanza type passed to the empty OMEMO control builder; stable wire token, not UI copy."
-    },
-    {
-      "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
-      "sink": "body",
-      "value": "body",
-      "reason": "XML body local name used by the server rewrite codec serializer; stable protocol token, not displayed body text."
-    },
-    {
-      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
-      "sink": "message",
-      "value": "jabber:client",
-      "reason": "XMPP client namespace used to build the protected replacement stanza; stable wire URI, not UI copy."
-    },
-    {
-      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
-      "sink": "message",
-      "value": "message",
-      "reason": "XML message local name used to build the protected replacement stanza; stable protocol token, not UI copy."
     },
     {
       "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
@@ -558,6 +558,180 @@
       "sink": "reason",
       "value": "reason",
       "reason": "OMEMO2 opt-out reason XML local name used for expanded QName selection; stable wire token, not displayed UI copy."
+    },
+    {
+      "path": "xabber-push-extension/NotificationService.swift",
+      "sink": "message",
+      "value": "dispatch",
+      "reason": "Notification service trace event name consumed by diagnostics."
+    },
+    {
+      "path": "xabber-push-extension/NotificationService.swift",
+      "sink": "message",
+      "value": "mode=summary outgoing=%@",
+      "reason": "Notification service trace metadata consumed by diagnostics."
+    },
+    {
+      "path": "xabber/common/media/ChatEncryptedAttachmentReceiver.swift",
+      "sink": "description",
+      "value": "ChatEncryptedAttachmentDescriptor(%@)",
+      "reason": "Debug representation of an encrypted attachment descriptor."
+    },
+    {
+      "path": "xabber/common/notify_manager/PushArchiveHTTPClient.swift",
+      "sink": "message",
+      "value": "HTTP_ARCHIVE ",
+      "reason": "Prefix for archive transport diagnostic events."
+    },
+    {
+      "path": "xabber/controllers/chats/attachment_picker/OMEMOThreeClientDiagnostics.swift",
+      "sink": "text",
+      "value": "37a4be8e8dd6c7fcb7af2a306909b658075b9a00fe1ab8c02be4b64a7d3877d0",
+      "reason": "Expected digest of the diagnostic text-file fixture."
+    },
+    {
+      "path": "xabber/controllers/chats/attachment_picker/OMEMOThreeClientDiagnostics.swift",
+      "sink": "text",
+      "value": "QA3-document.txt",
+      "reason": "Fixed filename identifying the diagnostic text-file fixture."
+    },
+    {
+      "path": "xabber/controllers/chats/attachment_picker/OMEMOThreeClientDiagnostics.swift",
+      "sink": "text",
+      "value": "text/plain",
+      "reason": "MIME type of the diagnostic text-file fixture."
+    },
+    {
+      "path": "xabber/xmpp/messages/message_archive/engine/AccountArchiveEngine.swift",
+      "sink": "message",
+      "value": "Archive page made no progress",
+      "reason": "Archive engine retry-state diagnostic. The recovery UI selects separate localized copy based on the recovery action."
+    },
+    {
+      "path": "xabber/xmpp/omemo/OMEMO2BundleCodec.swift",
+      "sink": "reason",
+      "value": "invalidBase64OrKeyLength",
+      "reason": "Stable diagnostic reason code for a rejected OMEMO bundle."
+    },
+    {
+      "path": "xabber/xmpp/omemo/OMEMO2BundleCodec.swift",
+      "sink": "reason",
+      "value": "invalidBundleStructure",
+      "reason": "Stable diagnostic reason code for a rejected OMEMO bundle."
+    },
+    {
+      "path": "xabber/xmpp/omemo/OMEMO2BundleCodec.swift",
+      "sink": "reason",
+      "value": "invalidKeyID",
+      "reason": "Stable diagnostic reason code for a rejected OMEMO bundle."
+    },
+    {
+      "path": "xabber/xmpp/omemo/OMEMO2BundleCodec.swift",
+      "sink": "reason",
+      "value": "publicKeyValidationOrStorage",
+      "reason": "Stable diagnostic reason code for a rejected OMEMO bundle."
+    },
+    {
+      "path": "xabber/xmpp/omemo/OMEMO2BundleCodec.swift",
+      "sink": "reason",
+      "value": "unsupportedProfile",
+      "reason": "Stable diagnostic reason code for a rejected OMEMO bundle."
+    },
+    {
+      "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
+      "sink": "body",
+      "value": "Meet me in the garden",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "body",
+      "value": "Global native fixture message %@",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "body",
+      "value": "Meet me in the garden",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
+      "sink": "title",
+      "value": "Search fixture",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
+      "sink": "setTitle",
+      "value": "Clear",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "text",
+      "value": "Target initially absent",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/application/AppRootCoordinator.swift",
+      "sink": "text",
+      "value": "Target loaded from mock archive",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "body",
+      "value": "Meet me in the garden",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "global route fixture setup failed",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "body",
+      "value": "mockneedle earlier message",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "body",
+      "value": "mockneedle later message",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "search fixture setup failed",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "route-failed",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "route-positioned-wrong-message",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "text",
+      "value": "positioned %@",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
+    },
+    {
+      "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
+      "sink": "title",
+      "value": "Search",
+      "reason": "Isolated debug-only search UI test fixture data or diagnostics."
     }
   ]
 }

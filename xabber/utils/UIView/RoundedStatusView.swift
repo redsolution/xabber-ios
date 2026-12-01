@@ -95,7 +95,7 @@ class RoundedStatusView: UIView {
             case .online:
                 self.color = MDCPalette.green.tint700 | .systemGreen
             case .offline:
-                if [.groupchat, .incognitoChat, .server, .privateChat, .issue].contains(entity) {
+                if [.groupchat, .incognitoChat, .server, .privateChat, .issue, .bot].contains(entity) {
                     self.color = MDCPalette.grey.tint500 | .systemGray
                 } else {
                     self.color = .clear
@@ -129,9 +129,9 @@ class RoundedStatusView: UIView {
                 self.backgroundColor = .systemBackground
                 bringSubviewToFront(iconImageView)
             case .bot:
-                iconImageView.image = imageLiteral("badge-circle-big-bot-variant")
-                iconImageView.tintColor = self.color
-                iconImageView.backgroundColor = .clear
+                iconImageView.image = UIImage(imageLiteralResourceName: "bot.status.badge").withRenderingMode(.alwaysTemplate)
+                iconImageView.tintColor = .white
+                iconImageView.backgroundColor = self.color
                 iconImageView.isHidden = false
                 self.backgroundColor = .systemBackground
                 bringSubviewToFront(iconImageView)
@@ -182,5 +182,19 @@ class RoundedStatusView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = bounds.height / 2
+    }
+}
+
+
+/// Keeps bot identity account-scoped and preserves specialized conversation entities.
+enum BotBadgeProjection {
+    static func entity(resource: RosterItemEntity?, isBot: Bool,
+                       conversationType: ClientSynchronizationManager.ConversationType) -> RosterItemEntity {
+        let fallback = resource ?? .contact
+        if conversationType == .group && (fallback == .contact || fallback == .bot) {
+            return .groupchat
+        }
+        guard conversationType == .regular, fallback == .contact, isBot else { return fallback }
+        return .bot
     }
 }

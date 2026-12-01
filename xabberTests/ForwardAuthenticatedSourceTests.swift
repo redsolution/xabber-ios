@@ -176,13 +176,15 @@ final class ForwardAuthenticatedSourceTests: XCTestCase {
     }
 
     func testVerifiedIncomingRewritePersistsCurrentXMLWithOriginalExtensionQNamesAndCDATA() throws {
-        let row = try verifiedSource()
+        let row = try verifiedSource(rewriteTarget: "rewrite-archive")
         try realm.write { row.archivedId = "rewrite-archive"; row.conversationType = .omemo }
-        let replacement = try rewriteNotification(encrypted: true)
+        let replacement = try rewriteNotification(encrypted: true, id: row.messageId)
         let originalXML = replacement.xmlString
 
         XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRewriteNotify(replacement,
-            encryption: .authenticatedSCE(profile: .omemo2)))
+            encryption: .authenticatedSCE(profile: .omemo2),
+            authenticatedSender: .init(owner: owner, jid: peer, deviceID: 42,
+                                       identityFingerprint: "verified-fixture", isTrusted: true)))
 
         let raw = try storedXML(for: row)
         let snapshot = try XCTUnwrap(ForwardSourceLoader.load(ids: [row.primary], owner: owner, realm: realm).first)
@@ -190,19 +192,17 @@ final class ForwardAuthenticatedSourceTests: XCTestCase {
         XCTAssertTrue(row.canForwardAuthenticatedPlaintext(stanzaXML: raw, owner: owner))
         XCTAssertEqual(snapshot.message.uri, "jabber:client")
         XCTAssertEqual(snapshot.message.body, "Current correction")
-        XCTAssertEqual(snapshot.message.element(forName: "opaque", xmlns: "https://xabber.com/protocol/rewrite#notify")?.stringValue,
+        XCTAssertEqual(snapshot.message.element(forName: "opaque", xmlns: "urn:example:verified")?.stringValue,
                        "keep <value> & bytes")
         XCTAssertTrue(raw.contains("<![CDATA[keep <value> & bytes]]>"))
         XCTAssertEqual(replacement.xmlString, originalXML, "Normalizing storage must not mutate the received XML")
     }
 
     func testPlaintextIncomingRewriteStoresCurrentSourceAndClearsPreviousCryptoProof() throws {
-        let row = try verifiedSource()
+        let row = try verifiedSource(rewriteTarget: "rewrite-archive")
         let previousXML = try storedXML(for: row)
         try realm.write { row.archivedId = "rewrite-archive"; row.conversationType = .regular }
-        let notification = try rewriteNotification(encrypted: false)
-        notification.element(forName: "replace", xmlns: "https://xabber.com/protocol/rewrite#notify")?
-            .element(forName: "message")?.removeAttribute(forName: "id")
+        let notification = try rewriteNotification(encrypted: false, id: row.messageId)
 
         XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRewriteNotify(notification))
 
@@ -217,12 +217,12 @@ final class ForwardAuthenticatedSourceTests: XCTestCase {
     }
 
     func testUnverifiedEncryptedRewriteLeavesStoredXMLAndProofUnchanged() throws {
-        let row = try verifiedSource()
+        let row = try verifiedSource(rewriteTarget: "rewrite-archive")
         try realm.write { row.archivedId = "rewrite-archive"; row.conversationType = .omemo }
         let original = try storedXML(for: row)
         let originalBody = row.body
 
-        XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRewriteNotify(try rewriteNotification(encrypted: true),
+        XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRewriteNotify(try rewriteNotification(encrypted: true, id: row.messageId),
             encryption: .unverifiedOMEMO))
 
         XCTAssertEqual(row.body, originalBody)
@@ -236,17 +236,30 @@ final class ForwardAuthenticatedSourceTests: XCTestCase {
         """)
     }
 
-    private func rewriteNotification(encrypted: Bool) throws -> XMPPMessage {
+    private func rewriteNotification(encrypted: Bool, id: String) throws -> XMPPMessage {
         let cipher = encrypted ? "<encrypted xmlns='urn:xmpp:omemo:2'><header sid='42'/><payload>new ciphertext</payload></encrypted>" : ""
-        let bodyNamespace = encrypted ? "jabber:client" : "https://xabber.com/protocol/rewrite#notify"
-        let kind = encrypted ? ClientSynchronizationManager.ConversationType.omemo.rawValue : "regular"
         return try XMPPMessage(xmlString: """
-        <message xmlns='jabber:client' from='\(owner)' to='\(owner)' type='headline'><replace xmlns='https://xabber.com/protocol/rewrite#notify' conversation='\(peer)' type='\(kind)' id='rewrite-archive' version='2'><message from='\(peer)' id='replacement'>\(cipher)<body xmlns='\(bodyNamespace)'>Current correction</body><opaque><![CDATA[keep <value> & bytes]]></opaque><replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-10-07T11:00:00Z'/></message></replace></message>
+        <message xmlns='jabber:client' from='\(owner)' to='\(owner)' type='headline'>
+          <replace xmlns='https://xabber.com/protocol/rewrite' conversation='\(peer)' version='2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='rewrite-archive'/>
+            <replacement>
+              <message xmlns='jabber:client' from='\(peer)/phone' to='\(owner)' type='chat' id='\(id)'>
+                \(cipher)<body>Current correction</body><opaque xmlns='urn:example:verified'><![CDATA[keep <value> & bytes]]></opaque>
+                <replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-10-07T11:00:00Z'/>
+              </message>
+            </replacement>
+          </replace>
+        </message>
         """)
     }
 
-    private func verifiedSource() throws -> MessageStorageItem {
+    private func verifiedSource(rewriteTarget: String? = nil) throws -> MessageStorageItem {
         let incoming = try source()
+        if let rewriteTarget {
+            incoming.originalStanza?.addChild(try DDXMLElement(xmlString:
+                "<stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(rewriteTarget)'/>"
+            ))
+        }
         incoming.incomingEncryption = .authenticatedSCE(profile: .omemo2)
         try realm.write {
             realm.add(incoming)
