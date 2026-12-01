@@ -267,7 +267,26 @@ extension MessageManager {
                 }
             }
         } catch {
+            markOversizedPreparedUploadFailed(error, primary: primary)
             DDLogDebug("MessageManager: \(#function). \(error.localizedDescription)")
+        }
+    }
+
+    private func markOversizedPreparedUploadFailed(_ error: Error, primary: String) {
+        guard let preparationError = error as? ForwardPreparationError,
+              preparationError == .oversizedContent,
+              let realm = try? WRealm.safe(),
+              let row = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
+              row.owner == owner,
+              row.systemMetadata?["forwardUploadPending"] as? Bool == true else { return }
+        do {
+            try realm.write {
+                row.state = .error
+                row.messageErrorCode = "forward-preparation"
+            }
+            LastChats.updateErrorState(for: row.opponent, owner: owner, conversationType: row.conversationType)
+        } catch {
+            DDLogDebug("MessageManager: unable to mark oversized forward upload as failed")
         }
     }
     
@@ -1038,7 +1057,7 @@ extension MessageManager {
         let bytes = (message.children ?? []).compactMap { $0 as? DDXMLElement }.filter {
             !SCEReceivePolicy.matches($0, name: "origin-id", namespace: "urn:xmpp:sid:0")
         }.reduce(0) { $0 + $1.xmlString.utf8.count }
-        guard bytes <= 32_768 else { throw ForwardPreparationError.oversizedContent }
+        guard bytes <= ForwardSendPlanner.contentByteLimit else { throw ForwardPreparationError.oversizedContent }
     }
 
     private func admitForwarding(
@@ -1056,14 +1075,7 @@ extension MessageManager {
         var units = try ForwardSendPlanner.plan(sources: sources, comment: legacyBody, intent: intent, options: options)
         // New local attachments need a final authored carrier even when there is
         // no typed comment or selected current-level content left.
-        let selectionHasOwnContent = sources.contains { source in
-            let message = source.message
-            let carried = admittedInlineForwardReferences(in: message)
-            return !((message.body ?? "").xmlEscaping(reverse: false).excludeFromBody(carried, groupchat: nil)
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ||
-                SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references")
-                    .contains { ["media", "voice", "geoloc", "contact"].contains(getReferenceType($0) ?? "") }
-        }
+        let selectionHasOwnContent = units.contains { $0.containsSelectedOwnContent }
         if !references.isEmpty, units.last?.kind != .plain, legacyBody.isEmpty, !selectionHasOwnContent {
             units.append(ForwardPreparedUnit(body: "", refs: [], kind: .plain))
         }
@@ -1937,6 +1949,7 @@ extension MessageManager {
                     }
                     self.processSender(item: primary, retry: retry)
                 } catch {
+                    self.markOversizedPreparedUploadFailed(error, primary: primary)
                     DDLogDebug("MessageManager: \(#function). \(error.localizedDescription)")
                 }
             }, failCallback: {

@@ -307,7 +307,11 @@ final class ForwardRewritePersistenceTests: XCTestCase {
         if donatedOnly {
             let original = try XMPPMessage(xmlString: raw.stanza)
             let snapshot = ForwardSourceSnapshot(message: original, date: source.sentDate, selectionID: "original")
-            let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: [snapshot], comment: "").first)
+            let second = XMPPMessage(from: original.copy() as! DDXMLElement)
+            second.removeAttribute(forName: "id")
+            second.addAttribute(withName: "id", stringValue: "second-original")
+            let secondSnapshot = ForwardSourceSnapshot(message: second, date: source.sentDate, selectionID: "second-original")
+            let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: [snapshot, secondSnapshot], comment: "").first)
             let wrapper = XMPPMessage(messageType: .chat, to: XMPPJID(string: owner), elementID: "selected-carrier", child: nil)
             wrapper.setXmlns("jabber:client")
             wrapper.addAttribute(withName: "from", stringValue: peer)

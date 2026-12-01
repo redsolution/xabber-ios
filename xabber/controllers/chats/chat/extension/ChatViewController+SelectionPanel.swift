@@ -98,13 +98,23 @@ extension ChatViewController: MessagesSelectionPanelActionDelegate {
     }
     
     func selectionPanel(onReply panel: ModernXabberInputView.SelectionPanel) {
-        setComposerForwardSelection(Array(forwardedIds.value), intent: .reply)
+        setComposerForwardSelection(orderedSelectedMessageIDs(), intent: .reply)
         cancelSelection()
     }
     
     func selectionPanel(onForward panel: ModernXabberInputView.SelectionPanel) {
-        showShareViewController(Array(forwardedIds.value))
+        showShareViewController(orderedSelectedMessageIDs())
         cancelSelection()
+    }
+
+    private func orderedSelectedMessageIDs() -> [String] {
+        var remaining = forwardedIds.value
+        let displayed = datasource.compactMap { row -> String? in
+            remaining.remove(row.primary) == nil ? nil : row.primary
+        }
+        // A selected row can leave the loaded window while scrolling. Keep it
+        // in the request; the planner still orders all sources by timestamp.
+        return displayed + remaining.sorted()
     }
     
     func selectionPanel(onEdit panel: ModernXabberInputView.SelectionPanel) {

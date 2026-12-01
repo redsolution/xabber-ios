@@ -33651,8 +33651,11 @@ final class FavoritesFeatureTests: XCTestCase {
         let stored = try receiveSaved(try makeNestedForwardedSavedMessage())
 
         let stanzas = try favoritesManager().buildForwardMessages(for: [stored.primary])
-        let payloads = try stanzas.map { try firstForwardedPayload(in: $0) }
+        let payloads = stanzas.flatMap { stanza in
+            admittedInlineForwardReferences(in: stanza).compactMap { inlineForwardPayloadMessage(from: $0)?.message }
+        }
 
+        XCTAssertEqual(stanzas.count, 1)
         XCTAssertEqual(payloads.map(\.elementID), ["nested-original-1", "inner-nested-wrapper-1"])
         XCTAssertTrue(payloads.allSatisfy { admittedInlineForwardReferences(in: $0).isEmpty })
         XCTAssertFalse(stanzas.contains { $0.xmlString.contains("saved-nested-1") })
@@ -33661,7 +33664,7 @@ final class FavoritesFeatureTests: XCTestCase {
         let ownCarrier = try XCTUnwrap(stanzas.last)
         let ownInline = try XCTUnwrap(parseInlineMessages(
             ownCarrier, parentId: "reforward-carrier", jid: favoritesJid, owner: owner
-        ).first)
+        ).last)
         XCTAssertEqual(ownInline.body, "Nested saved forward")
     }
 
@@ -34449,6 +34452,7 @@ final class FavoritesFeatureTests: XCTestCase {
             body: "Saved media message",
             id: "saved-display-media-1",
             innerId: "inner-display-media-1",
+            innerStamp: "2026-03-24T12:34:56Z",
             innerChildren: """
             <reference xmlns='https://xabber.com/protocol/references' begin='0' end='0' type='mutable'>
               <file-sharing xmlns='https://xabber.com/protocol/files'>

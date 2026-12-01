@@ -36,6 +36,21 @@ final class ForwardOutboundIntegrationTests: XCTestCase {
         XCTAssertTrue(MessageManager(withOwner: owner, activeStream: false).formForwardedMessages([foreign]).isEmpty)
     }
 
+    func testCallOnlyLocalRowWithoutStoredStanzaRejectsWholeForwardSelection() throws {
+        let valid = try source("valid-for-call", at: 1)
+        let call = MessageStorageItem()
+        call.owner = owner
+        call.primary = "local-call"
+        call.messageId = "local-call"
+        call.displayAs = .call
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(call) }
+
+        XCTAssertThrowsError(try ForwardSourceLoader.load(ids: [valid, call.primary], owner: owner, realm: realm)) { error in
+            XCTAssertEqual(error as? ForwardPreparationError, .missingSource("local-call"))
+        }
+    }
+
     func testSavedFinalReferenceRangeFitsExactBody() throws {
         let primary = try source("saved", at: 1)
         let manager = XMPPFavoritesManager(withOwner: owner)
@@ -44,6 +59,74 @@ final class ForwardOutboundIntegrationTests: XCTestCase {
         let end = try XCTUnwrap(message.element(forName: "reference")?.attributeIntegerValue(forName: "end"))
         XCTAssertEqual(end, message.body?.xmlEscaping(reverse: false).unicodeScalars.count)
         XCTAssertEqual(parseInlineMessages(message, parentId: "saved", jid: "saved@example.test", owner: owner).count, 1)
+    }
+
+    func testSavedCreatesOnePacketPerSelectedSourceInChronologicalOrder() throws {
+        let a = try source("a", at: 1)
+        let b = try source("b", at: 2)
+        let c = try source("c", at: 3)
+        let manager = XMPPFavoritesManager(withOwner: owner)
+        manager.configure(for: "saved@example.test")
+
+        let packets = try manager.buildForwardMessages(for: [c, a, b])
+
+        XCTAssertEqual(packets.count, 3)
+        XCTAssertEqual(packets.map { packet in
+            admittedInlineForwardReferences(in: packet).compactMap { inlineForwardPayloadMessage(from: $0)?.message.elementID }
+        }, [["a"], ["b"], ["c"]])
+        XCTAssertTrue(packets.allSatisfy { $0.from?.bare == owner && $0.to?.bare == "saved@example.test" })
+    }
+
+    func testSavedKeepsForwardedOriginalAndAuthorCommentInOneFlatPacket() throws {
+        let initial = try source("a", at: 1)
+        let snapshots = try ForwardSourceLoader.load(ids: [initial], owner: owner, realm: WRealm.safe())
+        let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: snapshots, comment: "author comment").first)
+        let carrier = XMPPMessage(messageType: .chat, to: XMPPJID(string: owner), elementID: "carrier", child: nil)
+        carrier.setXmlns("jabber:client")
+        carrier.addAttribute(withName: "from", stringValue: "relay@example.test/phone")
+        unit.appendContent(to: carrier)
+        let selected = try storeMessage(carrier, at: 2)
+        let manager = XMPPFavoritesManager(withOwner: owner)
+        manager.configure(for: "saved@example.test")
+
+        let packets = try manager.buildForwardMessages(for: [selected])
+
+        XCTAssertEqual(packets.count, 1)
+        let entries = admittedInlineForwardReferences(in: try XCTUnwrap(packets.first)).compactMap { inlineForwardPayloadMessage(from: $0)?.message }
+        XCTAssertEqual(entries.map(\.elementID), ["a", "carrier"])
+        XCTAssertEqual(entries.last?.body, "author comment")
+        XCTAssertTrue(entries.allSatisfy { admittedInlineForwardReferences(in: $0).isEmpty })
+    }
+
+    func testSavedRejectsEntireSelectionIfOneSourceExceedsContentLimit() throws {
+        let valid = try source("valid", at: 1)
+        let large = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='author@example.test' to='\(owner)' id='large'><body>\(String(repeating: "x", count: 33_000))</body></message>")
+        let oversized = try storeMessage(large, at: 2)
+        let manager = XMPPFavoritesManager(withOwner: owner)
+        manager.configure(for: "saved@example.test")
+
+        XCTAssertThrowsError(try manager.buildForwardMessages(for: [valid, oversized])) { error in
+            XCTAssertEqual(error as? ForwardPreparationError, .oversizedContent)
+        }
+    }
+
+    func testSavedRejectsOversizedMultiEntrySourceWithoutSplittingSelection() throws {
+        let originals = try ["a", "b"].map { id -> ForwardSourceSnapshot in
+            let message = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='author@example.test' to='\(owner)' id='\(id)'><body>\(String(repeating: id, count: 9_000))</body></message>")
+            return ForwardSourceSnapshot(message: message, date: Date(timeIntervalSince1970: 1), selectionID: id)
+        }
+        let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: originals, comment: "", byteBudget: 100_000).first)
+        let carrier = XMPPMessage(messageType: .chat, to: XMPPJID(string: owner), elementID: "large-carrier", child: nil)
+        carrier.setXmlns("jabber:client")
+        carrier.addAttribute(withName: "from", stringValue: "relay@example.test")
+        unit.appendContent(to: carrier)
+        let selected = try storeMessage(carrier, at: 2)
+        let manager = XMPPFavoritesManager(withOwner: owner)
+        manager.configure(for: "saved@example.test")
+
+        XCTAssertThrowsError(try manager.buildForwardMessages(for: [selected])) { error in
+            XCTAssertEqual(error as? ForwardPreparationError, .oversizedContent)
+        }
     }
 
     func testSourceRoutingIdentityAndUnknownExtensionArePreserved() throws {
@@ -154,6 +237,38 @@ final class ForwardOutboundIntegrationTests: XCTestCase {
         XCTAssertEqual(wire.attributeIntegerValue(forName: "end"), prefix + 4)
     }
 
+    func testCommentDecorationOnSingleDonatedOriginalUsesQuotePrefixOnce() throws {
+        let original = try source("quoted", at: 1)
+        let selected = try XCTUnwrap(ForwardSourceLoader.load(ids: [original], owner: owner, realm: WRealm.safe()).first)
+        let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: [selected], comment: "").first)
+        let carrier = XMPPMessage(messageType: .chat, to: XMPPJID(string: owner), elementID: "relay", child: nil)
+        carrier.setXmlns("jabber:client")
+        carrier.addAttribute(withName: "from", stringValue: "relay@example.test")
+        unit.appendContent(to: carrier)
+        let primary = try storeMessage(carrier, at: 2)
+        let decoration = MessageReferenceStorageItem()
+        decoration.kind = .markup
+        decoration.begin = 0
+        decoration.end = 4
+        decoration.metadata = ["styles": ["bold"]]
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+
+        let id = manager.sendSimpleMessage("bold", to: "destination@example.test", forwarded: [primary],
+                                           conversationType: .regular, references: [decoration])
+
+        let realm = try WRealm.safe()
+        let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self,
+            forPrimaryKey: MessageStorageItem.genPrimary(messageId: id, owner: owner)))
+        let raw = try XCTUnwrap(MessageManager.preparedForwardingContent(for: row, in: realm))
+        let forwarded = try XCTUnwrap(admittedInlineForwardReferences(in: raw).last)
+        let prefix = forwarded.attributeIntegerValue(forName: "end")
+        let markup = try XCTUnwrap(raw.elements(forName: "reference").first { $0.attributeStringValue(forName: "type") == "decoration" })
+        XCTAssertEqual(markup.attributeIntegerValue(forName: "begin"), prefix)
+        XCTAssertEqual(markup.attributeIntegerValue(forName: "end"), prefix + 4)
+        XCTAssertEqual(row.body, "bold")
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@ AND outgoing == true", owner).count, 1)
+    }
+
     func testVerifiedReconstructedSourceForwardsPlaintextWithoutItsOuterCiphertext() throws {
         let primary = try authenticatedSource("verified")
         let realm = try WRealm.safe()
@@ -215,6 +330,21 @@ final class ForwardOutboundIntegrationTests: XCTestCase {
             realm.add(row, update: .modified)
             row.storeStanza(in: realm)
         }
+        return row.primary
+    }
+
+    private func storeMessage(_ message: XMPPMessage, at time: TimeInterval) throws -> String {
+        let row = MessageStorageItem()
+        row.owner = owner
+        row.opponent = "author@example.test"
+        row.messageId = try XCTUnwrap(message.elementID)
+        row.primary = "stored-" + row.messageId
+        row.date = Date(timeIntervalSince1970: time)
+        row.sentDate = row.date
+        let raw = MessageStanzaStorageItem()
+        raw.set(row.messageId, for: owner, with: message.xmlString, at: row.date, primary: row.primary)
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(row); realm.add(raw) }
         return row.primary
     }
 
