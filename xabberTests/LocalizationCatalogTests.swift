@@ -1664,7 +1664,7 @@ final class LocalizationCatalogTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let manifestURL = repositoryRoot
-            .appendingPathComponent("docs/localization/active-keys.json")
+            .appendingPathComponent("tools/localization/active-keys.json")
         let data = try Data(contentsOf: manifestURL)
         return try XCTUnwrap(
             JSONSerialization.jsonObject(with: data) as? [String: Any]

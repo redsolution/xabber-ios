@@ -203,7 +203,7 @@ class RepositoryTranslationCoverageTests(unittest.TestCase):
             cls.repository_root / "xabber/translations/Localizable.xcstrings"
         )
         cls.manifest = completion.localization_catalog.load_catalog(
-            cls.repository_root / "docs/localization/active-keys.json"
+            cls.repository_root / "tools/localization/active-keys.json"
         )
 
     def test_every_manifest_owned_key_has_all_six_locales(self):
@@ -219,7 +219,7 @@ class RepositoryTranslationCoverageTests(unittest.TestCase):
             completion.translation_table_rows(self.catalog, self.manifest)
         )
         actual = (
-            self.repository_root / "docs/localization/active-translations.csv"
+            self.repository_root / "tools/localization/active-translations.csv"
         ).read_text(encoding="utf-8")
 
         self.assertEqual(actual, expected)
