@@ -32,6 +32,68 @@ final class InlineForwardLayoutOrderingTests: XCTestCase {
         XCTAssertEqual(try snapshot(view), first)
     }
 
+    func testTemporaryEmptyGeometryDoesNotDiscardForwardWhenContainerIsShownAgain() throws {
+        let container = InlineForwardsContainerView(frame: CGRect(x: 0, y: 0, width: 224, height: 100))
+        let image = ImageAttachment(primary: "forward-image", url: nil, size: CGSize(width: 160, height: 48))
+        let attributes = makeAttributes(
+            imageSize: image.size,
+            containerSize: CGSize(width: 200, height: 130)
+        )
+        container.configure([makeMessage(images: [image])], palette: .blue, delegate: nil)
+        container.layout(with: attributes)
+        let child = try XCTUnwrap(container.inlineViews.first)
+        let imageView = try XCTUnwrap(child.imagesView.views.first)
+        let imageFrame = imageView.frame
+        let before = try snapshot(container)
+
+        container.isHidden = true
+        let temporary = attributes.copy() as! MessagesCollectionViewLayoutAttributes
+        temporary.forwardsInlineViewSize = []
+        container.layout(with: temporary)
+        container.isHidden = false
+        container.resumeOnscreenWork()
+
+        XCTAssertTrue(container.inlineViews.first === child)
+        XCTAssertTrue(child.imagesView.views.first === imageView)
+        XCTAssertEqual(imageView.frame, imageFrame)
+        XCTAssertEqual(imageFrame.size, image.size)
+        XCTAssertEqual(try snapshot(container), before)
+    }
+
+    func testEmptyBindingBetweenLayoutAndNewContentKeepsAppliedGeometry() throws {
+        let container = InlineForwardsContainerView(frame: CGRect(x: 0, y: 0, width: 224, height: 100))
+        container.layout(with: makeAttributes())
+        container.configure([], palette: .blue, delegate: nil)
+        XCTAssertTrue(container.inlineViews.isEmpty)
+
+        container.updateContent([makeMessage()], palette: .blue, delegate: nil)
+
+        let item = try XCTUnwrap(container.inlineViews.first)
+        XCTAssertEqual(item.messagePrimary, "forward-1")
+        XCTAssertEqual(item.messageLabel.bounds.size.height, 34)
+    }
+
+    func testForwardMasksCoverTheirCurrentBoundsAfterHiddenResize() throws {
+        let container = InlineForwardsContainerView(frame: CGRect(x: 0, y: 0, width: 224, height: 100))
+        container.configure([makeMessage()], palette: .blue, delegate: nil)
+        container.layout(with: makeAttributes())
+        let item = try XCTUnwrap(container.inlineViews.first)
+        container.layoutIfNeeded()
+
+        container.isHidden = true
+        let wider = makeAttributes(containerSize: CGSize(width: 244, height: 112))
+        container.frame.size = CGSize(width: 260, height: 124)
+        container.layout(with: wider)
+        container.isHidden = false
+        container.layoutIfNeeded()
+
+        for view in [container, item, item.containerView] as [UIView] {
+            let mask = try XCTUnwrap(view.layer.mask as? CAShapeLayer)
+            XCTAssertEqual(mask.frame, view.bounds)
+            XCTAssertEqual(try XCTUnwrap(mask.path).boundingBoxOfPath.size, view.bounds.size)
+        }
+    }
+
     func testContentBeforeUpdatedApplyReflowsExistingAttachmentFrames() throws {
         let message = makeMessage(
             files: [FileAttachment(
@@ -82,7 +144,11 @@ final class InlineForwardLayoutOrderingTests: XCTestCase {
         )
     }
 
-    private func makeAttributes(fileSize: CGSize = .zero) -> MessagesCollectionViewLayoutAttributes {
+    private func makeAttributes(
+        fileSize: CGSize = .zero,
+        imageSize: CGSize = .zero,
+        containerSize: CGSize = CGSize(width: 200, height: 86)
+    ) -> MessagesCollectionViewLayoutAttributes {
         let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
         attributes.side = .left
         attributes.cornerRadius = "12"
@@ -91,28 +157,28 @@ final class InlineForwardLayoutOrderingTests: XCTestCase {
         attributes.inlineContainerSizePadding = UIEdgeInsets(top: 2, left: 2, bottom: 0, right: 2)
         attributes.forwardsInlineViewSize = [MessageAttachmentSizes(
             textLabelSize: CGSize(width: 160, height: 34),
-            imagesContainerSize: .zero,
+            imagesContainerSize: imageSize,
             videosContainerSize: .zero,
             locationsContainerSize: .zero,
             contactsContainerSize: .zero,
             filesContainerSize: fileSize,
             audiosContainerSize: .zero,
-            containerSize: CGSize(width: 200, height: 86),
+            containerSize: containerSize,
             authorSize: CGSize(width: 100, height: 18),
-            messageContainer: CGSize(width: 212, height: 96),
+            messageContainer: CGSize(width: containerSize.width + 12, height: containerSize.height + 10),
             timeMarker: CGSize(width: 36, height: 14)
         )]
         return attributes
     }
 
-    private func makeMessage(files: [FileAttachment] = []) -> MessageAttachment {
+    private func makeMessage(images: [ImageAttachment] = [], files: [FileAttachment] = []) -> MessageAttachment {
         MessageAttachment(
             primary: "forward-1",
             author: "Alexey",
             jid: "alexey@example.com",
             outgoing: false,
             textMessage: NSAttributedString(string: "Forward body"),
-            images: [],
+            images: images,
             videos: [],
             files: files,
             audios: [],

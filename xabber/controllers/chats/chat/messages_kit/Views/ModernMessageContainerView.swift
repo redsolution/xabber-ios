@@ -10,7 +10,7 @@ import UIKit
 
 open class ModernContainerView: UIView {
     private struct BackgroundSignature: Equatable {
-        let size: CGSize
+        let bounds: CGRect
         let radius1: CGFloat
         let radius2: CGFloat
         let radius3: CGFloat
@@ -81,7 +81,7 @@ open class ModernContainerView: UIView {
             return
         }
         let signature = BackgroundSignature(
-            size: bounds.size,
+            bounds: bounds,
             radius1: radius1,
             radius2: radius2,
             radius3: radius3,
@@ -92,6 +92,9 @@ open class ModernContainerView: UIView {
             return
         }
         let path = self.drawPath()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backgroundMaskLayer.frame = bounds
         backgroundMaskLayer.fillColor = UIColor.black.cgColor
         backgroundMaskLayer.strokeColor = UIColor.white.cgColor
         backgroundMaskLayer.path = path.cgPath
@@ -101,6 +104,7 @@ open class ModernContainerView: UIView {
             layer.mask = backgroundMaskLayer
         }
         self.layer.masksToBounds = true
+        CATransaction.commit()
         lastBackgroundSignature = signature
     }
     

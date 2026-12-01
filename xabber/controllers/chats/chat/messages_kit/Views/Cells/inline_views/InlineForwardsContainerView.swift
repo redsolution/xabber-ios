@@ -575,38 +575,23 @@ class InlineForwardsContainerView: InlineAttachmentView {
     
     var inlineViews: [InlineMessageAttachmentView] = []
     private var representedMessages: [MessageAttachment] = []
-    private var representedPalette: MDCPalette = .amber
-    private weak var representedDelegate: MessageCellDelegate?
     private var representedLayoutAttributes: MessagesCollectionViewLayoutAttributes?
-    private var hasAppliedLayout = false
+
+    var representedMessageCount: Int { representedMessages.count }
 
     func layout(with attributes: MessagesCollectionViewLayoutAttributes) {
         representedLayoutAttributes = attributes
-        hasAppliedLayout = true
-        synchronizeChildren(updateExistingContent: false)
+        applyMatchingLayout()
     }
 
     func configure(_ messages: [MessageAttachment], palette: MDCPalette, delegate: MessageCellDelegate?) {
-        representedMessages = messages
-        representedPalette = palette
-        representedDelegate = delegate
-        if messages.isEmpty {
-            resetState()
-            return
-        }
-        synchronizeChildren(updateExistingContent: true)
+        updateContent(messages, palette: palette, delegate: delegate)
     }
 
     func updateContent(_ messages: [MessageAttachment], palette: MDCPalette, delegate: MessageCellDelegate?) {
         representedMessages = messages
-        representedPalette = palette
-        representedDelegate = delegate
-        if messages.isEmpty {
-            resetState()
-            return
-        }
-
-        synchronizeChildren(updateExistingContent: true)
+        synchronizeChildren(palette: palette, delegate: delegate)
+        applyMatchingLayout()
     }
 
     func updateFileTransferStates(_ messages: [MessageAttachment]) {
@@ -640,9 +625,7 @@ class InlineForwardsContainerView: InlineAttachmentView {
 
     func resetState() {
         representedMessages.removeAll()
-        representedDelegate = nil
         representedLayoutAttributes = nil
-        hasAppliedLayout = false
         inlineViews.forEach { view in
             view.prepareForReuse()
             view.removeFromSuperview()
@@ -652,19 +635,8 @@ class InlineForwardsContainerView: InlineAttachmentView {
         grid.removeAll()
     }
 
-    private func synchronizeChildren(updateExistingContent: Bool) {
-        let layoutSizes = representedLayoutAttributes?.forwardsInlineViewSize ?? []
-        let desiredCount: Int
-        if hasAppliedLayout {
-            if representedMessages.isEmpty {
-                desiredCount = layoutSizes.count
-            } else {
-                desiredCount = min(representedMessages.count, layoutSizes.count)
-            }
-        } else {
-            desiredCount = representedMessages.count
-        }
-
+    private func synchronizeChildren(palette: MDCPalette, delegate: MessageCellDelegate?) {
+        let desiredCount = representedMessages.count
         while inlineViews.count < desiredCount {
             let view = InlineMessageAttachmentView(frame: .zero)
             view.setupSubviews()
@@ -677,23 +649,20 @@ class InlineForwardsContainerView: InlineAttachmentView {
             view.removeFromSuperview()
         }
 
-        for index in 0..<desiredCount {
-            let view = inlineViews[index]
-            if let message = representedMessages[safe: index] {
-                if view.messagePrimary != message.primary {
-                    if view.messagePrimary.isNotEmpty {
-                        view.prepareForReuse()
-                    }
-                    view.delegate = representedDelegate
-                    view.configure(message, palette: representedPalette)
-                } else if updateExistingContent {
-                    view.delegate = representedDelegate
-                    view.updateContent(message, palette: representedPalette)
-                }
+        for (view, message) in zip(inlineViews, representedMessages) {
+            if view.messagePrimary.isNotEmpty, view.messagePrimary != message.primary {
+                view.prepareForReuse()
             }
+            view.delegate = delegate
+            view.updateContent(message, palette: palette)
         }
+    }
 
-        guard let attributes = representedLayoutAttributes else {
+    private func applyMatchingLayout() {
+        // UIKit can lay out an unbound or transitioning cell before its
+        // content arrives. Only the bound message owns the child hierarchy.
+        guard let attributes = representedLayoutAttributes,
+              attributes.forwardsInlineViewSize.count == representedMessages.count else {
             return
         }
         layoutChildren(with: attributes)

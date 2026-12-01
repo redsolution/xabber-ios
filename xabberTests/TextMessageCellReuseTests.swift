@@ -4,6 +4,77 @@ import CoreLocation
 
 @MainActor
 final class TextMessageCellReuseTests: XCTestCase {
+    func testEarlyLayoutForReplacementMessageIsAppliedWhenItsContentArrives() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        var old = makeMessage(primary: "old")
+        old.forwards = [makeForward(primary: "old-forward", text: "Old text")]
+        var replacement = makeMessage(primary: "replacement")
+        replacement.forwards = [
+            makeForward(primary: "new-forward-1", text: "First quote"),
+            makeForward(primary: "new-forward-2", text: "Second quote")
+        ]
+        let oldAttributes = makeForwardAttributes(for: old)
+        let replacementAttributes = makeForwardAttributes(for: replacement)
+        configure(cell, with: old)
+        cell.apply(oldAttributes)
+
+        cell.apply(replacementAttributes)
+        XCTAssertEqual(cell.forwardsContainer.inlineViews.map(\.messagePrimary), ["old-forward"])
+        configure(cell, with: replacement)
+
+        let children = cell.forwardsContainer.inlineViews
+        XCTAssertEqual(children.compactMap { $0.messageLabel.attributedText?.string }, ["First quote", "Second quote"])
+        XCTAssertEqual(cell.forwardsContainer.frame.height, replacementAttributes.forwardsContainerViewSize.height - 4)
+        XCTAssertTrue(children.allSatisfy { $0.bounds.height > 0 && $0.messageLabel.bounds.height > 0 })
+    }
+
+    func testTemporaryLayoutWithoutForwardsDoesNotShrinkVisibleBubble() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        var message = makeMessage(primary: "message")
+        message.forwards = [makeForward(primary: "forward", text: "Visible quote")]
+        let attributes = makeForwardAttributes(for: message)
+        configure(cell, with: message)
+        cell.apply(attributes)
+        let bubbleFrame = cell.messageContainerView.frame
+        let forwardFrame = cell.forwardsContainer.frame
+        let quoted = try XCTUnwrap(cell.forwardsContainer.inlineViews.first)
+
+        cell.cancelOffscreenWork()
+        let fallback = attributes.copy() as! MessagesCollectionViewLayoutAttributes
+        fallback.messageContainerSize.height = 38
+        fallback.forwardsContainerViewSize = .zero
+        fallback.forwardsInlineViewSize = []
+        cell.apply(fallback)
+        cell.resumeOnscreenWork()
+
+        XCTAssertEqual(cell.messageContainerView.frame, bubbleFrame)
+        XCTAssertEqual(cell.forwardsContainer.frame, forwardFrame)
+        XCTAssertTrue(cell.forwardsContainer.inlineViews.first === quoted)
+        XCTAssertEqual(quoted.messageLabel.attributedText?.string, "Visible quote")
+    }
+
+    func testReusedCellRestoresAllQuotesWhenUIKitAppliesLayoutBeforeBinding() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        var old = makeMessage(primary: "old")
+        old.forwards = [makeForward(primary: "old-forward", text: "Old text")]
+        configure(cell, with: old)
+        cell.apply(makeForwardAttributes(for: old))
+        let oldView = try XCTUnwrap(cell.forwardsContainer.inlineViews.first)
+
+        cell.cancelOffscreenWork()
+        cell.prepareForReuse()
+        var next = makeMessage(primary: "next")
+        next.forwards = [makeForward(primary: "next-a", text: "A"), makeForward(primary: "next-b", text: "B")]
+        cell.apply(makeForwardAttributes(for: next))
+        configure(cell, with: next)
+        cell.resumeOnscreenWork()
+
+        let children = cell.forwardsContainer.inlineViews
+        XCTAssertNil(oldView.superview)
+        XCTAssertEqual(children.compactMap { $0.messageLabel.attributedText?.string }, ["A", "B"])
+        XCTAssertTrue(children.allSatisfy { $0.messageLabel.bounds.height > 0 })
+    }
+
     func testStaleAvatarCallbackDoesNotUpdateReusedCell() {
         let loader = FakeAvatarLoader()
         let cell = makeCell(loader: loader)
@@ -219,6 +290,32 @@ final class TextMessageCellReuseTests: XCTestCase {
         return cell
     }
 
+    private func makeForward(primary: String, text: String) -> MessageAttachment {
+        MessageAttachment(
+            primary: primary, author: "Author", jid: "author@example.com", outgoing: false,
+            textMessage: NSAttributedString(string: text), images: [], videos: [], files: [],
+            audios: [], timeMarker: NSAttributedString(string: "12:30"), subforwards: []
+        )
+    }
+
+    private func makeForwardAttributes(for message: ReuseTestMessage) -> MessagesCollectionViewLayoutAttributes {
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        attributes.messagePrimary = message.primary
+        attributes.frame = CGRect(x: 0, y: 0, width: 390, height: 180)
+        attributes.messageContainerSize = CGSize(width: 260, height: 180)
+        attributes.forwardsContainerViewSize = CGSize(width: 188, height: 52 * message.forwards.count)
+        attributes.forwardsInlineViewSize = message.forwards.map { _ in
+            MessageAttachmentSizes(
+                textLabelSize: CGSize(width: 110, height: 18), imagesContainerSize: .zero,
+                videosContainerSize: .zero, locationsContainerSize: .zero, contactsContainerSize: .zero,
+                filesContainerSize: .zero, audiosContainerSize: .zero, containerSize: CGSize(width: 180, height: 48),
+                authorSize: CGSize(width: 64, height: 16), messageContainer: CGSize(width: 184, height: 52),
+                timeMarker: CGSize(width: 30, height: 12)
+            )
+        }
+        return attributes
+    }
+
     private func configure(_ cell: TextMessageCell, with message: ReuseTestMessage, delegate: MessageCellDelegate? = nil) {
         let messagesCollectionView = MessagesCollectionView()
         messagesCollectionView.messageCellDelegate = delegate
@@ -369,7 +466,7 @@ private struct ReuseTestMessage: MessageType {
     var canPinMessage: Bool { true }
     var canEditMessage: Bool { true }
     var canDeleteMessage: Bool { true }
-    var forwards: [MessageAttachment] { [] }
+    var forwards: [MessageAttachment] = []
     var isOutgoing: Bool { false }
     var isEdited: Bool { false }
     let groupchatAuthorNickname: String

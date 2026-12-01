@@ -503,18 +503,27 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     
+    private var appliedLayoutPrimary: String?
+    private var pendingLayoutAttributes: MessagesCollectionViewLayoutAttributes?
+
     public override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
-        super.apply(layoutAttributes)
         guard let attributes = layoutAttributes as? MessagesCollectionViewLayoutAttributes else {
+            super.apply(layoutAttributes)
             return
         }
-        // During a structural collection update UIKit can briefly deliver the
-        // new row's attributes to the old visible cell at the same index path.
-        // Keep the base cell transition, but never apply another message's
-        // text/media geometry to the represented content.
-        guard messagePrimary.isEmpty || attributes.messagePrimary == messagePrimary else {
+        // Pair bubble and attachment geometry with their content. UIKit can
+        // deliver a replacement row's layout before reconfiguring this cell.
+        guard messagePrimary.isEmpty ||
+                (attributes.messagePrimary == messagePrimary &&
+                 attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount) else {
+            pendingLayoutAttributes = attributes.copy() as? MessagesCollectionViewLayoutAttributes
             return
         }
+        if pendingLayoutAttributes?.messagePrimary == attributes.messagePrimary {
+            pendingLayoutAttributes = nil
+        }
+        appliedLayoutPrimary = attributes.messagePrimary
+        super.apply(attributes)
         layoutAuthorView(with: attributes)
         layoutForwardsContainer(with: attributes)
         layoutImagesView(with: attributes)
@@ -897,6 +906,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         representedAvatarIdentity = nil
         avatarNeedsResume = false
         messagePrimary = ""
+        appliedLayoutPrimary = nil
+        pendingLayoutAttributes = nil
         avatarView.image = nil
         avatarView.isHidden = true
         messageLabel.attributedText = nil
@@ -952,7 +963,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         changeMask: ChatMessageChangeMask
     ) {
         let lightweightMask: ChatMessageChangeMask = [.chrome, .fileTransferState]
-        if changeMask.subtracting(lightweightMask).isEmpty {
+        if messagePrimary == message.primary, changeMask.subtracting(lightweightMask).isEmpty {
             if changeMask.contains(.chrome) {
                 applyChromeUpdate(with: message, at: indexPath, and: messagesCollectionView)
             }
@@ -1031,13 +1042,34 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     private func applyTextContent(with message: MessageType, at indexPath: IndexPath, and messagesCollectionView: MessagesCollectionView, reuseInlineViews: Bool) {
-        self.messagePrimary = message.primary
+        bindMessagePrimary(message.primary)
         super.configure(with: message, at: indexPath, and: messagesCollectionView)
         applyTextVisualContent(
             with: message,
             reuseInlineViews: reuseInlineViews,
             configuresInteractiveContent: true
         )
+        applyPendingLayout()
+    }
+
+    private func bindMessagePrimary(_ primary: String) {
+        guard messagePrimary != primary else { return }
+        messagePrimary = primary
+        if let appliedLayoutPrimary, appliedLayoutPrimary != primary {
+            forwardsContainer.resetState()
+            forwardsContainer.frame = .zero
+            self.appliedLayoutPrimary = nil
+        }
+        if pendingLayoutAttributes?.messagePrimary != primary {
+            pendingLayoutAttributes = nil
+        }
+    }
+
+    private func applyPendingLayout() {
+        guard let attributes = pendingLayoutAttributes,
+              attributes.messagePrimary == messagePrimary,
+              attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount else { return }
+        apply(attributes)
     }
 
     /// Binds the same text and inline-attachment presentation used by Chat,
@@ -1045,7 +1077,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     /// Appearance previews apply the normal production layout attributes after
     /// this call, so forwarded/reply content cannot drift into a parallel path.
     func configureForAppearancePreview(with message: MessageType) {
-        self.messagePrimary = message.primary
+        bindMessagePrimary(message.primary)
         contentView.backgroundColor = .clear
         avatarView.isHidden = true
         applyTextVisualContent(
@@ -1053,6 +1085,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             reuseInlineViews: false,
             configuresInteractiveContent: false
         )
+        applyPendingLayout()
         forwardsContainer.inlineViews.forEach { $0.timeMarker.isHidden = true }
     }
 
