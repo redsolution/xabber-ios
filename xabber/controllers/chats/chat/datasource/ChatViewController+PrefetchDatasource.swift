@@ -408,6 +408,16 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     }
     
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === messagesCollectionView, timelineInteractionState.isUnlocked {
+            let shouldShow = ChatScrollDownButtonVisibilityPolicy.shouldShow(
+                contentOffsetY: scrollView.contentOffset.y,
+                isNearBottom: isNearBottom(),
+                isSearchMode: inSearchMode.value
+            )
+            if shouldShow != shouldShowScrollDownButton.value {
+                shouldShowScrollDownButton.accept(shouldShow)
+            }
+        }
         if scrollView === messagesCollectionView,
            !archivePendingLiveIncomingPrimaryIDs.isEmpty,
            isNearBottom() {

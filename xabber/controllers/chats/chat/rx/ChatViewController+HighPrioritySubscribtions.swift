@@ -249,22 +249,7 @@ extension ChatViewController {
             .asObservable()
             .debounce(.milliseconds(40), scheduler: MainScheduler.asyncInstance)
             .observe(on: MainScheduler.asyncInstance)
-            .subscribe { value in
-//                self.showFloatingDateObserver.accept(false)
-                let shouldShow = ChatScrollDownButtonVisibilityPolicy.shouldShow(
-                    contentOffsetY: value,
-                    isNearBottom: self.isNearBottom(),
-                    isSearchMode: self.inSearchMode.value
-                )
-                if shouldShow {
-                    if !self.shouldShowScrollDownButton.value {
-                        self.shouldShowScrollDownButton.accept(true)
-                    }
-                } else {
-                    if self.shouldShowScrollDownButton.value {
-                        self.shouldShowScrollDownButton.accept(false)
-                    }
-                }
+            .subscribe { _ in
                 self.refreshUnreadMentionsNavigatorState(animated: true)
             }
             .disposed(by: bag)

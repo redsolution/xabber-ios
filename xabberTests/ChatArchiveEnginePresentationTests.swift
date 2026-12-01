@@ -3,6 +3,23 @@ import RealmSwift
 @testable import xabber
 
 final class ChatArchiveEnginePresentationTests: XCTestCase {
+    @MainActor
+    func testScrollDownVisibilityChangesBeforeScrollingStops() {
+        let controller = ChatViewController()
+        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 500))
+        let collection = controller.messagesCollectionView
+        collection.frame = controller.view.bounds
+        collection.contentSize = CGSize(width: 390, height: 2_000)
+
+        collection.contentOffset = CGPoint(x: 0, y: 700)
+        controller.scrollViewDidScroll(collection)
+        XCTAssertTrue(controller.shouldShowScrollDownButton.value)
+
+        collection.contentOffset = CGPoint(x: 0, y: 1_500)
+        controller.scrollViewDidScroll(collection)
+        XCTAssertFalse(controller.shouldShowScrollDownButton.value)
+    }
+
     func testOnlyKnownDirtyLatestOpeningCanShowFullSkeleton() {
         let opening = ArchiveWindowState.skeleton(reason: .opening, target: .latest)
         func shows(_ state: ArchiveWindowState, dirty: Bool = true,
