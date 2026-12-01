@@ -369,7 +369,7 @@
     "chat_add_contact",
     "delete_chat_confirm"
   ],
-  "manifest": "docs/localization/active-keys.json",
+  "manifest": "tools/localization/active-keys.json",
   "requireZeroUnclassifiedHardcodedUI": true,
   "sourceRoots": [
     "xabber",

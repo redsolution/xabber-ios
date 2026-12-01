@@ -33,7 +33,7 @@ SCHEMA_VERSION = 1
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "tools/localization_manifest_config.json"
 DEFAULT_CATALOG_PATH = "xabber/translations/Localizable.xcstrings"
-DEFAULT_MANIFEST_PATH = "docs/localization/active-keys.json"
+DEFAULT_MANIFEST_PATH = "tools/localization/active-keys.json"
 LOCALIZATION_APIS = ("text", "format", "plural", "attributedMarkdown")
 SYMBOL_PATTERN = re.compile(
     r"^\s*(?:(?:public|private|fileprivate|internal|open|final|static|class|override|"

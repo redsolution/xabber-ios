@@ -1457,7 +1457,7 @@ objects = {{
                 "catalog": "xabber/translations/Localizable.xcstrings",
                 "excludedPaths": ["xabber/Ignored.swift"],
                 "infoPlistTemplates": ["xabber/Info.plist.example"],
-                "manifest": "docs/localization/active-keys.json",
+                "manifest": "tools/localization/active-keys.json",
             }
 
             first = manifest.build_manifest(root, config)

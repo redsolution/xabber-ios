@@ -261,7 +261,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--manifest",
         type=Path,
-        default=Path("docs/localization/active-keys.json"),
+        default=Path("tools/localization/active-keys.json"),
     )
     parser.add_argument(
         "--config",
