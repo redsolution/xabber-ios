@@ -824,7 +824,7 @@
           "argumentCount": 0,
           "fallback": "Server not found",
           "formatSignature": [],
-          "line": 5131,
+          "line": 5133,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -924,7 +924,7 @@
           "argumentCount": 0,
           "fallback": "Reconnecting",
           "formatSignature": [],
-          "line": 5168,
+          "line": 5170,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5280,7 +5280,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5130,
+          "line": 5132,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5294,7 +5294,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5183,
+          "line": 5185,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5308,7 +5308,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5839,
+          "line": 5841,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5322,7 +5322,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 6263,
+          "line": 6265,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -15125,7 +15125,7 @@
           "argumentCount": 0,
           "fallback": "Server",
           "formatSignature": [],
-          "line": 403,
+          "line": 388,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift",
           "surfaces": [
@@ -16425,7 +16425,7 @@
           "argumentCount": 0,
           "fallback": "Success",
           "formatSignature": [],
-          "line": 275,
+          "line": 285,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/extension/ChatViewController+SelectionPanel.swift",
           "surfaces": [
@@ -47988,7 +47988,7 @@
           "argumentCount": 0,
           "fallback": "Error during password or resource update",
           "formatSignature": [],
-          "line": 6012,
+          "line": 6014,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -58275,7 +58275,7 @@
           "argumentCount": 0,
           "fallback": "last seen recently",
           "formatSignature": [],
-          "line": 340,
+          "line": 325,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift",
           "surfaces": [
@@ -59580,7 +59580,7 @@
           "argumentCount": 0,
           "fallback": "Can`t find any OMEMO device",
           "formatSignature": [],
-          "line": 343,
+          "line": 362,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
           "surfaces": [
@@ -60234,7 +60234,7 @@
           "argumentCount": 0,
           "fallback": "Message was encrypted by OMEMO",
           "formatSignature": [],
-          "line": 411,
+          "line": 430,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
           "surfaces": [
@@ -65244,7 +65244,7 @@
           "argumentCount": 0,
           "fallback": "Review encryption request",
           "formatSignature": [],
-          "line": 1983,
+          "line": 1996,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift",
           "surfaces": [
