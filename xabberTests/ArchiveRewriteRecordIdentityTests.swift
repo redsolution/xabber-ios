@@ -60,6 +60,28 @@ final class ArchiveRewriteRecordIdentityTests: XCTestCase {
         return manager
     }
 
+    func testArchiveReplayReadsStoredForwardWithNestedXMLLanguage() throws {
+        let annotation = """
+            <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='4'>
+              <forwarded xmlns='urn:xmpp:forward:0'>
+                <message xmlns='jabber:client' from='sender@example.test' to='peer@example.test' xml:lang='ru'>
+                  <body>text</body>
+                </message>
+              </forwarded>
+            </reference>
+            """
+        let initial = manager(query: "language-initial")
+        initial.receiveArchived(try wire(query: "language-initial", cursor: "language-row", offset: 0,
+                                         annotation: annotation, body: "text"))
+        XCTAssertEqual(initial.finishArchiveQueryBatchSummary(queryId: "language-initial").persistedRows, 1)
+        let replay = manager(query: "language-replay")
+        replay.receiveArchived(try wire(query: "language-replay", cursor: "language-row", offset: 0,
+                                        annotation: annotation, body: "text"))
+        XCTAssertEqual(replay.finishArchiveQueryBatchSummary(queryId: "language-replay").persistedRows, 1)
+        realmAnchor.refresh()
+        XCTAssertEqual(realmAnchor.objects(MessageStorageItem.self).count, 1)
+    }
+
     func testVerifiedMAMReplacementKeepsIdentityAndSurvivesAnOlderArchivePage() throws {
         let cursor = "rewrite-existing"
         let originalQuery = "rewrite-original"

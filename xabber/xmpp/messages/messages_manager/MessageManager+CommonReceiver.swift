@@ -2095,8 +2095,8 @@ extension MessageManager {
                 forPrimaryKey: stored.primary + "_stanza")
             let sourceMessage: XMPPMessage?
             if let stanza, stanza.owner == owner, stanza.messageId == stored.messageId,
-               let element = try? DDXMLElement(xmlString: stanza.stanza) {
-                sourceMessage = XMPPMessage(from: element)
+               let message = try? ForwardStanzaCompatibility.message(xml: stanza.stanza) {
+                sourceMessage = message
             } else {
                 sourceMessage = nil
             }
@@ -2974,8 +2974,8 @@ extension MessageManager {
                     forPrimaryKey: stored.primary + "_stanza"),
               Data(stanza.owner.utf8) == Data(witness.owner.utf8),
               Data(stanza.messageId.utf8) == Data(witness.logicalMessageID.utf8),
-              let element = try? DDXMLElement(xmlString: stanza.stanza),
-              let source = ArchivePlaintextMAMSource.make(message: XMPPMessage(from: element),
+              let message = try? ForwardStanzaCompatibility.message(xml: stanza.stanza),
+              let source = ArchivePlaintextMAMSource.make(message: message,
                     archiveOwner: witness.owner, expectedArchiveID: nil, expectedDate: stanza.timestamp),
               source.transportTransparentFingerprint == witness.transparentSourceFingerprint else { return failed(6) }
         guard realm.objects(MessageStorageItem.self).filter(
