@@ -82,7 +82,8 @@ struct ForwardCardSnapshot: Equatable {
         }
         return ForwardCardSnapshot(
             kind: .individual, owner: forward.owner,
-            name: card?.nickname ?? card?.name ?? attribution.senderName,
+            name: ForwardOwnerIdentity.matches(forward.forwardJid, owner: forward.owner)
+                ? attribution.senderName : (card?.nickname ?? card?.name ?? attribution.senderName),
             jid: bareJID(forward.forwardJid), avatarURL: hostedAvatarURL(card?.avatarURI)
         )
     }

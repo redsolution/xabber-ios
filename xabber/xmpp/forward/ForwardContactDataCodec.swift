@@ -1,5 +1,6 @@
 import Foundation
 import XMPPFramework
+import RealmSwift
 
 /// A snapshot asserted by the forwarding user, never evidence of identity or
 /// group membership. It is scoped to the message carrying its data reference.
@@ -20,6 +21,40 @@ struct ForwardContactCard: Equatable {
     let kind: Kind
     let privacy: Privacy?
     let avatarURI: String?
+}
+
+/// Saved is represented by a roster entry for the account itself on some
+/// installations. That conversation title is not the account's author name.
+enum ForwardOwnerIdentity {
+    static func matches(_ jid: String, owner: String) -> Bool {
+        guard let author = XMPPJID(string: jid)?.bare, !author.isEmpty,
+              let account = XMPPJID(string: owner)?.bare, !account.isEmpty else { return false }
+        return author == account
+    }
+
+    static func displayName(owner: String, realm: Realm? = nil) -> String? {
+        func nonempty(_ value: String?) -> String? {
+            guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return text
+        }
+        if let name = nonempty(AccountManager.shared.find(for: owner)?.username) { return name }
+        let lookupRealm = realm ?? (try? WRealm.safe())
+        if let name = nonempty(lookupRealm?.object(ofType: AccountStorageItem.self, forPrimaryKey: owner)?.username) {
+            return name
+        }
+        if let profile = lookupRealm?.object(ofType: vCardStorageItem.self, forPrimaryKey: owner), profile.owner == owner {
+            return nonempty(profile.generatedNickname)
+        }
+        return nil
+    }
+
+    static func card(owner: String, realm: Realm) -> ForwardContactCard? {
+        guard let jid = XMPPJID(string: owner)?.bare, !jid.isEmpty else { return nil }
+        let account = realm.object(ofType: AccountStorageItem.self, forPrimaryKey: owner)
+        return ForwardContactCard(jid: jid, name: displayName(owner: owner, realm: realm) ?? jid,
+                                  nickname: nil, kind: .individual, privacy: nil,
+                                  avatarURI: account?.avatarMaxUrl ?? account?.avatarMinUrl)
+    }
 }
 
 enum ForwardContactDataCodec {

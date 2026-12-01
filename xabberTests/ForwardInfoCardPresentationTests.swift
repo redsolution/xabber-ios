@@ -141,6 +141,22 @@ final class ForwardInfoCardPresentationTests: XCTestCase {
         XCTAssertNil(snapshot.sourceGroup)
     }
 
+    func testOwnForwardUsesCurrentAccountNameInsteadOfStaleSavedAlias() throws {
+        let realm = try WRealm.safe()
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.username = "Actual Owner"
+        try realm.write { realm.add(account) }
+        let forward = makeForward(jid: owner + "/phone")
+        forward.forwardNickname = "Saved messages"
+        forward.references.append(storedCard(jid: owner, name: "Saved messages"))
+
+        XCTAssertEqual(forward.tryToLoadNickname(), "Actual Owner")
+        let snapshot = ForwardCardSnapshot.capture(forward)
+        XCTAssertEqual(snapshot.jid, owner)
+        XCTAssertEqual(snapshot.name, "Actual Owner")
+    }
+
     func testGroupMemberProjectionUsesMemberIdentityAndSeparateOriginGroup() throws {
         let forward = makeGroupForward(memberJID: "juliet@example.test/phone")
 

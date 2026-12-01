@@ -35,6 +35,30 @@ final class ForwardSendLifecycleTests: XCTestCase {
         super.tearDown()
     }
 
+    func testLegacyLanguagePrefixSurvivesReplyAdmissionAndQueue() throws {
+        let source = try persistSource(id: "legacy-language", at: 1, xml: """
+            <message xmlns='jabber:client' from='author@example.test' to='\(owner)' type='chat' id='legacy-language' default:lang='ru'>
+              <body>W</body>
+            </message>
+            """)
+        let manager = try makeManager()
+        var admissions: [ChatTimelineLocalOutgoingAdmission] = []
+        manager.localOutgoingAdmissionPublisher = { admissions.append($0) }
+
+        let result = manager.sendForwardingMessage("reply", to: peer, forwarded: [source],
+                                                   conversationType: .regular, intent: .reply)
+
+        guard case .admitted = result else { return XCTFail("Expected reply admission") }
+        let row = try XCTUnwrap(try admittedRows(admissions).first)
+        let message = try XCTUnwrap(MessageManager.preparedForwardingContent(for: row, in: realm))
+        let original = try XCTUnwrap(try forwardedMessages(message).first)
+        XCTAssertEqual(original.attributeStringValue(forName: "xml:lang"), "ru")
+        XCTAssertEqual(original.element(forName: "body", xmlns: "jabber:client")?.stringValue, "W")
+        let queued = try XCTUnwrap(realm.objects(OutgoingMessageQueueItem.self).filter("messagePrimary == %@", row.primary).first)
+        XCTAssertTrue(queued.stanzaXML.contains(#"xml:lang="ru""#))
+        XCTAssertFalse(queued.stanzaXML.contains("default:lang="))
+    }
+
     func testMultiunitAdmissionPublishesChronologicalCarriersWithDistinctTransportIDs() throws {
         let newer = try donatedSource(id: "newer", body: "second secret", at: 2)
         let older = try donatedSource(id: "older", body: "first secret", at: 1)

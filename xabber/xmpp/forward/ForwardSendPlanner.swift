@@ -11,6 +11,37 @@ enum ForwardPreparationError: Error, Equatable {
     case oversizedContent
 }
 
+/// Older local stanzas may retain an undeclared `default:lang` attribute.
+/// XML's language attribute has the reserved `xml` prefix; repair only the
+/// unbound legacy spelling, leaving text and bound extension attributes alone.
+enum ForwardStanzaCompatibility {
+    static func detachedElement(xml: String) throws -> DDXMLElement {
+        let document = try DDXMLDocument(xmlString: xml, options: 0)
+        guard let root = document.rootElement(), let copy = root.copy() as? DDXMLElement else {
+            throw ForwardPreparationError.malformedSource("XML")
+        }
+        return copy
+    }
+
+    static func message(xml: String) throws -> XMPPMessage {
+        XMPPMessage(from: try detachedElement(xml: xml))
+    }
+
+    static func normalizeUnboundLanguage(in element: DDXMLElement) {
+        if let attribute = element.attribute(forName: "default:lang"),
+           attribute.uri?.isEmpty != false {
+            let language = attribute.stringValue
+            element.removeAttribute(forName: "default:lang")
+            if element.attribute(forName: "xml:lang") == nil, let language {
+                element.addAttribute(withName: "xml:lang", stringValue: language)
+            }
+        }
+        (element.children ?? []).compactMap { $0 as? DDXMLElement }.forEach {
+            normalizeUnboundLanguage(in: $0)
+        }
+    }
+}
+
 /// XML is captured at selection/admission time. Accessors return new trees so
 /// neither a Realm update nor a caller mutating a parsed tree changes a retry.
 struct ForwardSourceSnapshot {
@@ -18,13 +49,17 @@ struct ForwardSourceSnapshot {
     let date: Date?
     let selectionID: String
     let attributionCard: ForwardContactCard?
+    let ownerCard: ForwardContactCard?
 
     init(message: XMPPMessage, date: Date?, selectionID: String,
-         attributionCard: ForwardContactCard? = nil) {
-        xml = message.xmlString
+         attributionCard: ForwardContactCard? = nil, ownerCard: ForwardContactCard? = nil) {
+        let snapshot = message.copy() as! XMPPMessage
+        ForwardStanzaCompatibility.normalizeUnboundLanguage(in: snapshot)
+        xml = snapshot.xmlString
         self.date = date
         self.selectionID = selectionID
         self.attributionCard = attributionCard
+        self.ownerCard = ownerCard
     }
 
     var message: XMPPMessage {
@@ -65,8 +100,9 @@ struct ForwardPreparedUnit {
     var refs: [DDXMLElement] {
         referenceXML.map {
             let root = try! DDXMLDocument(xmlString: $0, options: 0).rootElement()!
-            root.detach()
-            return root
+            // KissXML's detach mishandles the reserved xml namespace in nested
+            // xml:lang attributes; a deep copy also owns its namespaces.
+            return root.copy() as! DDXMLElement
         }
     }
 
@@ -122,6 +158,7 @@ enum ForwardSendPlanner {
         for source in orderedSources(sources) {
             let parts = try decompose(source.message, date: source.date,
                                       card: source.attributionCard,
+                                      ownerCard: source.ownerCard,
                                       options: options, depth: 0,
                                       selectionID: source.selectionID)
             donated += parts.donated
@@ -168,6 +205,7 @@ enum ForwardSendPlanner {
         guard byteBudget > 0 else { throw ForwardPreparationError.oversizedContent }
         return try orderedSources(sources).map { source in
             let parts = try decompose(source.message, date: source.date, card: source.attributionCard,
+                                      ownerCard: source.ownerCard,
                                       options: .init(), depth: 0, selectionID: source.selectionID)
             let entries = parts.donated.flatMap(\.entries) + (parts.own.map { [$0] } ?? [])
             guard !entries.isEmpty else { throw ForwardPreparationError.malformedSource(source.selectionID) }
@@ -228,6 +266,7 @@ enum ForwardSendPlanner {
     }
 
     private static func decompose(_ source: XMPPMessage, date: Date?, card: ForwardContactCard?,
+                                  ownerCard: ForwardContactCard?,
                                   options: ForwardSendOptions, depth: Int,
                                   selectionID: String) throws -> Decomposition {
         guard depth < inlineForwardMaximumDepth else { throw ForwardPreparationError.maximumDepth }
@@ -243,7 +282,8 @@ enum ForwardSendPlanner {
         }
         var result = Decomposition()
         var flat: [Entry] = []
-        let parentCards = scopedCards(in: source)
+        let parentCards = scopedCards(in: source).map { correctedOwnerCardXML($0, ownerCard: ownerCard) }
+        let decodedParentCards = parentCards.compactMap(ForwardContactDataCodec.decode)
         func flush() {
             guard !flat.isEmpty else { return }
             result.donated.append(Envelope(entries: flat, cards: parentCards))
@@ -259,8 +299,9 @@ enum ForwardSendPlanner {
             try validate(inner, selectionID: selectionID)
             let innerCard = ForwardContactDataCodec.matchingCard(
                 for: inner.attributeStringValue(forName: "from") ?? "",
-                cards: ForwardContactDataCodec.cards(in: source))
+                cards: decodedParentCards)
             let parts = try decompose(inner, date: payload.date, card: innerCard,
+                                      ownerCard: ownerCard,
                                       options: ForwardSendOptions(hideComments: false, hideSender: options.hideSender),
                                       depth: depth + 1, selectionID: selectionID)
             if !parts.donated.isEmpty {
@@ -274,7 +315,8 @@ enum ForwardSendPlanner {
         let ownMessage = try isolateOwnContent(source, excluding: forwards, hideComments: options.hideComments)
         if hasVisibleContent(ownMessage) {
             stripGroupRole(in: ownMessage)
-            result.own = Entry(message: ownMessage, date: date, card: card)
+            result.own = Entry(message: ownMessage, date: date,
+                               card: correctedOwnerCard(card, for: ownMessage, ownerCard: ownerCard))
         }
         return result
     }
@@ -336,7 +378,14 @@ enum ForwardSendPlanner {
         let newBody = DDXMLElement(name: "body", xmlns: "jabber:client")
         newBody.stringValue = newEscaped.xmlEscaping(reverse: true)
         copy.addChild(newBody)
-        children(copy, "reference", referencesNS).forEach { $0.detach() }
+        // The removed copies are discarded. Removing them avoids KissXML's
+        // detach path, which cannot rebind the reserved xml:lang namespace.
+        let referenceIndices = (copy.children ?? []).enumerated().compactMap { index, node -> Int? in
+            guard let element = node as? DDXMLElement,
+                  SCEReceivePolicy.matches(element, name: "reference", namespace: referencesNS) else { return nil }
+            return index
+        }
+        referenceIndices.reversed().forEach { copy.removeChild(at: UInt($0)) }
         for (index, reference) in remainingRefs {
             let refCopy = reference.copy() as! DDXMLElement
             if let originalRange = range(reference), originalRange.upperBound <= escaped.count {
@@ -446,6 +495,29 @@ enum ForwardSendPlanner {
         }
     }
 
+    private static func correctedOwnerCard(_ card: ForwardContactCard?, for message: XMPPMessage,
+                                           ownerCard: ForwardContactCard?) -> ForwardContactCard? {
+        guard let ownerCard, let from = message.from?.bare, from == ownerCard.jid else { return card }
+        guard let card, card.jid == ownerCard.jid, card.kind == .individual else { return ownerCard }
+        return ForwardContactCard(jid: card.jid, name: ownerCard.name, nickname: nil,
+                                  kind: .individual, privacy: nil, avatarURI: card.avatarURI)
+    }
+
+    /// Retain the supplied xCard's unknown properties and avatar while fixing
+    /// the current account's name; the underlying forwarded stanza is untouched.
+    private static func correctedOwnerCardXML(_ raw: DDXMLElement, ownerCard: ForwardContactCard?) -> DDXMLElement {
+        guard let ownerCard, let card = ForwardContactDataCodec.decode(raw),
+              card.jid == ownerCard.jid, card.kind == .individual else { return raw }
+        let copy = raw.copy() as! DDXMLElement
+        let ns = ForwardContactDataCodec.vcardXMLNS
+        guard let vcard = children(copy, "vcard", ns).first,
+              let fn = children(vcard, "fn", ns).first,
+              let name = children(fn, "text", ns).first else { return raw }
+        name.stringValue = ownerCard.name
+        children(vcard, "nickname", ns).forEach { $0.detach() }
+        return copy
+    }
+
     private static func stripGroupRole(in message: DDXMLElement) {
         var users = children(message, "x", groupsNS).flatMap { children($0, "user", groupsNS) }
         users += children(message, "reference", referencesNS).flatMap { children($0, "user", groupsNS) }
@@ -466,7 +538,8 @@ enum ForwardSendPlanner {
 
 enum ForwardSourceLoader {
     static func load(ids: [String], owner: String, realm: Realm) throws -> [ForwardSourceSnapshot] {
-        try ids.map { primary in
+        let ownerCard = ForwardOwnerIdentity.card(owner: owner, realm: realm)
+        return try ids.map { primary in
             let row = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary)
             guard let raw = realm.object(ofType: MessageStanzaStorageItem.self,
                                          forPrimaryKey: [primary, "stanza"].prp()) else {
@@ -520,7 +593,8 @@ enum ForwardSourceLoader {
                                              selectionID: primary,
                                              attributionCard: ForwardContactDataCodec.matchingCard(
                                                 for: payload.message.from?.bare ?? "",
-                                                cards: ForwardContactDataCodec.cards(in: message)))
+                                                cards: ForwardContactDataCodec.cards(in: message)),
+                                             ownerCard: ownerCard)
             }
             let carriedCard = ForwardContactDataCodec.matchingCard(
                 for: message.from?.bare ?? "", references: row?.references.toArray() ?? [])
@@ -529,7 +603,9 @@ enum ForwardSourceLoader {
             return ForwardSourceSnapshot(message: message,
                                          date: originalDate,
                                          selectionID: primary,
-                                         attributionCard: carriedCard ?? localCard(for: message, owner: owner, realm: realm))
+                                         attributionCard: ForwardOwnerIdentity.matches(message.from?.bare ?? "", owner: owner)
+                                            ? ownerCard : (carriedCard ?? localCard(for: message, owner: owner, realm: realm)),
+                                         ownerCard: ownerCard)
         }
     }
 

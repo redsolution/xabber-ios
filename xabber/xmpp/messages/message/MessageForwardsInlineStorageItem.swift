@@ -163,14 +163,12 @@ class MessageForwardsInlineStorageItem: Object {
         ) {
             return groupAuthor
         }
+        if ForwardOwnerIdentity.matches(forwardJid, owner: owner),
+           let accountName = ForwardOwnerIdentity.displayName(owner: owner) {
+            return accountName
+        }
         if let authorSnapshot = nonEmptyAuthorValue(forwardNickname) {
             return authorSnapshot
-        }
-        if owner == forwardJid,
-           let accountName = nonEmptyAuthorValue(
-               AccountManager.shared.find(for: owner)?.username
-           ) {
-            return accountName
         }
         if let nickname = localDisplayName(forwardJid) { return nickname }
         if let card = ForwardContactDataCodec.matchingCard(for: forwardJid, references: references.toArray()),

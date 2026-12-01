@@ -30,6 +30,41 @@ final class ForwardSendPlannerTests: XCTestCase {
         try assertFlat(units)
     }
 
+    func testForwardRepairsUnboundLanguagePrefixWithoutChangingTextOrBoundExtensions() throws {
+        let source = try stanza("""
+            <message xmlns='jabber:client' from='alice@example.test' to='bob@example.test' id='legacy' default:lang='ru'>
+              <body>literal default:lang</body><extension xmlns='urn:test' xmlns:default='urn:custom' default:lang='custom'/>
+            </message>
+            """)
+
+        let units = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: source, date: older, selectionID: "legacy")], comment: "reply", intent: .reply)
+
+        let entry = try XCTUnwrap(try entries(try XCTUnwrap(units.first)).first)
+        XCTAssertNil(entry.attribute(forName: "default:lang"))
+        XCTAssertEqual(entry.attributeStringValue(forName: "xml:lang"), "ru")
+        XCTAssertEqual(body(entry), "literal default:lang")
+        XCTAssertEqual(entry.element(forName: "extension", xmlns: "urn:test")?.attributeStringValue(forName: "default:lang"), "custom")
+    }
+
+    func testReplyToForwardWithLanguageKeepsOriginalAndComment() throws {
+        let source = try stanza("<message xmlns='jabber:client' from='alice@example.test' to='bob@example.test' id='original' default:lang='ru'><body>W</body></message>")
+        let first = try XCTUnwrap(ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: source, date: older, selectionID: "original")], comment: "first", intent: .reply).first)
+        let carrier = rendered(first)
+        carrier.addAttribute(withName: "from", stringValue: "alice@example.test")
+        carrier.addAttribute(withName: "to", stringValue: "bob@example.test")
+        carrier.addAttribute(withName: "id", stringValue: "first-reply")
+
+        let packets = try ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: carrier, date: newer, selectionID: "first-reply")], comment: "second", intent: .reply)
+
+        XCTAssertEqual(packets.count, 2)
+        let original = try XCTUnwrap(try entries(packets[0]).first)
+        XCTAssertEqual(original.attributeStringValue(forName: "xml:lang"), "ru")
+        XCTAssertEqual(body(original), "W")
+        let comment = try XCTUnwrap(try entries(packets[1]).first)
+        XCTAssertEqual(body(comment), "first")
+        XCTAssertTrue(packets[1].body.hasSuffix("second"))
+    }
+
     func testSnapshotDoesNotChangeWhenOriginalMessageIsMutated() throws {
         let original = try message(id: "immutable", body: "captured content")
         let source = ForwardSourceSnapshot(message: original, date: older, selectionID: "selected")
@@ -117,6 +152,31 @@ final class ForwardSendPlannerTests: XCTestCase {
         XCTAssertTrue(units.allSatisfy { $0.serializedByteCount <= 1_500 })
         XCTAssertEqual(try XCTUnwrap(units.last).kind, .plain)
         XCTAssertEqual(try XCTUnwrap(units.last).body, "new comment")
+        try assertFlat(units)
+    }
+
+    func testReplyToSeveralOverlappingOlderRepliesKeepsEachDonatedPacketSeparate() throws {
+        let w = try snapshot(id: "w", body: "W", date: older)
+        let r = try snapshot(id: "r", body: "R", date: older.addingTimeInterval(1))
+        let t = try snapshot(id: "t", body: "T", date: older.addingTimeInterval(2))
+        func oldReply(_ id: String, originals: [ForwardSourceSnapshot], comment: String, time: TimeInterval) throws -> ForwardSourceSnapshot {
+            let unit = try XCTUnwrap(ForwardSendPlanner.plan(sources: originals, comment: comment).first)
+            let message = rendered(unit)
+            message.addAttribute(withName: "from", stringValue: "alice@example.test")
+            message.addAttribute(withName: "to", stringValue: "bob@example.test")
+            message.addAttribute(withName: "id", stringValue: id)
+            return ForwardSourceSnapshot(message: message, date: older.addingTimeInterval(time), selectionID: id)
+        }
+        let replyR = try oldReply("reply-r", originals: [w], comment: "R", time: 10)
+        let replyT = try oldReply("reply-t", originals: [w, r], comment: "T", time: 11)
+        let replyY = try oldReply("reply-y", originals: [w, r, t], comment: "Y", time: 12)
+
+        let units = try ForwardSendPlanner.plan(sources: [replyR, replyT, replyY], comment: "I", intent: .reply)
+
+        XCTAssertEqual(units.count, 4)
+        XCTAssertEqual(try units.map { try entries($0).compactMap { $0.attributeStringValue(forName: "id") } },
+                       [["w"], ["w", "r"], ["w", "r", "t"], ["reply-r", "reply-t", "reply-y"]])
+        XCTAssertTrue(try XCTUnwrap(units.last).body.hasSuffix("I"))
         try assertFlat(units)
     }
 

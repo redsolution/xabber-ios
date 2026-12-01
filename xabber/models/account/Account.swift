@@ -2784,6 +2784,8 @@ final class AccountSendCoordinator {
             guard let root = document.rootElement() else {
                 return nil
             }
+            // Repair forwards queued by older builds before replaying them.
+            ForwardStanzaCompatibility.normalizeUnboundLanguage(in: root)
             return XMPPMessage(from: root)
         } catch {
             DDLogDebug("AccountSendCoordinator: invalid queued stanza XML: \(error.localizedDescription)")

@@ -884,7 +884,7 @@ extension MessageManager {
         let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: instance.primary + "_stanza")
         if let stored {
             guard stored.owner == instance.owner,
-                  let parsed = try? DDXMLElement(xmlString: stored.stanza) else { return nil }
+                  let parsed = try? ForwardStanzaCompatibility.detachedElement(xml: stored.stanza) else { return nil }
             original = parsed
         } else if let current = instance.originalStanza {
             original = current.copy() as! DDXMLElement
@@ -899,7 +899,7 @@ extension MessageManager {
             // for this local format; foreign namespaces are rejected above.
             original.addNamespace(DDXMLNode.namespace(withName: "", stringValue: "jabber:client") as! DDXMLNode)
         }
-        guard let parsed = try? DDXMLElement(xmlString: original.xmlString) else { return nil }
+        guard let parsed = try? ForwardStanzaCompatibility.detachedElement(xml: original.xmlString) else { return nil }
         let message = XMPPMessage(from: parsed)
         if SCEReceivePolicy.hasOMEMO2(message) {
             guard let stored,
@@ -1139,7 +1139,7 @@ extension MessageManager {
             // The wire serializer supplies inherited QNames for file/source
             // descendants. Parse that exact serialized content before deriving
             // local ranges so display and receiver admission see the same XML.
-            let finalRaw = try XMPPMessage(xmlString: raw.xmlString)
+            let finalRaw = try ForwardStanzaCompatibility.message(xml: raw.xmlString)
             let primary = MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
             let projection = Self.preparedForwardProjection(finalRaw, primary: primary, jid: conversationJID, owner: owner,
                                                             conversationType: conversationType, ownReferences: ownReferences)
@@ -1600,7 +1600,7 @@ extension MessageManager {
         do {
             try Self.validatePreparedContentSize(stanza)
             let realm = try WRealm.safe()
-            let raw = try XMPPMessage(xmlString: stanza.xmlString)
+            let raw = try ForwardStanzaCompatibility.message(xml: stanza.xmlString)
             let primary = MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
             let references = Self.preparedForwardProjection(
                 raw, primary: primary, jid: jid, owner: owner, conversationType: conversationType, ownReferences: []
@@ -1799,7 +1799,7 @@ extension MessageManager {
         projection.createReferences().forEach { original.addChild($0) }
         SCEReceivePolicy.children(of: original, named: "body", xmlns: "jabber:client").first?.stringValue = projection.legacyBody
         try validatePreparedContentSize(original)
-        let finalized = try XMPPMessage(xmlString: original.xmlString)
+        let finalized = try ForwardStanzaCompatibility.message(xml: original.xmlString)
         let projectedReferences = preparedForwardProjection(finalized, primary: row.primary, jid: row.opponent,
                                                             owner: row.owner, conversationType: row.conversationType,
                                                             ownReferences: own)

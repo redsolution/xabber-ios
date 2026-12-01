@@ -129,6 +129,46 @@ final class ForwardOutboundIntegrationTests: XCTestCase {
         }
     }
 
+    func testOwnSourceUsesAccountNameInsteadOfSavedConversationAlias() throws {
+        try seedOwnProfileAndSavedAlias()
+        let message = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(owner)/phone' to='peer@example.test' id='own'><body>W</body></message>")
+        let primary = try storeMessage(message, at: 1)
+
+        let snapshot = try XCTUnwrap(ForwardSourceLoader.load(ids: [primary], owner: owner, realm: WRealm.safe()).first)
+
+        XCTAssertEqual(snapshot.attributionCard?.jid, owner)
+        XCTAssertEqual(snapshot.attributionCard?.name, "Actual Owner")
+    }
+
+    func testRereplyCorrectsCarriedSelfCardAndPreservesItsUnknownProperties() throws {
+        try seedOwnProfileAndSavedAlias()
+        let original = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(owner)/phone' to='peer@example.test' id='own'><body>W</body></message>")
+        let wrong = ForwardContactCard(jid: owner, name: "Saved messages", nickname: nil,
+            kind: .individual, privacy: nil, avatarURI: "https://files.example.test/old-avatar.png")
+        let first = try XCTUnwrap(ForwardSendPlanner.plan(sources: [ForwardSourceSnapshot(message: original,
+            date: Date(timeIntervalSince1970: 1), selectionID: "own", attributionCard: wrong)], comment: "R").first)
+        let carrier = XMPPMessage(messageType: .chat, to: XMPPJID(string: "peer@example.test"), elementID: "reply-r", child: nil)
+        carrier.setXmlns("jabber:client")
+        carrier.addAttribute(withName: "from", stringValue: owner)
+        first.appendContent(to: carrier)
+        let card = try XCTUnwrap(carrier.elements(forName: "reference").first { ForwardContactDataCodec.decode($0) != nil })
+        try XCTUnwrap(card.element(forName: "vcard", xmlns: "urn:ietf:params:xml:ns:vcard-4.0"))
+            .addChild(try DDXMLElement(xmlString: "<extra xmlns='urn:example:retained'>keep</extra>"))
+        let primary = try storeMessage(carrier, at: 2)
+        let snapshots = try ForwardSourceLoader.load(ids: [primary], owner: owner, realm: WRealm.safe())
+
+        let units = try ForwardSendPlanner.plan(sources: snapshots, comment: "T", intent: .reply)
+
+        XCTAssertEqual(units.count, 2)
+        let cards = try units.map { unit in try XCTUnwrap(unit.refs.compactMap(ForwardContactDataCodec.decode).first) }
+        XCTAssertEqual(cards.map(\.jid), [owner, owner])
+        XCTAssertEqual(cards.map(\.name), ["Actual Owner", "Actual Owner"])
+        let retained = try XCTUnwrap(units.first?.refs.first { ForwardContactDataCodec.decode($0) != nil })
+        XCTAssertEqual(retained.element(forName: "vcard", xmlns: "urn:ietf:params:xml:ns:vcard-4.0")?
+            .element(forName: "extra", xmlns: "urn:example:retained")?.stringValue, "keep")
+        XCTAssertEqual(cards.first?.avatarURI, "https://files.example.test/old-avatar.png")
+    }
+
     func testSourceRoutingIdentityAndUnknownExtensionArePreserved() throws {
         let primary = try source("original", at: 1)
         let item = try XCTUnwrap(MessageManager(withOwner: owner, activeStream: false).formForwardedMessages([primary]).first)
@@ -331,6 +371,19 @@ final class ForwardOutboundIntegrationTests: XCTestCase {
             row.storeStanza(in: realm)
         }
         return row.primary
+    }
+
+    private func seedOwnProfileAndSavedAlias() throws {
+        let realm = try WRealm.safe()
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.username = "Actual Owner"
+        let roster = RosterStorageItem()
+        roster.owner = owner
+        roster.jid = owner
+        roster.primary = RosterStorageItem.genPrimary(jid: owner, owner: owner)
+        roster.customUsername = "Saved messages "
+        try realm.write { realm.add(account); realm.add(roster) }
     }
 
     private func storeMessage(_ message: XMPPMessage, at time: TimeInterval) throws -> String {
