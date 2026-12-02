@@ -46567,6 +46567,66 @@ final class RedmineIssue50390Tests: XCTestCase {
         XCTAssertTrue(waitForUnread(29), "Replaying the message must not increment the count again")
     }
 
+    func testFreshMessageThenOldArchiveAndDuplicateOnlyProduceOneNotification() throws {
+        let jid = "contact@example.org"
+        let chat = makeChat(jid, owner: owner, unread: 0)
+        try realm.write { realm.add(chat) }
+        let now = Date()
+        let live = makeLiveMessage(jid: jid)
+        live.date = now
+        live.sentDate = now
+        var freshResult: MessageStorageItem.SaveSideEffects?
+        try realm.write { freshResult = live.applyMessagePersistence(in: realm) }
+
+        let notification = try XCTUnwrap(freshResult?.notification)
+        XCTAssertEqual(notification.message, "Hello")
+        XCTAssertEqual(notification.messageId, "600")
+        XCTAssertEqual(notification.date, now)
+        XCTAssertEqual(notification.preview.route.stanzaId, "600")
+        XCTAssertEqual(notification.preview.route.timestamp, now.timeIntervalSinceReferenceDate)
+
+        let archived = makeLiveMessage(jid: jid)
+        archived.primary = "issue50390-old-archive-message"
+        archived.messageId = "old-archive-message"
+        archived.archivedId = "500"
+        archived.body = "Yesterday"
+        archived.legacyBody = "Yesterday"
+        archived.date = now.addingTimeInterval(-86_400)
+        archived.sentDate = archived.date
+        archived.countsAsRuntimeUnread = false
+        var archivedResult: MessageStorageItem.SaveSideEffects?
+        try realm.write { archivedResult = archived.applyMessagePersistence(in: realm) }
+        XCTAssertNotNil(archivedResult)
+        XCTAssertNil(archivedResult?.notification)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 2)
+        XCTAssertEqual(chat.lastMessage?.messageId, "issue50390-live-message")
+
+        let duplicate = makeLiveMessage(jid: jid)
+        duplicate.date = now
+        duplicate.sentDate = now
+        var duplicateResult: MessageStorageItem.SaveSideEffects?
+        try realm.write { duplicateResult = duplicate.applyMessagePersistence(in: realm) }
+        XCTAssertNil(duplicateResult?.notification)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 2)
+    }
+
+    func testMessageNotificationFreshnessWindowBoundaries() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for offset in [-10.0, 0.0, 10.0] {
+            XCTAssertTrue(LocalNotificationAdmissionPolicy.allowsMessage(
+                countsAsRuntimeUnread: true, sentAt: now.addingTimeInterval(offset), now: now
+            ))
+        }
+        for offset in [-10.001, 10.001] {
+            XCTAssertFalse(LocalNotificationAdmissionPolicy.allowsMessage(
+                countsAsRuntimeUnread: true, sentAt: now.addingTimeInterval(offset), now: now
+            ))
+        }
+        XCTAssertFalse(LocalNotificationAdmissionPolicy.allowsMessage(
+            countsAsRuntimeUnread: false, sentAt: now, now: now
+        ))
+    }
+
     private func makeAccount(_ jid: String, enabled: Bool) -> AccountStorageItem {
         let account = AccountStorageItem()
         account.jid = jid
