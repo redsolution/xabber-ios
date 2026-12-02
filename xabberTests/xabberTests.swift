@@ -23,6 +23,7 @@ import Darwin
 import MapKit
 import CallKit
 import RealmSwift
+import RxSwift
 import XMPPFramework
 import MaterialComponents
 @testable import xabber
@@ -46495,5 +46496,120 @@ final class RedmineIssue49070Tests: XCTestCase {
             </message>
             """, options: 0)
         return XMPPMessage(from: try XCTUnwrap(document.rootElement()))
+    }
+}
+
+final class RedmineIssue50390Tests: XCTestCase {
+    private let owner = "issue50390@example.org"
+    private var previousRealmConfiguration: Realm.Configuration!
+    private var realm: Realm!
+    private var notifyManager: NotifyManager!
+    private var previousLockedConversationType: String!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        previousLockedConversationType = CommonConfigManager.shared.config.locked_conversation_type
+        CommonConfigManager.shared.config.locked_conversation_type = ""
+        previousRealmConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "Redmine50390-\(UUID())")
+        realm = try WRealm.safe()
+    }
+
+    override func tearDownWithError() throws {
+        notifyManager?.bag = DisposeBag()
+        notifyManager?.unreadsBag = DisposeBag()
+        notifyManager = nil
+        realm = nil
+        Realm.Configuration.defaultConfiguration = previousRealmConfiguration
+        previousRealmConfiguration = nil
+        CommonConfigManager.shared.config.locked_conversation_type = previousLockedConversationType
+        previousLockedConversationType = nil
+        try super.tearDownWithError()
+    }
+
+    func testAggregateUnreadExcludesArchivedMutedAndDisabledAccounts() throws {
+        let active = makeAccount(owner, enabled: true)
+        let disabled = makeAccount("disabled50390@example.org", enabled: false)
+        let first = makeChat("first@example.org", owner: owner, unread: 11)
+        let second = makeChat("second@example.org", owner: owner, unread: 17)
+        let archived = makeChat("archived@example.org", owner: owner, unread: 5)
+        archived.isArchived = true
+        let muted = makeChat("muted@example.org", owner: owner, unread: 4)
+        muted.muteExpired = Date().addingTimeInterval(3600).timeIntervalSince1970
+        let disabledChat = makeChat("other@example.org", owner: disabled.jid, unread: 8)
+        try realm.write { realm.add([active, disabled]); realm.add([first, second, archived, muted, disabledChat]) }
+
+        notifyManager = NotifyManager()
+        XCTAssertTrue(waitForUnread(28), "Expected 28 unread messages in eligible chats; got \(notifyManager.unreadMessagesCount)")
+    }
+
+    func testAggregateUnreadAfterSyncLiveMessageAndDuplicateReplay() throws {
+        let account = makeAccount(owner, enabled: true)
+        let first = makeChat("first@example.org", owner: owner, unread: 0)
+        let second = makeChat("second@example.org", owner: owner, unread: 0)
+        try realm.write {
+            realm.add(account)
+            realm.add([first, second])
+            LastChatUnreadCounter.applySynchronizationSnapshot(to: first, count: 11, afterId: "100", snapshotLastArchiveId: "500", in: realm)
+            LastChatUnreadCounter.applySynchronizationSnapshot(to: second, count: 17, afterId: nil, snapshotLastArchiveId: nil, in: realm)
+        }
+        notifyManager = NotifyManager()
+        XCTAssertTrue(waitForUnread(28), "The synchronized chats should contribute 28 unread messages")
+
+        let message = makeLiveMessage(jid: first.jid)
+        try realm.write { _ = message.applyMessagePersistence(in: realm, silentNotifications: true) }
+        XCTAssertEqual(first.unread, 12)
+        XCTAssertTrue(waitForUnread(29), "A new incoming message should contribute once")
+
+        let duplicate = makeLiveMessage(jid: first.jid)
+        try realm.write { _ = duplicate.applyMessagePersistence(in: realm, silentNotifications: true) }
+        XCTAssertEqual(first.unread, 12)
+        XCTAssertTrue(waitForUnread(29), "Replaying the message must not increment the count again")
+    }
+
+    private func makeAccount(_ jid: String, enabled: Bool) -> AccountStorageItem {
+        let account = AccountStorageItem()
+        account.jid = jid
+        account.enabled = enabled
+        return account
+    }
+
+    private func makeChat(_ jid: String, owner: String, unread: Int) -> LastChatsStorageItem {
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)
+        chat.unread = unread
+        return chat
+    }
+
+    private func makeLiveMessage(jid: String) -> MessageStorageItem {
+        let message = MessageStorageItem()
+        message.primary = "issue50390-live-message"
+        message.owner = owner
+        message.opponent = jid
+        message.conversationType = .regular
+        message.body = "Hello"
+        message.legacyBody = "Hello"
+        message.displayAs = .text
+        message.messageId = "issue50390-live-message"
+        message.archivedId = "600"
+        message.date = Date(timeIntervalSince1970: 1_711_283_203)
+        message.sentDate = message.date
+        message.outgoing = false
+        message.isRead = false
+        message.state = .deliver
+        message.countsAsRuntimeUnread = true
+        return message
+    }
+
+    private func waitForUnread(_ expected: Int, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if notifyManager.unreadMessagesCount == expected { return true }
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        return notifyManager.unreadMessagesCount == expected
     }
 }
