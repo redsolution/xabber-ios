@@ -86,6 +86,23 @@ final class ScheduledComposerSubmissionTests: XCTestCase {
         XCTAssertNil(service.preparedRequest)
     }
 
+    func testLostScheduleAcknowledgementResolvesFromTheServerCopyWithoutAnotherSubmission() {
+        let service = ScheduleService()
+        service.losePreparedReply = true
+        let context = ChatAttachmentFlowContext(owner: "second@example.com", jid: "peer@example.com",
+            conversationType: .regular, forwardedMessageIds: [])
+        var accepted = false
+        ChatScheduledMessageSendCoordinator(service: service).scheduleAttachments(
+            [makeUploadedFile(owner: context.owner, jid: context.jid)], caption: .init(), context: context,
+            deliverAt: Date().addingTimeInterval(3600)
+        ) { result in
+            if case .success = result { accepted = true }
+        }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(service.listRequests, 1)
+        XCTAssertEqual(service.preparedSubmissions, 1)
+    }
+
     func testNativeScheduledComposerPreservesMemberMentionIntent() {
         let (controller, service) = makeController()
         controller.conversationType = .group
@@ -212,6 +229,9 @@ final class ScheduledComposerSubmissionTests: XCTestCase {
 }
 
 private final class ScheduleService: ChatScheduledMessageServicing {
+    var losePreparedReply = false
+    private(set) var preparedSubmissions = 0
+    private(set) var listRequests = 0
     private(set) var requests: [ChatScheduledMessageSendRequest] = []
     private(set) var encryptedRequests: [ChatScheduledMessageSendRequest] = []
     var canScheduleOMEMO2 = false
@@ -256,6 +276,11 @@ private final class ScheduleService: ChatScheduledMessageServicing {
         callback: XMPPMessageScheduleManager.ScheduleCallback?
     ) -> String? {
         preparedRequest = (payload, owner, conversation, conversationType, deliverAt)
+        preparedSubmissions += 1
+        if losePreparedReply {
+            callback?(.failure(.timeout))
+            return "prepared-query"
+        }
         callback?(.success(.init(
             scheduledId: "prepared-id", conversation: conversation, conversationType: conversationType,
             deliverAt: deliverAt, status: .pending, messageXML: payload.xmlString
@@ -289,7 +314,15 @@ private final class ScheduleService: ChatScheduledMessageServicing {
         conversation: String,
         conversationType: ClientSynchronizationManager.ConversationType,
         callback: XMPPMessageScheduleManager.ListCallback?
-    ) -> String? { nil }
+    ) -> String? {
+        listRequests += 1
+        guard let request = preparedRequest else { return nil }
+        callback?(.success([.init(
+            scheduledId: "prepared-id", conversation: request.conversation, conversationType: request.type,
+            deliverAt: request.deliverAt, status: .pending, messageXML: request.payload.xmlString
+        )]))
+        return "list-query"
+    }
 
     func cancelScheduledMessage(
         owner: String,

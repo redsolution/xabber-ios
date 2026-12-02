@@ -70,6 +70,7 @@ struct AttachmentUploadedRemoteFile: Equatable {
     let hash: String?
     let createdAt: Date?
     let metadata: [String: String]?
+    var listedAsProtected = false
 }
 
 struct AttachmentLocationCoordinate: Equatable {
@@ -137,6 +138,7 @@ struct AttachmentDraft: Equatable, Identifiable {
     var dimensions: CGSize?
     var preparationState: AttachmentPreparationState
     var originalDraftID: String? = nil
+    var requiresNewProtectedUpload = false
 }
 
 extension AttachmentDraft {

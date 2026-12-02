@@ -40,6 +40,7 @@ enum ChatAttachmentSendBlockReason: Equatable {
     case cloudStorageUnavailable
     case cloudStoragePending
     case referenceBuildFailed
+    case originalFileRequired
     case accountUnavailable
     case sendFailed
 }
@@ -170,6 +171,16 @@ final class ChatAttachmentSendPipeline: ChatAttachmentSendCoordinating {
             return
         }
 
+        let encryptRegular = context.conversationType == .regular &&
+            SettingManager.shared.encryptRegularChatAttachments(for: context.owner)
+        let resolvedDrafts: [AttachmentDraft]
+        do {
+            resolvedDrafts = try ChatAttachmentCloudSelection.resolve(drafts, context: context, encryptRegularFiles: encryptRegular)
+        } catch {
+            completion(.blocked(.originalFileRequired))
+            return
+        }
+        let drafts = resolvedDrafts
         let requiresUpload = ChatAttachmentDraftUploadRequirementPolicy.requiresUpload(drafts: drafts)
         if requiresUpload {
             guard cloudStorageAvailabilityProvider.isCloudStorageAvailable(owner: context.owner) else {
@@ -216,6 +227,10 @@ final class ChatAttachmentSendPipeline: ChatAttachmentSendCoordinating {
                 from: drafts,
                 context: context
             )
+            for (draft, reference) in zip(drafts, references) where !reference.isUploaded && [.media, .voice].contains(reference.kind) {
+                reference.metadata?["file-encryption-required"] =
+                    context.conversationType.isEncrypted || encryptRegular || draft.requiresNewProtectedUpload
+            }
             let outgoingBody = ChatAttachmentCaptionOutgoingBodyPolicy.makeOutgoingBody(
                 captionState: captionState,
                 conversationType: context.conversationType,

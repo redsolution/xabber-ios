@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import RealmSwift
+import UIKit
 import XCTest
 @testable import xabber
 
@@ -114,6 +115,121 @@ final class ChatEncryptedAttachmentSendingTests: XCTestCase {
         upload(try persist(value))
         XCTAssertEqual(client.uploads, [plaintext])
     }
+
+    func testPreviouslyPlainGalleryObjectUploadsFreshProtectedCopyFromItsLocalOriginal() throws {
+        let source = URL(string: "https://gallery.example.test/plain/71")!
+        client.uploadResponse = .response(statusCode: 200, value: [
+            "file": source.absoluteString, "name": "fixture.bin", "hash": "gallery-hash",
+            "quota": 1000, "used": 100, "id": 71
+        ])
+        let plainReference = reference(type: .regular)
+        configure(plainReference)
+        let original = try persist(plainReference)
+        upload(original)
+        XCTAssertEqual(client.uploads, [plaintext])
+        let realm = try WRealm.safe()
+        realm.refresh()
+        let selection = ChatAttachmentCloudStorageFile(id: 71, remoteURL: source, filename: "fixture.bin",
+            byteSize: plaintext.count, mediaType: "application/octet-stream", hash: "gallery-hash",
+            createdAt: nil, metadata: nil).makeAttachmentDraft()
+        let context = ChatAttachmentFlowContext(owner: owner, jid: "peer@example.test", conversationType: .regular,
+                                                forwardedMessageIds: [])
+        let selected = try ChatAttachmentCloudSelection.resolve([selection], context: context, encryptRegularFiles: true)
+        let local = try XCTUnwrap(ChatAttachmentReferenceBuilder().makeReferences(from: selected, context: context).first)
+        XCTAssertFalse(local.isUploaded)
+        XCTAssertEqual(local.localFileUrl, file)
+        local.metadata?["file-encryption-required"] = true
+        configure(local)
+        let keyText = try XCTUnwrap(local.metadata?["encryption-key"] as? String)
+        let ivText = try XCTUnwrap(local.metadata?["iv"] as? String)
+        client.uploadResponse = .response(statusCode: 200, value: [
+            "file": "https://gallery.example.test/protected/72", "name": "fixture.bin", "hash": "gallery-hash-2",
+            "quota": 1000, "used": 200, "id": 72
+        ])
+        let protected = try persist(local)
+        upload(protected)
+        XCTAssertEqual(client.uploads.count, 2)
+        let encrypted = try XCTUnwrap(client.uploads.last)
+        XCTAssertNotEqual(encrypted, plaintext)
+        XCTAssertEqual(try Data.decrypt(encrypted, key: Array(try XCTUnwrap(Data(base64Encoded: keyText))),
+                                         iv: Array(try XCTUnwrap(Data(base64Encoded: ivText)))), plaintext)
+        try FileManager.default.removeItem(at: file)
+        XCTAssertThrowsError(try ChatAttachmentCloudSelection.resolve([selection], context: context, encryptRegularFiles: true))
+    }
+    func testRegularAttachmentKeepsEncryptionDecisionAfterSettingChanges() throws {
+        CommonConfigManager.shared.config.use_file_enryption_by_default = true
+        let value = reference(type: .regular)
+        configure(value)
+        let encodedKey = try XCTUnwrap(value.metadata?["encryption-key"] as? String)
+        let encodedIV = try XCTUnwrap(value.metadata?["iv"] as? String)
+        CommonConfigManager.shared.config.use_file_enryption_by_default = false
+        upload(try persist(value))
+        let encrypted = try XCTUnwrap(client.uploads.first)
+        XCTAssertNotEqual(encrypted, plaintext)
+        XCTAssertEqual(try Data.decrypt(encrypted, key: Array(try XCTUnwrap(Data(base64Encoded: encodedKey))),
+                                        iv: Array(try XCTUnwrap(Data(base64Encoded: encodedIV)))), plaintext)
+    }
+
+    func testRegularRequiredEncryptionWithoutKeysDoesNotUpload() throws {
+        let value = reference(type: .regular, protection: ["file-encryption-required": true])
+        upload(try persist(value))
+        XCTAssertTrue(client.uploads.isEmpty)
+        XCTAssertTrue(client.slots.isEmpty)
+    }
+
+    func testRegularAttachmentKeepsExplicitPlaintextDecision() throws {
+        CommonConfigManager.shared.config.use_file_enryption_by_default = true
+        let value = reference(type: .regular, protection: ["file-encryption-required": false])
+        configure(value)
+        XCTAssertNil(value.metadata?["encryption-key"])
+        upload(try persist(value))
+        XCTAssertEqual(client.uploads, [plaintext])
+    }
+
+    func testRetryRejectsChangedSourceWithExistingKeyAndIV() throws {
+        let value = reference(type: .regular, protection: [
+            "file-encryption-required": true,
+            "encryption-key": key.base64EncodedString(),
+            "iv": iv.base64EncodedString()
+        ])
+        let message = try persist(value)
+        upload(message)
+        XCTAssertEqual(client.uploads.count, 1)
+        try Data("changed fixture".utf8).write(to: file)
+        upload(message)
+        XCTAssertEqual(client.uploads.count, 1)
+        XCTAssertEqual(client.slots.count, 1)
+    }
+
+    func testProtectedImageUploadKeepsInlineThumbnailFromOriginal() throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 40)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 80, height: 40))
+        }
+        let imageData = try XCTUnwrap(image.pngData())
+        try imageData.write(to: file)
+        client.uploadResponse = .response(statusCode: 200, value: [
+            "file": "https://gallery.example.test/1", "name": "fixture.png", "hash": "hash",
+            "quota": 1000, "used": 100, "id": 1
+        ])
+        let value = reference(type: .regular, protection: [
+            "file-encryption-required": true,
+            "encryption-key": key.base64EncodedString(),
+            "iv": iv.base64EncodedString(),
+            "media-type": "image/png"
+        ])
+        value.mimeType = "image"
+        let message = try persist(value)
+        upload(message)
+        let ciphertext = try XCTUnwrap(client.uploads.first)
+        XCTAssertEqual(try Data.decrypt(ciphertext, key: Array(key), iv: Array(iv)), imageData)
+        let url = try XCTUnwrap(value.metadata?["thumbnail-uri"] as? String)
+        XCTAssertTrue(url.hasPrefix("data:image/jpeg;base64,"))
+        let encoded = try XCTUnwrap(url.split(separator: ",").last)
+        let thumbnail = try XCTUnwrap(UIImage(data: try XCTUnwrap(Data(base64Encoded: String(encoded)))))
+        XCTAssertLessThanOrEqual(thumbnail.size.width, 24)
+        XCTAssertLessThanOrEqual(thumbnail.size.height, 24)
+    }
     func testAlreadyUploadedProtectedReferenceKeepsItsOriginalKeyAndIV() {
         let value = reference(protection: ["encryption-key": key.base64EncodedString(), "iv": iv.base64EncodedString()])
         value.isUploaded = true; configure(value)
@@ -125,9 +241,10 @@ final class ChatEncryptedAttachmentSendingTests: XCTestCase {
 private final class AttachmentUploadCapture: CloudStorageQuotaAPIClient {
     var uploads: [Data] = []
     var slots: [CloudStorageUploadSlotRequest] = []
+    var uploadResponse: CloudStorageQuotaAPIResponse = .failure(statusCode: 418, error: nil)
     func getStats(baseURL: URL, token: String, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) { completion(.failure(statusCode: 418, error: nil)) }
     func requestSlot(baseURL: URL, token: String, request: CloudStorageUploadSlotRequest, traceID: String, timeoutInterval: TimeInterval, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) { slots.append(request); completion(.response(statusCode: 200, value: [:])) }
-    func uploadFile(baseURL: URL, token: String, data: Data, filename: String, fileMimeType: String, galleryMediaType: String, metadata: [String: String]?, context: String, traceID: String, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) { uploads.append(data); completion(.failure(statusCode: 418, error: nil)) }
+    func uploadFile(baseURL: URL, token: String, data: Data, filename: String, fileMimeType: String, galleryMediaType: String, metadata: [String: String]?, context: String, traceID: String, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) { uploads.append(data); completion(uploadResponse) }
     func deleteMedia(baseURL: URL, token: String, fileID: Int, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) { completion(.failure(statusCode: 418, error: nil)) }
     func deleteAvatar(baseURL: URL, token: String, fileID: Int, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) { completion(.failure(statusCode: 418, error: nil)) }
     func deleteGallery(baseURL: URL, token: String, jid: String, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) { completion(.failure(statusCode: 418, error: nil)) }

@@ -496,7 +496,8 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
         user: Account
     ) -> XMPPMessageScheduleManager.ScheduleError? {
         guard !SCEReceivePolicy.containsOMEMO2(payload),
-              !ScheduledMessageContent.containsFileProtection(payload) else { return .forbidden }
+              ScheduledMessageContent.permitsFileProtection(in: payload, owner: user.jid, conversationType: conversationType)
+        else { return .forbidden }
         let references = SCEReceivePolicy.children(
             of: payload, named: "reference", xmlns: "https://xabber.com/protocol/references"
         )
@@ -855,17 +856,40 @@ final class ChatScheduledMessageSendCoordinator {
         conversationType: ClientSynchronizationManager.ConversationType, deliverAt: Date,
         completion: @escaping (Result<Void, XMPPMessageScheduleManager.ScheduleError>) -> Void
     ) {
-        let resolve: XMPPMessageScheduleManager.ScheduleCallback = { result in completion(result.map { _ in () }) }
         if conversationType == .omemo {
             service.scheduleOMEMO2PreparedMessage(
-                payload, owner: owner, conversation: conversation, deliverAt: deliverAt, callback: resolve
-            )
+                payload, owner: owner, conversation: conversation, deliverAt: deliverAt
+            ) { result in completion(result.map { _ in () }) }
             return
         }
         service.schedulePreparedMessage(
             payload, owner: owner, conversation: conversation, conversationType: conversationType,
-            deliverAt: deliverAt, callback: resolve
-        )
+            deliverAt: deliverAt
+        ) { [service] result in
+            guard case .failure(let error) = result, conversationType == .regular,
+                  let origin = getOriginId(payload), !origin.isEmpty else {
+                completion(result.map { _ in () })
+                return
+            }
+            switch error {
+            case .timeout, .disconnected, .invalidResponse:
+                // A missing IQ reply can follow an accepted schedule. The server lists the original stanza.
+                let once = ScheduledMessageIQCompletion<Void>(callback: completion)
+                let query = service.listScheduledMessages(owner: owner, conversation: conversation,
+                    conversationType: conversationType) { listed in
+                    let found = (try? listed.get())?.contains { entry in
+                        guard entry.conversation == conversation, entry.conversationType == conversationType,
+                              abs(entry.deliverAt.timeIntervalSince(deliverAt)) < 1,
+                              let message = try? XMPPMessage(xmlString: entry.messageXML) else { return false }
+                        return getOriginId(message) == origin
+                    } == true
+                    once.resolve(found ? .success(()) : .failure(error))
+                }
+                if query == nil { once.resolve(.failure(error)) }
+            default:
+                completion(.failure(error))
+            }
+        }
     }
 
     @discardableResult

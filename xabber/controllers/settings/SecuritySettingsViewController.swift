@@ -1,19 +1,35 @@
 import UIKit
 
 final class SecuritySettingsViewController: BaseViewController, UITableViewDataSource {
+    private enum Section {
+        case fileEncryption
+        case proxy(Int?)
+        case proxyInformation
+    }
+
     let tableView = UITableView(frame: .zero, style: .insetGrouped)
 
     private let owners: [String]
     private let proxySettings: [PrivacyProxySettings]
+    private let sections: [Section]
     private var isObserving = false
 
     convenience init(owners: [String]) {
-        self.init(owners: owners) { PrivacyProxySettings(owner: $0) }
+        self.init(owners: owners, proxyPolicy: CommonConfigManager.shared.config.privacyProxyPolicy) {
+            PrivacyProxySettings(owner: $0)
+        }
     }
 
-    init(owners: [String], makeSettings: (String) -> PrivacyProxySettings) {
+    init(owners: [String], proxyPolicy: CommonConfigManager.PrivacyProxyPolicy, makeSettings: (String) -> PrivacyProxySettings) {
         self.owners = owners.filter { !$0.isEmpty }
-        self.proxySettings = self.owners.map(makeSettings)
+        if proxyPolicy == .never {
+            self.proxySettings = []
+            self.sections = [.fileEncryption]
+        } else {
+            self.proxySettings = self.owners.map(makeSettings)
+            let proxySections: [Section] = self.owners.isEmpty ? [.proxy(nil)] : self.owners.indices.map { .proxy($0) }
+            self.sections = [.fileEncryption] + proxySections + [.proxyInformation]
+        }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -76,7 +92,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     }
 
     private func refreshOwner(_ owner: String?) {
-        guard let owner, let index = owners.firstIndex(of: owner) else { return }
+        guard let owner, let index = owners.firstIndex(of: owner), proxySettings.indices.contains(index) else { return }
         proxySettings[index].refresh()
     }
 
@@ -85,29 +101,44 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     }
 
     func numberOfSections(in tableView: UITableView) -> Int {
-        max(1, proxySettings.count) + 1
+        sections.count
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == max(1, proxySettings.count) ? 2 : 1
+        switch sections[section] {
+        case .fileEncryption: return owners.count
+        case .proxy: return 1
+        case .proxyInformation: return 2
+        }
     }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        if section == max(1, proxySettings.count) {
+        switch sections[section] {
+        case .fileEncryption:
+            return nil
+        case .proxyInformation:
             return L10n.text("settings__proxy__what_it_does", fallback: "What it does")
+        case .proxy(let index):
+            let title = L10n.text("settings__proxy__title", fallback: "Privacy proxy")
+            guard owners.count > 1, let index else { return title }
+            return "\(title) · \(owners[index])"
         }
-        let title = L10n.text("settings__proxy__title", fallback: "Privacy proxy")
-        return owners.count > 1 ? "\(title) · \(owners[section])" : title
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard proxySettings.indices.contains(section) else { return nil }
-        let state = proxySettings[section].state
+        if case .fileEncryption = sections[section], !owners.isEmpty {
+            return L10n.text(
+                "settings__file_encryption__explanation",
+                fallback: "In regular direct chats, file storage receives encrypted files. The key and image thumbnails are sent in the message."
+            )
+        }
+        guard case .proxy(let index?) = sections[section] else { return nil }
+        let state = proxySettings[index].state
         switch state.availability {
         case .checking:
             return nil
         case .notAdvertised:
-            let domain = owners[section].split(separator: "@", maxSplits: 1).last.map(String.init) ?? owners[section]
+            let domain = owners[index].split(separator: "@", maxSplits: 1).last.map(String.init) ?? owners[index]
             return L10n.format(
                 "settings__proxy__not_provided",
                 fallback: "%@ does not provide a privacy proxy",
@@ -124,15 +155,43 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        if indexPath.section == max(1, proxySettings.count) {
+        switch sections[indexPath.section] {
+        case .fileEncryption:
+            return fileEncryptionCell(for: owners[indexPath.row])
+        case .proxyInformation:
             return informationCell(at: indexPath.row)
+        case .proxy(let index):
+            return proxyCell(settings: index.map { proxySettings[$0] })
         }
+    }
 
+    private func fileEncryptionCell(for owner: String) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        let label = L10n.text("settings__file_encryption__toggle", fallback: "Encrypt files before uploading")
+        var content = cell.defaultContentConfiguration()
+        content.text = label
+        content.textProperties.numberOfLines = 0
+        if owners.count > 1 { content.secondaryText = owner }
+        cell.contentConfiguration = content
+        let toggle = UISwitch()
+        toggle.accessibilityLabel = [label, content.secondaryText].compactMap { $0 }.joined(separator: ", ")
+        toggle.accessibilityIdentifier = "settings.security.fileEncryption.enabled"
+        toggle.isOn = SettingManager.shared.encryptRegularChatAttachments(for: owner)
+        toggle.addAction(UIAction { [weak toggle] _ in
+            guard let toggle else { return }
+            SettingManager.shared.setEncryptRegularChatAttachments(toggle.isOn, for: owner)
+        }, for: .valueChanged)
+        cell.accessoryView = toggle
+        cell.isAccessibilityElement = false
+        return cell
+    }
+
+    private func proxyCell(settings: PrivacyProxySettings?) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
         var content = cell.defaultContentConfiguration()
         content.textProperties.numberOfLines = 0
-        let settings = proxySettings.indices.contains(indexPath.section) ? proxySettings[indexPath.section] : nil
         if let settings, settings.state.showsSwitch {
             let label = L10n.text(
                 "settings__proxy__toggle",

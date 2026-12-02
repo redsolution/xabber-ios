@@ -42,6 +42,123 @@ final class ChatAttachmentSendIntegrationTests: XCTestCase {
         XCTAssertTrue(preview.sendButton.isEnabled)
     }
 
+    func testWebDecryptLinkMatchesOnlyItsSourceAndKeysAndKeepsTheSecretInTheFragment() throws {
+        let source = "https://gallery.example/files/a%20b?part=1&rev=2"
+        let key = Data(repeating: 0xff, count: 16).base64EncodedString()
+        let iv = Data(repeating: 0xfb, count: 16).base64EncodedString()
+        let metadata = ["encryption-key": key, "iv": iv, "name": "отчёт & 🔐.pdf", "media-type": "application/pdf"]
+        let page = URL(string: "https://chat.example/ng/decrypt/")!
+        let link = try XCTUnwrap(ChatAttachmentWebLink.make(metadata: metadata, source: source, pageURL: page))
+        let components = try XCTUnwrap(URLComponents(string: link))
+        XCTAssertNil(components.query)
+        XCTAssertTrue(link.hasPrefix(page.absoluteString + "#v=1&k="))
+        XCTAssertTrue(link.contains("&u=https%3A%2F%2Fgallery.example%2Ffiles%2Fa%2520b%3Fpart%3D1%26rev%3D2&"))
+        XCTAssertTrue(link.contains("%26+"))
+        XCTAssertTrue(ChatAttachmentWebLink.matches(link, metadata: metadata, source: source))
+        XCTAssertFalse(ChatAttachmentWebLink.matches(link, metadata: metadata, source: "https://gallery.example/different"))
+        var other = metadata
+        other["iv"] = key
+        XCTAssertFalse(ChatAttachmentWebLink.matches(link, metadata: other, source: source))
+        XCTAssertNil(ChatAttachmentWebLink.make(metadata: metadata, source: source, pageURL: URL(string: "http://chat.example/decrypt/")))
+        XCTAssertNil(ChatAttachmentWebLink.make(metadata: metadata, source: source, pageURL: nil))
+    }
+
+    func testProtectionRequiresLocalUploadEvidenceForEveryCloudSelection() throws {
+        let realm = try WRealm.safe()
+        defer { withExtendedLifetime(realm) {} }
+        let draft = cloudFileDraft(id: 7, filename: "report.pdf")
+        let metadata = [
+            "encryption-key": Data(repeating: 7, count: 16).base64EncodedString(),
+            "iv": Data(repeating: 8, count: 16).base64EncodedString(),
+            "hash": String(repeating: "ab", count: 32), "size": "32"
+        ]
+        let listed = ChatAttachmentCloudStorageFile(
+            id: 8, remoteURL: URL(string: "https://gallery.example/files/private")!,
+            filename: "private.pdf", byteSize: 48, mediaType: "application/pdf",
+            hash: metadata["hash"], createdAt: nil, metadata: metadata
+        ).makeAttachmentDraft()
+        XCTAssertThrowsError(try ChatAttachmentCloudSelection.resolve(
+            [draft, listed], context: Self.context, encryptRegularFiles: true))
+        XCTAssertThrowsError(try ChatAttachmentCloudSelection.resolve(
+            [listed], context: Self.context, encryptRegularFiles: true))
+
+        guard case .prepared(let original) = preparedDraft(id: "original", filename: "original.pdf",
+                                                          mediaKind: .file, mediaType: "application/pdf").preparationState else {
+            return XCTFail("Missing local source")
+        }
+        let hosted = AttachmentUploadedRemoteFile(remoteURL: listed.uploadedRemoteFile!.remoteURL, fileID: 8,
+            hash: metadata["hash"], createdAt: nil, metadata: metadata)
+        ChatAttachmentCloudSelection.remember(remote: hosted, file: original, context: Self.context,
+            gallery: AccountGalleryConfiguration(owner: Self.context.owner).currentGalleryIdentity)
+        let admitted = try XCTUnwrap(ChatAttachmentCloudSelection.resolve(
+            [listed], context: Self.context, encryptRegularFiles: true).first)
+        XCTAssertEqual(admitted.uploadedRemoteFile?.metadata?["size"], "32")
+        XCTAssertEqual(admitted.filename, original.filename)
+        let foreign = ChatAttachmentFlowContext(owner: "other@example.com", jid: Self.context.jid,
+                                               conversationType: .regular, forwardedMessageIds: [])
+        XCTAssertThrowsError(try ChatAttachmentCloudSelection.resolve([listed], context: foreign, encryptRegularFiles: true))
+    }
+
+    func testOMEMOGalleryOriginalRequiresReencryptionBeforeSharingIntoPlainChat() throws {
+        let realm = try WRealm.safe()
+        defer { withExtendedLifetime(realm) {} }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1, 2, 3]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = AttachmentPreparedFile(localFileURL: url, referenceURL: url, filename: "original.pdf", byteSize: 3,
+            mediaType: "application/pdf", dimensions: nil, duration: nil, videoPreviewKey: nil, videoOrientation: nil,
+            videoDurationLabel: nil, videoPreviewLocalURL: nil, temporaryData: nil)
+        let listed = cloudFileDraft(id: 9, filename: "private.bin")
+        let hosted = AttachmentUploadedRemoteFile(remoteURL: listed.uploadedRemoteFile!.remoteURL, fileID: 9, hash: nil,
+            createdAt: nil, metadata: ["encryption-key": Data(repeating: 1, count: 32).base64EncodedString(),
+                "iv": Data(repeating: 2, count: 16).base64EncodedString(), "hash": String(repeating: "ab", count: 32)])
+        let privateChat = ChatAttachmentFlowContext(owner: Self.context.owner, jid: Self.context.jid,
+                                                   conversationType: .omemo, forwardedMessageIds: [])
+        ChatAttachmentCloudSelection.remember(remote: hosted, file: file, context: privateChat,
+            gallery: AccountGalleryConfiguration(owner: Self.context.owner).currentGalleryIdentity)
+        let selected = try XCTUnwrap(ChatAttachmentCloudSelection.resolve([listed], context: Self.context,
+                                                                         encryptRegularFiles: false).first)
+        XCTAssertTrue(selected.requiresNewProtectedUpload)
+        XCTAssertTrue(selected.requiresUpload)
+        XCTAssertEqual(selected.filename, file.filename)
+        let ref = try XCTUnwrap(ChatAttachmentReferenceBuilder().makeReferences(from: [selected], context: Self.context).first)
+        XCTAssertEqual(ref.localFileUrl, url)
+        XCTAssertNil(ref.metadata?["encryption-key"])
+        try FileManager.default.removeItem(at: url)
+        XCTAssertThrowsError(try ChatAttachmentCloudSelection.resolve([listed], context: Self.context, encryptRegularFiles: true))
+    }
+
+    func testRegularBodyUsesWebLinksAndMediaReferencesKeepDirectSourcesAndStableRanges() throws {
+        let previous = CommonConfigManager.shared.config.file_decrypt_url
+        CommonConfigManager.shared.config.file_decrypt_url = "https://brand.example/ng/decrypt/"
+        defer { CommonConfigManager.shared.config.file_decrypt_url = previous }
+        let message = MessageStorageItem()
+        message.conversationType = .regular
+        message.legacyBody = "🔐 & caption"
+        let source = "https://gallery.example/item?q=cat&rev=1"
+        let key = Data(repeating: 3, count: 16).base64EncodedString()
+        for kind in [MessageReferenceStorageItem.Kind.media, .voice] {
+            let ref = MessageReferenceStorageItem()
+            ref.kind = kind
+            ref.conversationType = .regular
+            ref.metadata = ["uri": source, "name": "a & b", "encryption-key": key, "iv": key]
+            message.references.append(ref)
+        }
+        message.createLegacyBody()
+        let body = message.legacyBody
+        XCTAssertEqual(body.components(separatedBy: "https://brand.example/ng/decrypt/#v=1&k=").count, 3)
+        XCTAssertEqual(message.references.map(\.fileSharingURI), [source, source])
+        XCTAssertEqual(message.references.first?.begin, "🔐 & caption\n".xmlEscaping(reverse: false).unicodeScalars.count)
+        XCTAssertEqual(message.references.last?.end, body.xmlEscaping(reverse: false).unicodeScalars.count)
+        message.createLegacyBody()
+        XCTAssertEqual(message.legacyBody, body)
+        message.conversationType = .omemo
+        message.legacyBody = ""
+        message.createLegacyBody()
+        XCTAssertFalse(message.legacyBody.contains("#v=1"))
+        XCTAssertTrue(message.legacyBody.contains(source))
+    }
+
     func testInlineSheetSendButtonRequiresPreparedDrafts() {
         let pending = draft(id: "asset:pending", state: .pending)
         let prepared = preparedDraft(id: "asset:prepared", filename: "prepared.jpg")

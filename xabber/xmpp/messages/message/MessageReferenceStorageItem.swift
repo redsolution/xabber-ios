@@ -54,6 +54,58 @@ enum MessageReferenceURLPolicy {
     }
 }
 
+enum ChatAttachmentWebLink {
+    static var configuredPageURL: URL? {
+        CommonConfigManager.shared.config.file_decrypt_url.flatMap { URL(string: $0) }
+    }
+
+    static func make(metadata: [String: Any]?, source: String, pageURL: URL? = configuredPageURL) -> String? {
+        guard let pageURL, var page = URLComponents(url: pageURL, resolvingAgainstBaseURL: false),
+              page.scheme?.lowercased() == "https", page.host?.isEmpty == false,
+              page.user == nil, page.password == nil, page.fragment == nil,
+              let file = URLComponents(string: source), ["https", "http"].contains(file.scheme?.lowercased() ?? ""),
+              file.host?.isEmpty == false, file.user == nil, file.password == nil, file.fragment == nil,
+              let material = keyMaterial(metadata) else { return nil }
+        var fields = [("v", "1"), ("k", material), ("u", source)]
+        if let name = metadata?["name"] as? String, !name.isEmpty { fields.append(("n", name)) }
+        if let type = metadata?["media-type"] as? String, !type.isEmpty { fields.append(("t", type)) }
+        page.percentEncodedFragment = fields.map { key, value in key + "=" + formEncode(value) }.joined(separator: "&")
+        return page.url?.absoluteString
+    }
+
+    /// Identify Web-authored fallback text by the exact object and key in its file reference.
+    static func matches(_ text: String, metadata: [String: Any]?, source: String) -> Bool {
+        guard let expected = keyMaterial(metadata), let page = URLComponents(string: text),
+              page.scheme?.lowercased() == "https", page.host?.isEmpty == false,
+              page.user == nil, page.password == nil, let fragment = page.percentEncodedFragment else { return false }
+        var fields: [String: String] = [:]
+        for field in fragment.split(separator: "&") {
+            let pair = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2, fields[String(pair[0])] == nil,
+                  let decoded = String(pair[1]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding else { return false }
+            fields[String(pair[0])] = decoded
+        }
+        return fields["v"] == "1" && fields["k"] == expected && fields["u"] == source
+    }
+
+    private static func keyMaterial(_ metadata: [String: Any]?) -> String? {
+        guard let keyText = metadata?["encryption-key"] as? String,
+              let ivText = metadata?["iv"] as? String,
+              [24, 44].contains(keyText.utf8.count), ivText.utf8.count == 24,
+              let key = Data(base64Encoded: keyText), [16, 32].contains(key.count),
+              let iv = Data(base64Encoded: ivText), iv.count == 16,
+              key.base64EncodedString() == keyText, iv.base64EncodedString() == ivText else { return nil }
+        return (key + iv).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func formEncode(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*-._")
+        return (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
+            .replacingOccurrences(of: "%20", with: "+")
+    }
+}
+
 protocol MessageReferenceVideoPreviewScheduling: AnyObject {
     func schedule(referencePrimary: String)
 }

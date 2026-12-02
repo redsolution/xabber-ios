@@ -12,7 +12,7 @@ struct ScheduledMessageDisplayContent {
     init(item: ScheduledMessageListItem) {
         let content = ScheduledMessageContent.read(item)
         body = content?.body ?? item.bodyPreview
-        let allowsProtected = item.protectedContentXML != nil
+        let allowsProtected = item.conversationType == .regular || item.protectedContentXML != nil
         let media = content?.attachments.map {
             ScheduledMessageAttachmentPresentation(reference: $0.reference, allowsProtected: allowsProtected)
         } ?? []
@@ -107,7 +107,7 @@ struct ScheduledMessageAttachmentPresentation: Equatable {
             guard value.hasPrefix("data:image/"), let separator = value.firstIndex(of: ",") else { return nil }
             return String(value[value.index(after: separator)...])
         }
-        inlineThumbnail = descriptor.state == .plaintext
+        inlineThumbnail = descriptor.state == .plaintext || (allowsProtected && descriptor.state == .encrypted)
             ? (reference.pendingMediaAttachment?.verySmallThumb ?? data
                 ?? ChatStickerWireCodec.inlineThumbnail(metadata: metadata)?.base64EncodedString())
             : nil

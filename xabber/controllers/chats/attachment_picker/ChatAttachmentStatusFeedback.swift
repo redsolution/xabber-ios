@@ -222,6 +222,14 @@ enum ChatAttachmentSendFeedbackPolicy {
                 showsRemoveAction: false,
                 blocksSend: true
             )
+        case .originalFileRequired:
+            return ChatAttachmentStatusBannerViewModel(
+                kind: .attentionRequired,
+                title: ChatAttachmentLocalization.string(.statusCannotPrepareTitle),
+                message: "Selected file is unavailable. Please choose it again."
+                    .localizeString(id: "media_picker_error_unavailable", arguments: []),
+                progress: nil, blockedItemCount: 0, showsRetryAction: false, showsRemoveAction: false, blocksSend: true
+            )
         case .accountUnavailable:
             return ChatAttachmentStatusBannerViewModel(
                 kind: .blocking,

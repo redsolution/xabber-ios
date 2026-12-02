@@ -405,12 +405,15 @@ struct ChatAttachmentCloudStorageFile: Equatable {
     }
 
     func makeAttachmentDraft() -> AttachmentDraft {
+        // Gallery metadata is external input. Upload receipts supply private fields.
+        let displayKeys: Set<String> = ["duration", "meters", "width", "height", "orientation", "video_duration"]
         let uploadedRemoteFile = AttachmentUploadedRemoteFile(
             remoteURL: remoteURL,
             fileID: id,
             hash: hash,
             createdAt: createdAt,
-            metadata: metadata
+            metadata: metadata?.filter { displayKeys.contains($0.key) },
+            listedAsProtected: metadata?["encryption-key"] != nil || metadata?["iv"] != nil
         )
         let preparedFile = AttachmentPreparedFile(
             localFileURL: remoteURL,
@@ -458,7 +461,7 @@ struct ChatAttachmentCloudStorageFile: Equatable {
         return value
     }
 
-    private static func mediaKind(for mediaType: String) -> AttachmentMediaKind {
+    static func mediaKind(for mediaType: String) -> AttachmentMediaKind {
         if mediaType == "image/gif" {
             return .animatedImage
         }

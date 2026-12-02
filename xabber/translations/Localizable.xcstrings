@@ -105343,6 +105343,90 @@
         }
       }
     },
+    "settings__file_encryption__explanation": {
+      "comment": "Attachment encryption for regular direct chats in Settings → Security.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "في المحادثات الفردية العادية، تستقبل خدمة التخزين الملفات مشفّرة. يُرسَل المفتاح والصور المصغّرة ضمن الرسالة."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In regular direct chats, file storage receives encrypted files. The key and image thumbnails are sent in the message."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En los chats individuales normales, el servicio de almacenamiento recibe los archivos cifrados. La clave y las miniaturas de las imágenes se envían en el mensaje."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dans les conversations individuelles ordinaires, le service de stockage reçoit les fichiers chiffrés. La clé et les miniatures des images sont envoyées dans le message."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В обычных личных чатах хранилище получает зашифрованные файлы. Ключ и миниатюры изображений передаются в сообщении."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在普通单聊中，文件存储服务收到的是加密文件。密钥和图片缩略图会随消息发送。"
+          }
+        }
+      }
+    },
+    "settings__file_encryption__toggle": {
+      "comment": "Attachment encryption for regular direct chats in Settings → Security.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تشفير الملفات قبل رفعها"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encrypt files before uploading"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cifrar archivos antes de subirlos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chiffrer les fichiers avant leur envoi"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шифровать файлы перед загрузкой"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传前加密文件"
+          }
+        }
+      }
+    },
     "settings__menu_item__appearance": {
       "comment": "Hard-coded tableSectionTitle copy used by InterfaceSettingsViewController. Shown to the user or exposed through accessibility/error presentation.",
       "extractionState": "manual",

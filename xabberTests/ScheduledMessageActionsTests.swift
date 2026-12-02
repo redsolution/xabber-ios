@@ -5,6 +5,72 @@ import XMPPFramework
 
 @MainActor
 final class ScheduledMessageActionsTests: XCTestCase {
+    func testRegularSchedulePreservesEncryptedAndPlainFilesAcrossEditAndSendNow() throws {
+        let protected = uploadedFile("https://files.example.test/encrypted")
+        protected.owner = "alice@example.test"
+        protected.jid = "bob@example.test"
+        protected.conversationType = .regular
+        let thumbnail = "data:image/jpeg;base64,AQID"
+        protected.metadata = [
+            "name": "Photo.jpg", "media-type": "image/jpeg", "uri": "https://files.example.test/encrypted",
+            "size": 20, "hash": String(repeating: "ab", count: 32), "thumbnail-uri": thumbnail,
+            "encryption-key": Data(repeating: 1, count: 16).base64EncodedString(),
+            "iv": Data(repeating: 2, count: 16).base64EncodedString()
+        ]
+        let plain = uploadedFile("https://files.example.test/plain")
+        plain.owner = protected.owner
+        plain.jid = protected.jid
+        plain.conversationType = .regular
+        let message = try XCTUnwrap(ScheduledMessageContent.makeMessage(
+            owner: protected.owner, conversation: protected.jid, conversationType: .regular,
+            body: "Фото 🙂", references: [protected, plain]
+        ))
+        let item = makeItem(message: message)
+        XCTAssertEqual(ScheduledMessageDisplayContent(item: item).attachments.first?.encryptedAttachment?.state, .encrypted)
+        let edited = try XCTUnwrap(ScheduledMessageActionPayload.make(.edit("Новая подпись 🙂"), item: item))
+        let changed = makeItem(message: edited)
+        let content = try XCTUnwrap(ScheduledMessageContent.read(changed))
+        XCTAssertEqual(content.attachments.count, 2)
+        XCTAssertEqual(content.body, "Новая подпись 🙂")
+        XCTAssertTrue(edited.xmlString.contains(thumbnail))
+        XCTAssertEqual(content.attachments.first?.reference.metadata?["encryption-key"] as? String,
+                       protected.metadata?["encryption-key"] as? String)
+        XCTAssertNotNil(ScheduledMessageActionPayload.make(.sendNow, item: changed))
+    }
+
+    func testRegularScheduleMatchesWebFallbackToItsReferenceWhenEditingUnicodeCaption() throws {
+        let uri = "https://files.example.test/cipher"
+        let metadata = ["encryption-key": Data(repeating: 3, count: 16).base64EncodedString(),
+                        "iv": Data(repeating: 4, count: 16).base64EncodedString(), "name": "a & b.jpg"]
+        let fallback = try XCTUnwrap(ChatAttachmentWebLink.make(metadata: metadata, source: uri,
+            pageURL: URL(string: "https://web.example.test/decrypt/")))
+        let caption = "🙂 Фото"
+        let escapedFallback = fallback.replacingOccurrences(of: "&", with: "&amp;")
+        let begin = caption.utf16.count + 1
+        let message = try XMPPMessage(xmlString: """
+            <message xmlns='jabber:client' to='bob@example.test' type='chat'>
+                <body>\(caption)
+            \(escapedFallback)</body>
+                <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='\(begin)' end='\(begin + escapedFallback.utf16.count)'>
+                    <file-sharing xmlns='https://xabber.com/protocol/files'>
+                        <file><name>a &amp; b.jpg</name><media-type>image/jpeg</media-type><size>19</size>
+                            <encrypted xmlns='urn:xmpp:esfs:0'><key>\(metadata["encryption-key"]!)</key><iv>\(metadata["iv"]!)</iv></encrypted>
+                        </file><sources><uri>\(uri)</uri></sources>
+                    </file-sharing>
+                </reference>
+            </message>
+            """)
+        XCTAssertTrue(ScheduledMessageContent.permitsFileProtection(in: message, owner: "alice@example.test", conversationType: .regular))
+        XCTAssertFalse(ScheduledMessageContent.permitsFileProtection(in: message, owner: "alice@example.test", conversationType: .group))
+        XCTAssertEqual(ScheduledMessageContent.read(makeItem(message: message))?.body, caption)
+        let edited = try XCTUnwrap(ScheduledMessageActionPayload.make(.edit("Новый 🐱"), item: makeItem(message: message)))
+        XCTAssertTrue(edited.body?.contains(fallback) == true)
+        XCTAssertEqual(ScheduledMessageContent.read(makeItem(message: edited))?.body, "Новый 🐱")
+
+        message.addChild(DDXMLElement(name: "encrypted", xmlns: "urn:xmpp:esfs:0"))
+        XCTAssertFalse(ScheduledMessageContent.permitsFileProtection(in: message, owner: "alice@example.test", conversationType: .regular))
+    }
+
     func testAnotherDeviceCannotRescheduleOrSendCiphertextWithoutVerifiedPreview() async throws {
         let service = Service()
         let coordinator = makeCoordinator(service)

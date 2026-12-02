@@ -461,7 +461,7 @@ final class ScheduledMessagesViewController: SimpleBaseViewController {
             item: item,
             display: ScheduledMessageDisplayContent(item: item),
             draft: editDrafts[item.scheduledId] ?? ScheduledMessageEditDraft(
-                content: content, allowsProtected: item.protectedContentXML != nil
+                content: content, allowsProtected: item.conversationType == .regular || item.protectedContentXML != nil
             ),
             errorText: { [weak self] failure in
                 self?.notice(for: failure) ?? L10n.text("scheduled_messages_action_error", fallback: "Could not update the scheduled message.")

@@ -46,7 +46,8 @@ enum XabberRealmSchema {
     /// Schema 36 persists a removed reply keyboard source boundary.
     /// Schema 37 introduces scoped correction checkpoints and their journal.
     /// Schema 38 stores the last accepted sync message and pending first-page proof.
-    static let current: UInt64 = 38
+    /// Schema 39 records the provenance of new uploads. Historical gallery entries carry no receipt.
+    static let current: UInt64 = 39
 }
 
 

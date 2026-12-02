@@ -919,6 +919,7 @@ class MessageManager: AbstractXMPPManager {
             let inlines = realm.objects(MessageForwardsInlineStorageItem.self).filter("owner == %@", owner)
             let refs = realm.objects(MessageReferenceStorageItem.self).filter("owner == %@", owner)
             let calls = realm.objects(CallMetadataStorageItem.self).filter("owner == %@", owner)
+            let uploadedFiles = realm.objects(ChatAttachmentUploadReceipt.self).filter("owner == %@", owner)
 
             let defaults  = UserDefaults.init(suiteName: CredentialsManager.uniqueAccessGroup())
             defaults?.removeObject(forKey: "com.xabber.messages.temporary.\(owner)")
@@ -930,6 +931,7 @@ class MessageManager: AbstractXMPPManager {
                     realm.delete(refs)
                     realm.delete(stanzas)
                     realm.delete(calls)
+                    realm.delete(uploadedFiles)
                 }
             } else {
                 realm.delete(messages)
@@ -937,6 +939,7 @@ class MessageManager: AbstractXMPPManager {
                 realm.delete(refs)
                 realm.delete(stanzas)
                 realm.delete(calls)
+                realm.delete(uploadedFiles)
             }
         } catch {
             DDLogDebug("cant remove messages for account \(owner)")

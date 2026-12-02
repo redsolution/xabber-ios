@@ -425,6 +425,7 @@
 		4E5900312F83000000ABC001 /* ChatAttachmentImageEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900302F83000000ABC001 /* ChatAttachmentImageEditor.swift */; };
 		4E5900332F84000000ABC001 /* ChatAttachmentFileSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900322F84000000ABC001 /* ChatAttachmentFileSourceTests.swift */; };
 		4E5900352F84000000ABC001 /* ChatAttachmentFileSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900342F84000000ABC001 /* ChatAttachmentFileSource.swift */; };
+		ACDB99110000000000000002 /* ChatAttachmentCloudSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACDB99110000000000000001 /* ChatAttachmentCloudSelection.swift */; };
 		4E5900372F85000000ABC001 /* ChatAttachmentGeolocationSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900362F85000000ABC001 /* ChatAttachmentGeolocationSource.swift */; };
 		4E5900392F85000000ABC001 /* ChatAttachmentGeolocationSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900382F85000000ABC001 /* ChatAttachmentGeolocationSourceTests.swift */; };
 		4E59003B2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E59003A2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift */; };
@@ -2210,6 +2211,7 @@
 		4E5900302F83000000ABC001 /* ChatAttachmentImageEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentImageEditor.swift; sourceTree = "<group>"; };
 		4E5900322F84000000ABC001 /* ChatAttachmentFileSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentFileSourceTests.swift; sourceTree = "<group>"; };
 		4E5900342F84000000ABC001 /* ChatAttachmentFileSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentFileSource.swift; sourceTree = "<group>"; };
+		ACDB99110000000000000001 /* ChatAttachmentCloudSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentCloudSelection.swift; sourceTree = "<group>"; };
 		4E5900362F85000000ABC001 /* ChatAttachmentGeolocationSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentGeolocationSource.swift; sourceTree = "<group>"; };
 		4E5900382F85000000ABC001 /* ChatAttachmentGeolocationSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentGeolocationSourceTests.swift; sourceTree = "<group>"; };
 		4E59003A2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentMediaPreparationTests.swift; sourceTree = "<group>"; };
@@ -4403,6 +4405,7 @@
 				4E59002A2F81000000ABC001 /* ChatAttachmentPreviewViewer.swift */,
 				4E5900302F83000000ABC001 /* ChatAttachmentImageEditor.swift */,
 				4E5900342F84000000ABC001 /* ChatAttachmentFileSource.swift */,
+				ACDB99110000000000000001 /* ChatAttachmentCloudSelection.swift */,
 				4E5900362F85000000ABC001 /* ChatAttachmentGeolocationSource.swift */,
 				4E59003C2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift */,
 				4E5900402F87000000ABC001 /* ChatAttachmentSendPipeline.swift */,
@@ -6916,6 +6919,7 @@
 				4E59002B2F81000000ABC001 /* ChatAttachmentPreviewViewer.swift in Sources */,
 				4E5900312F83000000ABC001 /* ChatAttachmentImageEditor.swift in Sources */,
 				4E5900352F84000000ABC001 /* ChatAttachmentFileSource.swift in Sources */,
+				ACDB99110000000000000002 /* ChatAttachmentCloudSelection.swift in Sources */,
 				4E5900372F85000000ABC001 /* ChatAttachmentGeolocationSource.swift in Sources */,
 				4E59003D2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift in Sources */,
 				4E5900412F87000000ABC001 /* ChatAttachmentSendPipeline.swift in Sources */,

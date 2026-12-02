@@ -4,28 +4,68 @@ import XCTest
 
 final class SecuritySettingsViewControllerTests: XCTestCase {
     @MainActor
-    func testSecurityAppearsImmediatelyAfterPrivacyForProxyPolicies() throws {
-        for policy in [CommonConfigManager.PrivacyProxyPolicy.always, .manual, .payed] {
-            let rows = SettingsViewController.makeSettingsRows(proxyPolicy: policy)
-            let privacyIndex = try XCTUnwrap(rows.firstIndex { $0.section == .privacy })
+    func testSecurityAppearsImmediatelyAfterPrivacyIndependentlyOfProxyPolicy() throws {
+        let rows = SettingsViewController.makeSettingsRows()
+        let privacyIndex = try XCTUnwrap(rows.firstIndex { $0.section == .privacy })
+        XCTAssertEqual(rows[privacyIndex + 1].key, .securitySettings)
+    }
 
-            XCTAssertEqual(rows[privacyIndex + 1].section, .security)
-            XCTAssertEqual(rows[privacyIndex + 1].key, .securitySettings)
+    @MainActor
+    func testFileEncryptionIsFirstAcrossProxyPoliciesAndCanChangeWithoutPremium() throws {
+        let owners = ["alice-\(UUID().uuidString)@example.org", "bob-\(UUID().uuidString)@example.org"]
+        let originalDefault = CommonConfigManager.shared.config.use_file_enryption_by_default
+        CommonConfigManager.shared.config.use_file_enryption_by_default = true
+        defer {
+            CommonConfigManager.shared.config.use_file_enryption_by_default = originalDefault
+            owners.forEach {
+                SettingManager.shared.removeItem(for: $0, scope: .security, key: SettingManager.regularChatAttachmentEncryptionKey)
+            }
         }
-        XCTAssertFalse(SettingsViewController.makeSettingsRows(proxyPolicy: .never)
-            .contains { $0.key == .securitySettings })
+
+        func makeController(_ policy: CommonConfigManager.PrivacyProxyPolicy) -> SecuritySettingsViewController {
+            SecuritySettingsViewController(owners: owners, proxyPolicy: policy) { _ in
+                XCTAssertNotEqual(policy, .never)
+                return makeSettings(availability: .notAdvertised)
+            }
+        }
+        func fileSwitch(_ controller: SecuritySettingsViewController, row: Int) throws -> UISwitch {
+            let cell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: row, section: 0))
+            let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
+            XCTAssertEqual(toggle.accessibilityIdentifier, "settings.security.fileEncryption.enabled")
+            XCTAssertTrue(toggle.accessibilityLabel?.contains(owners[row]) == true)
+            return toggle
+        }
+
+        let controller = makeController(.payed)
+        controller.loadViewIfNeeded()
+        XCTAssertEqual(controller.tableView(controller.tableView, numberOfRowsInSection: 0), 2)
+        let first = try fileSwitch(controller, row: 0)
+        XCTAssertTrue(first.isOn)
+        XCTAssertTrue(first.isEnabled)
+        first.setOn(false, animated: false)
+        first.sendActions(for: .valueChanged)
+        XCTAssertFalse(SettingManager.shared.encryptRegularChatAttachments(for: owners[0]))
+        XCTAssertTrue(SettingManager.shared.encryptRegularChatAttachments(for: owners[1]))
+
+        let reopened = makeController(.never)
+        reopened.loadViewIfNeeded()
+        XCTAssertEqual(reopened.numberOfSections(in: reopened.tableView), 1)
+        XCTAssertFalse(try fileSwitch(reopened, row: 0).isOn)
+        XCTAssertTrue(try fileSwitch(reopened, row: 1).isOn)
+        CommonConfigManager.shared.config.use_file_enryption_by_default = false
+        XCTAssertFalse(SettingManager.shared.encryptRegularChatAttachments(for: owners[1]))
     }
 
     @MainActor
     func testMissingProxyShowsStatusWithoutSwitch() {
         let settings = makeSettings(availability: .notAdvertised)
-        let controller = SecuritySettingsViewController(owners: ["alice@example.com"]) { _ in settings }
+        let controller = SecuritySettingsViewController(owners: ["alice@example.com"], proxyPolicy: .manual) { _ in settings }
         controller.loadViewIfNeeded()
         settings.refresh()
 
         let cell = controller.tableView(
             controller.tableView,
-            cellForRowAt: IndexPath(row: 0, section: 0)
+            cellForRowAt: IndexPath(row: 0, section: 1)
         )
         XCTAssertEqual(cell.accessibilityIdentifier, "settings.security.proxy.status")
         XCTAssertNil(cell.accessoryView)
@@ -33,7 +73,7 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
 
     @MainActor
     func testRouteCardsRemainReadableAtCompactAndWideWidths() throws {
-        let controller = SecuritySettingsViewController(owners: []) { _ in
+        let controller = SecuritySettingsViewController(owners: [], proxyPolicy: .manual) { _ in
             XCTFail("The illustration does not require an account")
             return makeSettings(availability: .notAdvertised)
         }
@@ -69,7 +109,7 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
         )
         defer { localization.replaceContext(previous) }
 
-        let controller = SecuritySettingsViewController(owners: [])
+        let controller = SecuritySettingsViewController(owners: [], proxyPolicy: .manual) { _ in self.makeSettings(availability: .notAdvertised) }
         controller.loadViewIfNeeded()
         let row = IndexPath(row: 1, section: controller.numberOfSections(in: controller.tableView) - 1)
         let cell = controller.tableView(controller.tableView, cellForRowAt: row)
@@ -97,7 +137,8 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
             - directContent.title.convert(directContent.title.bounds, to: direct).maxY
         let proxiedTitleGap = proxiedContent.flow.convert(.zero, to: proxied).y
             - proxiedContent.title.convert(proxiedContent.title.bounds, to: proxied).maxY
-        XCTAssertEqual(directTitleGap, proxiedTitleGap, accuracy: 1)
+        // Account for coordinate conversion rounding at the one-point boundary.
+        XCTAssertEqual(directTitleGap, proxiedTitleGap, accuracy: 1 + 1e-9)
     }
 
     @MainActor
@@ -129,14 +170,14 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
             readPreference: { preference },
             writePreference: { preference = $0 }
         )
-        let controller = SecuritySettingsViewController(owners: ["alice@example.com"]) { _ in settings }
+        let controller = SecuritySettingsViewController(owners: ["alice@example.com"], proxyPolicy: .manual) { _ in settings }
         controller.loadViewIfNeeded()
         settings.refresh()
 
-        XCTAssertEqual(controller.tableView(controller.tableView, numberOfRowsInSection: 0), 1)
+        XCTAssertEqual(controller.tableView(controller.tableView, numberOfRowsInSection: 1), 1)
         let cell = controller.tableView(
             controller.tableView,
-            cellForRowAt: IndexPath(row: 0, section: 0)
+            cellForRowAt: IndexPath(row: 0, section: 1)
         )
         let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
         XCTAssertEqual(toggle.accessibilityIdentifier, "settings.security.proxy.enabled")

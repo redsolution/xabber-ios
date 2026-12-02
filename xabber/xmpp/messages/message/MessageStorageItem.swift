@@ -2032,7 +2032,12 @@ class MessageStorageItem: Object {
         try? self.references.forEach {
             $0.messageId = self.primary
             $0.sentDate = Date()
-            guard $0.conversationType.isEncrypted, !$0.isUploaded, [.media, .voice].contains($0.kind) else { return }
+            guard !$0.isUploaded, [.media, .voice].contains($0.kind) else { return }
+            let encryptFile = $0.conversationType.isEncrypted ||
+                ($0.conversationType == .regular &&
+                 ($0.metadata?["file-encryption-required"] as? Bool ?? SettingManager.shared.encryptRegularChatAttachments(for: owner)))
+            $0.metadata?["file-encryption-required"] = encryptFile
+            guard encryptFile else { return }
             var key = Data(count: 32)
 
             let randomStatus = key.withUnsafeMutableBytes { bytes in
@@ -3044,11 +3049,13 @@ class MessageStorageItem: Object {
             
             let fallback: String?
             switch reference.kind {
-            case .media:
-                fallback = reference.fileSharingURI
-            case .voice:
-                guard let uri = reference.fileSharingURI else { return }
-                fallback = "Voice message (duration \(TimeInterval(reference.metadata?["duration"] as? Double ?? 0).minuteFormatedString) sec)\n\(uri)"
+            case .media, .voice:
+                guard let source = reference.fileSharingURI else { return }
+                let uri = conversationType == .regular && reference.conversationType == .regular
+                    ? ChatAttachmentWebLink.make(metadata: reference.metadata, source: source) ?? source
+                    : source
+                fallback = reference.kind == .media ? uri :
+                    "Voice message (duration \(TimeInterval(reference.metadata?["duration"] as? Double ?? 0).minuteFormatedString) sec)\n\(uri)"
             default:
                 return
             }

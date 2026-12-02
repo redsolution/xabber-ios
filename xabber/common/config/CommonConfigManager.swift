@@ -140,6 +140,7 @@ class CommonConfigManager: NSObject {
         var time_signature_for_messages_period: Int
         var motivating: Bool
         var use_file_enryption_by_default: Bool
+        var file_decrypt_url: String?
         var support_jid: String
         var should_block_application_when_subscribtion_end: Bool
         var use_yubikey: Bool

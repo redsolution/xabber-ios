@@ -111,5 +111,8 @@
 	<false/>
 	<key>use_file_enryption_by_default</key>
 	<false/>
+	<!-- Trusted HTTPS page from this deployment of Xabber Web. -->
+	<key>file_decrypt_url</key>
+	<string></string>
 </dict>
 </plist>

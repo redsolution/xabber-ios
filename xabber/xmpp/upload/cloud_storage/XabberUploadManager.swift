@@ -2692,6 +2692,7 @@ class XabberUploadManager: AbstractXMPPManager {
         filename: String,
         mimeType: String,
         metadata: [String: String]? = nil,
+        preparedHash: String? = nil,
         completion: @escaping (CloudStorageQuotaAPIResponse) -> Void
     ) {
         guard let context = currentGalleryRequestContext() else {
@@ -2711,6 +2712,7 @@ class XabberUploadManager: AbstractXMPPManager {
         preflightUploadSlot(
             data: data,
             filename: filename,
+            preparedHash: preparedHash,
             context: context,
             traceDetails: traceDetails,
             errorCallback: { slotRejection = $0 }
@@ -2761,7 +2763,7 @@ class XabberUploadManager: AbstractXMPPManager {
 
     //MARK: - Uploads user's file on the server, receives file's and thumbnail's urls
     //MARK: - It is called in Account if the user doesn't have any token yet
-    private func uploadFile(message primary: String, referencePrimary: String? = nil, data: Data, filename: String, mimeType: String? = nil, metadata: [String: String]? = nil, successCallback: @escaping ((String, String?, Int, String, String, URL, Int, Int) -> Void), failCallback: @escaping ((Error?) -> Void), errorCallback: @escaping ((Int?) -> Void)) {
+    private func uploadFile(message primary: String, referencePrimary: String? = nil, data: Data, filename: String, mimeType: String? = nil, metadata: [String: String]? = nil, preparedHash: String? = nil, successCallback: @escaping ((String, String?, Int, String, String, URL, Int, Int, String) -> Void), failCallback: @escaping ((Error?) -> Void), errorCallback: @escaping ((Int?) -> Void)) {
         let traceContext = MediaUploadDiagnosticContext(messagePrimary: primary, referencePrimary: referencePrimary)
         guard let context = currentGalleryRequestContext() else {
             logMediaUploadTrace("gallery_upload_context_missing", details: mediaUploadTraceDetails(context: traceContext, extra: [
@@ -2792,6 +2794,7 @@ class XabberUploadManager: AbstractXMPPManager {
         preflightUploadSlot(
             data: data,
             filename: filename,
+            preparedHash: preparedHash,
             context: context,
             traceContext: traceContext,
             traceDetails: traceDetails,
@@ -2878,7 +2881,7 @@ class XabberUploadManager: AbstractXMPPManager {
                             ("quota", quota),
                             ("used", used)
                         ]))
-                        successCallback(fileUrl, thumbnailUrl, fileID, name, hash, uploadURL, quota, used)
+                        successCallback(fileUrl, thumbnailUrl, fileID, name, hash, uploadURL, quota, used, context.identity)
                         self.postCloudStorageContentDidChange(context)
                         self.refreshQuotaIfCurrent(context, reason: .uploadCompleted, force: true)
                     } else {
@@ -2962,7 +2965,32 @@ class XabberUploadManager: AbstractXMPPManager {
 
     //MARK: - Gets voice & media references from sent message, calls uploadFile func
     //MARK: - and saves file's url on the server
+    private static let attachmentPreparationQueue = DispatchQueue(label: "com.xabber.outgoing-attachment-preparation", qos: .userInitiated)
+    private static var attachmentPreparations: [String: [(success: () -> Void, failure: () -> Void)]] = [:]
+
     public func getFileData(message primary: String, successCallback: @escaping (() -> Void), failCallback: @escaping (() -> Void)) {
+        Self.attachmentPreparationQueue.async {
+            let identity = "\(self.owner)\u{0}\(primary)"
+            let callbacks = (success: successCallback, failure: failCallback)
+            if Self.attachmentPreparations[identity] != nil {
+                Self.attachmentPreparations[identity]?.append(callbacks)
+                return
+            }
+            Self.attachmentPreparations[identity] = [callbacks]
+            func finish(success: Bool) {
+                let waiting = Self.attachmentPreparations.removeValue(forKey: identity) ?? []
+                DispatchQueue.main.async {
+                    for callback in waiting {
+                        if success { callback.success() } else { callback.failure() }
+                    }
+                }
+            }
+            self.prepareFileData(message: primary, successCallback: { finish(success: true) },
+                                 failCallback: { finish(success: false) })
+        }
+    }
+
+    private func prepareFileData(message primary: String, successCallback: @escaping (() -> Void), failCallback: @escaping (() -> Void)) {
         var didFail = false
 
         func failOnce(_ message: String, code: Int? = nil) {
@@ -2993,9 +3021,13 @@ class XabberUploadManager: AbstractXMPPManager {
                     ])
                     clearUploadErrorInRealm(messageId: primary)
                     successCallback()
+                } else {
+                    // Finish each upload before reading the next file into memory.
+                    self.prepareFileData(message: primary, successCallback: successCallback, failCallback: failCallback)
                 }
             } catch {
                 DDLogDebug("XabberUploadManager: \(#function). \(error.localizedDescription)")
+                failOnce("Selected file could not be prepared. Please choose it again.".localizeString(id: "upload_error_prepare_failed", arguments: []), code: 500)
             }
         }
 
@@ -3023,7 +3055,7 @@ class XabberUploadManager: AbstractXMPPManager {
             ])
             clearUploadErrorInRealm(messageId: primary)
 
-            references.forEach { reference in
+            if let reference = references.first {
                 guard !didFail else { return }
                 do {
                     var metadata: [String: String]? = nil
@@ -3083,10 +3115,14 @@ class XabberUploadManager: AbstractXMPPManager {
 
                     var data = try Data(contentsOf: localFileUrl as URL)
                     let originalByteCount = data.count
+                    let thumbnail = ChatFileUploadThumbnail.make(data: data, mimeType: mediaType)
                     let encryptionKeyb64 = reference.metadata?["encryption-key"] as? String
                     let ivb64 = reference.metadata?["iv"] as? String
                     var encryptedFiles = false
-                    if reference.conversationType.isEncrypted {
+                    let requiresEncryption = reference.conversationType.isEncrypted ||
+                        (reference.metadata?["file-encryption-required"] as? Bool == true) ||
+                        encryptionKeyb64 != nil || ivb64 != nil
+                    if requiresEncryption {
                         guard let encryptionKeyb64 = encryptionKeyb64,
                               let ivb64 = ivb64,
                               let keyBytes = Data(base64Encoded: encryptionKeyb64),
@@ -3120,6 +3156,16 @@ class XabberUploadManager: AbstractXMPPManager {
                     }
 
                     let ciphertextHash = encryptedFiles ? data.sha256Data.hexEncodedString() : nil
+                    if let ciphertextHash {
+                        if let previousHash = reference.metadata?["prepared-ciphertext-hash"] as? String,
+                           previousHash != ciphertextHash {
+                            failOnce("Selected file is unavailable. Please choose it again.".localizeString(id: "upload_error_local_file_unavailable", arguments: []), code: 400)
+                            return
+                        }
+                        try realm.write {
+                            reference.metadata?["prepared-ciphertext-hash"] = ciphertextHash
+                        }
+                    }
                     logMediaUploadTrace("media_reference_prepared", details: mediaUploadTraceDetails(context: traceContext, extra: [
                         ("filename", filename),
                         ("mediaType", mediaType),
@@ -3133,73 +3179,77 @@ class XabberUploadManager: AbstractXMPPManager {
                         filename: filename,
                         mimeType: mediaType,
                         metadata: metadata,
-                        successCallback: { (getUrl, _, fileID, name, hash, uploadUrl, _, _) in
-                            do {
-                                let realm = try WRealm.safe()
-                                if let uploadedReference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) {
-                                    try realm.write {
-                                        uploadedReference.uploadUrl = uploadUrl
-                                        uploadedReference.metadata?["uri"] = getUrl
-                                        uploadedReference.metadata?["fileID"] = fileID
-                                        uploadedReference.metadata?["filename"] = name
-                                        if let ciphertextHash {
-                                            // Gallery hashes identify server objects; they are not the
-                                            // protected file's locally computed ciphertext integrity.
-                                            uploadedReference.metadata?["gallery-hash"] = hash
-                                            uploadedReference.metadata?["hash"] = ciphertextHash
-                                            uploadedReference.metadata?["size"] = originalByteCount
-                                        } else {
-                                            uploadedReference.metadata?["hash"] = hash
+                        preparedHash: ciphertextHash,
+                        successCallback: { (getUrl, _, fileID, name, hash, uploadUrl, _, _, galleryIdentity) in
+                            Self.attachmentPreparationQueue.async {
+                                guard AccountGalleryConfiguration(owner: self.owner).currentGalleryIdentity == galleryIdentity else {
+                                    failOnce("File upload failed. Please try again.".localizeString(id: "upload_error_failed", arguments: []), code: 409)
+                                    return
+                                }
+                                do {
+                                    let realm = try WRealm.safe()
+                                    if let uploadedReference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) {
+                                        try realm.write {
+                                            uploadedReference.uploadUrl = uploadUrl
+                                            uploadedReference.metadata?["uri"] = getUrl
+                                            uploadedReference.metadata?["fileID"] = fileID
+                                            uploadedReference.metadata?["filename"] = name
+                                            if let thumbnail {
+                                                uploadedReference.metadata?["thumbnail-height"] = thumbnail.height
+                                                uploadedReference.metadata?["thumbnail-width"] = thumbnail.width
+                                                uploadedReference.metadata?["thumbnail-uri"] = thumbnail.url
+                                            }
+                                            if let ciphertextHash {
+                                                // Gallery hashes identify server objects; they are not the
+                                                // protected file's locally computed ciphertext integrity.
+                                                uploadedReference.metadata?["gallery-hash"] = hash
+                                                uploadedReference.metadata?["hash"] = ciphertextHash
+                                                uploadedReference.metadata?["size"] = originalByteCount
+                                            } else {
+                                                uploadedReference.metadata?["hash"] = hash
+                                            }
+                                            uploadedReference.isUploaded = true
+                                            uploadedReference.url = getUrl
+                                            ChatAttachmentCloudSelection.remember(reference: uploadedReference, gallery: galleryIdentity, in: realm)
                                         }
-                                        uploadedReference.isUploaded = true
-                                        uploadedReference.url = getUrl
                                     }
-                                }
 
-                                self.logMediaUploadTrace("media_reference_uploaded", details: self.mediaUploadTraceDetails(context: traceContext, extra: [
-                                    ("filename", filename),
-                                    ("remoteFilename", name),
-                                    ("fileID", fileID),
-                                    ("hashPrefix", String(hash.prefix(12))),
-                                    ("uploadHost", uploadUrl.host)
-                                ]))
-                                if encryptedFiles,
-                                   let encryptionKeyb64 = encryptionKeyb64,
-                                   let ivb64 = ivb64 {
-                                    let encryptionKey = Array<UInt8>(base64: encryptionKeyb64)
-                                    let iv = Array<UInt8>(base64: ivb64)
-                                    if let decryptedData = try Data.decrypt(data, key: encryptionKey, iv: iv),
-                                       let image = UIImage(data: decryptedData) {
-                                        self.storeUploadedImageThumbnail(image: image, data: decryptedData, getUrl: getUrl, referencePrimary: referencePrimary)
-                                    }
-                                } else if let image = UIImage(data: data) {
-                                    self.storeUploadedImageThumbnail(image: image, data: data, getUrl: getUrl, referencePrimary: referencePrimary)
+                                    self.logMediaUploadTrace("media_reference_uploaded", details: self.mediaUploadTraceDetails(context: traceContext, extra: [
+                                        ("filename", filename),
+                                        ("remoteFilename", name),
+                                        ("fileID", fileID),
+                                        ("hashPrefix", String(hash.prefix(12))),
+                                        ("uploadHost", uploadUrl.host)
+                                    ]))
+                                    callSuccessCallback()
+                                } catch {
+                                    DDLogDebug("XabberUploadManager: \(#function). \(error.localizedDescription)")
+                                    failOnce("Upload finished, but the message could not be updated. Please try again.".localizeString(id: "upload_error_storage_update_failed", arguments: []), code: 500)
                                 }
-
-                                callSuccessCallback()
-                            } catch {
-                                DDLogDebug("XabberUploadManager: \(#function). \(error.localizedDescription)")
-                                failOnce("Upload finished, but the message could not be updated. Please try again.".localizeString(id: "upload_error_storage_update_failed", arguments: []), code: 500)
                             }
                         },
                         failCallback: { failError in
-                            let nsError = self.mediaUploadNSError(failError)
-                            self.logMediaUploadTrace("media_reference_upload_failed", details: self.mediaUploadTraceDetails(context: traceContext, extra: [
-                                ("filename", filename),
-                                ("errorDomain", nsError?.domain),
-                                ("errorCode", nsError?.code)
-                            ]))
-                            failOnce("File upload failed. Please try again.".localizeString(id: "upload_error_failed", arguments: []), code: 500)
+                            Self.attachmentPreparationQueue.async {
+                                let nsError = self.mediaUploadNSError(failError)
+                                self.logMediaUploadTrace("media_reference_upload_failed", details: self.mediaUploadTraceDetails(context: traceContext, extra: [
+                                    ("filename", filename),
+                                    ("errorDomain", nsError?.domain),
+                                    ("errorCode", nsError?.code)
+                                ]))
+                                failOnce("File upload failed. Please try again.".localizeString(id: "upload_error_failed", arguments: []), code: 500)
+                            }
                         },
                         errorCallback: { errorCode in
-                            guard !didFail else { return }
-                            didFail = true
-                            self.logMediaUploadTrace("media_reference_upload_error", details: self.mediaUploadTraceDetails(context: traceContext, extra: [
-                                ("filename", filename),
-                                ("errorCode", errorCode)
-                            ]))
-                            self.writeErrorInRealm(messageId: primary, errorCode: errorCode)
-                            failCallback()
+                            Self.attachmentPreparationQueue.async {
+                                guard !didFail else { return }
+                                didFail = true
+                                self.logMediaUploadTrace("media_reference_upload_error", details: self.mediaUploadTraceDetails(context: traceContext, extra: [
+                                    ("filename", filename),
+                                    ("errorCode", errorCode)
+                                ]))
+                                self.writeErrorInRealm(messageId: primary, errorCode: errorCode)
+                                failCallback()
+                            }
                         })
                 } catch {
                     logMediaUploadTrace("media_reference_prepare_failed", details: [
@@ -3213,26 +3263,6 @@ class XabberUploadManager: AbstractXMPPManager {
         } catch {
             DDLogDebug("XabberUploadManager: \(#function). \(error.localizedDescription)")
             failOnce("Selected file could not be prepared. Please choose it again.".localizeString(id: "upload_error_prepare_failed", arguments: []), code: 400)
-        }
-    }
-
-    private func storeUploadedImageThumbnail(image: UIImage, data: Data, getUrl: String, referencePrimary: String) {
-        do {
-            ImageCache.default.storeToDisk(data, forKey: getUrl)
-            let thumb = image.resize(targetSize: CGSize(square: 24))
-            guard let b64Thumb = thumb.jpegData(compressionQuality: 0.5)?.base64EncodedString() else {
-                return
-            }
-            let realm = try WRealm.safe()
-            if let uploadedReference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) {
-                try realm.write {
-                    uploadedReference.metadata?["thumbnail-height"] = thumb.size.height
-                    uploadedReference.metadata?["thumbnail-width"] = thumb.size.width
-                    uploadedReference.metadata?["thumbnail-uri"] = "data:image/jpeg;base64,\(b64Thumb)"
-                }
-            }
-        } catch {
-            DDLogDebug("XabberUploadManager: \(#function). \(error.localizedDescription)")
         }
     }
 
@@ -3563,6 +3593,7 @@ class XabberUploadManager: AbstractXMPPManager {
     func preflightUploadSlot(
         data: Data,
         filename: String,
+        preparedHash: String? = nil,
         context providedContext: CloudStorageGalleryRequestContext? = nil,
         traceContext: MediaUploadDiagnosticContext? = nil,
         traceDetails: [(String, Any?)] = [],
@@ -3584,7 +3615,7 @@ class XabberUploadManager: AbstractXMPPManager {
             return
         }
 
-        let hash = data.sha256Data.hexEncodedString()
+        let hash = preparedHash ?? data.sha256Data.hexEncodedString()
         let request = CloudStorageUploadSlotRequest(
             size: data.count,
             name: filename,

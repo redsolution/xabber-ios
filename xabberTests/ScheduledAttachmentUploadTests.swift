@@ -133,7 +133,86 @@ final class ScheduledAttachmentUploadTests: XCTestCase {
         XCTAssertEqual(upload.privateMetadata?["hash"], upload.data.sha256Data.hexEncodedString())
         let key = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(upload.privateMetadata?["encryption-key"])))
         let iv = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(upload.privateMetadata?["iv"])))
+        XCTAssertEqual(key.count, 16)
+        XCTAssertEqual(iv.count, 16)
         XCTAssertEqual(try Data.decrypt(upload.data, key: Array(key), iv: Array(iv)), data)
+    }
+
+    func testProtectedRegularImageKeepsItsNameAndInlineThumbnail() throws {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 40)).image { _ in
+            UIColor.red.setFill()
+            UIRectFill(CGRect(x: 0, y: 0, width: 80, height: 40))
+        }
+        let bytes = try XCTUnwrap(image.pngData())
+        let upload = try ScheduledAttachmentUploadPayload.make(data: bytes, filename: "Photo.png",
+            mimeType: "image/png", encrypted: true, concealMetadata: false)
+        let metadata = try XCTUnwrap(upload.privateMetadata)
+        XCTAssertEqual(upload.filename, "Photo.png")
+        XCTAssertEqual(upload.mimeType, "image/png")
+        XCTAssertNotEqual(upload.data, bytes)
+        let thumb = try XCTUnwrap(metadata["thumbnail-uri"])
+        XCTAssertTrue(thumb.hasPrefix("data:image/jpeg;base64,"))
+        let thumbData = try XCTUnwrap(Data(base64Encoded: String(thumb.dropFirst("data:image/jpeg;base64,".count))))
+        let small = try XCTUnwrap(UIImage(data: thumbData)?.cgImage)
+        XCTAssertEqual(small.width, 24)
+        XCTAssertEqual(small.height, 12)
+    }
+
+    func testRegularUploadRetainsItsProtectionAfterSettingChangesDuringRetry() throws {
+        let uploader = ScheduledAttachmentUploaderSpy()
+        var encrypt = true
+        let preparation = ScheduledAttachmentUpload(fileUploader: uploader,
+            cloudAvailability: ScheduledAttachmentCloudStub(available: true),
+            quotaAccess: ScheduledAttachmentQuotaStub(access: .available), galleryScope: { _ in nil },
+            encryptRegularFiles: { _ in encrypt })
+        let selection = [makeDraft(id: "kept")]
+        preparation.prepare(drafts: selection, context: makeContext(), progress: { _, _ in }) { _ in }
+        uploader.finish(with: .failure(.uploadFailed))
+        encrypt = false
+        var result: Result<[MessageReferenceStorageItem], ScheduledAttachmentUploadError>?
+        preparation.prepare(drafts: selection + [makeDraft(id: "new")], context: makeContext(),
+                            progress: { _, _ in }, completion: { result = $0 })
+        let protected = try ScheduledAttachmentUploadPayload.make(data: Data("file".utf8),
+            filename: "kept.pdf", mimeType: "application/pdf", encrypted: true, concealMetadata: false)
+        uploader.finish(with: .success(.init(remoteURL: URL(string: "https://gallery.example.test/kept")!, fileID: 11,
+            hash: protected.privateMetadata?["hash"], createdAt: nil, metadata: protected.privateMetadata)))
+        uploader.finish(with: .success(remote(named: "new", id: 12)))
+        XCTAssertEqual(uploader.protection, [true, true, false])
+        XCTAssertEqual(uploader.operationIDs[0], uploader.operationIDs[1])
+        XCTAssertNotEqual(uploader.operationIDs[1], uploader.operationIDs[2])
+        let references = try XCTUnwrap(result).get()
+        XCTAssertTrue(references[0].metadata?.keys.contains("encryption-key") == true)
+        XCTAssertNil(references[1].metadata?["encryption-key"])
+    }
+
+    func testRetryAfterCloudConversionUsesConfirmedCiphertextWhenTheLocalOriginalIsGone() throws {
+        let uploader = ScheduledAttachmentUploaderSpy()
+        let preparation = ScheduledAttachmentUpload(fileUploader: uploader,
+            cloudAvailability: ScheduledAttachmentCloudStub(available: true),
+            quotaAccess: ScheduledAttachmentQuotaStub(access: .available), galleryScope: { _ in nil },
+            encryptRegularFiles: { _ in true })
+        let filename = UUID().uuidString + ".pdf"
+        let local = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        let bytes = Data("report".utf8)
+        try bytes.write(to: local)
+        defer { try? FileManager.default.removeItem(at: local) }
+        let selection = [
+            makeDraft(id: "cloud", filename: filename, remote: remote(named: filename, id: 21), localFileURL: local),
+            makeDraft(id: "second")
+        ]
+        let payload = try ScheduledAttachmentUploadPayload.make(data: bytes, filename: filename,
+            mimeType: "application/pdf", encrypted: true, concealMetadata: false)
+        let newRemote = AttachmentUploadedRemoteFile(remoteURL: URL(string: "https://gallery.example.test/new-cipher")!,
+            fileID: 22, hash: payload.privateMetadata?["hash"], createdAt: nil, metadata: payload.privateMetadata)
+        preparation.prepare(drafts: selection, context: makeContext(), progress: { _, _ in }) { _ in }
+        uploader.finish(with: .success(newRemote))
+        uploader.finish(with: .failure(.uploadFailed))
+        try FileManager.default.removeItem(at: local)
+
+        preparation.prepare(drafts: selection, context: makeContext(), progress: { _, _ in }) { _ in }
+
+        XCTAssertEqual(uploader.requests.map(\.filename), [filename, "second.pdf", "second.pdf"])
+        uploader.finish(with: .failure(.uploadFailed))
     }
 
     func testOnlyProtectedUploadedReferencesCanBeScheduledAsOMEMO2Files() throws {
@@ -242,10 +321,11 @@ final class ScheduledAttachmentUploadTests: XCTestCase {
         id: String,
         filename: String? = nil,
         mediaKind: AttachmentMediaKind = .file,
-        remote: AttachmentUploadedRemoteFile? = nil
+        remote: AttachmentUploadedRemoteFile? = nil,
+        localFileURL: URL? = nil
     ) -> AttachmentDraft {
         let name = filename ?? "\(id).pdf"
-        let local = URL(fileURLWithPath: "/tmp/\(name)")
+        let local = localFileURL ?? URL(fileURLWithPath: "/tmp/\(name)")
         let file = AttachmentPreparedFile(
             localFileURL: local, referenceURL: local, filename: name, byteSize: 64,
             mediaType: "application/pdf", dimensions: nil, duration: nil, videoPreviewKey: nil,
@@ -306,11 +386,15 @@ private final class ScheduledAttachmentFlowDelegateSpy: ChatAttachmentFlowCoordi
 
 private final class ScheduledAttachmentUploaderSpy: ScheduledAttachmentFileUploading {
     private(set) var requests: [AttachmentPreparedFile] = []
+    private(set) var protection: [Bool] = []
+    private(set) var operationIDs: [UUID] = []
     private var completion: ((Result<AttachmentUploadedRemoteFile, ScheduledAttachmentUploadError>) -> Void)?
 
-    func upload(file: AttachmentPreparedFile, owner: String, encrypted: Bool,
+    func upload(file: AttachmentPreparedFile, owner: String, operationID: UUID, encrypted: Bool, concealMetadata: Bool,
                 completion: @escaping (Result<AttachmentUploadedRemoteFile, ScheduledAttachmentUploadError>) -> Void) {
         requests.append(file)
+        protection.append(encrypted)
+        operationIDs.append(operationID)
         self.completion = completion
     }
 

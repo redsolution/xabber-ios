@@ -30,6 +30,17 @@ open class SettingManager: NSObject {
     static let clientSynchronizationRegularDeletionTombstonesKey =
         "regular_conversation_deletion_tombstones_v1"
     static let privacyProxyEnabledKey = PrivacyProxyPushRouting.preferenceName
+    static let regularChatAttachmentEncryptionKey = "encrypt_regular_chat_attachments"
+
+    func encryptRegularChatAttachments(for owner: String) -> Bool {
+        let key = [KeyScope.security.rawValue, Self.regularChatAttachmentEncryptionKey, owner].prp()
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())
+        return (defaults?.object(forKey: key) as? Bool) ?? CommonConfigManager.shared.config.use_file_enryption_by_default
+    }
+
+    func setEncryptRegularChatAttachments(_ enabled: Bool, for owner: String) {
+        saveItem(for: owner, scope: .security, key: Self.regularChatAttachmentEncryptionKey, value: enabled)
+    }
 
     open class var shared: SettingManager {
         struct SettingsManagerSingleton {

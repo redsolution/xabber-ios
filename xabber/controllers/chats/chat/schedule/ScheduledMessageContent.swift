@@ -57,7 +57,7 @@ struct ScheduledMessageContent {
               XMPPJID(string: conversation)?.bare == conversation,
               references.allSatisfy({
                   files.contains($0.kind)
-                      ? uploadedFile($0, protected: conversationType == .omemo)
+                      ? uploadedFile($0, in: conversationType)
                       : [.markup, .mention].contains($0.kind)
               }) else {
             return nil
@@ -82,17 +82,32 @@ struct ScheduledMessageContent {
     }
 
     static func attachmentXML(_ references: [MessageReferenceStorageItem]) -> [String]? {
-        guard references.allSatisfy({ uploadedFile($0, protected: $0.conversationType == .omemo) }) else { return nil }
+        guard references.allSatisfy({ uploadedFile($0, in: $0.conversationType) }) else { return nil }
         let draft = MessageStorageItem()
         draft.references.append(objectsIn: references.map { MessageReferenceStorageItem(value: $0) })
         return draft.createReferences().map(\.xmlString)
     }
 
-    static func containsFileProtection(_ element: DDXMLElement) -> Bool {
-        SCEReceivePolicy.matches(element, name: fileEncryptedElementName, namespace: fileEncryptionNamespace) ||
-            (element.children ?? []).contains { child in
-                (child as? DDXMLElement).map(containsFileProtection) ?? false
-            }
+    /// An ordinary message may carry ESFS only inside a single regular media/voice file.
+    static func permitsFileProtection(in message: XMPPMessage, owner: String,
+                                      conversationType: ClientSynchronizationManager.ConversationType) -> Bool {
+        guard let normalized = try? XMPPMessage(xmlString: message.xmlString) else { return false }
+        for child in (normalized.children ?? []).compactMap({ $0 as? DDXMLElement }) {
+            let count = protectionElementCount(in: child)
+            guard count > 0 else { continue }
+            guard conversationType == .regular, count == 1,
+                  SCEReceivePolicy.matches(child, name: "reference", namespace: referencesNamespace),
+                  let file = File(index: 0, reference: child), let metadata = file.protectedMetadata,
+                  ChatEncryptedAttachmentDescriptor(metadata: metadata, url: URL(string: file.uri),
+                      owner: owner, referenceIdentity: "scheduled").state == .encrypted else { return false }
+        }
+        return true
+    }
+
+    private static func protectionElementCount(in element: DDXMLElement) -> Int {
+        let current = SCEReceivePolicy.matches(element, name: fileEncryptedElementName, namespace: fileEncryptionNamespace) ? 1 : 0
+        return (element.children ?? []).compactMap { $0 as? DDXMLElement }
+            .reduce(current) { $0 + protectionElementCount(in: $1) }
     }
 
     /// Convert only a detached packet used for native projection. The queued XML remains intact.
@@ -105,7 +120,7 @@ struct ScheduledMessageContent {
         body: String,
         retainedAttachmentIDs: [Int]?,
         addedAttachmentXML: [String],
-        protected: Bool = false
+        conversationType: ClientSynchronizationManager.ConversationType = .regular
     ) -> XMPPMessage? {
         guard let source = Source(message), !references(in: message).contains(where: isSticker) else { return nil }
         let projection = Projection(source)
@@ -115,12 +130,12 @@ struct ScheduledMessageContent {
 
         var attachments: [File] = []
         for id in selected {
-            guard let file = originalFiles.first(where: { $0.index == id }), file.isProtected == protected else { return nil }
+            guard let file = originalFiles.first(where: { $0.index == id }), file.permitted(in: conversationType) else { return nil }
             attachments.append(file)
         }
         for xml in addedAttachmentXML {
             guard let reference = try? DDXMLElement(xmlString: xml),
-                  let file = File(index: -1, reference: reference), file.isProtected == protected else { return nil }
+                  let file = File(index: -1, reference: reference), file.permitted(in: conversationType) else { return nil }
             attachments.append(file)
         }
 
@@ -161,7 +176,7 @@ struct ScheduledMessageContent {
         }
         for file in attachments {
             guard let copy = file.reference.copy() as? DDXMLElement else { return nil }
-            let fallback = file.fallback(in: source.coordinates) ?? file.uri
+            let fallback = file.fallback(in: source.coordinates) ?? file.defaultFallback(in: conversationType)
             appendFallback(fallback, reference: copy, to: &raw, mapped: &outputRanges)
             result.addChild(copy)
         }
@@ -200,19 +215,20 @@ struct ScheduledMessageContent {
 
     private static let files: Set<MessageReferenceStorageItem.Kind> = [.media, .voice]
 
-    private static func uploadedFile(_ reference: MessageReferenceStorageItem, protected: Bool) -> Bool {
-        files.contains(reference.kind) && reference.isUploaded && matchesProtection(reference, protected: protected)
-    }
-
-    private static func matchesProtection(_ reference: MessageReferenceStorageItem, protected: Bool) -> Bool {
-        guard let uri = reference.fileSharingURI, isRemote(uri), let url = URL(string: uri) else { return false }
+    private static func uploadedFile(_ reference: MessageReferenceStorageItem,
+                                     in type: ClientSynchronizationManager.ConversationType) -> Bool {
+        guard files.contains(reference.kind), reference.isUploaded,
+              let uri = reference.fileSharingURI, isRemote(uri), let url = URL(string: uri) else { return false }
         let descriptor = ChatEncryptedAttachmentDescriptor(
             metadata: reference.metadata, url: url, owner: reference.owner,
             referenceIdentity: reference.primary.isEmpty ? "schedule-file" : reference.primary
         )
-        return protected
-            ? descriptor.state == .encrypted && reference.metadata?["hash"] != nil
-            : descriptor.state == .plaintext
+        switch descriptor.state {
+        case .plaintext: return type != .omemo
+        case .encrypted:
+            return (type == .regular || type == .omemo) && reference.conversationType == type && reference.metadata?["hash"] != nil
+        case .invalid: return false
+        }
     }
 
     private static func isRemote(_ uri: String) -> Bool {
@@ -327,6 +343,17 @@ struct ScheduledMessageContent {
         let kind: String
         let uri: String
         let isProtected: Bool
+        let protectedMetadata: [String: Any]?
+
+        func permitted(in type: ClientSynchronizationManager.ConversationType) -> Bool {
+            isProtected ? (type == .omemo || type == .regular) && protectedMetadata != nil : type != .omemo
+        }
+
+        func defaultFallback(in type: ClientSynchronizationManager.ConversationType) -> String {
+            if type == .regular, let protectedMetadata,
+               let link = ChatAttachmentWebLink.make(metadata: protectedMetadata, source: uri) { return link }
+            return uri
+        }
 
         init?(index: Int, reference: DDXMLElement) {
             guard let kind = getReferenceType(reference), ["media", "voice"].contains(kind) else { return nil }
@@ -340,13 +367,27 @@ struct ScheduledMessageContent {
             self.kind = kind
             self.uri = uri
             let file = SCEReceivePolicy.children(of: share, named: "file", xmlns: fileNamespace).first
-            self.isProtected = file.map { !SCEReceivePolicy.children(of: $0, named: "encrypted", xmlns: "urn:xmpp:esfs:0").isEmpty } ?? false
+            let protection = file.flatMap { encryptedFileProtection(in: $0) }
+            isProtected = protection != nil
+            if let file, let protection, !protection.key.isEmpty, !protection.iv.isEmpty {
+                var metadata: [String: Any] = ["encryption-key": protection.key, "iv": protection.iv, "size": protectedFileSize(in: file)]
+                metadata["hash"] = EncryptedAttachmentHashCodec.metadataValue(from: file)
+                metadata["name"] = SCEReceivePolicy.children(of: file, named: "name", xmlns: fileNamespace).first?.stringValue
+                metadata["media-type"] = SCEReceivePolicy.children(of: file, named: "media-type", xmlns: fileNamespace).first?.stringValue
+                protectedMetadata = metadata
+            } else {
+                protectedMetadata = nil
+            }
         }
 
         func fallback(in coordinates: Coordinates, dialect: Dialect = .native) -> String? {
             guard let range = coordinates.range(of: reference, as: dialect) else { return nil }
             let value = coordinates.text(in: range)
-            return value == uri || value.hasSuffix("\n" + uri) ? value : nil
+            if value == uri || value.hasSuffix("\n" + uri) { return value }
+            guard let protectedMetadata,
+                  let link = value.split(separator: "\n").last,
+                  ChatAttachmentWebLink.matches(String(link), metadata: protectedMetadata, source: uri) else { return nil }
+            return value
         }
     }
 

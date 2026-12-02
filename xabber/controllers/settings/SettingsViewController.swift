@@ -1077,7 +1077,7 @@ class SettingsViewController: BaseViewController {
         datasource.append(Datasource(
             section: .settings,
             title: Datasource.Section.settings.description(),
-            childs: Self.makeSettingsRows(proxyPolicy: CommonConfigManager.shared.config.privacyProxyPolicy)
+            childs: Self.makeSettingsRows()
         ))
 
         var premiumFeatures: [Datasource] = []
@@ -1130,7 +1130,7 @@ class SettingsViewController: BaseViewController {
     }
 
 
-    static func makeSettingsRows(proxyPolicy: CommonConfigManager.PrivacyProxyPolicy) -> [Datasource] {
+    static func makeSettingsRows() -> [Datasource] {
         var rows = [
             Datasource(
                 section: .privacy,
@@ -1141,17 +1141,15 @@ class SettingsViewController: BaseViewController {
                 premiumOnly: false,
                 viewController: PrivacySettingsViewController.self,
                 childs: []
-              )
-        ]
-        if proxyPolicy != .never {
-            rows.append(Datasource(
+              ),
+            Datasource(
                 section: .security,
                 title: Datasource.Section.security.description(),
                 icon: "custom.shield.pattern.checkered.square.fill",
                 color: .systemGreen,
                 key: .securitySettings
-            ))
-        }
+            )
+        ]
         rows += [
             Datasource(
                 section: .interface,

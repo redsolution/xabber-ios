@@ -237,21 +237,25 @@ final class ScheduledMessageActionCoordinator {
     }
 }
 
-private final class ScheduledMessageIQCompletion<Value> {
+final class ScheduledMessageIQCompletion<Value> {
     typealias Reply = Result<Value, XMPPMessageScheduleManager.ScheduleError>
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<Reply, Never>?
+    private var callback: ((Reply) -> Void)?
 
     init(_ continuation: CheckedContinuation<Reply, Never>) {
-        self.continuation = continuation
+        callback = { continuation.resume(returning: $0) }
+    }
+
+    init(callback: @escaping (Reply) -> Void) {
+        self.callback = callback
     }
 
     func resolve(_ reply: Reply) {
         lock.lock()
-        let completion = continuation
-        continuation = nil
+        let completion = callback
+        callback = nil
         lock.unlock()
-        completion?.resume(returning: reply)
+        completion?(reply)
     }
 }
 
@@ -280,12 +284,12 @@ enum ScheduledMessageActionPayload {
         case .edit(let text):
             return ScheduledMessageContent.edited(
                 message, body: text, retainedAttachmentIDs: nil, addedAttachmentXML: [],
-                protected: item.conversationType == .omemo
+                conversationType: item.conversationType
             )
         case .editContent(let text, let retainedIDs, let addedXML):
             return ScheduledMessageContent.edited(
                 message, body: text, retainedAttachmentIDs: retainedIDs, addedAttachmentXML: addedXML,
-                protected: item.conversationType == .omemo
+                conversationType: item.conversationType
             )
         case .reschedule:
             guard !originalBody.isEmpty || children.contains(where: { !isPlainTextChild($0) }) else { return nil }

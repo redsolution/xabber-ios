@@ -287,7 +287,7 @@ private func referenceChild(_ parent: DDXMLElement, named name: String, xmlns na
     return SCEReceivePolicy.children(of: parent, named: name, xmlns: namespace).first
 }
 
-private func encryptedFileProtection(in file: DDXMLElement) -> (key: String, iv: String)? {
+func encryptedFileProtection(in file: DDXMLElement) -> (key: String, iv: String)? {
     let namespace = "urn:xmpp:esfs:0"
     let containers = SCEReceivePolicy.children(of: file, named: "encrypted", xmlns: namespace)
     guard !containers.isEmpty else { return nil }
@@ -302,7 +302,7 @@ private func encryptedFileProtection(in file: DDXMLElement) -> (key: String, iv:
     return (keys[0].stringValue ?? "", ivs[0].stringValue ?? "")
 }
 
-private func protectedFileSize(in file: DDXMLElement) -> Int {
+func protectedFileSize(in file: DDXMLElement) -> Int {
     let values = SCEReceivePolicy.children(of: file, named: "size", xmlns: "https://xabber.com/protocol/files")
     guard values.count == 1, directElementChildren(of: values[0]).isEmpty else { return -1 }
     let text = (values[0].stringValue ?? "").trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
