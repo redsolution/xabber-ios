@@ -46412,3 +46412,88 @@ private final class FakeVoiceMessagePlayer: VoiceMessagePlaying {
         currentTime = time
     }
 }
+
+final class RedmineIssue49070Tests: XCTestCase {
+    func testTypingOnlyStanzasAreConsumedAndUpdateChatState() throws {
+        let owner = "issue49070-owner@example.org"
+        let contact = "issue49070-contact@example.org"
+        let manager = ChatStatesManager(withOwner: owner)
+        defer { CommonChatStatesManager.shared.clear(jid: contact, owner: owner) }
+        let message = try makeMessage(owner: owner, contact: contact, body: nil)
+
+        XCTAssertTrue(manager.read(withMessage: message))
+        XCTAssertTrue(manager.read(withMessage: message))
+        let stateExpectation = expectation(description: "Typing state is applied")
+        DispatchQueue.main.async {
+            XCTAssertEqual(CommonChatStatesManager.shared.state(for: contact, owner: owner), .typing)
+            stateExpectation.fulfill()
+        }
+        wait(for: [stateExpectation], timeout: 2)
+    }
+
+    func testMessageWithTextAndTypingStateContinuesToMessageHandling() throws {
+        let owner = "issue49070-owner@example.org"
+        let contact = "issue49070-contact@example.org"
+        let manager = ChatStatesManager(withOwner: owner)
+        defer { CommonChatStatesManager.shared.clear(jid: contact, owner: owner) }
+        let message = try makeMessage(owner: owner, contact: contact, body: "Hello")
+
+        XCTAssertFalse(manager.read(withMessage: message))
+    }
+
+    func testIncomingTypingDoesNotCreateMessagesOrIncreaseUnread() throws {
+        let owner = "issue49070-integration@example.org"
+        let contact = "contact@example.org"
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "RedmineIssue49070-\(UUID())")
+        let realm = try WRealm.safe()
+        let account = Account(jid: owner, queue: .main)
+        account.messages.unsubscribeReceiver()
+        AccountManager.shared.users.append(account)
+        defer {
+            AccountManager.shared.users.removeAll { $0 === account }
+            CommonChatStatesManager.shared.clear(jid: contact, owner: owner)
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = contact
+        chat.conversationType = .regular
+        chat.primary = LastChatsStorageItem.genPrimary(jid: contact, owner: owner, conversationType: .regular)
+        try realm.write { realm.add(chat) }
+
+        let typing = try makeMessage(owner: owner, contact: contact, body: nil)
+        account.xmppStream(account.xmppStream, didReceive: typing)
+        account.xmppStream(account.xmppStream, didReceive: typing)
+        _ = account.messages.storeMessagesNow()
+        realm.refresh()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 0)
+        XCTAssertEqual(chat.unread, 0)
+
+        let document = try DDXMLDocument(xmlString: """
+            <message type='chat' from='\(contact)/web' to='\(owner)/ios' id='issue49070-message'>
+              <body>Hello</body>
+              <origin-id xmlns='urn:xmpp:sid:0' id='issue49070-message'/>
+              <delay xmlns='urn:xmpp:delay' stamp='2026-01-01T00:00:00Z'/>
+              <composing xmlns='http://jabber.org/protocol/chatstates'/>
+            </message>
+            """, options: 0)
+        let message = XMPPMessage(from: try XCTUnwrap(document.rootElement()))
+        account.xmppStream(account.xmppStream, didReceive: message)
+        _ = account.messages.storeMessagesNow()
+        realm.refresh()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 1)
+        XCTAssertEqual(chat.unread, 1)
+    }
+
+    private func makeMessage(owner: String, contact: String, body: String?) throws -> XMPPMessage {
+        let bodyElement = body.map { "<body>\($0)</body>" } ?? ""
+        let document = try DDXMLDocument(xmlString: """
+            <message type='chat' from='\(contact)/web' to='\(owner)/ios'>
+              \(bodyElement)
+              <composing xmlns='http://jabber.org/protocol/chatstates'/>
+            </message>
+            """, options: 0)
+        return XMPPMessage(from: try XCTUnwrap(document.rootElement()))
+    }
+}
