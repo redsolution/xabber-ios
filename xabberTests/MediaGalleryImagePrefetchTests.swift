@@ -150,7 +150,7 @@ final class MediaGalleryImagePrefetchTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(loader.cancelCount, 1)
     }
 
-    func testFullGalleryOffersConsentOnAnUncachedExternalImage() throws {
+    func testFullGalleryDoesNotOfferConsentWhenProxyIsDisabled() throws {
         let originalConfig = CommonConfigManager.shared.config
         try setPrivacyProxyPolicy("manual")
         defer { CommonConfigManager.shared.config = originalConfig }
@@ -163,16 +163,13 @@ final class MediaGalleryImagePrefetchTests: XCTestCase {
         let action = try XCTUnwrap(cell.contentView.subviews.compactMap { $0 as? UIButton }.first {
             $0.accessibilityIdentifier == "chat.media.photo.show-external"
         })
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !action.isHidden }, object: nil)
-        wait(for: [ready], timeout: 2)
-        XCTAssertFalse(action.isHidden)
-        XCTAssertNil(cell.imageView.image)
+        XCTAssertTrue(action.isHidden)
 
         cell.prepareForReuse()
         XCTAssertTrue(action.isHidden)
     }
 
-    func testGalleryGridOffersConsentAfterFailureOnlyForCurrentExternalImage() throws {
+    func testGalleryGridDoesNotOfferConsentAfterFailureWhenProxyIsDisabled() throws {
         let originalConfig = CommonConfigManager.shared.config
         try setPrivacyProxyPolicy("manual")
         defer { CommonConfigManager.shared.config = originalConfig }
@@ -206,7 +203,7 @@ final class MediaGalleryImagePrefetchTests: XCTestCase {
 
         cell.configure(primary: "external", request: external, thumb: nil, isSensitive: false)
         loader.completeLoad(at: 2, outcome: .failure)
-        XCTAssertTrue(actionIsVisible())
+        XCTAssertFalse(actionIsVisible())
 
         cell.prepareForReuse()
         XCTAssertFalse(actionIsVisible())

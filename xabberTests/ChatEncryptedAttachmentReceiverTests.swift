@@ -99,7 +99,7 @@ final class ChatEncryptedAttachmentReceiverTests: XCTestCase {
         let value = ChatEncryptedAttachmentDescriptor(metadata: metadata(["name": "photo.jpg", "media-type": "image/jpeg"]),
                                                       url: url, owner: owner, referenceIdentity: "image")
         let router = PrivacyProxyMediaRouter(context: { _ in
-            .init(policy: .never, localEnabled: false, premium: false, endpoint: nil, trustedHosts: [])
+            .init(policy: .manual, localEnabled: true, premium: false, endpoint: URL(string: "https://proxy.example.test/"), trustedHosts: [])
         }, resolveExternal: { _, _ in throw URLError(.cannotConnectToHost) })
         receiver = ChatEncryptedAttachmentReceiver(session: session, cacheDirectory: directory, resolveImageURL: { url, owner in
             try await router.resolveImage(url, owner: owner)

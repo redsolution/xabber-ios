@@ -84,13 +84,13 @@ final class PrivacyProxyMediaRouter {
     func canRequestDirectImage(_ url: URL, owner: String) -> Bool {
         guard let jid = XMPPJID(string: owner), jid.user != nil, Self.isHTTPImageURL(url) else { return false }
         let current = context(jid.bare)
-        return !current.proxyNotAdvertised && mayApproveImage(url, jid: jid, context: current)
+        return current.usesProxy && mayApproveImage(url, jid: jid, context: current)
     }
 
     func imageRequiresConsent(_ url: URL, owner: String) -> Bool {
         guard let jid = XMPPJID(string: owner), jid.user != nil, Self.isHTTPImageURL(url) else { return false }
         let current = context(jid.bare)
-        return !current.proxyNotAdvertised && (!current.usesProxy || current.endpoint == nil) && mayApproveImage(url, jid: jid, context: current)
+        return current.usesProxy && current.endpoint == nil && mayApproveImage(url, jid: jid, context: current)
     }
 
     func canResolveImagesThroughProxy(owner: String) -> Bool {
@@ -166,9 +166,8 @@ final class PrivacyProxyMediaRouter {
         guard let jid = XMPPJID(string: owner), jid.user != nil else { throw RoutingError.invalidOwner }
         guard Self.isHTTPImageURL(url) else { throw RoutingError.invalidSource }
         let current = context(jid.bare)
-        if current.proxyNotAdvertised || isTrustedImage(url, jid: jid, context: current) { return url }
+        if !current.usesProxy || isTrustedImage(url, jid: jid, context: current) { return url }
         if current.policy != .always, allowsConsent, hasImageConsent(url, owner: jid.bare) { return url }
-        guard current.usesProxy else { throw RoutingError.imageConsentRequired }
         do {
             return try await resolveUsingProxy(url, jid: jid, current: current)
         } catch {

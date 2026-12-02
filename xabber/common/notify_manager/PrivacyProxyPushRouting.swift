@@ -92,9 +92,9 @@ struct PrivacyProxyPushRouting {
     func routeImage(
         _ url: URL, owner: String, policy: CommonConfigManager.PrivacyProxyPolicy, now: Date = Date()
     ) -> URL? {
-        if read(owner: owner)?.proxyNotAdvertised == true { return url }
+        if !needsProxy(owner: owner, policy: policy) { return url }
         return route(
-            url, owner: owner, allowsMapping: needsProxy(owner: owner, policy: policy),
+            url, owner: owner, allowsMapping: true,
             requiresPremium: policy == .payed, now: now
         )
     }

@@ -312,7 +312,7 @@ class InlineImagesGridView: InlineAttachmentView {
 
     private func retryUnavailableImagesThroughProxy() {
         guard let account = AccountManager.shared.find(for: mediaOwner) else { return }
-        if account.disco.privacyProxyDiscovery != .notAdvertised {
+        if PrivacyProxyMediaRouter.shared.restrictsRedirects(owner: mediaOwner) {
             guard PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: mediaOwner),
                   case .reachable = account.disco.privacyProxyAvailability else { return }
         }

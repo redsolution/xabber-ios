@@ -766,7 +766,7 @@ final class LocalNotificationRichContentTests: XCTestCase {
         XCTAssertNil(data)
     }
 
-    func testImageRoutingRequiresAnActiveProxyAndFreshMappingForExternalHosts() throws {
+    func testImageRoutingUsesDirectURLWhenProxyIsDisabledAndFreshMappingWhenEnabled() throws {
         let suite = "\(name)-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -783,8 +783,8 @@ final class LocalNotificationRichContentTests: XCTestCase {
         XCTAssertNil(routing.routeImage(external, owner: owner, policy: .always, now: now))
         routing.remember(source: external, resolved: proxyURL, endpoint: endpoint, owner: owner, now: now)
 
-        XCTAssertNil(routing.routeImage(external, owner: owner, policy: .never, now: now))
-        XCTAssertNil(routing.routeImage(external, owner: owner, policy: .manual, now: now))
+        XCTAssertEqual(routing.routeImage(external, owner: owner, policy: .never, now: now), external)
+        XCTAssertEqual(routing.routeImage(external, owner: owner, policy: .manual, now: now), external)
         XCTAssertEqual(routing.routeImage(trusted, owner: owner, policy: .never, now: now), trusted)
         XCTAssertEqual(routing.routeImage(gallery, owner: owner, policy: .always, now: now), gallery)
         XCTAssertEqual(routing.routeImage(external, owner: owner, policy: .always, now: now), proxyURL)

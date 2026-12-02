@@ -30,27 +30,45 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
         }
     }
 
-    func testExternalImageConsentIsScopedAndBackgroundCannotUseIt() async throws {
-        let router = makeRouter(policy: .never, enabled: false) { _, _ in
-            XCTFail("Never must not contact the proxy")
-            return self.resolved
+    func testDisabledProxyLoadsAllMediaWithoutConsent() async throws {
+        for policy in [CommonConfigManager.PrivacyProxyPolicy.manual, .payed, .never] {
+            let router = makeRouter(policy: policy, enabled: false) { _, _ in
+                XCTFail("A disabled proxy must not be contacted")
+                throw URLError(.unsupportedURL)
+            }
+            XCTAssertFalse(router.imageRequiresConsent(external, owner: owner))
+            XCTAssertFalse(router.canRequestDirectImage(external, owner: owner))
+            XCTAssertFalse(router.restrictsRedirects(owner: owner))
+            let image = try await router.resolveImage(external, owner: owner)
+            let automatic = try await router.resolveAutomaticImage(external, owner: owner)
+            let sticker = try await router.resolveSticker(external, owner: owner)
+            let file = try await router.resolve(external, owner: owner)
+            XCTAssertEqual(image, external)
+            XCTAssertEqual(automatic, external)
+            XCTAssertEqual(sticker, external)
+            XCTAssertEqual(file, external)
         }
-        XCTAssertTrue(router.imageRequiresConsent(external, owner: owner))
+    }
+
+    func testConsentForFailedEnabledProxyIsScopedAndBackgroundCannotUseIt() async throws {
+        let router = makeRouter(policy: .manual, enabled: true) { _, _ in
+            throw URLError(.cannotConnectToHost)
+        }
         do {
             _ = try await router.resolveImage(external, owner: owner)
-            XCTFail("Original image must wait for consent")
+            XCTFail("A failed proxy must wait for consent")
         } catch PrivacyProxyMediaRouter.RoutingError.imageConsentRequired {}
         XCTAssertTrue(router.grantDirectImage(external, owner: owner))
         let approved = try await router.resolveImage(external, owner: owner)
         XCTAssertEqual(approved, external)
-        XCTAssertTrue(router.imageRequiresConsent(external, owner: "bob@example.com"))
-        XCTAssertTrue(router.imageRequiresConsent(external.appendingPathComponent("other"), owner: owner))
+        XCTAssertTrue(router.canRequestDirectImage(external, owner: "bob@example.com"))
+        XCTAssertTrue(router.canRequestDirectImage(external.appendingPathComponent("other"), owner: owner))
         do {
             _ = try await router.resolveAutomaticImage(external, owner: owner)
             XCTFail("Background work must not use a foreground grant")
         } catch PrivacyProxyMediaRouter.RoutingError.imageConsentRequired {}
         router.clearImageConsent(owner: owner)
-        XCTAssertTrue(router.imageRequiresConsent(external, owner: owner))
+        XCTAssertTrue(router.canRequestDirectImage(external, owner: owner))
     }
 
     func testOptionalProxyCanFallBackOnlyAfterApprovalAndAlwaysCannot() async throws {
@@ -90,7 +108,7 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
         XCTAssertEqual(direct, trusted)
     }
 
-    func testStickerLoadsDirectlyWithProxyOffWithoutGrantingPhotoConsent() async throws {
+    func testStickerAndPhotoLoadDirectlyWithProxyOff() async throws {
         let sticker = try XCTUnwrap(URL(string: "https://stickers.example.org/party.webp"))
         let router = makeRouter(policy: .manual, enabled: false) { _, _ in
             XCTFail("A disabled proxy must not receive the sticker URL")
@@ -100,10 +118,8 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
         let routed = try await router.resolveSticker(sticker, owner: owner)
 
         XCTAssertEqual(routed, sticker)
-        do {
-            _ = try await router.resolveImage(sticker, owner: owner)
-            XCTFail("Loading a sticker must not approve the same URL as an ordinary photo")
-        } catch PrivacyProxyMediaRouter.RoutingError.imageConsentRequired {}
+        let image = try await router.resolveImage(sticker, owner: owner)
+        XCTAssertEqual(image, sticker)
     }
 
     func testStickerUsesEnabledProxyEvenForTrustedSourcesAndApprovedPhotos() async throws {
