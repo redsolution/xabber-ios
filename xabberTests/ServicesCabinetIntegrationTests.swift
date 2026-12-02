@@ -475,6 +475,17 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(SubscribtionsManager.activePremiumAccountProducts(from: [row])?.count, 0)
     }
 
+    func testAppleStorageCatalogAcceptsItsTrailingSlashAndRejectsOtherEndpoints() throws {
+        let endpoint = try XCTUnwrap(URLComponents(string: "https://api.dxs.xabber.com/api/v1/accounts/products/"))
+        let page = try XCTUnwrap(URL(string: "https://api.dxs.xabber.com/api/v1/accounts/products/?group=ios_storage&page=2"))
+        let otherHost = try XCTUnwrap(URL(string: "https://example.com/api/v1/accounts/products/"))
+        let otherPath = try XCTUnwrap(URL(string: "https://api.dxs.xabber.com/api/v1/accounts/"))
+
+        XCTAssertTrue(ServicesAppleStorageCatalog.isCatalogPage(page, endpoint: endpoint))
+        XCTAssertFalse(ServicesAppleStorageCatalog.isCatalogPage(otherHost, endpoint: endpoint))
+        XCTAssertFalse(ServicesAppleStorageCatalog.isCatalogPage(otherPath, endpoint: endpoint))
+    }
+
     func testDedicatedDXSAppleStorageCatalogAndOwnershipUseExactSKUAndTier() throws {
         let sku = "com_xabber_cloud_storage.50gb.yearly"
         let price = ServicesAppleStorageCatalog.Price(price_id: sku, period: "yearly")

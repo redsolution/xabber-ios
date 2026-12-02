@@ -92,6 +92,13 @@ struct ServicesAppleStorageCatalog {
         return matches
     }
 
+    static func isCatalogPage(_ url: URL, endpoint: URLComponents) -> Bool {
+        guard let page = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return page.scheme == endpoint.scheme && page.host == endpoint.host
+            && page.port == endpoint.port && page.percentEncodedPath == endpoint.percentEncodedPath
+            && page.user == nil && page.password == nil
+    }
+
     static func prices() async throws -> [String: ServicesAppleStorageSKU] {
         guard let api = SubscribtionsSecretStore.bundle?.api_url,
               var endpoint = URLComponents(string: api + "accounts/products/"),
@@ -102,9 +109,7 @@ struct ServicesAppleStorageCatalog {
         var entries: [ProductEntry] = []
         let decoder = JSONDecoder()
         while let url = next {
-            guard url.scheme == endpoint.scheme, url.host == endpoint.host,
-                  url.port == endpoint.port, url.path == endpoint.path,
-                  url.user == nil, url.password == nil, visited.insert(url).inserted else {
+            guard isCatalogPage(url, endpoint: endpoint), visited.insert(url).inserted else {
                 throw ServicesPurchaseService.ServiceError.catalog
             }
             let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
