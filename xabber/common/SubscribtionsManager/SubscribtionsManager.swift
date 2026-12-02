@@ -1413,14 +1413,15 @@ class SubscribtionsManager: NSObject {
         let premium = activePremiumAccountProducts(from: owned, now: now) ?? []
         let storage = owned.compactMap { item -> AccountProductEntitlement? in
             guard let active = activeAccountProduct(from: item, now: now),
-                  string(from: active.productData["group"]) == "storage",
+                  let group = string(from: active.productData["group"]),
+                  let productID = string(from: active.productData["product_id"]),
                   let price = dictionary(from: item["price_data"]),
                   let priceId = nonEmptyString(from: price["price_id"]),
                   let sku = ServicesAppleStorageSKU(priceId),
-                  sku.productID == string(from: active.productData["product_id"]),
+                  sku.matches(productID: productID, group: group),
                   sku.period == string(from: price["period"]), int(from: item["quantity"]) == 1 else { return nil }
             return AccountProductEntitlement(accountProductId: int(from: item["id"]) ?? 0,
-                                             productId: sku.productID, storeKitProductId: priceId, expires: active.expires)
+                                             productId: productID, storeKitProductId: priceId, expires: active.expires)
         }
         return premium + storage
     }

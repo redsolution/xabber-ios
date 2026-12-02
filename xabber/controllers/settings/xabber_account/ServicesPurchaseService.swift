@@ -38,6 +38,7 @@ struct ServicesStoreProduct: Codable, Equatable {
 }
 
 struct ServicesAppleStorageSKU: Equatable {
+    static let group = "ios_storage"
     let gibibytes: Int
     let period: String
 
@@ -51,7 +52,15 @@ struct ServicesAppleStorageSKU: Equatable {
         period = String(parts[2])
     }
 
-    var productID: String { "add_quota_\(gibibytes)" }
+    var productID: String { "ios_add_quota_\(gibibytes)" }
+
+    func matches(productID: String, group: String) -> Bool {
+        switch group {
+        case Self.group: return productID == self.productID
+        case "storage": return productID == "add_quota_\(gibibytes)"
+        default: return false
+        }
+    }
 }
 
 struct ServicesAppleStorageCatalog {
@@ -73,7 +82,7 @@ struct ServicesAppleStorageCatalog {
 
     static func matchedPrices(_ entries: [ProductEntry]) -> [String: ServicesAppleStorageSKU] {
         var matches: [String: ServicesAppleStorageSKU] = [:]
-        for entry in entries where entry.group == "storage" {
+        for entry in entries where entry.group == ServicesAppleStorageSKU.group {
             for price in entry.prices {
                 guard let sku = ServicesAppleStorageSKU(price.price_id),
                       sku.productID == entry.product_id, sku.period == price.period else { continue }
@@ -87,7 +96,7 @@ struct ServicesAppleStorageCatalog {
         guard let api = SubscribtionsSecretStore.bundle?.api_url,
               var endpoint = URLComponents(string: api + "accounts/products/"),
               endpoint.scheme == "https", endpoint.host != nil else { throw ServicesPurchaseService.ServiceError.catalog }
-        endpoint.queryItems = [.init(name: "group", value: "storage"), .init(name: "include_apple_storage", value: "1")]
+        endpoint.queryItems = [.init(name: "group", value: ServicesAppleStorageSKU.group)]
         var next = endpoint.url
         var visited = Set<URL>()
         var entries: [ProductEntry] = []

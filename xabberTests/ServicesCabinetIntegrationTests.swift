@@ -475,6 +475,28 @@ final class ServicesCabinetIntegrationTests: XCTestCase {
         XCTAssertEqual(SubscribtionsManager.activePremiumAccountProducts(from: [row])?.count, 0)
     }
 
+    func testDedicatedDXSAppleStorageCatalogAndOwnershipUseExactSKUAndTier() throws {
+        let sku = "com_xabber_cloud_storage.50gb.yearly"
+        let price = ServicesAppleStorageCatalog.Price(price_id: sku, period: "yearly")
+        let apple = ServicesAppleStorageCatalog.ProductEntry(product_id: "ios_add_quota_50", group: "ios_storage", prices: [price])
+        let wrongTier = ServicesAppleStorageCatalog.ProductEntry(product_id: "ios_add_quota_3", group: "ios_storage", prices: [price])
+        let matches = ServicesAppleStorageCatalog.matchedPrices([apple, wrongTier])
+        XCTAssertEqual(matches[sku]?.gibibytes, 50)
+        XCTAssertTrue(ServicesAppleStorageCatalog.matchedPrices([wrongTier]).isEmpty)
+
+        let row: [String: Any] = [
+            "id": 52, "status": "active", "quantity": 1,
+            "product_data": ["product_id": apple.product_id, "group": apple.group],
+            "price_data": ["price_id": sku, "period": "yearly"],
+            "expires": "2099-01-01T00:00:00Z"
+        ]
+        let mismatch = row.merging(["product_data": ["product_id": wrongTier.product_id, "group": wrongTier.group]]) { _, new in new }
+        let owned = try XCTUnwrap(SubscribtionsManager.ownedStoreKitAccountProducts(from: [row, mismatch]))
+        XCTAssertEqual(owned.map(\.productId), [apple.product_id])
+        XCTAssertEqual(owned.map(\.storeKitProductId), [sku])
+        XCTAssertTrue(try XCTUnwrap(SubscribtionsManager.activePremiumAccountProducts(from: [row])).isEmpty)
+    }
+
     private var product: ServicesStoreProduct {
         .init(productID: "premium", priceID: "monthly", storeProductID: "premium.monthly", name: "Premium", displayPrice: "$4.99", period: "monthly")
     }
