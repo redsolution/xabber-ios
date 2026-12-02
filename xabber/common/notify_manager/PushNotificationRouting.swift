@@ -731,6 +731,7 @@ enum PushNotificationArchiveParser {
         static let groups = "https://xabber.com/protocol/groups"
         static let forward = "urn:xmpp:forward:0"
         static let delay = "urn:xmpp:delay"
+        static let delivery = "https://xabber.com/protocol/delivery"
         static let trust = "urn:xmpp:trust:0"
         static let xen = "urn:xabber:xen:0"
         static let addresses = "http://jabber.org/protocol/address"
@@ -887,7 +888,7 @@ enum PushNotificationArchiveParser {
         // never select a plaintext sibling and overlook an encrypted message.
         for _ in 0..<4 {
             if SCEReceivePolicy.hasOMEMO2(message) {
-                return MessageEnvelope(message: message, timestamp: timestamp)
+                return MessageEnvelope(message: message, timestamp: deliveryTimestamp(in: message) ?? timestamp ?? forwardedTimestamp(in: message))
             }
             let results = message.children(named: "result").filter {
                 $0.uri == nil || SCEReceivePolicy.mamNamespaces.contains($0.uri ?? "")
@@ -898,7 +899,7 @@ enum PushNotificationArchiveParser {
             let wrappers = results + carbons
             guard wrappers.count <= 1 else { return nil }
             guard let wrapper = wrappers.first else {
-                return MessageEnvelope(message: message, timestamp: timestamp)
+                return MessageEnvelope(message: message, timestamp: deliveryTimestamp(in: message) ?? timestamp ?? forwardedTimestamp(in: message))
             }
             guard let forwarded = forwardedElement(in: wrapper),
                   let innerMessage = forwardedMessage(in: forwarded) else { return nil }
@@ -922,6 +923,15 @@ enum PushNotificationArchiveParser {
             [nil, "jabber:client", XMLNS.forward].contains($0.uri)
         }
         return messages.count == 1 ? messages[0] : nil
+    }
+
+    private static func deliveryTimestamp(in message: DDXMLElement) -> TimeInterval? {
+        guard let time = message.firstChild(named: "time", xmlns: XMLNS.delivery),
+              let stamp = trimmed(time.attributeString("stamp")),
+              let date = xmppDate(from: stamp) else {
+            return nil
+        }
+        return date.timeIntervalSinceReferenceDate
     }
 
     private static func forwardedTimestamp(in forwarded: DDXMLElement) -> TimeInterval? {

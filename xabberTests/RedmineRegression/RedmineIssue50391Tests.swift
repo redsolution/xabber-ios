@@ -66,4 +66,44 @@ final class RedmineIssue50391Tests: XCTestCase {
             "A payload without an authoritative send timestamp must not invent a stale timestamp"
         )
     }
+    func testPushUsesDeliveryTimeBeforeForwardedDelay() throws {
+        let xml = """
+        <message><result xmlns='urn:xmpp:mam:2'><forwarded xmlns='urn:xmpp:forward:0'>
+          <delay xmlns='urn:xmpp:delay' stamp='2018-04-17T14:00:00Z'/>
+          <message xmlns='jabber:client' from='juliet@example.org/web' to='romeo@example.org' id='old'>
+            <body>Hello</body>
+            <time xmlns='https://xabber.com/protocol/delivery' by='juliet@example.org' stamp='2018-04-16T14:00:00Z'/>
+          </message>
+        </forwarded></result></message>
+        """
+        let preview = try XCTUnwrap(PushNotificationArchiveParser.parseArchivedMessage(xmlString: xml, owner: "romeo@example.org"))
+        let expected = try XCTUnwrap(ISO8601DateFormatter().date(from: "2018-04-16T14:00:00Z"))
+        XCTAssertEqual(preview.route.timestamp, expected.timeIntervalSinceReferenceDate)
+        XCTAssertEqual(PushNotificationRoutePayload(userInfo: preview.route.userInfo())?.timestamp, expected.timeIntervalSinceReferenceDate)
+    }
+
+    func testPushUsesDeliveryTimeWithoutForwardedDelay() throws {
+        let xml = """
+        <message xmlns='jabber:client' from='juliet@example.org/web' to='romeo@example.org' id='live'>
+          <body>Hello</body>
+          <time xmlns='https://xabber.com/protocol/delivery' stamp='2018-04-16T14:00:00Z'/>
+        </message>
+        """
+        let preview = try XCTUnwrap(PushNotificationArchiveParser.parseArchivedMessage(xmlString: xml, owner: "romeo@example.org"))
+        let expected = try XCTUnwrap(ISO8601DateFormatter().date(from: "2018-04-16T14:00:00Z"))
+        XCTAssertEqual(preview.route.timestamp, expected.timeIntervalSinceReferenceDate)
+    }
+
+    func testPushUsesDirectDelayWhenDeliveryTimeIsAbsent() throws {
+        let xml = """
+        <message xmlns='jabber:client' from='juliet@example.org/web' to='romeo@example.org' id='live'>
+          <body>Hello</body>
+          <delay xmlns='urn:xmpp:delay' stamp='2018-04-16T14:00:00Z'/>
+        </message>
+        """
+        let preview = try XCTUnwrap(PushNotificationArchiveParser.parseArchivedMessage(xmlString: xml, owner: "romeo@example.org"))
+        let expected = try XCTUnwrap(ISO8601DateFormatter().date(from: "2018-04-16T14:00:00Z"))
+        XCTAssertEqual(preview.route.timestamp, expected.timeIntervalSinceReferenceDate)
+    }
+
 }
