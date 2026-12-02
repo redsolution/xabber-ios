@@ -84,10 +84,11 @@ final class ExternalImageConsentButton: UIButton {
 
     func retryWhenProxyRecovers(for owner: String, retry: @escaping () -> Void) {
         onProxyRecovery = { changedOwner in
-            guard owner == changedOwner,
-                  PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: owner),
-                  let account = AccountManager.shared.find(for: owner),
-                  case .reachable = account.disco.privacyProxyAvailability else { return }
+            guard owner == changedOwner, let account = AccountManager.shared.find(for: owner) else { return }
+            if account.disco.privacyProxyDiscovery != .notAdvertised {
+                guard PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: owner),
+                      case .reachable = account.disco.privacyProxyAvailability else { return }
+            }
             retry()
         }
     }

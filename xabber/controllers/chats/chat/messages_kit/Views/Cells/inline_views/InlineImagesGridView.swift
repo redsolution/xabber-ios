@@ -311,8 +311,11 @@ class InlineImagesGridView: InlineAttachmentView {
     }
 
     private func retryUnavailableImagesThroughProxy() {
-        guard PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: mediaOwner),
-              case .reachable = AccountManager.shared.find(for: mediaOwner)?.disco.privacyProxyAvailability else { return }
+        guard let account = AccountManager.shared.find(for: mediaOwner) else { return }
+        if account.disco.privacyProxyDiscovery != .notAdvertised {
+            guard PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: mediaOwner),
+                  case .reachable = account.disco.privacyProxyAvailability else { return }
+        }
         for view in views where view.consentURL != nil || view.lastThumbnailError == .loadFailed {
             guard let url = view.consentURL ?? view.url else { continue }
             view.cancelThumbnailBinding()

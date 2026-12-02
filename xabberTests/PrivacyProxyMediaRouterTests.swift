@@ -7,6 +7,29 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
     private let external = URL(string: "https://files.example.org/photo.jpg?x=1&y=2")!
     private let resolved = URL(string: "https://proxy.example.net/service/proxy/files/123/")!
 
+    func testAbsentProxyLoadsMediaDirectlyWithoutConsent() async throws {
+        for policy in [CommonConfigManager.PrivacyProxyPolicy.never, .manual, .always, .payed] {
+            let router = PrivacyProxyMediaRouter(context: { _ in
+                .init(policy: policy, localEnabled: true, premium: true, endpoint: nil,
+                      trustedHosts: [], proxyNotAdvertised: true)
+            }, resolveExternal: { _, _ in
+                XCTFail("An unadvertised proxy must not be contacted")
+                throw URLError(.unsupportedURL)
+            })
+            XCTAssertFalse(router.imageRequiresConsent(external, owner: owner))
+            XCTAssertFalse(router.canRequestDirectImage(external, owner: owner))
+            XCTAssertFalse(router.restrictsRedirects(owner: owner))
+            let image = try await router.resolveImage(external, owner: owner)
+            let automatic = try await router.resolveAutomaticImage(external, owner: owner)
+            let sticker = try await router.resolveSticker(external, owner: owner)
+            let media = try await router.resolve(external, owner: owner)
+            XCTAssertEqual(image, external)
+            XCTAssertEqual(automatic, external)
+            XCTAssertEqual(sticker, external)
+            XCTAssertEqual(media, external)
+        }
+    }
+
     func testExternalImageConsentIsScopedAndBackgroundCannotUseIt() async throws {
         let router = makeRouter(policy: .never, enabled: false) { _, _ in
             XCTFail("Never must not contact the proxy")
@@ -212,6 +235,23 @@ final class PrivacyProxyMediaRouterTests: XCTestCase {
         XCTAssertFalse(PrivacyProxyMediaRouter.allowsRedirect(from: origin, to: URL(string: "https://proxy.example.net.evil/other")!))
         XCTAssertFalse(PrivacyProxyMediaRouter.allowsRedirect(from: origin, to: URL(string: "http://proxy.example.net/other")!))
         XCTAssertFalse(PrivacyProxyMediaRouter.allowsRedirect(from: origin, to: URL(string: "https://proxy.example.net:8080/other")!))
+    }
+
+    func testNotificationRoutesDirectlyOnlyForAccountWithoutAdvertisedProxy() throws {
+        let suite = "PrivacyProxyAbsent.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PrivacyProxyPushRouting(defaults: defaults)
+        store.publish(endpoint: nil, trustedHosts: [], owner: owner, proxyNotAdvertised: true)
+
+        XCTAssertFalse(store.needsProxy(owner: owner, policy: .always))
+        XCTAssertEqual(store.routeImage(external, owner: owner, policy: .always), external)
+        XCTAssertTrue(store.needsProxy(owner: "bob@example.com", policy: .always))
+        XCTAssertNil(store.routeImage(external, owner: "bob@example.com", policy: .always))
+
+        store.publish(endpoint: endpoint, trustedHosts: [], owner: owner)
+        XCTAssertTrue(store.needsProxy(owner: owner, policy: .always))
+        XCTAssertNil(store.routeImage(external, owner: owner, policy: .always))
     }
 
     func testNotificationUsesOnlyMatchingShortLivedProxyMapping() throws {

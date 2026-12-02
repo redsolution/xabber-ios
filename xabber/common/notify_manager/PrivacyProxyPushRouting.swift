@@ -13,6 +13,7 @@ struct PrivacyProxyPushRouting {
         let endpoint: URL?
         let trustedHosts: [String]
         var premiumExpires: Date?
+        var proxyNotAdvertised: Bool? = nil
         var mappings: [String: Mapping] = [:]
     }
 
@@ -27,17 +28,17 @@ struct PrivacyProxyPushRouting {
         self.defaults = defaults
     }
 
-    func publish(endpoint: URL?, trustedHosts: [String], owner: String) {
+    func publish(endpoint: URL?, trustedHosts: [String], owner: String, proxyNotAdvertised: Bool = false) {
         guard !owner.isEmpty else { return }
         Self.lock.lock()
         defer { Self.lock.unlock() }
         let previous = read(owner: owner)
         if let previous, previous.endpoint == endpoint,
-           previous.trustedHosts == trustedHosts {
+           previous.trustedHosts == trustedHosts, previous.proxyNotAdvertised == proxyNotAdvertised {
             return
         }
         let premiumExpires = previous?.premiumExpires
-        write(Snapshot(endpoint: endpoint, trustedHosts: trustedHosts, premiumExpires: premiumExpires), owner: owner)
+        write(Snapshot(endpoint: endpoint, trustedHosts: trustedHosts, premiumExpires: premiumExpires, proxyNotAdvertised: proxyNotAdvertised), owner: owner)
     }
 
     func publishPremiumExpiration(_ expiration: Date?, owner: String) {
@@ -70,6 +71,7 @@ struct PrivacyProxyPushRouting {
     }
 
     func needsProxy(owner: String, policy: CommonConfigManager.PrivacyProxyPolicy) -> Bool {
+        if read(owner: owner)?.proxyNotAdvertised == true { return false }
         switch policy {
         case .never: return false
         case .always: return true
@@ -90,7 +92,8 @@ struct PrivacyProxyPushRouting {
     func routeImage(
         _ url: URL, owner: String, policy: CommonConfigManager.PrivacyProxyPolicy, now: Date = Date()
     ) -> URL? {
-        route(
+        if read(owner: owner)?.proxyNotAdvertised == true { return url }
+        return route(
             url, owner: owner, allowsMapping: needsProxy(owner: owner, policy: policy),
             requiresPremium: policy == .payed, now: now
         )

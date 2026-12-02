@@ -967,6 +967,9 @@ class ServerDiscoManager: AbstractXMPPManager {
         Self.cloudDiscoveryDidConsumeTerminalTestingHandler?(terminal)
         if didChangePrivacyProxy {
             PrivacyProxyMediaRouter.shared.publishPushRouting(owner: owner)
+            DispatchQueue.main.async { [owner] in
+                NotificationCenter.default.post(name: .privacyProxyAvailabilityDidChange, object: nil, userInfo: ["owner": owner])
+            }
             if CommonConfigManager.shared.config.privacyProxyPolicy != .never {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
