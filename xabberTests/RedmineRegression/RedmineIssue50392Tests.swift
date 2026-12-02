@@ -1,4 +1,6 @@
 import XCTest
+import RealmSwift
+import XMPPFramework
 @testable import xabber
 
 final class RedmineIssue50392Tests: XCTestCase {
@@ -58,4 +60,82 @@ final class RedmineIssue50392Tests: XCTestCase {
         )
         XCTAssertEqual(repeatedPreview.body, firstPreview.body)
     }
+    func testSentCarbonPersistsOnceAsOutgoingWithoutUnread() throws {
+        let owner = "carbon50392@example.org"
+        let contact = "juliet@example.org"
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "Redmine50392-\(UUID())")
+        let realm = try WRealm.safe()
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        manager.unsubscribeReceiver()
+        defer {
+            manager.unsubscribeReceiver()
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let chat = LastChatsStorageItem()
+        chat.owner = owner
+        chat.jid = contact
+        chat.conversationType = .regular
+        chat.primary = LastChatsStorageItem.genPrimary(jid: contact, owner: owner, conversationType: .regular)
+        try realm.write { realm.add(chat) }
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let carbon = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(owner)/laptop' to='\(owner)/ios' type='chat'>
+          <sent xmlns='urn:xmpp:carbons:2'><forwarded xmlns='urn:xmpp:forward:0'>
+            <delay xmlns='urn:xmpp:delay' stamp='\(timestamp)'/>
+            <message xmlns='jabber:client' from='\(owner)/laptop' to='\(contact)/mobile' type='chat' id='carbon-50392'>
+              <body>Sent on another device</body>
+              <origin-id xmlns='urn:xmpp:sid:0' id='carbon-50392'/>
+              <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='archive-50392'/>
+            </message>
+          </forwarded></sent>
+        </message>
+        """)
+
+        manager.receiveCarbon(carbon)
+        _ = manager.storeMessagesNow()
+        realm.refresh()
+        let stored = try XCTUnwrap(realm.objects(MessageStorageItem.self).first)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 1)
+        XCTAssertEqual(stored.owner, owner)
+        XCTAssertEqual(stored.opponent, contact)
+        XCTAssertEqual(stored.body, "Sent on another device")
+        XCTAssertEqual(stored.messageId, "carbon-50392")
+        XCTAssertEqual(stored.archivedId, "archive-50392")
+        XCTAssertTrue(stored.outgoing)
+        XCTAssertFalse(stored.countsAsRuntimeUnread)
+        XCTAssertEqual(chat.unread, 0)
+
+        manager.receiveCarbon(carbon)
+        _ = manager.storeMessagesNow()
+        realm.refresh()
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 1)
+        XCTAssertEqual(chat.unread, 0)
+    }
+
+    func testFreshOutgoingMessageProducesNoLocalNotification() throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "Redmine50392-notification-\(UUID())")
+        defer { Realm.Configuration.defaultConfiguration = previousConfiguration }
+        let realm = try WRealm.safe()
+        let message = MessageStorageItem()
+        message.owner = "carbon50392@example.org"
+        message.opponent = "juliet@example.org"
+        message.messageId = "carbon-50392"
+        message.archivedId = "archive-50392"
+        message.body = "Sent on another device"
+        message.legacyBody = message.body
+        message.conversationType = .regular
+        message.date = Date()
+        message.sentDate = message.date
+        message.outgoing = true
+        message.isRead = false
+        message.displayAs = .text
+        var result: MessageStorageItem.SaveSideEffects?
+        try realm.write { result = message.applyMessagePersistence(in: realm) }
+        XCTAssertNotNil(result)
+        XCTAssertNil(result?.notification)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 1)
+    }
+
 }
