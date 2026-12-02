@@ -283,14 +283,9 @@ private func qualifiedMessageTagDate(_ element: DDXMLElement) throws -> Date {
 
 /// Direct qualified delivery clocks, for original stanzas and their actual receipt container.
 /// `by` identifies the annotator and does not determine whether a timestamp can be read.
-func qualifiedDeliveryMessageDate(_ container: DDXMLElement, owner _: String, matching: Date? = nil) throws -> Date? {
+func qualifiedDeliveryMessageDate(_ container: DDXMLElement, owner _: String) throws -> Date? {
     let dates = try SCEReceivePolicy.children(of: container, named: "time", xmlns: "https://xabber.com/protocol/delivery")
         .map(qualifiedMessageTagDate)
-    guard !dates.isEmpty else { return nil }
-    if let matching {
-        guard dates.contains(matching) else { throw QualifiedMessageDateError.invalid }
-        return matching
-    }
     return dates.first
 }
 
@@ -311,7 +306,7 @@ func getReceivedMessageDate(_ message: XMPPMessage, owner: String) -> Date? {
         } else {
             forwardedDate = nil
         }
-        let selected = try qualifiedDeliveryMessageDate(leaf, owner: owner, matching: forwardedDate) ?? forwardedDate
+        let selected = try qualifiedDeliveryMessageDate(leaf, owner: owner) ?? forwardedDate
         // Direct delays can describe a later offline delivery. Validate them,
         // while keeping the delivery/archive time when it exists.
         let directDelay = try singularDate(leaf, name: "delay", xmlns: "urn:xmpp:delay")

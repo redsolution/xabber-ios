@@ -68,18 +68,18 @@ final class ReceivedMessageDateAdmissionTests: XCTestCase {
         XCTAssertEqual(try queued().date, expectedDate)
     }
 
-    func testForwardedDelaySelectsMatchingDeliveryTimeRegardlessOfBy() throws {
+    func testForwardedDelayDoesNotOverrideFirstDeliveryTime() throws {
         let earlier = time(by: owner, stamp: "2026-10-20T07:59:59Z")
         let matching = time(by: peer)
         let wire = try carbon(sent: false, inner: message(extra: earlier + matching), forwarded: delay())
-        XCTAssertEqual(getReceivedMessageDate(wire, owner: owner), expectedDate)
+        XCTAssertEqual(getReceivedMessageDate(wire, owner: owner), try Omemo2PayloadCodec.timestamp("2026-10-20T07:59:59Z"))
     }
 
-    func testForwardedDelayWithoutMatchingDeliveryTimeIsRejected() throws {
+    func testForwardedDelayDifferentFromDeliveryTimeUsesDeliveryTime() throws {
         let wire = try carbon(sent: false,
                               inner: message(extra: time(by: peer, stamp: "2026-10-20T07:59:59Z")),
                               forwarded: delay())
-        XCTAssertNil(getReceivedMessageDate(wire, owner: owner))
+        XCTAssertEqual(getReceivedMessageDate(wire, owner: owner), try Omemo2PayloadCodec.timestamp("2026-10-20T07:59:59Z"))
     }
 
     func testDeliveryTimeIgnoresByAndParsesFractionalSeconds() throws {
