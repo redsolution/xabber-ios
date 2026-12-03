@@ -3372,7 +3372,13 @@ class XabberUploadManager: AbstractXMPPManager {
             return
         }
 
-        guard let generation = beginQuotaRefresh(context: context, completion: completion) else {
+        // A request already in flight may reflect the quota before the storage change.
+        let requiresNewRequest = force && reason == .storageSubscriptionChanged
+        guard let generation = beginQuotaRefresh(
+            context: context,
+            requiresNewRequest: requiresNewRequest,
+            completion: completion
+        ) else {
             return
         }
 
@@ -3487,23 +3493,26 @@ class XabberUploadManager: AbstractXMPPManager {
 
     private func beginQuotaRefresh(
         context: CloudStorageGalleryRequestContext,
+        requiresNewRequest: Bool,
         completion: ((CloudStorageQuotaRefreshResult) -> Void)?
     ) -> Int? {
         quotaRefreshLock.lock()
-        if isQuotaRefreshInFlight,
-           quotaRefreshInFlightContext == context {
-            if let completion = completion {
-                quotaRefreshCallbacks.append(completion)
-            }
+        let isSameContext = isQuotaRefreshInFlight && quotaRefreshInFlightContext == context
+        let supersededCallbacks = isSameContext ? [] : quotaRefreshCallbacks
+        if !isSameContext {
+            quotaRefreshCallbacks = []
+        }
+        if let completion {
+            quotaRefreshCallbacks.append(completion)
+        }
+        if isSameContext, !requiresNewRequest {
             quotaRefreshLock.unlock()
             return nil
         }
 
-        let supersededCallbacks = isQuotaRefreshInFlight ? quotaRefreshCallbacks : []
         quotaRefreshGeneration += 1
         isQuotaRefreshInFlight = true
         quotaRefreshInFlightContext = context
-        quotaRefreshCallbacks = completion.map { [$0] } ?? []
         let generation = quotaRefreshGeneration
         quotaRefreshLock.unlock()
 

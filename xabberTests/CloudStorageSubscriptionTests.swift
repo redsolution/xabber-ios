@@ -145,6 +145,45 @@ final class CloudStorageSubscriptionTests: XCTestCase {
         }
     }
 
+    func testNewStorageEntitlementRefreshesQuotaAndIdenticalReplayDoesNot() {
+        withSubscriptionRealm {
+            let coordinator = CloudStorageQuotaRefreshCoordinator.shared
+            let previousHandler = coordinator.refreshOwnerHandler
+            defer { coordinator.refreshOwnerHandler = previousHandler }
+            let storageID = "com_xabber_cloud_storage.50gb.monthly"
+            let expiry = Date(timeIntervalSinceNow: 3_600)
+            var refreshedOwners: [String] = []
+            coordinator.refreshOwnerHandler = { owner, reason, force, _ in
+                XCTAssertEqual(SubscribtionsManager.shared.getPurchasedProductIds(for: owner), [storageID])
+                XCTAssertEqual(reason, .storageSubscriptionChanged)
+                XCTAssertTrue(force)
+                refreshedOwners.append(owner)
+            }
+
+            save(storageID, expires: expiry)
+            XCTAssertEqual(refreshedOwners, [owner])
+
+            save(storageID, expires: expiry)
+            XCTAssertEqual(refreshedOwners, [owner])
+
+            save(storageID, expires: expiry.addingTimeInterval(3_600))
+            XCTAssertEqual(refreshedOwners, [owner, owner])
+        }
+    }
+
+    func testExpiredStorageEntitlementDoesNotRefreshQuota() {
+        withSubscriptionRealm {
+            let coordinator = CloudStorageQuotaRefreshCoordinator.shared
+            let previousHandler = coordinator.refreshOwnerHandler
+            defer { coordinator.refreshOwnerHandler = previousHandler }
+            coordinator.refreshOwnerHandler = { _, _, _, _ in
+                XCTFail("An expired storage entitlement must not request quota")
+            }
+
+            save("com_xabber_cloud_storage.100gb.yearly", expires: Date(timeIntervalSinceNow: -1))
+        }
+    }
+
     func testMixedAccountProductsKeepPremiumAndStorageInSeparatePlans() {
         withSubscriptionRealm {
             let manager = SubscribtionsManager.shared
@@ -222,12 +261,12 @@ final class CloudStorageSubscriptionTests: XCTestCase {
         test()
     }
 
-    private func save(_ productId: String) {
+    private func save(_ productId: String, expires: Date = Date(timeIntervalSinceNow: 3_600)) {
         XCTAssertTrue(SubscribtionsManager.shared.saveSubscriptionInfo(
             productId: productId,
             jid: owner,
             accountUUID: SubscribtionsManager.appAccountToken(for: owner).uuidString,
-            expires: Date(timeIntervalSinceNow: 3_600),
+            expires: expires,
             purchaseDate: Date(),
             transactionId: "storekit-\(productId)"
         ))

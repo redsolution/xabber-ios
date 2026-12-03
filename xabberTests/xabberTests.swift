@@ -41831,6 +41831,39 @@ final class CloudStorageQuotaRefreshTests: XCTestCase {
         wait(for: [first, second], timeout: 1)
     }
 
+    func testStoragePurchaseFetchesNewQuotaWithAPreviousRequestInFlight() throws {
+        seedQuota(quota: 100, total: 40, images: 20)
+        let manager = XabberUploadManager(withOwner: owner)
+        let originalRefresh = expectation(description: "the waiting caller receives the fresh quota result")
+        manager.refreshQuota(reason: .screenOpen) { result in
+            XCTAssertEqual(result, .success)
+            originalRefresh.fulfill()
+        }
+        CloudStorageQuotaRefreshCoordinator.shared.refreshOwnerHandler = { owner, reason, force, completion in
+            XCTAssertEqual(owner, self.owner)
+            XCTAssertEqual(reason, .storageSubscriptionChanged)
+            XCTAssertTrue(force)
+            manager.refreshQuota(reason: reason, force: force, completion: completion)
+        }
+        fakeClient.statsResponses = [.response(statusCode: 200, value: statsPayload(quota: 3_000, totalUsed: 40))]
+
+        XCTAssertTrue(SubscribtionsManager.shared.saveSubscriptionInfo(
+            productId: "com_xabber_cloud_storage.3gb.monthly",
+            jid: owner,
+            accountUUID: SubscribtionsManager.appAccountToken(for: owner).uuidString,
+            expires: Date(timeIntervalSinceNow: 3_600),
+            purchaseDate: Date(),
+            transactionId: "storage-purchase"
+        ))
+
+        XCTAssertEqual(fakeClient.statsBaseURLs, [basicGalleryURL, basicGalleryURL])
+        fakeClient.completeStats(.response(statusCode: 200, value: statsPayload(quota: 100, totalUsed: 40)))
+        wait(for: [originalRefresh], timeout: 1)
+
+        let item = try XCTUnwrap(try WRealm.safe().object(ofType: AccountQuotaStorageItem.self, forPrimaryKey: owner))
+        XCTAssertEqual(item.quotaBytes, 3_000)
+    }
+
     func testPremiumEntitlementNotificationTriggersOwnerScopedRefresh() {
         let expectation = expectation(description: "premium refresh")
         var calls: [(String, CloudStorageQuotaRefreshReason, Bool)] = []
@@ -41907,7 +41940,7 @@ final class CloudStorageQuotaRefreshTests: XCTestCase {
         XCTAssertEqual(fakeClient.statsCallCount, 1)
     }
 
-    func testConcurrentMediaReferencesRunOnlyOneSlotUntilFirstSlotCompletes() throws {
+    func testMediaReferencesRequestNextSlotAfterFirstUploadCompletes() throws {
         let firstURL = try makeTemporaryUploadFile(name: "first-sequential-slot.jpg", contents: Data("first".utf8))
         let secondURL = try makeTemporaryUploadFile(name: "second-sequential-slot.jpg", contents: Data("second".utf8))
         defer {
@@ -41917,24 +41950,53 @@ final class CloudStorageQuotaRefreshTests: XCTestCase {
         let primary = try seedUploadingMediaMessage(localFileURLs: [firstURL, secondURL])
         fakeClient.shouldHoldSlotResponses = true
         fakeClient.shouldHoldUploadResponses = true
+        let slots = [expectation(description: "first slot"), expectation(description: "second slot")]
+        let uploads = [expectation(description: "first upload"), expectation(description: "second upload")]
+        fakeClient.onSlotRequest = { count in
+            guard slots.indices.contains(count - 1) else {
+                XCTFail("Unexpected slot request \(count)")
+                return
+            }
+            slots[count - 1].fulfill()
+        }
+        fakeClient.onUploadRequest = { count in
+            guard uploads.indices.contains(count - 1) else {
+                XCTFail("Unexpected upload request \(count)")
+                return
+            }
+            uploads[count - 1].fulfill()
+        }
         let manager = XabberUploadManager(withOwner: owner)
+        let finished = expectation(description: "both uploads finished")
 
         manager.getFileData(message: primary, successCallback: {
-            XCTFail("Held uploads should not finish")
+            finished.fulfill()
         }, failCallback: {
-            XCTFail("Held uploads should not fail")
+            XCTFail("Uploads should succeed")
+            finished.fulfill()
         })
 
+        wait(for: [slots[0]], timeout: 1)
         XCTAssertEqual(fakeClient.slotCallCount, 1)
         XCTAssertEqual(fakeClient.pendingSlotCount, 1)
         XCTAssertEqual(fakeClient.uploadCallCount, 0)
 
         fakeClient.completeNextSlot(.response(statusCode: 200, value: [:]))
-
+        wait(for: [uploads[0]], timeout: 1)
         XCTAssertEqual(fakeClient.uploadCallCount, 1)
         XCTAssertEqual(fakeClient.pendingUploadCount, 1)
+        XCTAssertEqual(fakeClient.slotCallCount, 1)
+        XCTAssertEqual(fakeClient.pendingSlotCount, 0)
+
+        fakeClient.completeNextUpload(.response(statusCode: 200, value: uploadPayload(filename: firstURL.lastPathComponent)))
+        wait(for: [slots[1]], timeout: 1)
         XCTAssertEqual(fakeClient.slotCallCount, 2)
         XCTAssertEqual(fakeClient.pendingSlotCount, 1)
+
+        fakeClient.completeNextSlot(.response(statusCode: 200, value: [:]))
+        wait(for: [uploads[1]], timeout: 1)
+        fakeClient.completeNextUpload(.response(statusCode: 200, value: uploadPayload(filename: secondURL.lastPathComponent)))
+        wait(for: [finished], timeout: 1)
     }
 
     func testSlotTimeoutFallbackStartsUploadWithoutSlotRetry() {

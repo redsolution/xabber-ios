@@ -3023,11 +3023,27 @@ class SubscribtionsManager: NSObject {
             item.accountUUID = accountUUID
             item.expires = expires
             item.purchaseDate = purchaseDate
+            let isStorageSubscription = CloudStorageSubscriptionPlan.isStorageProduct(productId)
+            var storageEntitlementChanged = false
             try realm.write {
+                if isStorageSubscription {
+                    let previous = realm.object(ofType: SubsriptionInfoRealmStorage.self, forPrimaryKey: transactionId)
+                    storageEntitlementChanged = previous?.jid != jid
+                        || previous?.productId != productId
+                        || previous?.expires != expires
+                }
                 realm.add(item, update: .modified)
             }
-            if jid.isNotEmpty, expires > Date(), !CloudStorageSubscriptionPlan.isStorageProduct(productId) {
-                postPremiumEntitlementDidChange(for: jid)
+            if jid.isNotEmpty, expires > Date() {
+                if storageEntitlementChanged {
+                    CloudStorageQuotaRefreshCoordinator.shared.refresh(
+                        owner: jid,
+                        reason: .storageSubscriptionChanged,
+                        force: true
+                    )
+                } else if !isStorageSubscription {
+                    postPremiumEntitlementDidChange(for: jid)
+                }
             }
             return true
         } catch {
