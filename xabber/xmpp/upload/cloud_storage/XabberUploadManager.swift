@@ -122,6 +122,7 @@ enum CloudStorageQuotaRefreshReason: String {
     case foreground
     case galleryEndpointChanged
     case premiumEntitlementChanged
+    case storageSubscriptionChanged
     case preUploadValidation
     case screenOpen
     case uploadCompleted

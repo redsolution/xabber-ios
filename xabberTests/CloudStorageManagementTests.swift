@@ -49,7 +49,7 @@ final class CloudStorageManagementTests: XCTestCase {
             "images", "videos", "voice", "calls", "files", "avatars"
         ])
         XCTAssertEqual(categories.map(\.title), [
-            "Images", "Videos", "Voice", "Calls", "Files", "Avatars"
+            "Images", "Videos", "Voice messages", "Calls", "Files", "Avatars"
         ])
         XCTAssertEqual(categories.map(\.subtitle), [
             "Photos and pictures",

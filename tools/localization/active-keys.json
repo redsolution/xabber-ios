@@ -1551,7 +1551,7 @@
           "argumentCount": 0,
           "fallback": "Cloud Storage",
           "formatSignature": [],
-          "line": 500,
+          "line": 502,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -3319,7 +3319,7 @@
           "argumentCount": 0,
           "fallback": "Media Gallery",
           "formatSignature": [],
-          "line": 522,
+          "line": 528,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -5673,7 +5673,7 @@
           "argumentCount": 0,
           "fallback": "Select how much space you want to free up on your cloud storage:",
           "formatSignature": [],
-          "line": 69,
+          "line": 71,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController+TableViewDelegate.swift",
           "surfaces": [
@@ -12544,7 +12544,7 @@
           "argumentCount": 0,
           "fallback": "Avatars",
           "formatSignature": [],
-          "line": 85,
+          "line": 86,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -14192,7 +14192,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 70,
+          "line": 72,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController+TableViewDelegate.swift",
           "surfaces": [
@@ -14200,6 +14200,20 @@
           ],
           "symbol": "showConfirmationToDelete",
           "typeSafety": "typeUnchecked"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Cancel",
+          "formatSignature": [],
+          "line": 608,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStorageSubscriptionPlans",
+          "typeSafety": "typed"
         },
         {
           "api": "legacy",
@@ -22058,7 +22072,7 @@
           "argumentCount": 0,
           "fallback": "Calls",
           "formatSignature": [],
-          "line": 83,
+          "line": 84,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -22690,7 +22704,7 @@
           "argumentCount": 0,
           "fallback": "No voice messages",
           "formatSignature": [],
-          "line": 145,
+          "line": 146,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -24165,7 +24179,7 @@
           "argumentCount": 0,
           "fallback": "Invitation to incognito group",
           "formatSignature": [],
-          "line": 1099,
+          "line": 1109,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -24426,7 +24440,7 @@
           "argumentCount": 0,
           "fallback": "Invitation to private chat",
           "formatSignature": [],
-          "line": 1104,
+          "line": 1114,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -24481,7 +24495,7 @@
           "argumentCount": 0,
           "fallback": "Invitation to public group",
           "formatSignature": [],
-          "line": 1109,
+          "line": 1119,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -29121,7 +29135,7 @@
           "argumentCount": 0,
           "fallback": "Buy external storage space: 100 GB for $5.",
           "formatSignature": [],
-          "line": 427,
+          "line": 428,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29157,7 +29171,7 @@
           "argumentCount": 0,
           "fallback": "Upgrade to Premium to increase your cloud storage capacity and store more media.",
           "formatSignature": [],
-          "line": 434,
+          "line": 435,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29193,7 +29207,7 @@
           "argumentCount": 0,
           "fallback": "Account avatars",
           "formatSignature": [],
-          "line": 96,
+          "line": 97,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29229,7 +29243,7 @@
           "argumentCount": 0,
           "fallback": "Call recordings",
           "formatSignature": [],
-          "line": 94,
+          "line": 95,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29331,7 +29345,7 @@
           "argumentCount": 0,
           "fallback": "Documents and files",
           "formatSignature": [],
-          "line": 95,
+          "line": 96,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29367,7 +29381,7 @@
           "argumentCount": 0,
           "fallback": "Photos and pictures",
           "formatSignature": [],
-          "line": 91,
+          "line": 92,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29403,7 +29417,7 @@
           "argumentCount": 0,
           "fallback": "Video files",
           "formatSignature": [],
-          "line": 92,
+          "line": 93,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29829,7 +29843,7 @@
           "argumentCount": 0,
           "fallback": "Voice messages",
           "formatSignature": [],
-          "line": 93,
+          "line": 94,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29865,7 +29879,7 @@
           "argumentCount": 0,
           "fallback": "No call recordings",
           "formatSignature": [],
-          "line": 146,
+          "line": 147,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -29909,7 +29923,7 @@
               "width": null
             }
           ],
-          "line": 147,
+          "line": 148,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -30017,7 +30031,7 @@
           "argumentCount": 0,
           "fallback": "Basic Cloud Storage",
           "formatSignature": [],
-          "line": 163,
+          "line": 164,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -30233,7 +30247,7 @@
           "argumentCount": 0,
           "fallback": "Hosted",
           "formatSignature": [],
-          "line": 156,
+          "line": 157,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -30305,7 +30319,7 @@
           "argumentCount": 0,
           "fallback": "Premium Cloud Storage",
           "formatSignature": [],
-          "line": 164,
+          "line": 165,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -30385,7 +30399,7 @@
               "width": null
             }
           ],
-          "line": 57,
+          "line": 59,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController+TableViewDelegate.swift",
           "surfaces": [
@@ -30429,7 +30443,7 @@
           "argumentCount": 0,
           "fallback": "Free up space",
           "formatSignature": [],
-          "line": 68,
+          "line": 70,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController+TableViewDelegate.swift",
           "surfaces": [
@@ -30443,7 +30457,7 @@
           "argumentCount": 0,
           "fallback": "Free up space",
           "formatSignature": [],
-          "line": 531,
+          "line": 541,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -30479,7 +30493,7 @@
           "argumentCount": 0,
           "fallback": "Increase storage",
           "formatSignature": [],
-          "line": 426,
+          "line": 427,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -30493,7 +30507,7 @@
           "argumentCount": 0,
           "fallback": "Increase storage",
           "formatSignature": [],
-          "line": 433,
+          "line": 434,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -30529,7 +30543,7 @@
           "argumentCount": 0,
           "fallback": "Stored in Cloud Storage",
           "formatSignature": [],
-          "line": 376,
+          "line": 377,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -30573,7 +30587,7 @@
               "width": null
             }
           ],
-          "line": 187,
+          "line": 188,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -30625,7 +30639,7 @@
               "width": null
             }
           ],
-          "line": 189,
+          "line": 190,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -30652,6 +30666,268 @@
         }
       ],
       "key": "cloud_storage__premium__megabyte_plan_format",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "This subscription is already active.",
+          "formatSignature": [],
+          "line": 597,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStorageSubscriptionPlans",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "This subscription is already active.",
+          "formatSignature": [],
+          "line": 649,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStoragePurchaseOutcome",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "This subscription is already active."
+      },
+      "fallbacks": [
+        "This subscription is already active."
+      ],
+      "formatSignature": [],
+      "key": "cloud_storage__purchase__already_active",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Buy 3 GB",
+          "formatSignature": [],
+          "line": 521,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "currentInlineUpsellState",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Buy 3 GB"
+      },
+      "fallbacks": [
+        "Buy 3 GB"
+      ],
+      "formatSignature": [],
+      "key": "cloud_storage__purchase__buy_3_gb",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Couldn’t complete the purchase. Try again.",
+          "formatSignature": [],
+          "line": 656,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStoragePurchaseOutcome",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Couldn’t complete the purchase. Try again."
+      },
+      "fallbacks": [
+        "Couldn’t complete the purchase. Try again."
+      ],
+      "formatSignature": [],
+      "key": "cloud_storage__purchase__failed",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "format"
+      ],
+      "callsites": [
+        {
+          "api": "format",
+          "argumentCount": 1,
+          "fallback": "Monthly · %1$@",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
+          "line": 570,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStorageSubscriptionPlans",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Monthly · %1$@"
+      },
+      "fallbacks": [
+        "Monthly · %1$@"
+      ],
+      "formatSignature": [
+        {
+          "argument": 1,
+          "conversion": "@",
+          "flags": "",
+          "precision": null,
+          "width": null
+        }
+      ],
+      "key": "cloud_storage__purchase__monthly_price",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Your purchase is awaiting approval.",
+          "formatSignature": [],
+          "line": 645,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStoragePurchaseOutcome",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Your purchase is awaiting approval."
+      },
+      "fallbacks": [
+        "Your purchase is awaiting approval."
+      ],
+      "formatSignature": [],
+      "key": "cloud_storage__purchase__pending",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "format"
+      ],
+      "callsites": [
+        {
+          "api": "format",
+          "argumentCount": 1,
+          "fallback": "Yearly · %1$@",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
+          "line": 576,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStorageSubscriptionPlans",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Yearly · %1$@"
+      },
+      "fallbacks": [
+        "Yearly · %1$@"
+      ],
+      "formatSignature": [
+        {
+          "argument": 1,
+          "conversion": "@",
+          "flags": "",
+          "precision": null,
+          "width": null
+        }
+      ],
+      "key": "cloud_storage__purchase__yearly_price",
       "origins": [
         "sourceLiteral"
       ],
@@ -30705,7 +30981,7 @@
           "argumentCount": 0,
           "fallback": "Cloud Storage is unavailable.",
           "formatSignature": [],
-          "line": 753,
+          "line": 884,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -30719,7 +30995,7 @@
           "argumentCount": 0,
           "fallback": "Cloud Storage is unavailable.",
           "formatSignature": [],
-          "line": 756,
+          "line": 887,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -48987,7 +49263,7 @@
           "argumentCount": 0,
           "fallback": "Files",
           "formatSignature": [],
-          "line": 84,
+          "line": 85,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -56224,7 +56500,7 @@
           "argumentCount": 0,
           "fallback": "Images",
           "formatSignature": [],
-          "line": 80,
+          "line": 81,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -64540,7 +64816,8 @@
     },
     {
       "apis": [
-        "legacy"
+        "legacy",
+        "text"
       ],
       "callsites": [
         {
@@ -64556,6 +64833,20 @@
           ],
           "symbol": "present",
           "typeSafety": "typeUnchecked"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "OK",
+          "formatSignature": [],
+          "line": 663,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStoragePurchaseMessage",
+          "typeSafety": "typed"
         },
         {
           "api": "legacy",
@@ -64626,6 +64917,20 @@
           ],
           "symbol": "execute",
           "typeSafety": "typeUnchecked"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "OK",
+          "formatSignature": [],
+          "line": 34,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "viewDidLoad",
+          "typeSafety": "typed"
         }
       ],
       "english": {
@@ -66108,7 +66413,7 @@
           "argumentCount": 0,
           "fallback": "Too many unlock attempts. A local data wipe was started.",
           "formatSignature": [],
-          "line": 1308,
+          "line": 1309,
           "origin": "sourceLiteral",
           "path": "xabber/common/account_manager/AccountManager.swift",
           "surfaces": [
@@ -67173,7 +67478,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't refresh subscriptions. Showing fallback catalog.",
           "formatSignature": [],
-          "line": 1612,
+          "line": 1730,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67187,7 +67492,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't refresh subscriptions. Showing fallback catalog.",
           "formatSignature": [],
-          "line": 1646,
+          "line": 1764,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67223,7 +67528,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't load subscriptions. Please try again.",
           "formatSignature": [],
-          "line": 1613,
+          "line": 1731,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67237,7 +67542,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't load subscriptions. Please try again.",
           "formatSignature": [],
-          "line": 1647,
+          "line": 1765,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67702,6 +68007,20 @@
             "app"
           ],
           "symbol": "startPurchase",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Error",
+          "formatSignature": [],
+          "line": 30,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "viewDidLoad",
           "typeSafety": "typed"
         }
       ],
@@ -68712,6 +69031,20 @@
           "argumentCount": 0,
           "fallback": "Your subscription change has been submitted.",
           "formatSignature": [],
+          "line": 640,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStoragePurchaseOutcome",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Your subscription change has been submitted.",
+          "formatSignature": [],
           "line": 644,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/premium/PremiumSubscribtionViewController.swift",
@@ -68856,13 +69189,27 @@
           "argumentCount": 0,
           "fallback": "No subscriptions available right now.",
           "formatSignature": [],
-          "line": 1575,
+          "line": 1693,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "fetchProducts",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "No subscriptions available right now.",
+          "formatSignature": [],
+          "line": 590,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStorageSubscriptionPlans",
           "typeSafety": "typed"
         },
         {
@@ -69981,7 +70328,7 @@
               "width": null
             }
           ],
-          "line": 1407,
+          "line": 1417,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -70027,7 +70374,7 @@
           "argumentCount": 0,
           "fallback": "Somebody",
           "formatSignature": [],
-          "line": 1403,
+          "line": 1413,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -79182,7 +79529,7 @@
           "argumentCount": 0,
           "fallback": "Premium",
           "formatSignature": [],
-          "line": 1148,
+          "line": 1220,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -79238,7 +79585,7 @@
           "argumentCount": 0,
           "fallback": "Premium",
           "formatSignature": [],
-          "line": 157,
+          "line": 158,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -85884,7 +86231,7 @@
           "argumentCount": 0,
           "fallback": "Bad gateway: server error (502)",
           "formatSignature": [],
-          "line": 3296,
+          "line": 3297,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -85920,7 +86267,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be encrypted. Please try again.",
           "formatSignature": [],
-          "line": 3138,
+          "line": 3139,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -85934,7 +86281,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be encrypted. Please try again.",
           "formatSignature": [],
-          "line": 3150,
+          "line": 3151,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -85970,7 +86317,7 @@
           "argumentCount": 0,
           "fallback": "File upload failed. Please try again.",
           "formatSignature": [],
-          "line": 3186,
+          "line": 3187,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -85984,7 +86331,7 @@
           "argumentCount": 0,
           "fallback": "File upload failed. Please try again.",
           "formatSignature": [],
-          "line": 3239,
+          "line": 3240,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86020,7 +86367,7 @@
           "argumentCount": 0,
           "fallback": "File is too large",
           "formatSignature": [],
-          "line": 3295,
+          "line": 3296,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86056,7 +86403,7 @@
           "argumentCount": 0,
           "fallback": "Incorrect token: unauthorized by server",
           "formatSignature": [],
-          "line": 3293,
+          "line": 3294,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86092,7 +86439,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3112,
+          "line": 3113,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86106,7 +86453,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3162,
+          "line": 3163,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86120,7 +86467,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3260,
+          "line": 3261,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86156,7 +86503,7 @@
           "argumentCount": 0,
           "fallback": "Selected file has unsupported media metadata. Please choose it again.",
           "formatSignature": [],
-          "line": 3082,
+          "line": 3083,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86192,7 +86539,7 @@
           "argumentCount": 0,
           "fallback": "No file attached",
           "formatSignature": [],
-          "line": 3292,
+          "line": 3293,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86228,7 +86575,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3030,
+          "line": 3031,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86242,7 +86589,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3074,
+          "line": 3075,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86256,7 +86603,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3265,
+          "line": 3266,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86292,7 +86639,7 @@
           "argumentCount": 0,
           "fallback": "Quota exceeded",
           "formatSignature": [],
-          "line": 3294,
+          "line": 3295,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86328,7 +86675,7 @@
           "argumentCount": 0,
           "fallback": "Server unavailable",
           "formatSignature": [],
-          "line": 3297,
+          "line": 3298,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86364,7 +86711,7 @@
           "argumentCount": 0,
           "fallback": "Upload finished, but the message could not be updated. Please try again.",
           "formatSignature": [],
-          "line": 3227,
+          "line": 3228,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86400,7 +86747,7 @@
           "argumentCount": 0,
           "fallback": "Undefined upload error",
           "formatSignature": [],
-          "line": 3290,
+          "line": 3291,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -86414,7 +86761,7 @@
           "argumentCount": 0,
           "fallback": "Undefined upload error",
           "formatSignature": [],
-          "line": 3298,
+          "line": 3299,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -88566,7 +88913,7 @@
           "argumentCount": 0,
           "fallback": "Videos",
           "formatSignature": [],
-          "line": 81,
+          "line": 82,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -88658,7 +89005,7 @@
           "argumentCount": 0,
           "fallback": "Voice messages",
           "formatSignature": [],
-          "line": 82,
+          "line": 83,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -89393,6 +89740,56 @@
       ],
       "formatSignature": [],
       "key": "web_client__screen_about__block_4__header",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Could not sign in. Try again.",
+          "formatSignature": [],
+          "line": 651,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showStoragePurchaseOutcome",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Could not sign in. Try again.",
+          "formatSignature": [],
+          "line": 31,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "viewDidLoad",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Could not sign in. Try again."
+      },
+      "fallbacks": [
+        "Could not sign in. Try again."
+      ],
+      "formatSignature": [],
+      "key": "xabber_account__login__could_not_sign_in",
       "origins": [
         "sourceLiteral"
       ],
@@ -99544,9 +99941,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1928,
+    "activeKeys": 1935,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3470,
+    "catalogKeys": 3477,
     "catalogOnlyKeys": 1542,
     "computedFallbacks": 12,
     "directLookups": 0,

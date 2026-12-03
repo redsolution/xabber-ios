@@ -28,7 +28,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                 guard let token = token else {
                     let alert = UIAlertController(
                         title: L10n.text("premium__dialog__error_title", fallback: "Error"),
-                        message: L10n.text("xabber_account__login__error_auth_failed", fallback: "Could not sign in to Xabber Account. Please try again."),
+                        message: L10n.text("xabber_account__login__could_not_sign_in", fallback: "Could not sign in. Try again."),
                         preferredStyle: .alert
                     )
                     alert.addAction(UIAlertAction(title: L10n.text("ok", fallback: "OK"), style: .default))

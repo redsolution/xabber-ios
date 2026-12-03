@@ -704,6 +704,12 @@ cloud_storage__overview__increase_storage,Increase storage,Увеличить х
 cloud_storage__overview__stored_in_cloud_storage,Stored in Cloud Storage,Хранится в Cloud Storage,Stocké dans Cloud Storage,Guardado en Cloud Storage,مخزّن في Cloud Storage,存储在 Cloud Storage 中
 cloud_storage__premium__gigabyte_plan_format,%1$@ GB plan,Тариф на %1$@ ГБ,Forfait de %1$@ Go,Plan de %1$@ GB,خطة بسعة %1$@ غيغابايت,%1$@ GB 套餐
 cloud_storage__premium__megabyte_plan_format,%1$@ MB plan,Тариф на %1$@ МБ,Forfait de %1$@ Mo,Plan de %1$@ MB,خطة بسعة %1$@ ميغابايت,%1$@ MB 套餐
+cloud_storage__purchase__already_active,This subscription is already active.,Эта подписка уже действует.,Cet abonnement est déjà actif.,Esta suscripción ya está activa.,هذا الاشتراك نشط بالفعل.,此订阅已生效。
+cloud_storage__purchase__buy_3_gb,Buy 3 GB,Купить 3 ГБ,Acheter 3 Go,Comprar 3 GB,شراء 3 غيغابايت,购买 3 GB
+cloud_storage__purchase__failed,Couldn’t complete the purchase. Try again.,Не удалось завершить покупку. Попробуйте ещё раз.,Impossible de terminer l’achat. Réessayez.,No se pudo completar la compra. Inténtalo de nuevo.,تعذّر إتمام الشراء. حاول مرة أخرى.,无法完成购买。请重试。
+cloud_storage__purchase__monthly_price,Monthly · %1$@,Месяц · %1$@,Mensuel · %1$@,Mensual · %1$@,شهريًا · %1$@,每月 · %1$@
+cloud_storage__purchase__pending,Your purchase is awaiting approval.,Покупка ожидает подтверждения.,Votre achat est en attente d’approbation.,La compra está pendiente de aprobación.,عملية الشراء في انتظار الموافقة.,你的购买正在等待批准。
+cloud_storage__purchase__yearly_price,Yearly · %1$@,Год · %1$@,Annuel · %1$@,Anual · %1$@,سنويًا · %1$@,每年 · %1$@
 cloud_storage__quota__usage_accessibility_label,Cloud storage usage,Использование облачного хранилища,Utilisation du stockage cloud,Uso del almacenamiento en la nube,استخدام التخزين السحابي,云存储用量
 cloud_storage__text__cloud_storage_is_unavailable,Cloud Storage is unavailable.,Облачное хранилище недоступно.,Le Stockage cloud est indisponible.,El Almacenamiento en la nube no está disponible.,التخزين السحابي غير متاح.,云存储不可用。
 cloud_storage__voice__fallback_name,Audio message,Аудиосообщение,Message vocal,Mensaje de voz,رسالة صوتية,语音消息
@@ -4561,6 +4567,7 @@ web_client__screen_about__block_1__header,XMPP protocol,XMPP протокол,Pr
 web_client__screen_about__block_2__header,XMPP Extension Protocols,Протоколы расширения XMPP,Protocoles d'extension XMPP,Protocolos de extensión XMPP,بروتوكولات امتداد XMPP,XMPP 扩展协议
 web_client__screen_about__block_3__header,Developers,Разработчики,Développeurs,Desarrolladores,المطورون,开发者
 web_client__screen_about__block_4__header,Translators,Переводчики,Traducteurs,Traductores,المترجمون,翻译人员
+xabber_account__login__could_not_sign_in,Could not sign in. Try again.,Не удалось войти. Попробуйте ещё раз.,Connexion impossible. Réessayez.,No se pudo iniciar sesión. Inténtalo de nuevo.,تعذّر تسجيل الدخول. حاول مرة أخرى.,无法登录。请重试。
 xabber_developers,"%1$@ for Android was originally developed by Redsolution — an international software and services company currently based in Estonia. Since then, a number of individuals joined %1$@ as developers, testers and translators.
 Our goal is to create a stable, reliable, interoperable and user friendly ecosystem for instant messaging that does not rely on proprietary services and data silos. We welcome anyone who believes in open standards and free information interchange to take part in moving %1$@ forward.
 Follow us on Twitter and Github.","%1$@ для Android изначально разрабатывался Redsolution — международной компанией по разработке программного обеспечения и услуг, в настоящее время базирующейся в Эстонии. С тех пор некоторые люди присоединились к %1$@ в качестве разработчиков, тестировщиков и переводчиков.

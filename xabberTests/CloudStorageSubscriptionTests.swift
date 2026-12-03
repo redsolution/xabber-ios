@@ -1,0 +1,211 @@
+import RealmSwift
+import UIKit
+import XCTest
+@testable import xabber
+
+final class CloudStorageSubscriptionTests: XCTestCase {
+    private let owner = "storage-buyer@example.test"
+
+    @MainActor
+    func testOverviewShowsBuyButtonAndRoutesTapForViewedOwner() throws {
+        let controller = CloudStorageWithPurchaseSpy()
+        controller.jid = owner
+        controller.rebuildDatasource(supportsSubscriptions: true)
+
+        let row = try XCTUnwrap(controller.datasource[0].children.firstIndex { $0.key == "buy_3gb" })
+        let indexPath = IndexPath(row: row, section: 0)
+        let cell = controller.tableView(controller.tableView, cellForRowAt: indexPath)
+        XCTAssertEqual(cell.accessibilityIdentifier, "cloudStorage.buy3GB")
+        XCTAssertTrue(cell.accessibilityTraits.contains(.button))
+
+        controller.tableView(controller.tableView, didSelectRowAt: indexPath)
+        XCTAssertEqual(controller.purchaseOwner, owner)
+    }
+
+    @MainActor
+    func testOverviewHidesBuyButtonWhenSubscriptionsAreDisabled() {
+        let controller = CloudStorageViewController()
+        controller.jid = owner
+        controller.rebuildDatasource(supportsSubscriptions: false)
+
+        XCTAssertFalse(controller.datasource.flatMap(\.children).contains { $0.key == "buy_3gb" })
+    }
+
+    func testStorageCatalogUsesExactAppleIDsInBillingOrder() {
+        let catalog: [String: Any] = [
+            "results": [
+                [
+                    "group": "ios_storage",
+                    "prices": [
+                        ["price_id": "com_xabber_cloud_storage.3gb.yearly"],
+                        ["price_id": "com_xabber_cloud_storage.50gb.monthly"],
+                        ["price_id": "com_xabber_cloud_storage.3gb.monthly"]
+                    ]
+                ]
+            ]
+        ]
+
+        XCTAssertEqual(
+            SubscribtionsManager.cloudStoragePlans(in: catalog).map(\.rawValue),
+            ["com_xabber_cloud_storage.3gb.monthly", "com_xabber_cloud_storage.3gb.yearly"]
+        )
+    }
+
+    func testStorageCatalogDoesNotOfferPriceFromAnotherGroup() {
+        let catalog: [String: Any] = [
+            "results": [
+                [
+                    "group": "storage",
+                    "prices": [["price_id": "com_xabber_cloud_storage.3gb.monthly"]]
+                ],
+                [
+                    "group": "ios_storage",
+                    "prices": [["price_id": "com_xabber_cloud_storage.3gb.yearly"]]
+                ]
+            ]
+        ]
+
+        XCTAssertEqual(SubscribtionsManager.cloudStoragePlans(in: catalog), [.yearly])
+    }
+
+    func testStoragePurchasePreflightOnlyBlocksTheExactActivePlanForTheOwner() {
+        withSubscriptionRealm {
+            let manager = SubscribtionsManager.shared
+            save("com_xabber_premium_account.monthly")
+
+            let storageID = "com_xabber_cloud_storage.3gb.monthly"
+            XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(productId: storageID, jid: owner))
+
+            save(storageID)
+            XCTAssertTrue(manager.isDuplicateActiveSubscriptionPurchase(productId: storageID, jid: owner))
+            XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(productId: storageID, jid: "another@example.test"))
+            XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(
+                productId: "com_xabber_cloud_storage.3gb.yearly",
+                jid: owner
+            ))
+        }
+    }
+
+    func testStorageEntitlementDoesNotUnlockPremium() {
+        withSubscriptionRealm {
+            let manager = SubscribtionsManager.shared
+            save("com_xabber_cloud_storage.3gb.yearly")
+
+            XCTAssertFalse(manager.hasActiveSubsription(for: owner))
+            XCTAssertFalse(manager.subscriptionPresentationState(for: owner).hasActiveEntitlement)
+            XCTAssertNil(manager.getExpiresDate(for: owner))
+            XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(
+                productId: "com_xabber_premium_account.yearly",
+                jid: owner
+            ))
+            XCTAssertEqual(manager.getPurchasedProductIds(for: owner), ["com_xabber_cloud_storage.3gb.yearly"])
+        }
+    }
+
+    func testMixedAccountProductsKeepPremiumAndStorageInSeparatePlans() {
+        withSubscriptionRealm {
+            let manager = SubscribtionsManager.shared
+            let premiumID = "com_xabber_premium_account.monthly"
+            let storageID = "com_xabber_cloud_storage.3gb.yearly"
+
+            let snapshot = [
+                accountProduct(id: 1, productId: "com_xabber_premium_account", priceId: premiumID, group: "ios"),
+                accountProduct(id: 2, productId: "ios_add_quota_3", priceId: storageID, group: "ios_storage"),
+                accountProduct(id: 3, productId: "stripe_storage_3", priceId: "price_stripe_storage", group: "storage")
+            ]
+            XCTAssertEqual(manager.reconcileAccountProductsRefresh(snapshot, for: owner), true)
+            XCTAssertEqual(manager.getPurchasedProductIds(for: owner), [premiumID, storageID])
+            XCTAssertEqual(manager.subscriptionPresentationState(for: owner).activeProductId, premiumID)
+        }
+    }
+
+    func testPremiumRefreshKeepsStoreKitStorageRowWhileAwaitingBackend() {
+        withSubscriptionRealm {
+            let manager = SubscribtionsManager.shared
+            let storageID = "com_xabber_cloud_storage.3gb.monthly"
+            save(storageID)
+
+            let snapshot = [
+                accountProduct(id: 1, productId: "com_xabber_premium_account", priceId: "monthly", group: "ios")
+            ]
+            XCTAssertEqual(manager.reconcileAccountProductsRefresh(snapshot, for: owner), true)
+            XCTAssertTrue(manager.getPurchasedProductIds(for: owner).contains(storageID))
+        }
+    }
+
+    func testStorageOnlyResponseCannotReplacePremium() {
+        withSubscriptionRealm {
+            let manager = SubscribtionsManager.shared
+            let premiumID = "com_xabber_premium_account.monthly"
+            save(premiumID)
+
+            let snapshot = [
+                accountProduct(
+                    id: 2,
+                    productId: "ios_add_quota_3",
+                    priceId: "com_xabber_cloud_storage.3gb.yearly",
+                    group: "ios_storage"
+                )
+            ]
+            XCTAssertEqual(manager.reconcileAccountProductsRefresh(snapshot, for: owner), true)
+            XCTAssertEqual(manager.subscriptionPresentationState(for: owner).activeProductId, premiumID)
+        }
+    }
+
+    func testEmptySnapshotRemovesServerStorageGrantButKeepsStoreKitEvidence() {
+        withSubscriptionRealm {
+            let manager = SubscribtionsManager.shared
+            let localID = "com_xabber_cloud_storage.3gb.monthly"
+            let serverID = "com_xabber_cloud_storage.3gb.yearly"
+            save(localID)
+            let snapshot = [accountProduct(id: 2, productId: "ios_add_quota_3", priceId: serverID, group: "ios_storage")]
+
+            XCTAssertEqual(manager.reconcileAccountProductsRefresh(snapshot, for: owner), false)
+            XCTAssertEqual(manager.reconcileAccountProductsRefresh([[String: Any]](), for: owner), false)
+            XCTAssertEqual(manager.getPurchasedProductIds(for: owner), [localID])
+        }
+    }
+
+    private func withSubscriptionRealm(_ test: () -> Void) {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: UUID().uuidString)
+        let realm = try! WRealm.safe()
+        let gallery = AccountGalleryConfiguration(owner: owner)
+        defer {
+            try? realm.write { realm.deleteAll() }
+            gallery.clearPersistedState()
+            Realm.Configuration.defaultConfiguration = previous
+        }
+        test()
+    }
+
+    private func save(_ productId: String) {
+        XCTAssertTrue(SubscribtionsManager.shared.saveSubscriptionInfo(
+            productId: productId,
+            jid: owner,
+            accountUUID: SubscribtionsManager.appAccountToken(for: owner).uuidString,
+            expires: Date(timeIntervalSinceNow: 3_600),
+            purchaseDate: Date(),
+            transactionId: "storekit-\(productId)"
+        ))
+    }
+
+    private func accountProduct(id: Int, productId: String, priceId: String, group: String) -> [String: Any] {
+        [
+            "id": id,
+            "status": "active",
+            "quantity": 1,
+            "expires": Date(timeIntervalSinceNow: 3_600).XMPPFormattedDate,
+            "product_data": ["product_id": productId, "group": group],
+            "price_data": ["price_id": priceId]
+        ]
+    }
+}
+
+private final class CloudStorageWithPurchaseSpy: CloudStorageViewController {
+    private(set) var purchaseOwner: String?
+
+    override func openStorageSubscription() {
+        purchaseOwner = jid
+    }
+}

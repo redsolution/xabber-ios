@@ -19,6 +19,7 @@
 //
 
 import UIKit
+import StoreKit
 import CocoaLumberjack
 import RealmSwift
 import RxSwift
@@ -478,6 +479,7 @@ class CloudStorageViewController: BaseViewController {
     private var lastQuotaRefreshFailed: Bool = false
     private var quotaServiceAvailable: Bool = true
     private var gallerySwitcher: UISegmentedControl?
+    private(set) var isStoragePurchaseInProgress = false
 
     var bag: DisposeBag = DisposeBag()
 
@@ -515,13 +517,21 @@ class CloudStorageViewController: BaseViewController {
         return CloudStorageUpsellCardState.inlineState(hasActivePremium: hasActivePremium)
     }
 
-    func rebuildDatasource() {
+    private static var buyStorageTitle: String {
+        L10n.text("cloud_storage__purchase__buy_3_gb", fallback: "Buy 3 GB")
+    }
+
+    func rebuildDatasource(supportsSubscriptions: Bool = CommonConfigManager.shared.config.support_subscribtions) {
         datasource = []
 
-        datasource.append(Datasource(.text, title: "", children: [
+        var quotaRows = [
             Datasource(.text, title: "Media Gallery".localizeString(id: "account_media_gallery", arguments: []),
                        key: "quota_info")
-        ]))
+        ]
+        if supportsSubscriptions && jid.isNotEmpty {
+            quotaRows.append(Datasource(.button, title: Self.buyStorageTitle, key: "buy_3gb"))
+        }
+        datasource.append(Datasource(.text, title: "", children: quotaRows))
 
         datasource.append(Datasource(.text, title: "", children: [
             Datasource(.text, title: "", key: "category_grid")
@@ -531,6 +541,127 @@ class CloudStorageViewController: BaseViewController {
             Datasource(.button, title: L10n.text("cloud_storage__overview__free_up_space", fallback: "Free up space"),
                        key: "delete_files")
         ]))
+    }
+
+    func openStorageSubscription() {
+        guard CommonConfigManager.shared.config.support_subscribtions,
+              jid.isNotEmpty, !isStoragePurchaseInProgress, presentedViewController == nil else {
+            return
+        }
+
+        let owner = jid
+        setStoragePurchaseInProgress(true)
+        Task { [weak self] in
+            let products = (try? await SubscribtionsManager.shared.fetchCloudStorageProducts()) ?? []
+            guard let self else { return }
+            self.setStoragePurchaseInProgress(false)
+            guard self.isShowingStorage(for: owner), self.presentedViewController == nil else { return }
+            self.showStorageSubscriptionPlans(products, owner: owner)
+        }
+    }
+
+    private func showStorageSubscriptionPlans(_ products: [Product], owner: String) {
+        let activeIDs = SubscribtionsManager.shared.getPurchasedProductIds(for: owner)
+        let items = products.compactMap { product -> ActionSheetPresenter.Item? in
+            guard let plan = CloudStorageSubscriptionPlan(rawValue: product.id) else { return nil }
+            let title: String
+            switch plan {
+            case .monthly:
+                title = L10n.format(
+                    "cloud_storage__purchase__monthly_price",
+                    fallback: "Monthly · %1$@",
+                    arguments: [product.displayPrice]
+                )
+            case .yearly:
+                title = L10n.format(
+                    "cloud_storage__purchase__yearly_price",
+                    fallback: "Yearly · %1$@",
+                    arguments: [product.displayPrice]
+                )
+            }
+            return ActionSheetPresenter.Item(
+                destructive: false,
+                title: title,
+                value: product.id,
+                isEnabled: !activeIDs.contains(product.id)
+            )
+        }
+        guard !items.isEmpty else {
+            showStoragePurchaseMessage(L10n.text(
+                "premium_subscribtion__message__no_subscriptions_available_right_now",
+                fallback: "No subscriptions available right now."
+            ))
+            return
+        }
+        guard items.contains(where: { $0.isEnabled == true }) else {
+            showStoragePurchaseMessage(L10n.text(
+                "cloud_storage__purchase__already_active",
+                fallback: "This subscription is already active."
+            ))
+            return
+        }
+
+        ActionSheetPresenter().present(
+            in: self,
+            title: Self.buyStorageTitle,
+            message: nil,
+            cancel: L10n.text("cancel", fallback: "Cancel"),
+            values: items,
+            animated: true
+        ) { [weak self] productID in
+            guard let self, self.isShowingStorage(for: owner), !self.isStoragePurchaseInProgress,
+                  let product = products.first(where: { $0.id == productID }) else { return }
+
+            self.setStoragePurchaseInProgress(true)
+            SubscribtionsManager.shared.purchase(product: product, jid: owner) { [weak self] outcome in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.setStoragePurchaseInProgress(false)
+                    guard self.isShowingStorage(for: owner) else { return }
+                    self.showStoragePurchaseOutcome(outcome)
+                }
+            }
+        }
+    }
+
+    private func isShowingStorage(for owner: String) -> Bool {
+        jid == owner && viewIfLoaded?.window != nil && (navigationController?.topViewController ?? self) === self
+    }
+
+    private func setStoragePurchaseInProgress(_ inProgress: Bool) {
+        isStoragePurchaseInProgress = inProgress
+        tableView.reloadData()
+    }
+
+    private func showStoragePurchaseOutcome(_ outcome: SubscriptionPurchaseOutcome) {
+        let message: String
+        switch outcome {
+        case .submitted:
+            message = L10n.text(
+                "premium__purchase__change_submitted_message",
+                fallback: "Your subscription change has been submitted."
+            )
+        case .pending:
+            message = L10n.text("cloud_storage__purchase__pending", fallback: "Your purchase is awaiting approval.")
+        case .cancelled:
+            return
+        case .alreadyActive:
+            message = L10n.text("cloud_storage__purchase__already_active", fallback: "This subscription is already active.")
+        case .accountUnavailable:
+            message = L10n.text(
+                "xabber_account__login__could_not_sign_in",
+                fallback: "Could not sign in. Try again."
+            )
+        case .failed:
+            message = L10n.text("cloud_storage__purchase__failed", fallback: "Couldn’t complete the purchase. Try again.")
+        }
+        showStoragePurchaseMessage(message)
+    }
+
+    private func showStoragePurchaseMessage(_ message: String) {
+        let alert = UIAlertController(title: Self.buyStorageTitle, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: L10n.text("ok", fallback: "OK"), style: .default))
+        present(alert, animated: true)
     }
 
     private func galleryConfiguration() -> AccountGalleryConfiguration {

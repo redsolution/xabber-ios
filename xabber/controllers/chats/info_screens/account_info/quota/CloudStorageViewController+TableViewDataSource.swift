@@ -51,6 +51,26 @@ extension CloudStorageViewController: UITableViewDataSource {
                 }
             )
             return cell!
+        case "buy_3gb":
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            var content = cell.defaultContentConfiguration()
+            content.text = item.title
+            content.textProperties.color = isStoragePurchaseInProgress ? .secondaryLabel : tableView.tintColor
+            content.image = UIImage(systemName: "plus.circle")
+            cell.contentConfiguration = content
+            cell.accessibilityIdentifier = "cloudStorage.buy3GB"
+            cell.accessibilityTraits.insert(.button)
+
+            if isStoragePurchaseInProgress {
+                let spinner = UIActivityIndicatorView(style: .medium)
+                spinner.startAnimating()
+                cell.accessoryView = spinner
+                cell.selectionStyle = .none
+                cell.accessibilityTraits.insert(.notEnabled)
+            } else {
+                cell.accessoryType = .disclosureIndicator
+            }
+            return cell
         case "category_grid":
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: CloudStorageCategoryGridCell.cellName,
