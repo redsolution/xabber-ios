@@ -22,14 +22,20 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         super.viewDidLoad()
         setupNavigationBar()
 
-        if let expiresTs = CredentialsManager.getXabberAccountTokenExpire(for: self.owner),
-           expiresTs > Date().timeIntervalSince1970 {
-            setupAndLoadWebView()
-        } else {
-            let _ = XabberAccountManager.shared.requestToken(for: self.owner) { [weak self] token in
-                DispatchQueue.main.async {
-                    self?.setupAndLoadWebView()
+        XabberAccountManager.shared.prepareAccount(for: self.owner) { [weak self] token in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard let token = token else {
+                    let alert = UIAlertController(
+                        title: L10n.text("premium__dialog__error_title", fallback: "Error"),
+                        message: L10n.text("xabber_account__login__error_auth_failed", fallback: "Could not sign in to Xabber Account. Please try again."),
+                        preferredStyle: .alert
+                    )
+                    alert.addAction(UIAlertAction(title: L10n.text("ok", fallback: "OK"), style: .default))
+                    self.present(alert, animated: true)
+                    return
                 }
+                self.setupAndLoadWebView(token: token)
             }
         }
     }
@@ -60,8 +66,8 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         }
     }
 
-    private func setupAndLoadWebView() {
-        webView = createWebViewWithPreSavedLocalStorage()
+    private func setupAndLoadWebView(token: String) {
+        webView = createWebViewWithPreSavedLocalStorage(token: token)
         view.addSubview(webView)
 
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -87,7 +93,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         }
     }
 
-    private func createWebViewWithPreSavedLocalStorage() -> WKWebView {
+    private func createWebViewWithPreSavedLocalStorage(token: String) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.nonPersistent()
 
@@ -98,7 +104,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         )
         config.userContentController.addUserScript(clearScript)
 
-        let token = CredentialsManager.getXabberAccountToken(for: self.owner) ?? ""
         let data: [String: String] = [
             "token": token,
             "platform": "ios"

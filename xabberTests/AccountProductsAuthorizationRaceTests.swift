@@ -151,3 +151,115 @@ final class AccountProductsAuthorizationRaceTests: XCTestCase {
     }
 
 }
+
+final class XabberAccountProvisioningTests: XCTestCase {
+    func testExistingAccountDoesNotCreate() {
+        var methods: [String] = []
+        let provisioner = XabberAccountProvisioner { method, completion in
+            methods.append(method)
+            completion(200, nil)
+        }
+        var succeeded = false
+        provisioner.prepare { succeeded = $0 }
+        XCTAssertTrue(succeeded)
+        XCTAssertEqual(methods, ["GET"])
+    }
+
+    func testMissingAccountCreatesOnce() {
+        var methods: [String] = []
+        let provisioner = XabberAccountProvisioner { method, completion in
+            methods.append(method)
+            if methods.count == 1 { completion(404, "Account does not exist") }
+            else if method == "POST" { completion(201, nil) }
+            else { completion(200, nil) }
+        }
+        var succeeded = false
+        provisioner.prepare { succeeded = $0 }
+        XCTAssertTrue(succeeded)
+        XCTAssertEqual(methods, ["GET", "POST", "GET"])
+    }
+
+    func testUnrelated404DoesNotCreate() {
+        var methods: [String] = []
+        let provisioner = XabberAccountProvisioner { method, completion in
+            methods.append(method)
+            completion(404, "Not found.")
+        }
+        var succeeded = true
+        provisioner.prepare { succeeded = $0 }
+        XCTAssertFalse(succeeded)
+        XCTAssertEqual(methods, ["GET"])
+    }
+
+    func testFailedCreationIsNotRetried() {
+        var methods: [String] = []
+        let provisioner = XabberAccountProvisioner { method, completion in
+            methods.append(method)
+            if method == "GET" { completion(404, "Account does not exist") }
+            else { completion(500, nil) }
+        }
+        var succeeded = true
+        provisioner.prepare { succeeded = $0 }
+        XCTAssertFalse(succeeded)
+        XCTAssertEqual(methods, ["GET", "POST"])
+    }
+    func testUnauthorizedNeverCreatesAccount() {
+        var methods: [String] = []
+        let provisioner = XabberAccountProvisioner { method, completion in
+            methods.append(method)
+            completion(401, nil)
+        }
+        var succeeded = true
+        provisioner.prepare { succeeded = $0 }
+        XCTAssertFalse(succeeded)
+        XCTAssertEqual(methods, ["GET"])
+    }
+
+    func testConcurrentCreationIsVerifiedWithoutRepeatingPost() {
+        var methods: [String] = []
+        let provisioner = XabberAccountProvisioner { method, completion in
+            methods.append(method)
+            if methods.count == 1 { completion(404, "Account does not exist") }
+            else if method == "POST" { completion(400, nil) }
+            else { completion(200, nil) }
+        }
+        var succeeded = false
+        provisioner.prepare { succeeded = $0 }
+        XCTAssertTrue(succeeded)
+        XCTAssertEqual(methods, ["GET", "POST", "GET"])
+    }
+
+    func testUnboundSubscriptionKeepsFirstAccountAfterReordering() {
+        let suite = "XabberUnboundSubscriptionTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(SubscribtionsManager.unboundSubscriptionOwner(originalID: "42", orderedAccounts: ["first@example.test", "second@example.test"], defaults: defaults), "first@example.test")
+        XCTAssertEqual(SubscribtionsManager.unboundSubscriptionOwner(originalID: "42", orderedAccounts: ["second@example.test", "first@example.test"], defaults: defaults), "first@example.test")
+    }
+
+    func testUnboundSubscriptionWaitsWhenNoAccountExists() {
+        let suite = "XabberUnboundSubscriptionTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertNil(SubscribtionsManager.unboundSubscriptionOwner(originalID: "42", orderedAccounts: [], defaults: defaults))
+        XCTAssertEqual(SubscribtionsManager.unboundSubscriptionOwner(originalID: "42", orderedAccounts: ["first@example.test"], defaults: defaults), "first@example.test")
+    }
+
+    func testRemovingOwnerClearsOnlyItsUnboundAssignments() {
+        let suite = "XabberUnboundSubscriptionTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        _ = SubscribtionsManager.unboundSubscriptionOwner(originalID: "1", orderedAccounts: ["first@example.test"], defaults: defaults)
+        _ = SubscribtionsManager.unboundSubscriptionOwner(originalID: "2", orderedAccounts: ["second@example.test"], defaults: defaults)
+        SubscribtionsManager.removeUnboundSubscriptionOwners(for: "first@example.test", defaults: defaults)
+        XCTAssertEqual(SubscribtionsManager.unboundSubscriptionOwner(originalID: "1", orderedAccounts: ["second@example.test"], defaults: defaults), "second@example.test")
+        XCTAssertEqual(SubscribtionsManager.unboundSubscriptionOwner(originalID: "2", orderedAccounts: ["first@example.test"], defaults: defaults), "second@example.test")
+    }
+
+    func testCurrentAccountMustMatchSelectedOwner() {
+        XCTAssertTrue(XabberAccountManager.accountResponseMatchesOwner(["jid": "ALICE@example.test"], owner: "alice@example.test"))
+        XCTAssertFalse(XabberAccountManager.accountResponseMatchesOwner(["jid": "bob@example.test"], owner: "alice@example.test"))
+        XCTAssertFalse(XabberAccountManager.accountResponseMatchesOwner(nil, owner: "alice@example.test"))
+    }
+
+}

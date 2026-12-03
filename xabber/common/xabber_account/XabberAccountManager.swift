@@ -10,6 +10,35 @@ import Alamofire
 import XMPPFramework
 import CocoaLumberjack
 
+/// Ensures a Services account exists without treating unrelated 404s as consent to create.
+final class XabberAccountProvisioner {
+    typealias Request = (String, @escaping (Int?, String?) -> Void) -> Void
+    private let request: Request
+
+    init(request: @escaping Request) { self.request = request }
+
+    func prepare(completion: @escaping (Bool) -> Void) {
+        request("GET") { [request] status, detail in
+            if let status = status, (200..<300).contains(status) {
+                completion(true)
+            } else if status == 404 && detail == "Account does not exist" {
+                request("POST") { status, _ in
+                    if let status = status, (200..<300).contains(status) || status == 400 {
+                        // Verify creation, including a concurrent create by another client.
+                        request("GET") { status, _ in
+                            completion(status.map { (200..<300).contains($0) } ?? false)
+                        }
+                    } else {
+                        completion(false)
+                    }
+                }
+            } else {
+                completion(false)
+            }
+        }
+    }
+}
+
 class XabberAccountManager: NSObject {
     open class var shared: XabberAccountManager {
         struct XabberAccountManagerSingleton {
@@ -157,6 +186,92 @@ class XabberAccountManager: NSObject {
         }
     }
     
+    private let provisioningLock = NSLock()
+    private var provisioningCallbacks: [String: [(String?) -> Void]] = [:]
+
+    /// Coalesces concurrent account preparation for the same XMPP owner.
+    func prepareAccount(for account: String, completion: @escaping (String?) -> Void) {
+        guard let owner = XMPPJID(string: account)?.bare, !owner.isEmpty else {
+            completion(nil)
+            return
+        }
+        let key = owner.lowercased()
+        provisioningLock.lock()
+        if provisioningCallbacks[key] != nil {
+            provisioningCallbacks[key]?.append(completion)
+            provisioningLock.unlock()
+            return
+        }
+        provisioningCallbacks[key] = [completion]
+        provisioningLock.unlock()
+
+        let finish: (String?) -> Void = { [weak self] token in
+            guard let self = self else { return }
+            self.provisioningLock.lock()
+            let callbacks = self.provisioningCallbacks.removeValue(forKey: key) ?? []
+            self.provisioningLock.unlock()
+            callbacks.forEach { $0(token) }
+        }
+        let start: (String) -> Void = { [weak self] token in
+            self?.provisionAccount(owner: owner, token: token, mayRefresh: true, completion: finish)
+        }
+        if let token = token(for: owner), !token.isEmpty {
+            start(token)
+        } else {
+            requestToken(for: owner) { token in
+                guard let token = token, !token.isEmpty else { finish(nil); return }
+                start(token)
+            }
+        }
+    }
+
+    static func accountResponseMatchesOwner(_ body: [String: Any]?, owner: String) -> Bool {
+        guard let jid = body?["jid"] as? String else { return false }
+        return jid.caseInsensitiveCompare(owner) == .orderedSame
+    }
+
+    private func provisionAccount(owner: String, token: String, mayRefresh: Bool,
+                                  completion: @escaping (String?) -> Void) {
+        let base = CommonConfigManager.shared.config.xabber_account_api_url
+        var rejectedToken = false
+        let provisioner = XabberAccountProvisioner { method, callback in
+            let path = method == "GET" ? "api/v1/accounts/current/" : "api/v1/accounts/create/"
+            guard let url = URL(string: base + path), url.scheme?.lowercased() == "https",
+                  url.host == URL(string: base)?.host else {
+                callback(nil, nil)
+                return
+            }
+            AF.request(url, method: method == "GET" ? .get : .post,
+                       headers: HTTPHeaders(["Authorization": "Bearer \(token)"]))
+                .responseJSON { response in
+                    let status = response.response?.statusCode
+                    if method == "GET" && status == 401 { rejectedToken = true }
+                    let body = response.value as? [String: Any]
+                    if method == "GET", let status = status, (200..<300).contains(status) {
+                        guard Self.accountResponseMatchesOwner(body, owner: owner) else {
+                            callback(nil, nil)
+                            return
+                        }
+                    }
+                    callback(status, body?["detail"] as? String)
+                }
+        }
+        provisioner.prepare { [weak self] success in
+            guard let self = self else { completion(nil); return }
+            if success { completion(token); return }
+            if rejectedToken && mayRefresh {
+                self.clearToken(for: owner)
+                self.requestToken(for: owner) { newToken in
+                    guard let newToken = newToken, !newToken.isEmpty else { completion(nil); return }
+                    self.provisionAccount(owner: owner, token: newToken, mayRefresh: false, completion: completion)
+                }
+            } else {
+                DDLogInfo("ACCOUNT_API_AUTH event=account_provisioning outcome=failed")
+                completion(nil)
+            }
+        }
+    }
+
     private let tokenRequestTimeout: TimeInterval = 15
     private let tokenCorrelationStore = TokenCorrelationStore()
 

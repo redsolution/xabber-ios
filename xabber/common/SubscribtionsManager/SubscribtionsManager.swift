@@ -992,6 +992,51 @@ class SubscribtionsManager: NSObject {
         self.restoreSubscriptions()
     }
 
+    private static let unboundSubscriptionOwnerLock = NSLock()
+    private static let unboundSubscriptionOwnersKey = "xabber.unboundAppleSubscriptionOwners"
+
+    static func unboundSubscriptionOwner(
+        originalID: String,
+        orderedAccounts: [String],
+        defaults: UserDefaults = .standard
+    ) -> String? {
+        unboundSubscriptionOwnerLock.lock()
+        defer { unboundSubscriptionOwnerLock.unlock() }
+        var owners = defaults.dictionary(forKey: unboundSubscriptionOwnersKey) as? [String: String] ?? [:]
+        if let existing = owners[originalID], !existing.isEmpty { return existing }
+        guard let owner = orderedAccounts.first(where: { !$0.isEmpty }) else { return nil }
+        owners[originalID] = owner
+        defaults.set(owners, forKey: unboundSubscriptionOwnersKey)
+        return owner
+    }
+
+    static func removeUnboundSubscriptionOwners(for owner: String, defaults: UserDefaults = .standard) {
+        unboundSubscriptionOwnerLock.lock()
+        defer { unboundSubscriptionOwnerLock.unlock() }
+        let owners = defaults.dictionary(forKey: unboundSubscriptionOwnersKey) as? [String: String] ?? [:]
+        defaults.set(owners.filter { $0.value.caseInsensitiveCompare(owner) != .orderedSame }, forKey: unboundSubscriptionOwnersKey)
+    }
+
+    private static func storedUnboundSubscriptionOwner(originalID: String) -> String? {
+        unboundSubscriptionOwnerLock.lock()
+        defer { unboundSubscriptionOwnerLock.unlock() }
+        return (UserDefaults.standard.dictionary(forKey: unboundSubscriptionOwnersKey) as? [String: String])?[originalID]
+    }
+
+    private func localOwnerForUnboundSubscription(originalID: String) -> String? {
+        do {
+            let realm = try WRealm.safe()
+            let accounts = realm.objects(AccountStorageItem.self)
+                .filter("enabled == true")
+                .sorted(byKeyPath: "order", ascending: true)
+                .map { $0.jid }
+            return Self.unboundSubscriptionOwner(originalID: originalID, orderedAccounts: Array(accounts))
+        } catch {
+            DDLogError("SubscribtionsManager: could not resolve unbound Apple subscription owner")
+            return nil
+        }
+    }
+
     static func appAccountToken(for jid: String) -> UUID {
         return jid.uuid()
     }
@@ -1689,7 +1734,16 @@ class SubscribtionsManager: NSObject {
             return false
         }
 
-        checkXMPPAccountState(jid: jid)
+        // Startup restore may precede loading the XMPP owner for a verified transaction.
+        restoreSubscriptions()
+        if hasActiveSubsription(for: jid) {
+            XabberAccountManager.shared.prepareAccount(for: jid) { [weak self] token in
+                guard token != nil else { return }
+                self?.checkXMPPAccountState(jid: jid)
+            }
+        } else {
+            checkXMPPAccountState(jid: jid)
+        }
         return true
     }
 
@@ -1990,75 +2044,70 @@ class SubscribtionsManager: NSObject {
         )
 
         guard let purchaseJid = jid, purchaseJid.isNotEmpty else {
-            logSubscriptionDiagnostic(
-                event: .purchasePreflightCompleted,
-                attemptID: attemptID,
-                source: .purchase,
-                productID: id,
-                outcome: .proceed,
-                reason: .accountContextUnavailable,
-                accountBinding: accountBinding
-            )
-            performStoreKitPurchase(
-                product: product,
-                accountUUID: accountUUID,
-                jid: jid,
-                diagnosticAttemptID: attemptID,
-                callback: callback
-            )
+            callback?(false, nil)
             return
         }
-
-        checkXMPPAccountState(
-            jid: purchaseJid,
-            diagnosticAttemptID: attemptID,
-            diagnosticSource: .purchase,
-            diagnosticProductID: id
-        ) { [weak self] hasActiveEntitlement in
-            guard let self = self else {
+        let ownerAccountUUID = Self.appAccountToken(for: purchaseJid).uuidString
+        guard accountUUID == nil || accountUUID?.lowercased() == ownerAccountUUID.lowercased() else {
+            callback?(false, nil)
+            return
+        }
+        XabberAccountManager.shared.prepareAccount(for: purchaseJid) { [weak self] token in
+            guard let self = self, token != nil else {
+                callback?(false, nil)
+                return
+            }
+            self.checkXMPPAccountState(
+                jid: purchaseJid,
+                diagnosticAttemptID: attemptID,
+                diagnosticSource: .purchase,
+                diagnosticProductID: id
+            ) { [weak self] hasActiveEntitlement in
+                guard let self = self else {
+                    logSubscriptionDiagnostic(
+                        event: .purchasePreflightCompleted,
+                        attemptID: attemptID,
+                        source: .purchase,
+                        productID: id,
+                        outcome: .error,
+                        reason: .managerDeallocated,
+                        accountBinding: accountBinding,
+                        entitlementActive: hasActiveEntitlement
+                    )
+                    callback?(false, nil)
+                    return
+                }
+                if self.premiumPurchasePreflightDecision(targetProductId: id, jid: purchaseJid) == .blockDuplicateActivePlan {
+                    logSubscriptionDiagnostic(
+                        event: .purchasePreflightCompleted,
+                        attemptID: attemptID,
+                        source: .purchase,
+                        productID: id,
+                        outcome: .blocked,
+                        reason: .backendDuplicateActivePlan,
+                        accountBinding: accountBinding,
+                        entitlementActive: true
+                    )
+                    callback?(false, nil)
+                    return
+                }
                 logSubscriptionDiagnostic(
                     event: .purchasePreflightCompleted,
                     attemptID: attemptID,
                     source: .purchase,
                     productID: id,
-                    outcome: .error,
-                    reason: .managerDeallocated,
+                    outcome: .proceed,
                     accountBinding: accountBinding,
                     entitlementActive: hasActiveEntitlement
                 )
-                callback?(false, nil)
-                return
-            }
-            if self.premiumPurchasePreflightDecision(targetProductId: id, jid: purchaseJid) == .blockDuplicateActivePlan {
-                logSubscriptionDiagnostic(
-                    event: .purchasePreflightCompleted,
-                    attemptID: attemptID,
-                    source: .purchase,
-                    productID: id,
-                    outcome: .blocked,
-                    reason: .backendDuplicateActivePlan,
-                    accountBinding: accountBinding,
-                    entitlementActive: true
+                self.performStoreKitPurchase(
+                    product: product,
+                    accountUUID: ownerAccountUUID,
+                    jid: purchaseJid,
+                    diagnosticAttemptID: attemptID,
+                    callback: callback
                 )
-                callback?(false, nil)
-                return
             }
-            logSubscriptionDiagnostic(
-                event: .purchasePreflightCompleted,
-                attemptID: attemptID,
-                source: .purchase,
-                productID: id,
-                outcome: .proceed,
-                accountBinding: accountBinding,
-                entitlementActive: hasActiveEntitlement
-            )
-            self.performStoreKitPurchase(
-                product: product,
-                accountUUID: accountUUID,
-                jid: purchaseJid,
-                diagnosticAttemptID: attemptID,
-                callback: callback
-            )
         }
     }
 
@@ -2246,6 +2295,9 @@ class SubscribtionsManager: NSObject {
         diagnosticSource: SubscriptionDiagnosticEvent.Source = .transactionUpdates
     ) async -> Bool {
         let transactionId = "\(transaction.id)"
+        let terminalAccountUUID = transaction.appAccountToken?.uuidString
+            ?? Self.storedUnboundSubscriptionOwner(originalID: "\(transaction.originalID)")
+                .map { Self.appAccountToken(for: $0).uuidString }
         let expirationState: SubscriptionDiagnosticEvent.ExpirationState
         if let expiration = transaction.expirationDate {
             expirationState = expiration > Date() ? .active : .expired
@@ -2268,7 +2320,7 @@ class SubscribtionsManager: NSObject {
             let removed = handleTerminalSubscriptionRemoval(
                 transactionId: transactionId,
                 productId: transaction.productID,
-                accountUUID: transaction.appAccountToken?.uuidString,
+                accountUUID: terminalAccountUUID,
                 fallbackJid: fallbackJid
             )
             logSubscriptionDiagnostic(
@@ -2300,7 +2352,7 @@ class SubscribtionsManager: NSObject {
             let removed = handleTerminalSubscriptionRemoval(
                 transactionId: transactionId,
                 productId: transaction.productID,
-                accountUUID: transaction.appAccountToken?.uuidString,
+                accountUUID: terminalAccountUUID,
                 fallbackJid: fallbackJid
             )
             logSubscriptionDiagnostic(
@@ -2332,7 +2384,7 @@ class SubscribtionsManager: NSObject {
             let removed = handleTerminalSubscriptionRemoval(
                 transactionId: transactionId,
                 productId: transaction.productID,
-                accountUUID: transaction.appAccountToken?.uuidString,
+                accountUUID: terminalAccountUUID,
                 fallbackJid: fallbackJid
             )
             logSubscriptionDiagnostic(
@@ -2349,31 +2401,27 @@ class SubscribtionsManager: NSObject {
             return removed
         }
 
-        guard let transactionToken = transaction.appAccountToken?.uuidString else {
-            logSubscriptionDiagnostic(
-                event: .transactionEvaluated,
-                attemptID: diagnosticAttemptID,
-                source: diagnosticSource,
-                productID: transaction.productID,
-                outcome: .rejected,
-                reason: .missingAccountBinding,
-                accountBinding: .missing,
-                expirationState: .active,
-                entitlementActive: false,
-                persisted: false
-            )
-            return false
+        let resolvedJid: String?
+        let transactionToken: String
+        if let appleToken = transaction.appAccountToken?.uuidString {
+            transactionToken = appleToken
+            resolvedJid = self.resolvedJid(forAccountUUID: appleToken, fallbackJid: fallbackJid)
+        } else if let localOwner = localOwnerForUnboundSubscription(originalID: "\(transaction.originalID)") {
+            resolvedJid = localOwner
+            transactionToken = Self.appAccountToken(for: localOwner).uuidString
+            DDLogInfo("SUBSCRIPTION_DIAGNOSTICS event=unbound_subscription_local_owner outcome=assigned")
+        } else {
+            resolvedJid = nil
+            transactionToken = ""
         }
-
-        let jid = resolvedJid(forAccountUUID: transactionToken, fallbackJid: fallbackJid)
-        guard let resolvedJid = jid else {
+        guard let resolvedJid = resolvedJid else {
             logSubscriptionDiagnostic(
                 event: .transactionEvaluated,
                 attemptID: diagnosticAttemptID,
                 source: diagnosticSource,
                 productID: transaction.productID,
                 outcome: .rejected,
-                reason: .unknownAccountBinding,
+                reason: transaction.appAccountToken == nil ? .missingAccountBinding : .unknownAccountBinding,
                 accountBinding: .unresolved,
                 expirationState: .active,
                 entitlementActive: false,
@@ -2441,7 +2489,9 @@ class SubscribtionsManager: NSObject {
             entitlementActive: true,
             persisted: true
         )
-        Self.startBoundedAccountProductsRefresh(
+        XabberAccountManager.shared.prepareAccount(for: jid) { [weak self] token in
+            guard let self = self, token != nil else { return }
+            Self.startBoundedAccountProductsRefresh(
             jid: jid,
             refresh: { [weak self] jid in
                 guard let self,
@@ -2461,7 +2511,8 @@ class SubscribtionsManager: NSObject {
             schedule: { delay, work in
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
             }
-        )
+            )
+        }
     }
 
     func hasActiveSubsription(for jid: String? = nil) -> Bool {
