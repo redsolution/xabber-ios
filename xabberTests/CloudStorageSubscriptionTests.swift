@@ -7,65 +7,104 @@ final class CloudStorageSubscriptionTests: XCTestCase {
     private let owner = "storage-buyer@example.test"
 
     @MainActor
-    func testOverviewShowsBuyButtonAndRoutesTapForViewedOwner() throws {
+    func testOverviewOffersAllStorageSizesAndRoutesTapsForViewedOwner() throws {
         let controller = CloudStorageWithPurchaseSpy()
         controller.jid = owner
         controller.rebuildDatasource(supportsSubscriptions: true)
 
-        let row = try XCTUnwrap(controller.datasource[0].children.firstIndex { $0.key == "buy_3gb" })
-        let indexPath = IndexPath(row: row, section: 0)
-        let cell = controller.tableView(controller.tableView, cellForRowAt: indexPath)
-        XCTAssertEqual(cell.accessibilityIdentifier, "cloudStorage.buy3GB")
-        XCTAssertTrue(cell.accessibilityTraits.contains(.button))
+        let rows = controller.datasource[0].children.indices.dropFirst()
+        let options: [(CloudStorageSubscriptionTier, String)] = [
+            (.gb3, "cloudStorage.buy3GB"),
+            (.gb50, "cloudStorage.buy50GB"),
+            (.gb100, "cloudStorage.buy100GB")
+        ]
+        XCTAssertEqual(rows.count, options.count)
+        for (row, option) in zip(rows, options) {
+            let (tier, identifier) = option
+            let indexPath = IndexPath(row: row, section: 0)
+            let cell = controller.tableView(controller.tableView, cellForRowAt: indexPath)
+            XCTAssertEqual(cell.accessibilityIdentifier, identifier)
+            XCTAssertTrue(cell.accessibilityTraits.contains(.button))
+            let title = try XCTUnwrap((cell.contentConfiguration as? UIListContentConfiguration)?.text)
+            let capacity = try XCTUnwrap(
+                L10n.formatters.numberFormatter().string(from: NSNumber(value: tier.rawValue))
+            )
+            XCTAssertTrue(title.contains(capacity))
 
-        controller.tableView(controller.tableView, didSelectRowAt: indexPath)
-        XCTAssertEqual(controller.purchaseOwner, owner)
+            controller.tableView(controller.tableView, didSelectRowAt: indexPath)
+            XCTAssertEqual(controller.purchaseOwner, owner)
+            XCTAssertEqual(controller.purchaseTier, tier)
+        }
     }
 
     @MainActor
-    func testOverviewHidesBuyButtonWhenSubscriptionsAreDisabled() {
+    func testOverviewHidesBuyButtonsWhenSubscriptionsAreDisabled() {
         let controller = CloudStorageViewController()
         controller.jid = owner
         controller.rebuildDatasource(supportsSubscriptions: false)
 
-        XCTAssertFalse(controller.datasource.flatMap(\.children).contains { $0.key == "buy_3gb" })
+        XCTAssertEqual(controller.datasource[0].children.map(\.key), ["quota_info"])
     }
 
-    func testStorageCatalogUsesExactAppleIDsInBillingOrder() {
+    func testStorageCatalogUsesExactAppleIDsForEachSizeInBillingOrder() {
         let catalog: [String: Any] = [
             "results": [
                 [
                     "group": "ios_storage",
                     "prices": [
                         ["price_id": "com_xabber_cloud_storage.3gb.yearly"],
-                        ["price_id": "com_xabber_cloud_storage.50gb.monthly"],
                         ["price_id": "com_xabber_cloud_storage.3gb.monthly"]
+                    ]
+                ],
+                [
+                    "group": "ios_storage",
+                    "prices": [
+                        ["price_id": "com_xabber_cloud_storage.50gb.yearly"],
+                        ["price_id": "com_xabber_cloud_storage.50gb.monthly"],
+                        ["price_id": "com_xabber_cloud_storage.50gb.weekly"]
+                    ]
+                ],
+                [
+                    "group": "ios_storage",
+                    "prices": [
+                        ["price_id": "com_xabber_cloud_storage.100gb.yearly"],
+                        ["price_id": "com_xabber_cloud_storage.100gb.monthly"]
                     ]
                 ]
             ]
         ]
 
-        XCTAssertEqual(
-            SubscribtionsManager.cloudStoragePlans(in: catalog).map(\.rawValue),
-            ["com_xabber_cloud_storage.3gb.monthly", "com_xabber_cloud_storage.3gb.yearly"]
-        )
+        let expectedIDs: [(CloudStorageSubscriptionTier, [String])] = [
+            (.gb3, ["com_xabber_cloud_storage.3gb.monthly", "com_xabber_cloud_storage.3gb.yearly"]),
+            (.gb50, ["com_xabber_cloud_storage.50gb.monthly", "com_xabber_cloud_storage.50gb.yearly"]),
+            (.gb100, ["com_xabber_cloud_storage.100gb.monthly", "com_xabber_cloud_storage.100gb.yearly"])
+        ]
+        for (tier, ids) in expectedIDs {
+            let plans = SubscribtionsManager.cloudStoragePlans(for: tier, in: catalog)
+            XCTAssertEqual(plans.map(\.productID), ids)
+            XCTAssertEqual(plans.map(\.billingPeriod), [.monthly, .yearly])
+        }
     }
 
-    func testStorageCatalogDoesNotOfferPriceFromAnotherGroup() {
+    func testStorageCatalogDoesNotOfferPricesFromAnotherGroupOrSize() {
         let catalog: [String: Any] = [
             "results": [
                 [
                     "group": "storage",
-                    "prices": [["price_id": "com_xabber_cloud_storage.3gb.monthly"]]
+                    "prices": [["price_id": "com_xabber_cloud_storage.100gb.monthly"]]
                 ],
                 [
                     "group": "ios_storage",
-                    "prices": [["price_id": "com_xabber_cloud_storage.3gb.yearly"]]
+                    "prices": [["price_id": "com_xabber_cloud_storage.50gb.yearly"]]
                 ]
             ]
         ]
 
-        XCTAssertEqual(SubscribtionsManager.cloudStoragePlans(in: catalog), [.yearly])
+        XCTAssertTrue(SubscribtionsManager.cloudStoragePlans(for: .gb100, in: catalog).isEmpty)
+        XCTAssertEqual(
+            SubscribtionsManager.cloudStoragePlans(for: .gb50, in: catalog).map(\.billingPeriod),
+            [.yearly]
+        )
     }
 
     func testStoragePurchasePreflightOnlyBlocksTheExactActivePlanForTheOwner() {
@@ -73,14 +112,18 @@ final class CloudStorageSubscriptionTests: XCTestCase {
             let manager = SubscribtionsManager.shared
             save("com_xabber_premium_account.monthly")
 
-            let storageID = "com_xabber_cloud_storage.3gb.monthly"
+            let storageID = "com_xabber_cloud_storage.50gb.monthly"
             XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(productId: storageID, jid: owner))
 
             save(storageID)
             XCTAssertTrue(manager.isDuplicateActiveSubscriptionPurchase(productId: storageID, jid: owner))
             XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(productId: storageID, jid: "another@example.test"))
             XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(
-                productId: "com_xabber_cloud_storage.3gb.yearly",
+                productId: "com_xabber_cloud_storage.50gb.yearly",
+                jid: owner
+            ))
+            XCTAssertFalse(manager.isDuplicateActiveSubscriptionPurchase(
+                productId: "com_xabber_cloud_storage.100gb.monthly",
                 jid: owner
             ))
         }
@@ -89,7 +132,7 @@ final class CloudStorageSubscriptionTests: XCTestCase {
     func testStorageEntitlementDoesNotUnlockPremium() {
         withSubscriptionRealm {
             let manager = SubscribtionsManager.shared
-            save("com_xabber_cloud_storage.3gb.yearly")
+            save("com_xabber_cloud_storage.100gb.yearly")
 
             XCTAssertFalse(manager.hasActiveSubsription(for: owner))
             XCTAssertFalse(manager.subscriptionPresentationState(for: owner).hasActiveEntitlement)
@@ -98,7 +141,7 @@ final class CloudStorageSubscriptionTests: XCTestCase {
                 productId: "com_xabber_premium_account.yearly",
                 jid: owner
             ))
-            XCTAssertEqual(manager.getPurchasedProductIds(for: owner), ["com_xabber_cloud_storage.3gb.yearly"])
+            XCTAssertEqual(manager.getPurchasedProductIds(for: owner), ["com_xabber_cloud_storage.100gb.yearly"])
         }
     }
 
@@ -204,8 +247,10 @@ final class CloudStorageSubscriptionTests: XCTestCase {
 
 private final class CloudStorageWithPurchaseSpy: CloudStorageViewController {
     private(set) var purchaseOwner: String?
+    private(set) var purchaseTier: CloudStorageSubscriptionTier?
 
-    override func openStorageSubscription() {
+    override func openStorageSubscription(for tier: CloudStorageSubscriptionTier) {
         purchaseOwner = jid
+        purchaseTier = tier
     }
 }

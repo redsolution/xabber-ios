@@ -56,12 +56,27 @@ struct APIProductPrice {
     let period: String
 }
 
-enum CloudStorageSubscriptionPlan: String, CaseIterable {
-    case monthly = "com_xabber_cloud_storage.3gb.monthly"
-    case yearly = "com_xabber_cloud_storage.3gb.yearly"
+enum CloudStorageSubscriptionTier: Int, CaseIterable {
+    case gb3 = 3
+    case gb50 = 50
+    case gb100 = 100
+}
+
+struct CloudStorageSubscriptionPlan {
+    enum BillingPeriod: String, CaseIterable {
+        case monthly
+        case yearly
+    }
+
+    let tier: CloudStorageSubscriptionTier
+    let billingPeriod: BillingPeriod
 
     static let productIDPrefix = "com_xabber_cloud_storage."
     static let catalogGroup = "ios_storage"
+
+    var productID: String {
+        "\(Self.productIDPrefix)\(tier.rawValue)gb.\(billingPeriod.rawValue)"
+    }
 
     static func isStorageProduct(_ productID: String) -> Bool {
         productID.lowercased().hasPrefix(productIDPrefix)
@@ -1650,7 +1665,10 @@ class SubscribtionsManager: NSObject {
         }
     }
 
-    static func cloudStoragePlans(in catalog: Any) -> [CloudStorageSubscriptionPlan] {
+    static func cloudStoragePlans(
+        for tier: CloudStorageSubscriptionTier,
+        in catalog: Any
+    ) -> [CloudStorageSubscriptionPlan] {
         let products = dictionaries(from: dictionary(from: catalog)?["results"]) ?? []
         let productIDs = Set(products.flatMap { product -> [String] in
             guard string(from: product["group"]) == CloudStorageSubscriptionPlan.catalogGroup else {
@@ -1660,10 +1678,14 @@ class SubscribtionsManager: NSObject {
                 nonEmptyString(from: $0["price_id"])
             }
         })
-        return CloudStorageSubscriptionPlan.allCases.filter { productIDs.contains($0.rawValue) }
+        return CloudStorageSubscriptionPlan.BillingPeriod.allCases
+            .map { CloudStorageSubscriptionPlan(tier: tier, billingPeriod: $0) }
+            .filter { productIDs.contains($0.productID) }
     }
 
-    func fetchCloudStorageProducts() async throws -> [Product] {
+    func fetchCloudStorageProducts(
+        for tier: CloudStorageSubscriptionTier
+    ) async throws -> [(plan: CloudStorageSubscriptionPlan, product: Product)] {
         guard let apiURL = SubscribtionsSecretStore.bundle?.api_url else { return [] }
         let data = try await AF.request(
             apiURL + "accounts/products/",
@@ -1672,12 +1694,15 @@ class SubscribtionsManager: NSObject {
         )
         .validate(statusCode: 200..<300)
         .serializingData().value
-        let plans = Self.cloudStoragePlans(in: try JSONSerialization.jsonObject(with: data))
+        let plans = Self.cloudStoragePlans(for: tier, in: try JSONSerialization.jsonObject(with: data))
         guard !plans.isEmpty else { return [] }
 
-        let products = try await Product.products(for: plans.map(\.rawValue))
+        let products = try await Product.products(for: plans.map(\.productID))
         return plans.compactMap { plan in
-            products.first { $0.id == plan.rawValue && $0.type == .autoRenewable }
+            guard let product = products.first(where: { $0.id == plan.productID && $0.type == .autoRenewable }) else {
+                return nil
+            }
+            return (plan, product)
         }
     }
 

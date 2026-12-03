@@ -23,11 +23,11 @@ import UIKit
 
 extension CloudStorageViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        let key = datasource[indexPath.section].children[indexPath.row].key
-        if key == "quota_info" || key == "buy_3gb" {
+        let item = datasource[indexPath.section].children[indexPath.row]
+        if case .storageSubscription = item.kind {
             return UITableView.automaticDimension
         }
-        if key == "category_grid" {
+        if item.key == "quota_info" || item.key == "category_grid" {
             return UITableView.automaticDimension
         }
         if #available(iOS 26, *) {
@@ -45,9 +45,11 @@ extension CloudStorageViewController: UITableViewDelegate {
 
         let item = datasource[indexPath.section].children[indexPath.row]
         tableView.deselectRow(at: indexPath, animated: true)
+        if case let .storageSubscription(tier) = item.kind {
+            openStorageSubscription(for: tier)
+            return
+        }
         switch item.key {
-        case "buy_3gb":
-            openStorageSubscription()
         case "delete_files":
             if !canFreeUpSpace() {
                 return

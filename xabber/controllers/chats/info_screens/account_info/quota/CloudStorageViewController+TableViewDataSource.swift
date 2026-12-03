@@ -35,6 +35,31 @@ extension CloudStorageViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let item = datasource[indexPath.section].children[indexPath.row]
 
+        if case let .storageSubscription(tier) = item.kind {
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            let canPurchase = purchasingStorageTier == nil
+            var content = cell.defaultContentConfiguration()
+            content.text = item.title
+            content.textProperties.color = canPurchase ? tableView.tintColor : .secondaryLabel
+            content.image = UIImage(systemName: "plus.circle")
+            cell.contentConfiguration = content
+            cell.accessibilityIdentifier = "cloudStorage.buy\(tier.rawValue)GB"
+            cell.accessibilityTraits.insert(.button)
+
+            if canPurchase {
+                cell.accessoryType = .disclosureIndicator
+            } else {
+                cell.selectionStyle = .none
+                cell.accessibilityTraits.insert(.notEnabled)
+                if purchasingStorageTier == tier {
+                    let spinner = UIActivityIndicatorView(style: .medium)
+                    spinner.startAnimating()
+                    cell.accessoryView = spinner
+                }
+            }
+            return cell
+        }
+
         switch item.key {
         case "quota_info":
             let cell = tableView.dequeueReusableCell(withIdentifier: QuotaInfoCell.cellName, for: indexPath) as? QuotaInfoCell
@@ -51,26 +76,6 @@ extension CloudStorageViewController: UITableViewDataSource {
                 }
             )
             return cell!
-        case "buy_3gb":
-            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-            var content = cell.defaultContentConfiguration()
-            content.text = item.title
-            content.textProperties.color = isStoragePurchaseInProgress ? .secondaryLabel : tableView.tintColor
-            content.image = UIImage(systemName: "plus.circle")
-            cell.contentConfiguration = content
-            cell.accessibilityIdentifier = "cloudStorage.buy3GB"
-            cell.accessibilityTraits.insert(.button)
-
-            if isStoragePurchaseInProgress {
-                let spinner = UIActivityIndicatorView(style: .medium)
-                spinner.startAnimating()
-                cell.accessoryView = spinner
-                cell.selectionStyle = .none
-                cell.accessibilityTraits.insert(.notEnabled)
-            } else {
-                cell.accessoryType = .disclosureIndicator
-            }
-            return cell
         case "category_grid":
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: CloudStorageCategoryGridCell.cellName,

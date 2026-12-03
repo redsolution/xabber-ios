@@ -42255,44 +42255,44 @@
         }
       }
     },
-    "cloud_storage__purchase__buy_3_gb": {
-      "comment": "Button and plan picker title for a 3 GB Cloud Storage subscription.",
+    "cloud_storage__purchase__buy_gigabytes": {
+      "comment": "Button and plan picker title for a Cloud Storage subscription. The placeholder is the storage capacity in gigabytes, such as 50.",
       "extractionState": "manual",
       "localizations": {
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "شراء 3 غيغابايت"
+            "value": "شراء %1$@ غيغابايت"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Buy 3 GB"
+            "value": "Buy %1$@ GB"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Comprar 3 GB"
+            "value": "Comprar %1$@ GB"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Acheter 3 Go"
+            "value": "Acheter %1$@ Go"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Купить 3 ГБ"
+            "value": "Купить %1$@ ГБ"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "购买 3 GB"
+            "value": "购买 %1$@ GB"
           }
         }
       }

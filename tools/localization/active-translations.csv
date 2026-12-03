@@ -705,7 +705,7 @@ cloud_storage__overview__stored_in_cloud_storage,Stored in Cloud Storage,Хра�
 cloud_storage__premium__gigabyte_plan_format,%1$@ GB plan,Тариф на %1$@ ГБ,Forfait de %1$@ Go,Plan de %1$@ GB,خطة بسعة %1$@ غيغابايت,%1$@ GB 套餐
 cloud_storage__premium__megabyte_plan_format,%1$@ MB plan,Тариф на %1$@ МБ,Forfait de %1$@ Mo,Plan de %1$@ MB,خطة بسعة %1$@ ميغابايت,%1$@ MB 套餐
 cloud_storage__purchase__already_active,This subscription is already active.,Эта подписка уже действует.,Cet abonnement est déjà actif.,Esta suscripción ya está activa.,هذا الاشتراك نشط بالفعل.,此订阅已生效。
-cloud_storage__purchase__buy_3_gb,Buy 3 GB,Купить 3 ГБ,Acheter 3 Go,Comprar 3 GB,شراء 3 غيغابايت,购买 3 GB
+cloud_storage__purchase__buy_gigabytes,Buy %1$@ GB,Купить %1$@ ГБ,Acheter %1$@ Go,Comprar %1$@ GB,شراء %1$@ غيغابايت,购买 %1$@ GB
 cloud_storage__purchase__failed,Couldn’t complete the purchase. Try again.,Не удалось завершить покупку. Попробуйте ещё раз.,Impossible de terminer l’achat. Réessayez.,No se pudo completar la compra. Inténtalo de nuevo.,تعذّر إتمام الشراء. حاول مرة أخرى.,无法完成购买。请重试。
 cloud_storage__purchase__monthly_price,Monthly · %1$@,Месяц · %1$@,Mensuel · %1$@,Mensual · %1$@,شهريًا · %1$@,每月 · %1$@
 cloud_storage__purchase__pending,Your purchase is awaiting approval.,Покупка ожидает подтверждения.,Votre achat est en attente d’approbation.,La compra está pendiente de aprobación.,عملية الشراء في انتظار الموافقة.,你的购买正在等待批准。

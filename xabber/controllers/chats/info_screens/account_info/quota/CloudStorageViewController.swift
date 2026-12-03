@@ -443,6 +443,7 @@ class CloudStorageViewController: BaseViewController {
         enum Kind {
             case text
             case button
+            case storageSubscription(CloudStorageSubscriptionTier)
         }
 
         var kind: Kind
@@ -479,7 +480,7 @@ class CloudStorageViewController: BaseViewController {
     private var lastQuotaRefreshFailed: Bool = false
     private var quotaServiceAvailable: Bool = true
     private var gallerySwitcher: UISegmentedControl?
-    private(set) var isStoragePurchaseInProgress = false
+    private(set) var purchasingStorageTier: CloudStorageSubscriptionTier?
 
     var bag: DisposeBag = DisposeBag()
 
@@ -517,8 +518,10 @@ class CloudStorageViewController: BaseViewController {
         return CloudStorageUpsellCardState.inlineState(hasActivePremium: hasActivePremium)
     }
 
-    private static var buyStorageTitle: String {
-        L10n.text("cloud_storage__purchase__buy_3_gb", fallback: "Buy 3 GB")
+    private static func buyStorageTitle(for tier: CloudStorageSubscriptionTier) -> String {
+        let gigabytes = L10n.formatters.numberFormatter().string(from: NSNumber(value: tier.rawValue))
+            ?? String(tier.rawValue)
+        return L10n.format("cloud_storage__purchase__buy_gigabytes", fallback: "Buy %1$@ GB", arguments: [gigabytes])
     }
 
     func rebuildDatasource(supportsSubscriptions: Bool = CommonConfigManager.shared.config.support_subscribtions) {
@@ -529,7 +532,9 @@ class CloudStorageViewController: BaseViewController {
                        key: "quota_info")
         ]
         if supportsSubscriptions && jid.isNotEmpty {
-            quotaRows.append(Datasource(.button, title: Self.buyStorageTitle, key: "buy_3gb"))
+            quotaRows += CloudStorageSubscriptionTier.allCases.map { tier in
+                Datasource(.storageSubscription(tier), title: Self.buyStorageTitle(for: tier))
+            }
         }
         datasource.append(Datasource(.text, title: "", children: quotaRows))
 
@@ -543,29 +548,32 @@ class CloudStorageViewController: BaseViewController {
         ]))
     }
 
-    func openStorageSubscription() {
+    func openStorageSubscription(for tier: CloudStorageSubscriptionTier) {
         guard CommonConfigManager.shared.config.support_subscribtions,
-              jid.isNotEmpty, !isStoragePurchaseInProgress, presentedViewController == nil else {
+              jid.isNotEmpty, purchasingStorageTier == nil, presentedViewController == nil else {
             return
         }
 
         let owner = jid
-        setStoragePurchaseInProgress(true)
+        setPurchasingStorageTier(tier)
         Task { [weak self] in
-            let products = (try? await SubscribtionsManager.shared.fetchCloudStorageProducts()) ?? []
+            let products = (try? await SubscribtionsManager.shared.fetchCloudStorageProducts(for: tier)) ?? []
             guard let self else { return }
-            self.setStoragePurchaseInProgress(false)
+            self.setPurchasingStorageTier(nil)
             guard self.isShowingStorage(for: owner), self.presentedViewController == nil else { return }
-            self.showStorageSubscriptionPlans(products, owner: owner)
+            self.showStorageSubscriptionPlans(products, tier: tier, owner: owner)
         }
     }
 
-    private func showStorageSubscriptionPlans(_ products: [Product], owner: String) {
+    private func showStorageSubscriptionPlans(
+        _ products: [(plan: CloudStorageSubscriptionPlan, product: Product)],
+        tier: CloudStorageSubscriptionTier,
+        owner: String
+    ) {
         let activeIDs = SubscribtionsManager.shared.getPurchasedProductIds(for: owner)
-        let items = products.compactMap { product -> ActionSheetPresenter.Item? in
-            guard let plan = CloudStorageSubscriptionPlan(rawValue: product.id) else { return nil }
+        let items = products.map { plan, product in
             let title: String
-            switch plan {
+            switch plan.billingPeriod {
             case .monthly:
                 title = L10n.format(
                     "cloud_storage__purchase__monthly_price",
@@ -587,38 +595,41 @@ class CloudStorageViewController: BaseViewController {
             )
         }
         guard !items.isEmpty else {
-            showStoragePurchaseMessage(L10n.text(
-                "premium_subscribtion__message__no_subscriptions_available_right_now",
-                fallback: "No subscriptions available right now."
-            ))
+            showStoragePurchaseMessage(
+                L10n.text(
+                    "premium_subscribtion__message__no_subscriptions_available_right_now",
+                    fallback: "No subscriptions available right now."
+                ),
+                tier: tier
+            )
             return
         }
         guard items.contains(where: { $0.isEnabled == true }) else {
-            showStoragePurchaseMessage(L10n.text(
-                "cloud_storage__purchase__already_active",
-                fallback: "This subscription is already active."
-            ))
+            showStoragePurchaseMessage(
+                L10n.text("cloud_storage__purchase__already_active", fallback: "This subscription is already active."),
+                tier: tier
+            )
             return
         }
 
         ActionSheetPresenter().present(
             in: self,
-            title: Self.buyStorageTitle,
+            title: Self.buyStorageTitle(for: tier),
             message: nil,
             cancel: L10n.text("cancel", fallback: "Cancel"),
             values: items,
             animated: true
         ) { [weak self] productID in
-            guard let self, self.isShowingStorage(for: owner), !self.isStoragePurchaseInProgress,
-                  let product = products.first(where: { $0.id == productID }) else { return }
+            guard let self, self.isShowingStorage(for: owner), self.purchasingStorageTier == nil,
+                  let product = products.first(where: { $0.product.id == productID })?.product else { return }
 
-            self.setStoragePurchaseInProgress(true)
+            self.setPurchasingStorageTier(tier)
             SubscribtionsManager.shared.purchase(product: product, jid: owner) { [weak self] outcome in
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.setStoragePurchaseInProgress(false)
+                    self.setPurchasingStorageTier(nil)
                     guard self.isShowingStorage(for: owner) else { return }
-                    self.showStoragePurchaseOutcome(outcome)
+                    self.showStoragePurchaseOutcome(outcome, tier: tier)
                 }
             }
         }
@@ -628,12 +639,12 @@ class CloudStorageViewController: BaseViewController {
         jid == owner && viewIfLoaded?.window != nil && (navigationController?.topViewController ?? self) === self
     }
 
-    private func setStoragePurchaseInProgress(_ inProgress: Bool) {
-        isStoragePurchaseInProgress = inProgress
+    private func setPurchasingStorageTier(_ tier: CloudStorageSubscriptionTier?) {
+        purchasingStorageTier = tier
         tableView.reloadData()
     }
 
-    private func showStoragePurchaseOutcome(_ outcome: SubscriptionPurchaseOutcome) {
+    private func showStoragePurchaseOutcome(_ outcome: SubscriptionPurchaseOutcome, tier: CloudStorageSubscriptionTier) {
         let message: String
         switch outcome {
         case .submitted:
@@ -655,11 +666,11 @@ class CloudStorageViewController: BaseViewController {
         case .failed:
             message = L10n.text("cloud_storage__purchase__failed", fallback: "Couldn’t complete the purchase. Try again.")
         }
-        showStoragePurchaseMessage(message)
+        showStoragePurchaseMessage(message, tier: tier)
     }
 
-    private func showStoragePurchaseMessage(_ message: String) {
-        let alert = UIAlertController(title: Self.buyStorageTitle, message: message, preferredStyle: .alert)
+    private func showStoragePurchaseMessage(_ message: String, tier: CloudStorageSubscriptionTier) {
+        let alert = UIAlertController(title: Self.buyStorageTitle(for: tier), message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: L10n.text("ok", fallback: "OK"), style: .default))
         present(alert, animated: true)
     }
