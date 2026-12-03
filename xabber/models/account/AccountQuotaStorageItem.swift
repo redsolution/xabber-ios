@@ -88,18 +88,15 @@ class AccountQuotaStorageItem: Object {
     }
     
     static func beautify(size: Int) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useKB, .useMB]
-        formatter.countStyle = .decimal
-        return formatter
-            .string(fromByteCount: Int64(size))
-            .replacingOccurrences(of: ",", with: ".")
-            .replacingOccurrences(of: "MB", with: "MiB")
-            .replacingOccurrences(of: "МБ", with: "MiB")
-            .replacingOccurrences(of: "KB", with: "KiB")
-            .replacingOccurrences(of: "КБ", with: "KiB")
-            .replacingOccurrences(of: "Zero", with: "0")
-        
+        guard size > 0 else { return "0 B" }
+        let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+        var value = Double(size)
+        var unit = 0
+        while value >= 1024 && unit < units.count - 1 {
+            value /= 1024
+            unit += 1
+        }
+        return String(format: "%.2f %@", locale: Locale(identifier: "en_US_POSIX"), value, units[unit])
     }
     
     static func genPrimary(jid: String) -> String {

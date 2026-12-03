@@ -166,7 +166,7 @@
           "argumentCount": 0,
           "fallback": "About",
           "formatSignature": [],
-          "line": 360,
+          "line": 355,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -2335,7 +2335,7 @@
           "argumentCount": 0,
           "fallback": "Delete account",
           "formatSignature": [],
-          "line": 396,
+          "line": 391,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -2635,7 +2635,7 @@
           "argumentCount": 0,
           "fallback": "Account settings",
           "formatSignature": [],
-          "line": 386,
+          "line": 381,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -3618,7 +3618,7 @@
           "argumentCount": 0,
           "fallback": "Password",
           "formatSignature": [],
-          "line": 160,
+          "line": 155,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -4000,7 +4000,7 @@
           "argumentCount": 0,
           "fallback": "Server",
           "formatSignature": [],
-          "line": 392,
+          "line": 387,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -4123,7 +4123,7 @@
           "argumentCount": 0,
           "fallback": "Chat",
           "formatSignature": [],
-          "line": 364,
+          "line": 359,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -4354,7 +4354,7 @@
           "argumentCount": 0,
           "fallback": "Debug",
           "formatSignature": [],
-          "line": 1170,
+          "line": 1165,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -4550,7 +4550,7 @@
           "argumentCount": 0,
           "fallback": "In-app notifications",
           "formatSignature": [],
-          "line": 376,
+          "line": 371,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -4709,7 +4709,7 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
-          "line": 1163,
+          "line": 1158,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -12738,7 +12738,7 @@
           "argumentCount": 0,
           "fallback": "Block list",
           "formatSignature": [],
-          "line": 190,
+          "line": 185,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -14636,7 +14636,7 @@
           "argumentCount": 0,
           "fallback": "Contact list",
           "formatSignature": [],
-          "line": 366,
+          "line": 361,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -14673,7 +14673,7 @@
           "argumentCount": 0,
           "fallback": "Interface",
           "formatSignature": [],
-          "line": 354,
+          "line": 349,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -14687,7 +14687,7 @@
           "argumentCount": 0,
           "fallback": "Interface",
           "formatSignature": [],
-          "line": 1156,
+          "line": 1151,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -48861,7 +48861,7 @@
           "argumentCount": 0,
           "fallback": "End User License Agreement",
           "formatSignature": [],
-          "line": 1116,
+          "line": 1111,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -54713,7 +54713,7 @@
           "argumentCount": 0,
           "fallback": "Status",
           "formatSignature": [],
-          "line": 146,
+          "line": 141,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -69507,7 +69507,7 @@
           "argumentCount": 0,
           "fallback": "Privacy",
           "formatSignature": [],
-          "line": 380,
+          "line": 375,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -76755,7 +76755,7 @@
           "argumentCount": 0,
           "fallback": "Settings",
           "formatSignature": [],
-          "line": 356,
+          "line": 351,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -76791,7 +76791,7 @@
           "argumentCount": 0,
           "fallback": "This action will delete the account from the server.",
           "formatSignature": [],
-          "line": 409,
+          "line": 404,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -77382,7 +77382,7 @@
           "argumentCount": 0,
           "fallback": "Appearance",
           "formatSignature": [],
-          "line": 362,
+          "line": 357,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -77432,7 +77432,7 @@
           "argumentCount": 0,
           "fallback": "Language",
           "formatSignature": [],
-          "line": 1178,
+          "line": 1173,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -77837,7 +77837,7 @@
           "argumentCount": 0,
           "fallback": "Protect the app with a passcode. If you forget it, you will need to reinstall the app.",
           "formatSignature": [],
-          "line": 1092,
+          "line": 1087,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78749,7 +78749,7 @@
           "argumentCount": 0,
           "fallback": "Attention calls",
           "formatSignature": [],
-          "line": 372,
+          "line": 367,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78785,7 +78785,7 @@
           "argumentCount": 0,
           "fallback": "Badge counter",
           "formatSignature": [],
-          "line": 374,
+          "line": 369,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78821,7 +78821,7 @@
           "argumentCount": 0,
           "fallback": "Burning messages",
           "formatSignature": [],
-          "line": 398,
+          "line": 393,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78857,7 +78857,7 @@
           "argumentCount": 0,
           "fallback": "Calls",
           "formatSignature": [],
-          "line": 370,
+          "line": 365,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78893,7 +78893,7 @@
           "argumentCount": 0,
           "fallback": "Chats",
           "formatSignature": [],
-          "line": 368,
+          "line": 363,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78929,7 +78929,7 @@
           "argumentCount": 0,
           "fallback": "Exceptions",
           "formatSignature": [],
-          "line": 378,
+          "line": 373,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78965,7 +78965,7 @@
           "argumentCount": 0,
           "fallback": "Premium Features",
           "formatSignature": [],
-          "line": 350,
+          "line": 345,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79001,7 +79001,7 @@
           "argumentCount": 0,
           "fallback": "Security",
           "formatSignature": [],
-          "line": 382,
+          "line": 377,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79037,7 +79037,7 @@
           "argumentCount": 0,
           "fallback": "Subscriptions",
           "formatSignature": [],
-          "line": 384,
+          "line": 379,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79073,7 +79073,7 @@
           "argumentCount": 0,
           "fallback": "Account color",
           "formatSignature": [],
-          "line": 172,
+          "line": 167,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79109,7 +79109,7 @@
           "argumentCount": 0,
           "fallback": "Attempts",
           "formatSignature": [],
-          "line": 1099,
+          "line": 1094,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79145,7 +79145,7 @@
           "argumentCount": 0,
           "fallback": "Auto-Lock",
           "formatSignature": [],
-          "line": 394,
+          "line": 389,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79159,7 +79159,7 @@
           "argumentCount": 0,
           "fallback": "Auto-Lock",
           "formatSignature": [],
-          "line": 1098,
+          "line": 1093,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79245,7 +79245,7 @@
           "argumentCount": 0,
           "fallback": "Biometrics",
           "formatSignature": [],
-          "line": 1094,
+          "line": 1089,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79295,7 +79295,7 @@
           "argumentCount": 0,
           "fallback": "Change Passcode",
           "formatSignature": [],
-          "line": 1093,
+          "line": 1088,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79331,7 +79331,7 @@
           "argumentCount": 0,
           "fallback": "Cloud storage",
           "formatSignature": [],
-          "line": 1067,
+          "line": 1062,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79367,7 +79367,7 @@
           "argumentCount": 0,
           "fallback": "Devices",
           "formatSignature": [],
-          "line": 1053,
+          "line": 1048,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79381,7 +79381,7 @@
           "argumentCount": 0,
           "fallback": "Devices",
           "formatSignature": [],
-          "line": 1059,
+          "line": 1054,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79495,7 +79495,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock",
           "formatSignature": [],
-          "line": 1091,
+          "line": 1086,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79559,7 +79559,7 @@
           "argumentCount": 0,
           "fallback": "Premium",
           "formatSignature": [],
-          "line": 1086,
+          "line": 1081,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79637,7 +79637,7 @@
           "argumentCount": 0,
           "fallback": "Profile",
           "formatSignature": [],
-          "line": 153,
+          "line": 148,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79651,7 +79651,7 @@
           "argumentCount": 0,
           "fallback": "Profile",
           "formatSignature": [],
-          "line": 390,
+          "line": 385,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79687,7 +79687,7 @@
           "argumentCount": 0,
           "fallback": "Profile, status, password",
           "formatSignature": [],
-          "line": 1052,
+          "line": 1047,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79701,7 +79701,7 @@
           "argumentCount": 0,
           "fallback": "Profile, status, password",
           "formatSignature": [],
-          "line": 1058,
+          "line": 1053,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79737,7 +79737,7 @@
           "argumentCount": 0,
           "fallback": "Show attempts left",
           "formatSignature": [],
-          "line": 1100,
+          "line": 1095,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79787,7 +79787,7 @@
           "argumentCount": 0,
           "fallback": "Turn Passcode Off",
           "formatSignature": [],
-          "line": 1095,
+          "line": 1090,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79823,7 +79823,7 @@
           "argumentCount": 0,
           "fallback": "YubiKey signature",
           "formatSignature": [],
-          "line": 1110,
+          "line": 1105,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -80442,7 +80442,7 @@
           "argumentCount": 0,
           "fallback": "Status",
           "formatSignature": [],
-          "line": 388,
+          "line": 383,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -80573,7 +80573,7 @@
           "argumentCount": 0,
           "fallback": "Circles",
           "formatSignature": [],
-          "line": 202,
+          "line": 197,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -80745,7 +80745,7 @@
           "argumentCount": 0,
           "fallback": "Choose language",
           "formatSignature": [],
-          "line": 358,
+          "line": 353,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -81673,7 +81673,7 @@
               "width": null
             }
           ],
-          "line": 259,
+          "line": 254,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -81717,7 +81717,7 @@
           "argumentCount": 0,
           "fallback": "Safety and Reporting",
           "formatSignature": [],
-          "line": 256,
+          "line": 251,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -81731,7 +81731,7 @@
           "argumentCount": 0,
           "fallback": "Safety and Reporting",
           "formatSignature": [],
-          "line": 1123,
+          "line": 1118,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -83556,7 +83556,7 @@
           "argumentCount": 0,
           "fallback": "Unlimited",
           "formatSignature": [],
-          "line": 814,
+          "line": 809,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -90089,7 +90089,7 @@
           "argumentCount": 0,
           "fallback": "XMPP Accounts",
           "formatSignature": [],
-          "line": 352,
+          "line": 347,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [

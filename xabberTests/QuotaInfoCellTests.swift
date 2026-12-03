@@ -2,6 +2,38 @@ import XCTest
 @testable import xabber
 
 final class QuotaInfoCellTests: XCTestCase {
+    func testGalleryQuotaOf103GiBMatchesSettingsAndCloudStorage() {
+        let reportedBytes = 110_595_407_872
+        let item = AccountQuotaStorageItem()
+        item.quotaBytes = reportedBytes
+        let settings = SettingsCloudStorageQuotaDisplayState.resolve(
+            hasCachedQuota: true,
+            quotaBytes: reportedBytes,
+            isRefreshing: false,
+            lastRefreshFailed: false,
+            isAvailable: true
+        )
+
+        XCTAssertEqual(item.quota, "103.00 GiB")
+        XCTAssertEqual(settings.detailText, item.quota)
+        XCTAssertEqual(QuotaInfoCellPresentation.quotaText(used: "0 B", quotaBytes: reportedBytes), "0 B of 103.00 GiB")
+    }
+
+    func testStorageSizesScaleAtBinaryThresholds() {
+        let cases: [(Int, String)] = [
+            (0, "0 B"),
+            (1_023, "1023.00 B"),
+            (1_024, "1.00 KiB"),
+            (1_048_576, "1.00 MiB"),
+            (1_073_741_824, "1.00 GiB"),
+            (3_000_000_000, "2.79 GiB"),
+            (1_099_511_627_776, "1.00 TiB")
+        ]
+        for (bytes, expected) in cases {
+            XCTAssertEqual(AccountQuotaStorageItem.beautify(size: bytes), expected, "\(bytes) bytes")
+        }
+    }
+
     func testQuotaTextUsesUnlimitedLabelForNegativeQuota() {
         var formattedValues: [Int] = []
         let text = QuotaInfoCellPresentation.quotaText(

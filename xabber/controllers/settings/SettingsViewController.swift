@@ -88,12 +88,7 @@ struct SettingsCloudStorageQuotaDisplayState: Equatable {
             return L10n.text("settings__cloud_storage__zero_quota", fallback: "0 MB")
         }
 
-        return L10n.formatters
-            .byteCountFormatter(
-                countStyle: .decimal,
-                allowedUnits: [.useMB, .useGB]
-            )
-            .string(fromByteCount: Int64(quotaBytes))
+        return AccountQuotaStorageItem.beautify(size: quotaBytes)
     }
 }
 

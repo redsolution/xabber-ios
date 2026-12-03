@@ -90,8 +90,8 @@ final class CloudStorageManagementTests: XCTestCase {
         XCTAssertEqual(rows["calls"], .init(count: 99, bytes: 99_999))
         XCTAssertEqual(rows["files"], .init(count: 4, bytes: 3_072))
         XCTAssertEqual(rows["avatars"], .init(count: 6, bytes: 5_120))
-        XCTAssertEqual(rows["voice"]?.detailText, "5 \u{00b7} 4 KiB")
-        XCTAssertEqual(rows["calls"]?.sizeText, "100 KiB")
+        XCTAssertEqual(rows["voice"]?.detailText, "5 \u{00b7} 4.00 KiB")
+        XCTAssertEqual(rows["calls"]?.sizeText, "97.66 KiB")
     }
 
     func testCategoryGridShowsSixVisibleSquareIconTilesAndRoutesSelection() throws {
@@ -629,7 +629,7 @@ final class CloudStorageManagementTests: XCTestCase {
 
         XCTAssertEqual(item.fileId, 42)
         XCTAssertEqual(item.kind, .avatar)
-        XCTAssertEqual(item.size, "2 KiB")
+        XCTAssertEqual(item.size, "2.00 KiB")
     }
 
     func testItemMapperUsesSafePlaceholdersForOptionalFileFields() throws {
@@ -643,7 +643,7 @@ final class CloudStorageManagementTests: XCTestCase {
 
         XCTAssertEqual(item.fileId, 7)
         XCTAssertEqual(item.fileName, "File")
-        XCTAssertEqual(item.size, "0 KiB")
+        XCTAssertEqual(item.size, "0 B")
     }
 
     func testItemGroupingKeepsEveryCloudStorageCategory() {
