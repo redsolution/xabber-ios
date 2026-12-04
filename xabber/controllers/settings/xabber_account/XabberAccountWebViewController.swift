@@ -29,15 +29,26 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         }
     }
 
-    var webView: WKWebView!
+    var webView: WKWebView! {
+        didSet {
+            updateNavigationTitle()
+            titleObservation = webView?.observe(\.title, options: .new) { [weak self] _, _ in
+                self?.updateNavigationTitle()
+            }
+        }
+    }
     private var cabinetOrigin: XabberAccountCabinetOrigin?
     private var canGoBackObservation: NSKeyValueObservation?
-    private var urlObservation: NSKeyValueObservation?
+    private var titleObservation: NSKeyValueObservation?
 
+    override func configure() {
+        super.configure()
+        setupNavigationBar()
+        updateNavigationTitle()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        setupNavigationBar()
 
         let owner = self.owner
         XabberAccountManager.shared.prepareAccount(for: owner) { [weak self] token in
@@ -60,10 +71,19 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
 
     deinit {
         canGoBackObservation?.invalidate()
-        urlObservation?.invalidate()
+        titleObservation?.invalidate()
     }
 
     private func setupNavigationBar() {
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithTransparentBackground()
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.label]
+        navigationItem.standardAppearance = appearance
+        navigationItem.scrollEdgeAppearance = appearance
+        navigationItem.compactAppearance = appearance
+        navigationItem.compactScrollEdgeAppearance = appearance
+        navigationItem.largeTitleDisplayMode = .never
+
         navigationItem.hidesBackButton = true
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             image: UIImage(systemName: "chevron.left"),
@@ -89,8 +109,9 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         view.addSubview(webView)
 
         webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .always
         NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
@@ -100,10 +121,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         
         canGoBackObservation = webView.observe(\.canGoBack, options: .new) { [weak self] _, _ in
             self?.updateInteractivePopGesture()
-        }
-
-        urlObservation = webView.observe(\.url, options: .new) { [weak self] _, _ in
-            self?.updateTitleFromRoute()
         }
 
         webView.load(URLRequest(url: url))
@@ -151,8 +168,12 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         navigationController?.interactivePopGestureRecognizer?.isEnabled = !(webView?.canGoBack ?? false)
     }
 
-    private func updateTitleFromRoute() {
-        title = self.webView?.title
+    private func updateNavigationTitle() {
+        if let pageTitle = webView?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !pageTitle.isEmpty {
+            title = pageTitle
+        } else {
+            title = L10n.format("settings__menu_item__xabber_account", fallback: "%1$@ Account", arguments: ["Xabber"])
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,

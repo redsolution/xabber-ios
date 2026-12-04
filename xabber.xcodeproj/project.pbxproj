@@ -166,6 +166,7 @@
 		7C2100023200000000ABC001 /* CloudStorageManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */; };
 		8AB06446E3524B16A9533BB3 /* CloudStorageSubscriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */; };
 		A47CDA810000000000000012 /* XabberAccountBackNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47CDA810000000000000011 /* XabberAccountBackNavigationTests.swift */; };
+		B37D60A10000000000000008 /* XabberAccountNavigationBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37D60A10000000000000007 /* XabberAccountNavigationBarTests.swift */; };
 		B37D60A10000000000000006 /* XabberAccountStoreKitBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37D60A10000000000000005 /* XabberAccountStoreKitBridgeTests.swift */; };
 		B025434335DF4880BF2DFEE6 /* WebPremiumRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */; };
 		1D3EF4325A5643D4950761E6 /* SettingsXabberAccountStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */; };
@@ -1535,6 +1536,7 @@
 		7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageManagementTests.swift; sourceTree = "<group>"; };
 		3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageSubscriptionTests.swift; sourceTree = "<group>"; };
 		A47CDA810000000000000011 /* XabberAccountBackNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountBackNavigationTests.swift; sourceTree = "<group>"; };
+		B37D60A10000000000000007 /* XabberAccountNavigationBarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountNavigationBarTests.swift; sourceTree = "<group>"; };
 		B37D60A10000000000000005 /* XabberAccountStoreKitBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountStoreKitBridgeTests.swift; sourceTree = "<group>"; };
 		A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebPremiumRecognitionTests.swift; sourceTree = "<group>"; };
 		A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsXabberAccountStatusTests.swift; sourceTree = "<group>"; };
@@ -4853,6 +4855,7 @@
 				7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */,
 				3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */,
 				A47CDA810000000000000011 /* XabberAccountBackNavigationTests.swift */,
+				B37D60A10000000000000007 /* XabberAccountNavigationBarTests.swift */,
 				B37D60A10000000000000005 /* XabberAccountStoreKitBridgeTests.swift */,
 				A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */,
 				A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */,
@@ -7403,6 +7406,7 @@
 				7C2100023200000000ABC001 /* CloudStorageManagementTests.swift in Sources */,
 				8AB06446E3524B16A9533BB3 /* CloudStorageSubscriptionTests.swift in Sources */,
 				A47CDA810000000000000012 /* XabberAccountBackNavigationTests.swift in Sources */,
+				B37D60A10000000000000008 /* XabberAccountNavigationBarTests.swift in Sources */,
 				B37D60A10000000000000006 /* XabberAccountStoreKitBridgeTests.swift in Sources */,
 				B025434335DF4880BF2DFEE6 /* WebPremiumRecognitionTests.swift in Sources */,
 				1D3EF4325A5643D4950761E6 /* SettingsXabberAccountStatusTests.swift in Sources */,
