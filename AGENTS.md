@@ -33,6 +33,14 @@ Build, test, and maintain the Xabber iOS codebase with a strong bias toward safe
 - Never commit secrets, signing assets, private keys, or provisioning profiles.
 - After each completed task, create a focused git commit containing only the changes for that task unless the user explicitly says not to commit or the changes cannot be safely isolated from unrelated local work.
 
+## Git Flow
+
+- `master` holds release history; `develop` integrates completed changes and is the base for working branches.
+- Create feature branches from up-to-date `develop` as `feature/{feature-name}`, for example `feature/public-passport`.
+- Create bug-fix branches from up-to-date `develop` as `bugfix/{bug-name}`, for example `bugfix/roll-balance`.
+- Keep branch names short and descriptive, separate words with hyphens, and omit dates.
+- In the first line of each commit message, briefly describe what was done or fixed.
+
 ## Repo map
 
 - UI and navigation:
