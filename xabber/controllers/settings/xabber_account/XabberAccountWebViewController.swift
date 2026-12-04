@@ -71,14 +71,12 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         )
     }
 
-    @objc private func backButtonTapped() {
-        if let components = webView?.url?.absoluteString.contains("confirm") {
-            navigationController?.popViewController(animated: true)
-        }
-        if webView?.canGoBack == true {
+    @objc func backButtonTapped() {
+        guard let navigationController, navigationController.topViewController === self else { return }
+        if let webView, webView.canGoBack, webView.url?.absoluteString.contains("confirm") != true {
             webView.goBack()
         } else {
-            navigationController?.popViewController(animated: true)
+            navigationController.popViewController(animated: true)
         }
     }
 
