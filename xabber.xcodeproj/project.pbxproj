@@ -165,6 +165,8 @@
 		7C2000023200000000ABC001 /* CloudStorageAvailabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2000013200000000ABC001 /* CloudStorageAvailabilityTests.swift */; };
 		7C2100023200000000ABC001 /* CloudStorageManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */; };
 		8AB06446E3524B16A9533BB3 /* CloudStorageSubscriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */; };
+		B025434335DF4880BF2DFEE6 /* WebPremiumRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */; };
+		1D3EF4325A5643D4950761E6 /* SettingsXabberAccountStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */; };
 		A71C00023200000000ABC001 /* AccountProductsAuthenticationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71C00013200000000ABC001 /* AccountProductsAuthenticationTests.swift */; };
 		C5A13002C10D000000000001 /* CloudStorageServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A13001C10D000000000001 /* CloudStorageServiceTests.swift */; };
 		C5A14002C10D000000000001 /* QuotaInfoCellTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A14001C10D000000000001 /* QuotaInfoCellTests.swift */; };
@@ -1528,6 +1530,8 @@
 		7C2000013200000000ABC001 /* CloudStorageAvailabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageAvailabilityTests.swift; sourceTree = "<group>"; };
 		7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageManagementTests.swift; sourceTree = "<group>"; };
 		3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageSubscriptionTests.swift; sourceTree = "<group>"; };
+		A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebPremiumRecognitionTests.swift; sourceTree = "<group>"; };
+		A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsXabberAccountStatusTests.swift; sourceTree = "<group>"; };
 		A71C00013200000000ABC001 /* AccountProductsAuthenticationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountProductsAuthenticationTests.swift; sourceTree = "<group>"; };
 		C5A13001C10D000000000001 /* CloudStorageServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageServiceTests.swift; sourceTree = "<group>"; };
 		C5A14001C10D000000000001 /* QuotaInfoCellTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuotaInfoCellTests.swift; sourceTree = "<group>"; };
@@ -4838,6 +4842,8 @@
 				7C2000013200000000ABC001 /* CloudStorageAvailabilityTests.swift */,
 				7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */,
 				3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */,
+				A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */,
+				A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */,
 				A71C00013200000000ABC001 /* AccountProductsAuthenticationTests.swift */,
 				C5A13001C10D000000000001 /* CloudStorageServiceTests.swift */,
 				C5A14001C10D000000000001 /* QuotaInfoCellTests.swift */,
@@ -7382,6 +7388,8 @@
 				7C2000023200000000ABC001 /* CloudStorageAvailabilityTests.swift in Sources */,
 				7C2100023200000000ABC001 /* CloudStorageManagementTests.swift in Sources */,
 				8AB06446E3524B16A9533BB3 /* CloudStorageSubscriptionTests.swift in Sources */,
+				B025434335DF4880BF2DFEE6 /* WebPremiumRecognitionTests.swift in Sources */,
+				1D3EF4325A5643D4950761E6 /* SettingsXabberAccountStatusTests.swift in Sources */,
 				A71C00023200000000ABC001 /* AccountProductsAuthenticationTests.swift in Sources */,
 				C5A13002C10D000000000001 /* CloudStorageServiceTests.swift in Sources */,
 				C5A14002C10D000000000001 /* QuotaInfoCellTests.swift in Sources */,

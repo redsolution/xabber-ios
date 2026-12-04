@@ -2,6 +2,14 @@ import UIKit
 
 /// Fills the title space that UIKit leaves between the navigation actions.
 final class ListNavigationTitleView: UIView {
+    var preferredPillWidth: CGFloat = 0 {
+        didSet {
+            if abs(oldValue - preferredPillWidth) > 0.5 {
+                invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
     let titleLabel: UILabel = {
         let label = UILabel()
         label.font = .preferredFont(forTextStyle: .headline)
@@ -20,6 +28,7 @@ final class ListNavigationTitleView: UIView {
         let view = UIVisualEffectView(effect: nil)
         NativeGlassBarStyle.applySurface(to: view, cornerStyle: .capsule, interactive: false)
         view.isUserInteractionEnabled = false
+        view.accessibilityIdentifier = NavigationTitlePillStyle.accessibilityIdentifier
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
     }()
@@ -50,10 +59,10 @@ final class ListNavigationTitleView: UIView {
     }
 
     override var intrinsicContentSize: CGSize {
-        NativeGlassBarStyle.navigationTitleIntrinsicSize
+        NavigationTitlePillStyle.sizeThatFits(.zero, preferredWidth: preferredPillWidth)
     }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        NativeGlassBarStyle.navigationTitleSizeThatFits(size)
+        NavigationTitlePillStyle.sizeThatFits(size, preferredWidth: preferredPillWidth)
     }
 }

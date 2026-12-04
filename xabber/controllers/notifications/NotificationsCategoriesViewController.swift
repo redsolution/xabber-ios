@@ -15,6 +15,8 @@ import RxSwift
 import CocoaLumberjack
 
 class NotificationsCategoriesViewController: BaseViewController {
+    private let wallpaperBackdrop = ChatBackgroundBackdropView()
+
     var datasource: [[NotificationsListCoordinator.CategoryItem]] = []
     var bag: DisposeBag = DisposeBag()
     private var selectedFilter: NotificationsListViewController.Filter = .all
@@ -96,13 +98,12 @@ class NotificationsCategoriesViewController: BaseViewController {
     
     public func configure() {
         self.title = nil
-        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
         applyNavigationAppearance()
         NavigationLargeTitlePolicy.apply(to: self)
         
         view.addSubview(tableView)
         tableView.fillSuperview()
-        tableView.applyContinuousSplitInsetGroupedAppearance()
+        updateWallpaper()
         tableView.delegate = self
         tableView.dataSource = self
 //        bottomBar.configure()
@@ -119,6 +120,12 @@ class NotificationsCategoriesViewController: BaseViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            wallpaperBackdrop,
+            selector: #selector(ChatBackgroundBackdropView.reloadFromSettings),
+            name: .chatBackgroundChanged,
+            object: nil
+        )
         observer()
         configure()
         subscribe()
@@ -180,12 +187,24 @@ class NotificationsCategoriesViewController: BaseViewController {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(wallpaperBackdrop)
         unsubscribe()
         removeNotificationObserer()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateWallpaper()
+    }
+
+    private func updateWallpaper() {
+        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
+        wallpaperBackdrop.applyListBackground(to: tableView, in: self)
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        updateWallpaper()
         NavigationLargeTitlePolicy.apply(to: self)
     }
 

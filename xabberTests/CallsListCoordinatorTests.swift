@@ -467,6 +467,9 @@ final class CallsVisualStyleTests: XCTestCase {
         }
         parent.view.addSubview(child.view)
         child.didMove(toParent: parent)
+        if let categoryController = child as? CallsCategoriesViewController {
+            categoryController.viewDidLayoutSubviews()
+        }
         return parent
     }
 
@@ -692,15 +695,16 @@ final class CallsVisualStyleTests: XCTestCase {
         XCTAssertFalse(controller.responds(to: #selector(UITableViewDelegate.tableView(_:viewForFooterInSection:))))
     }
 
-    func testCallsCategoriesTableUsesStockBackgroundInCompactSplitWidth() {
+    func testCallsCategoriesTableUsesWallpaperInCompactSplitWidth() {
         let controller = CallsCategoriesViewController()
         let container = embedInTraitContainer(controller, horizontalSizeClass: .compact)
 
         container.loadViewIfNeeded()
 
         XCTAssertEqual(controller.tableView.style, .insetGrouped)
-        XCTAssertTrue(controller.tableView.backgroundColor?.isEqual(UIColor.systemGroupedBackground) == true)
-        XCTAssertTrue(controller.tableView.isOpaque)
+        XCTAssertEqual(controller.tableView.backgroundColor, .clear)
+        XCTAssertNotNil(controller.tableView.backgroundView as? ChatBackgroundBackdropView)
+        XCTAssertFalse(controller.tableView.isOpaque)
         XCTAssertTrue(controller.view.backgroundColor?.isEqual(UIColor.systemBackground) == true)
         XCTAssertTrue(controller.view.isOpaque)
         XCTAssertNil(controller.navigationItem.standardAppearance)

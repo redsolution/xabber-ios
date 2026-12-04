@@ -1248,12 +1248,15 @@ final class ChatNavigationBarStateTests: XCTestCase {
         horizontalRegion: ClosedRange<CGFloat>
     ) -> UIControl? {
         descendantControls(in: navigationBar).first(where: { control in
-            guard isEffectivelyVisible(control, in: navigationBar),
+            // The wide title capsule can extend into these coarse side regions;
+            // this helper finds navigation actions, not the center title button.
+            guard control !== navigationBar.topItem?.titleView,
+                  isEffectivelyVisible(control, in: navigationBar),
                   control.isUserInteractionEnabled else {
                 return false
             }
             let frame = control.convert(control.bounds, to: navigationBar)
-            return horizontalRegion.overlaps(frame.minX...frame.maxX)
+            return horizontalRegion.contains(frame.midX)
         })
     }
 

@@ -23,6 +23,8 @@ protocol ContactsControllerFilterProtocol {
 }
 
 class ContactsCategoryViewController: BaseViewController {
+    private let wallpaperBackdrop = ChatBackgroundBackdropView()
+
         
     struct Datasource {
         let title: String
@@ -214,14 +216,13 @@ class ContactsCategoryViewController: BaseViewController {
     
     public func configure() {
         self.title = nil
-        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
         applyNavigationAppearance()
         
         NavigationLargeTitlePolicy.apply(to: self)
         
         view.addSubview(tableView)
         tableView.fillSuperview()
-        tableView.applyContinuousSplitInsetGroupedAppearance()
+        updateWallpaper()
         tableView.delegate = self
         tableView.dataSource = self
         tableView.allowsMultipleSelectionDuringEditing = false
@@ -249,6 +250,12 @@ class ContactsCategoryViewController: BaseViewController {
     
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            wallpaperBackdrop,
+            selector: #selector(ChatBackgroundBackdropView.reloadFromSettings),
+            name: .chatBackgroundChanged,
+            object: nil
+        )
         observer()
         configure()
         subscribe()
@@ -307,14 +314,24 @@ class ContactsCategoryViewController: BaseViewController {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(wallpaperBackdrop)
         unsubscribe()
         removeNotificationObserer()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateWallpaper()
+    }
+
+    private func updateWallpaper() {
+        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
+        wallpaperBackdrop.applyListBackground(to: tableView, in: self)
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
-        tableView.applyContinuousSplitInsetGroupedAppearance()
+        updateWallpaper()
         applyNavigationAppearance()
         NavigationLargeTitlePolicy.apply(to: self)
     }

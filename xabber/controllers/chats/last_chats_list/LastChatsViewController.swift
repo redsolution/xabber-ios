@@ -6252,6 +6252,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         emptyView.fillSuperview()
         view.bringSubviewToFront(emptyView)
         configureChatBackground()
+        if #available(iOS 26.0, *) {
+            tableView.topEdgeEffect.isHidden = true
+        }
         
         if !archivedMode {
             configurePullToArchived()
@@ -6509,6 +6512,15 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         configureChatBackground()
+        if !isNavigationTransitionActive {
+            NavigationTitlePillStyle.matchContentAppearance(of: navigationTitleView, in: self)
+            let center = floatingBottomBarView.centerEffectView
+            let hasBottomPill = floatingBottomBarView.superview != nil && !floatingBottomBarView.isHidden && !center.isHidden
+            navigationTitleView.preferredPillWidth = NavigationTitlePillStyle.preferredWidth(
+                columnWidth: navigationController?.navigationBar.bounds.width ?? view.bounds.width,
+                bottomPillWidth: hasBottomPill ? center.bounds.width : 0
+            )
+        }
         self.updateTableInsetsForFloatingToolbar()
     }
     

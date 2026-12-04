@@ -218,3 +218,28 @@ enum NativeSectionNavigationBarPolicy {
         resetNavigationItemAppearance(viewController.navigationItem)
     }
 }
+
+@MainActor
+enum NavigationTitlePillStyle {
+    static let accessibilityIdentifier = "navigation_title_pill_surface"
+
+    static func preferredWidth(columnWidth: CGFloat, bottomPillWidth: CGFloat) -> CGFloat {
+        min(max(0, bottomPillWidth), max(0, columnWidth - 112))
+    }
+
+    static func sizeThatFits(_ size: CGSize, preferredWidth: CGFloat) -> CGSize {
+        var result = NativeGlassBarStyle.navigationTitleSizeThatFits(size)
+        if preferredWidth > 0 {
+            result.width = min(result.width, preferredWidth)
+        }
+        return result
+    }
+
+    static func matchContentAppearance(of view: UIView, in controller: UIViewController) {
+        let style = controller.viewIfLoaded?.window?.traitCollection.userInterfaceStyle
+            ?? controller.traitCollection.userInterfaceStyle
+        if view.overrideUserInterfaceStyle != style {
+            view.overrideUserInterfaceStyle = style
+        }
+    }
+}

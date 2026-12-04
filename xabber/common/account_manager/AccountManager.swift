@@ -1233,8 +1233,7 @@ public class AccountManager: NSObject {
         
         XabberUploadManager.removeToken(for: jid)
         CredentialsManager.shared.removeXabberAccountUUID(for: jid)
-        CredentialsManager.shared.removeXabberAccountToken(for: jid)
-        CredentialsManager.shared.removeXabberAccountTokenExpire(for: jid)
+        XabberAccountManager.shared.unlink(for: jid)
         CredentialsManager.shared.removeDeviceId(for: jid)
         
         self.updateConnectingUsers { value in

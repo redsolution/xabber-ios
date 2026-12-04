@@ -368,7 +368,7 @@ final class ContactsListAppearanceTests: XCTestCase {
             contactsController.viewDidLayoutSubviews()
         }
         if let categoryController = viewController as? ContactsCategoryViewController {
-            categoryController.tableView.applyContinuousSplitInsetGroupedAppearance()
+            categoryController.viewDidLayoutSubviews()
         }
     }
 
@@ -795,15 +795,16 @@ final class ContactsListAppearanceTests: XCTestCase {
         XCTAssertFalse(controller.responds(to: #selector(UITableViewDelegate.tableView(_:viewForFooterInSection:))))
     }
 
-    func testContactsCategoryUsesStockBackgroundInCompactSplitWidth() {
+    func testContactsCategoryUsesWallpaperInCompactSplitWidth() {
         let controller = ContactsCategoryViewController()
         let container = embedInTraitContainer(controller, horizontalSizeClass: .compact)
 
         container.loadViewIfNeeded()
 
         XCTAssertEqual(controller.tableView.style, .insetGrouped)
-        XCTAssertTrue(controller.tableView.backgroundColor?.isEqual(UIColor.systemGroupedBackground) == true)
-        XCTAssertTrue(controller.tableView.isOpaque)
+        XCTAssertEqual(controller.tableView.backgroundColor, .clear)
+        XCTAssertNotNil(controller.tableView.backgroundView as? ChatBackgroundBackdropView)
+        XCTAssertFalse(controller.tableView.isOpaque)
         XCTAssertTrue(controller.view.backgroundColor?.isEqual(UIColor.systemBackground) == true)
         XCTAssertTrue(controller.view.isOpaque)
         XCTAssertNil(controller.navigationItem.standardAppearance)

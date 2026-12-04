@@ -844,7 +844,7 @@ final class AccountProductsRefreshGenerationTracker {
     }
 }
 
-private struct ActiveIOSAccountProduct {
+private struct ActiveAccountProduct {
     let item: [String: Any]
     let productData: [String: Any]
     let expires: Date
@@ -861,6 +861,11 @@ struct SubscriptionPresentationState: Equatable {
     let scheduledProductId: String?
     let scheduledEffectiveDate: Date?
     let hasActiveEntitlement: Bool
+
+    var isExternallyManaged: Bool {
+        hasActiveEntitlement
+            && activeProductId?.hasPrefix(SubscribtionsManager.webPremiumPrefix) == true
+    }
 }
 
 extension APIProductPrice: Equatable {}
@@ -869,6 +874,7 @@ extension APIProduct: Equatable {}
 class SubscribtionsManager: NSObject {
 
     static let premiumProductId = "com_xabber_premium_account"
+    fileprivate static let webPremiumPrefix = "services."
 
     struct AppSubscribtions: Hashable {
         static func == (lhs: AppSubscribtions, rhs: AppSubscribtions) -> Bool {
@@ -1159,8 +1165,11 @@ class SubscribtionsManager: NSObject {
         guard let jid, jid.isNotEmpty else {
             return .proceed
         }
-        let activeProductId = subscriptionPresentationState(for: jid).activeProductId
-        return Self.isSamePremiumSubscriptionPlan(targetProductId, activeProductId) ? .blockDuplicateActivePlan : .proceed
+        let state = subscriptionPresentationState(for: jid)
+        if state.isExternallyManaged || Self.isSamePremiumSubscriptionPlan(targetProductId, state.activeProductId) {
+            return .blockDuplicateActivePlan
+        }
+        return .proceed
     }
 
     func isDuplicateActiveSubscriptionPurchase(productId: String, jid: String?) -> Bool {
@@ -1172,8 +1181,8 @@ class SubscribtionsManager: NSObject {
     }
 
     static func accountProductsRequestParameters() -> Parameters {
-        // Older Services versions store status as a number; current ones use strings.
-        ["product__group__startswith": "ios"]
+        // The account snapshot includes Apple and Web grants. Status and product group are validated locally.
+        [:]
     }
 
     static func accountProductsHTTPHeaders(accountAPIToken: String) -> HTTPHeaders {
@@ -1405,14 +1414,12 @@ class SubscribtionsManager: NSObject {
         return ""
     }
 
-    private static func activeIOSAccountProduct(
+    private static func activeAccountProduct(
         from item: [String: Any],
-        group: String,
         now: Date
-    ) -> ActiveIOSAccountProduct? {
+    ) -> ActiveAccountProduct? {
         guard accountProductStatusIsActive(item["status"]),
               let productData = dictionary(from: item["product_data"]),
-              string(from: productData["group"])?.lowercased() == group,
               nonEmptyString(from: productData["product_id"]) != nil,
               let expiresString = nonEmptyString(from: item["expires"]),
               let expires = Date.parseXMPPFormattedString(expiresString),
@@ -1422,7 +1429,26 @@ class SubscribtionsManager: NSObject {
         if let quantity = int(from: item["quantity"]), quantity <= 0 {
             return nil
         }
-        return ActiveIOSAccountProduct(item: item, productData: productData, expires: expires)
+        return ActiveAccountProduct(item: item, productData: productData, expires: expires)
+    }
+
+    private static func activeWebPremiumProducts(from items: [[String: Any]], now: Date) -> [ActiveAccountProduct] {
+        let plans = items.compactMap { item -> ActiveAccountProduct? in
+            guard let product = activeAccountProduct(from: item, now: now),
+                  let quantity = int(from: item["quantity"]), quantity > 0 else {
+                return nil
+            }
+            switch (string(from: product.productData["group"])?.lowercased(),
+                    string(from: product.productData["product_id"])?.lowercased()) {
+            case ("basic", "premium"), ("basic", "premium_multiple"),
+                 ("third_party", "tp_premium"), ("third_party", "tp_premium_multiple"):
+                return product
+            default:
+                return nil
+            }
+        }
+        let highestWeight = plans.map { int(from: $0.productData["weight"]) ?? 0 }.max()
+        return plans.filter { (int(from: $0.productData["weight"]) ?? 0) == highestWeight }
     }
 
     static func activePremiumAccountProducts(from value: Any, now: Date = Date()) -> [AccountProductEntitlement]? {
@@ -1439,7 +1465,8 @@ class SubscribtionsManager: NSObject {
         }
 
         return products.compactMap { item in
-            guard let activeProduct = activeIOSAccountProduct(from: item, group: group, now: now),
+            guard let activeProduct = activeAccountProduct(from: item, now: now),
+                  string(from: activeProduct.productData["group"])?.lowercased() == group,
                   let productId = nonEmptyString(from: activeProduct.productData["product_id"]),
                   let priceData = dictionary(from: item["price_data"]),
                   let priceId = nonEmptyString(from: priceData["price_id"]) else {
@@ -1467,15 +1494,19 @@ class SubscribtionsManager: NSObject {
             return nil
         }
 
-        for item in products {
-            guard let activeProduct = activeIOSAccountProduct(from: item, group: "ios", now: now),
+        let apple = products.compactMap { item -> ActiveAccountProduct? in
+            guard let activeProduct = activeAccountProduct(from: item, now: now),
+                  string(from: activeProduct.productData["group"])?.lowercased() == "ios",
                   let productId = nonEmptyString(from: activeProduct.productData["product_id"]),
                   productId == premiumProductId,
                   let priceData = dictionary(from: item["price_data"]),
                   nonEmptyString(from: priceData["price_id"]) != nil else {
-                continue
+                return nil
             }
+            return activeProduct
+        }
 
+        for activeProduct in activeWebPremiumProducts(from: products, now: now) + apple {
             if let candidate = topLevelPremiumGalleryCandidate(from: activeProduct)
                 ?? servicePremiumGalleryCandidate(from: activeProduct) {
                 return PremiumGalleryAvailability(
@@ -1489,7 +1520,7 @@ class SubscribtionsManager: NSObject {
         return PremiumGalleryAvailability(isAvailable: false, storageURL: nil)
     }
 
-    private static func topLevelPremiumGalleryCandidate(from activeProduct: ActiveIOSAccountProduct) -> PremiumGalleryAccountProductCandidate? {
+    private static func topLevelPremiumGalleryCandidate(from activeProduct: ActiveAccountProduct) -> PremiumGalleryAccountProductCandidate? {
         guard let attributes = dictionary(from: activeProduct.item["attributes"]),
               let storageURL = validStorageURL(from: attributes) else {
             return nil
@@ -1505,7 +1536,7 @@ class SubscribtionsManager: NSObject {
         )
     }
 
-    private static func servicePremiumGalleryCandidate(from activeProduct: ActiveIOSAccountProduct) -> PremiumGalleryAccountProductCandidate? {
+    private static func servicePremiumGalleryCandidate(from activeProduct: ActiveAccountProduct) -> PremiumGalleryAccountProductCandidate? {
         let services = (dictionaries(from: activeProduct.productData["services"]) ?? [])
             + (dictionaries(from: activeProduct.item["services"]) ?? [])
 
@@ -1855,9 +1886,14 @@ class SubscribtionsManager: NSObject {
             retry: retry,
             diagnosticAttemptID: nil,
             diagnosticSource: .accountProductsRefresh,
-            diagnosticProductID: nil,
-            callback: callback
-        )
+            diagnosticProductID: nil
+        ) { active, _ in callback?(active) }
+    }
+
+    func refreshAccountProducts(for jid: String, completion: @escaping (Bool) -> Void) {
+        checkXMPPAccountState(jid: jid, diagnosticSource: .accountProductsRefresh) { _, verified in
+            completion(verified)
+        }
     }
 
     private func checkXMPPAccountState(
@@ -1866,7 +1902,7 @@ class SubscribtionsManager: NSObject {
         diagnosticAttemptID: UUID? = nil,
         diagnosticSource: SubscriptionDiagnosticEvent.Source,
         diagnosticProductID: String? = nil,
-        callback: ((Bool) -> Void)? = nil
+        completion: ((Bool, Bool) -> Void)? = nil
     ) {
         logSubscriptionDiagnostic(
             event: .accountProductsRefreshStarted,
@@ -1886,7 +1922,7 @@ class SubscribtionsManager: NSObject {
                 reason: .apiConfigurationMissing,
                 entitlementActive: hasActiveEntitlement
             )
-            callback?(hasActiveEntitlement)
+            completion?(hasActiveEntitlement, false)
             return
         }
         let refreshGeneration = beginAccountProductsRefresh(for: jid)
@@ -1990,7 +2026,7 @@ class SubscribtionsManager: NSObject {
                     reason: .staleRefresh,
                     entitlementActive: hasActiveEntitlement
                 )
-                callback?(hasActiveEntitlement)
+                completion?(hasActiveEntitlement, false)
                 return
             }
             switch executionResult {
@@ -2005,10 +2041,10 @@ class SubscribtionsManager: NSObject {
                     reason: .authenticationUnavailable,
                     entitlementActive: hasActiveEntitlement
                 )
-                callback?(hasActiveEntitlement)
+                completion?(hasActiveEntitlement, false)
 
             case .response(let response):
-                guard (response.statusCode ?? 500) < 301 else {
+                guard (200..<300).contains(response.statusCode ?? 500) else {
                     let hasActiveEntitlement = hasActiveSubsription(for: jid)
                     logSubscriptionDiagnostic(
                         event: .accountProductsRefreshCompleted,
@@ -2020,7 +2056,7 @@ class SubscribtionsManager: NSObject {
                         entitlementActive: hasActiveEntitlement,
                         httpStatus: response.statusCode
                     )
-                    callback?(hasActiveEntitlement)
+                    completion?(hasActiveEntitlement, false)
                     return
                 }
                 switch response.result {
@@ -2037,7 +2073,7 @@ class SubscribtionsManager: NSObject {
                             entitlementActive: hasActiveEntitlement,
                             httpStatus: response.statusCode
                         )
-                        callback?(hasActiveEntitlement)
+                        completion?(hasActiveEntitlement, false)
                         return
                     }
                     logSubscriptionDiagnostic(
@@ -2050,7 +2086,7 @@ class SubscribtionsManager: NSObject {
                         entitlementActive: isActive,
                         httpStatus: response.statusCode
                     )
-                    callback?(isActive)
+                    completion?(isActive, true)
 
                 case .failure(let error):
                     DDLogDebug(error.localizedDescription)
@@ -2066,7 +2102,7 @@ class SubscribtionsManager: NSObject {
                         httpStatus: response.statusCode,
                         error: error
                     )
-                    callback?(hasActiveEntitlement)
+                    completion?(hasActiveEntitlement, false)
                 }
             }
         }
@@ -2192,7 +2228,7 @@ class SubscribtionsManager: NSObject {
                 diagnosticAttemptID: attemptID,
                 diagnosticSource: .purchase,
                 diagnosticProductID: id
-            ) { [weak self] hasActiveEntitlement in
+            ) { [weak self] hasActiveEntitlement, _ in
                 guard let self = self else {
                     logSubscriptionDiagnostic(
                         event: .purchasePreflightCompleted,
@@ -2676,6 +2712,7 @@ class SubscribtionsManager: NSObject {
             let realm = try WRealm.safe()
             realm.refresh()
             let instances = activeSubscriptionRows(in: realm, for: jid)
+                .filter("NOT (productId BEGINSWITH %@)", Self.webPremiumPrefix)
             return Set(instances.map { $0.productId })
         } catch {
             DDLogDebug("SubscribtionsManager: \(#function). \(error.localizedDescription)")
@@ -2695,6 +2732,7 @@ class SubscribtionsManager: NSObject {
             let normalizedScheduledProductId: String?
             if let scheduledProductId,
                scheduledProductId.isNotEmpty,
+               activeRow?.productId.hasPrefix(Self.webPremiumPrefix) != true,
                !Self.isSamePremiumSubscriptionPlan(scheduledProductId, activeRow?.productId) {
                 normalizedScheduledProductId = scheduledProductId
             } else {
@@ -2743,6 +2781,11 @@ class SubscribtionsManager: NSObject {
     private func preferredActiveSubscriptionRow(in realm: Realm, for jid: String?) -> SubsriptionInfoRealmStorage? {
         Array(activePremiumSubscriptionRows(in: realm, for: jid))
             .sorted { lhs, rhs in
+                let lhsWeb = lhs.productId.hasPrefix(Self.webPremiumPrefix)
+                let rhsWeb = rhs.productId.hasPrefix(Self.webPremiumPrefix)
+                if lhsWeb != rhsWeb {
+                    return lhsWeb
+                }
                 let lhsRank = Self.premiumPlanRank(for: lhs.productId)
                 let rhsRank = Self.premiumPlanRank(for: rhs.productId)
                 if lhsRank != rhsRank {
@@ -2869,7 +2912,7 @@ class SubscribtionsManager: NSObject {
                 in: realm,
                 for: resolvedJid
             ).contains { row in
-                Self.isPremiumEntitlementProductId(row.productId)
+                Self.isPremiumEntitlementProductId(row.productId) || row.productId.hasPrefix(Self.webPremiumPrefix)
             }
             guard !hasAnotherActivePremiumEntitlement else {
                 return true
@@ -2912,27 +2955,32 @@ class SubscribtionsManager: NSObject {
     @discardableResult
     func reconcileAccountProductsRefresh(_ value: Any, for jid: String) -> Bool? {
         let now = Date()
-        guard let premiumProducts = Self.activePremiumAccountProducts(from: value, now: now),
+        guard let rows = value as? [[String: Any]],
+              rows.allSatisfy({ item in
+                  guard let product = Self.dictionary(from: item["product_data"]) else { return false }
+                  return Self.nonEmptyString(from: product["product_id"]) != nil
+                      && Self.nonEmptyString(from: product["group"]) != nil
+                      && Self.nonEmptyString(from: item["status"]) != nil
+              }),
+              let applePremiumProducts = Self.activePremiumAccountProducts(from: rows, now: now),
               let storageProducts = Self.activeAccountProducts(
-                from: value,
+                from: rows,
                 group: CloudStorageSubscriptionPlan.catalogGroup,
                 now: now
               ),
-              let galleryAvailability = Self.activePremiumGalleryAvailability(from: value, now: now) else {
+              let galleryAvailability = Self.activePremiumGalleryAvailability(from: rows, now: now) else {
             return nil
         }
 
-        if !premiumProducts.isEmpty {
-            AccountGalleryConfiguration(owner: jid).reconcilePremiumGalleryAvailability(
-                isAvailable: galleryAvailability.isAvailable,
-                storageURL: galleryAvailability.storageURL,
-                metadata: galleryAvailability.metadata
-            )
-            reconcileAccountProducts(premiumProducts, for: jid)
-        }
+        let premiumReconciled = reconcilePremiumProducts(
+            apple: applePremiumProducts.isEmpty ? nil : applePremiumProducts,
+            web: Self.activeWebPremiumProducts(from: rows, now: now),
+            galleryAvailability: galleryAvailability,
+            for: jid
+        )
         reconcileCloudStorageAccountProducts(storageProducts, for: jid)
         // The XMPP subscription gate depends on Premium. Gallery reads its quota separately.
-        return hasActiveSubsription(for: jid)
+        return premiumReconciled ? hasActiveSubsription(for: jid) : nil
     }
 
     private func reconcileCloudStorageAccountProducts(_ products: [AccountProductEntitlement], for jid: String) {
@@ -2948,7 +2996,16 @@ class SubscribtionsManager: NSObject {
             try realm.write {
                 realm.delete(serverRows)
                 for product in products {
-                    realm.add(Self.accountProductRow(product, jid: jid, accountUUID: accountUUID), update: .modified)
+                    realm.add(
+                        Self.accountProductRow(
+                            accountProductId: product.accountProductId,
+                            productId: product.storeKitProductId,
+                            expires: product.expires,
+                            jid: jid,
+                            accountUUID: accountUUID
+                        ),
+                        update: .modified
+                    )
                 }
             }
             CloudStorageQuotaRefreshCoordinator.shared.refresh(
@@ -2962,39 +3019,97 @@ class SubscribtionsManager: NSObject {
     }
 
     private static func accountProductRow(
-        _ product: AccountProductEntitlement,
+        accountProductId: Int,
+        productId: String,
+        expires: Date,
         jid: String,
         accountUUID: String
     ) -> SubsriptionInfoRealmStorage {
         let row = SubsriptionInfoRealmStorage()
-        row.transactionId = "backend-account-product-\(product.accountProductId)-\(product.storeKitProductId)"
-        row.productId = product.storeKitProductId
+        row.transactionId = "backend-account-product-\(accountProductId)-\(productId)"
+        row.productId = productId
         row.jid = jid
         row.accountUUID = accountUUID
-        row.expires = product.expires
+        row.expires = expires
         row.purchaseDate = Date()
         return row
     }
 
     @discardableResult
     func reconcileAccountProducts(_ activeProducts: [AccountProductEntitlement], for jid: String) -> Bool {
+        reconcilePremiumProducts(apple: activeProducts, web: nil, galleryAvailability: nil, for: jid)
+    }
+
+    private func reconcilePremiumProducts(
+        apple: [AccountProductEntitlement]?,
+        web: [ActiveAccountProduct]?,
+        galleryAvailability: PremiumGalleryAvailability?,
+        for jid: String
+    ) -> Bool {
         do {
             let realm = try WRealm.safe()
-            let accountUUID = Self.appAccountToken(for: jid).uuidString
+            let accountUUID = Self.appAccountToken(for: jid)
+            let premiumRows = realm.objects(SubsriptionInfoRealmStorage.self)
+                .filter("jid == %@ OR accountUUID == %@", jid, accountUUID.uuidString)
+                .filter("NOT (productId BEGINSWITH[c] %@)", CloudStorageSubscriptionPlan.productIDPrefix)
+            let webRows = premiumRows.filter("productId BEGINSWITH %@", Self.webPremiumPrefix)
+            let hadWebPremium = !webRows.isEmpty
+            let updatesWeb = web != nil && (hadWebPremium || web?.isEmpty == false)
+            guard apple != nil || updatesWeb else { return true }
+
             try realm.write {
-                let rows = realm.objects(SubsriptionInfoRealmStorage.self)
-                    .filter("jid == %@ OR accountUUID == %@", jid, accountUUID)
-                    .filter("NOT (productId BEGINSWITH[c] %@)", CloudStorageSubscriptionPlan.productIDPrefix)
-                realm.delete(rows)
+                if let apple {
+                    realm.delete(premiumRows.filter("NOT (productId BEGINSWITH %@)", Self.webPremiumPrefix))
+                    for product in apple {
+                        realm.add(
+                            Self.accountProductRow(
+                                accountProductId: product.accountProductId,
+                                productId: product.storeKitProductId,
+                                expires: product.expires,
+                                jid: jid,
+                                accountUUID: accountUUID.uuidString
+                            ),
+                            update: .modified
+                        )
+                    }
+                }
+                if let web, updatesWeb {
+                    realm.delete(webRows)
+                    for product in web {
+                        guard let productId = Self.nonEmptyString(from: product.productData["product_id"]) else { continue }
+                        let row = Self.accountProductRow(
+                            accountProductId: Self.int(from: product.item["id"]) ?? 0,
+                            productId: Self.webPremiumPrefix + productId.lowercased(),
+                            expires: product.expires,
+                            jid: jid,
+                            accountUUID: accountUUID.uuidString
+                        )
+                        // DXS can return the same shared grant for several account owners.
+                        row.transactionId += "-\(accountUUID.uuidString)"
+                        realm.add(row, update: .modified)
+                    }
+                }
+            }
 
-                self.accounts = self.accounts.filter { $0.jid != jid }
-                self.subscribtionsList = self.subscribtionsList.filter { $0.uuid != Self.appAccountToken(for: jid) }
-
-                for product in activeProducts {
-                    realm.add(Self.accountProductRow(product, jid: jid, accountUUID: accountUUID), update: .modified)
-
-                    self.accounts.insert(AccountSubscriptions(jid: jid, date: product.expires))
-                    self.subscribtionsList.insert(AppSubscribtions(product_id: product.storeKitProductId, expires: product.expires, uuid: Self.appAccountToken(for: jid)))
+            let activeRows = activePremiumSubscriptionRows(in: realm, for: jid)
+            accounts = accounts.filter { $0.jid != jid }
+            subscribtionsList = subscribtionsList.filter { $0.uuid != accountUUID }
+            if let expires = activeRows.map(\.expires).max() {
+                accounts.insert(AccountSubscriptions(jid: jid, date: expires))
+            }
+            for row in activeRows {
+                subscribtionsList.insert(AppSubscribtions(product_id: row.productId, expires: row.expires, uuid: accountUUID))
+            }
+            if let galleryAvailability {
+                let configuration = AccountGalleryConfiguration(owner: jid)
+                if apple?.isEmpty == false || web?.isEmpty == false {
+                    configuration.reconcilePremiumGalleryAvailability(
+                        isAvailable: galleryAvailability.isAvailable,
+                        storageURL: galleryAvailability.storageURL,
+                        metadata: galleryAvailability.metadata
+                    )
+                } else if activeRows.isEmpty || hadWebPremium {
+                    configuration.reconcilePremiumGalleryAvailability(isAvailable: false, storageURL: nil)
                 }
             }
             postPremiumEntitlementDidChange(for: jid)

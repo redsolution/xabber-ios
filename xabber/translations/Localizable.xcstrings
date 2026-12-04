@@ -95437,6 +95437,47 @@
         }
       }
     },
+    "premium__management__external": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This subscription is managed outside the App Store. Manage it where you originally subscribed."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта подписка оформлена вне App Store. Управляйте ею там, где вы подписались."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet abonnement est géré en dehors de l’App Store. Gérez-le là où vous vous êtes abonné."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta suscripción se gestiona fuera del App Store. Gestiónala donde te suscribiste originalmente."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تتم إدارة هذا الاشتراك خارج App Store. يمكنك إدارته من المكان الذي اشتركت فيه أولاً."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此订阅在 App Store 之外管理。请在最初订阅的平台管理订阅。"
+          }
+        }
+      }
+    },
     "premium__management__instructions": {
       "comment": "Premium subscription: visible label.",
       "extractionState": "manual",
@@ -108917,6 +108958,132 @@
           "stringUnit": {
             "state": "translated",
             "value": "密码锁不可用"
+          }
+        }
+      }
+    },
+    "settings__xabber_account__connect_format": {
+      "comment": "Settings account button: tier recognized by the native client. %1$@ is the configured app name.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ربط حساب %1$@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect %1$@ account"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar cuenta de %1$@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecter le compte %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключить аккаунт %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接 %1$@ 账户"
+          }
+        }
+      }
+    },
+    "settings__xabber_account__free_format": {
+      "comment": "Settings account button: tier recognized by the native client. %1$@ is the configured app name.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حساب %1$@ مجاني"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Free %1$@ Account"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuenta gratuita de %1$@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compte %1$@ gratuit"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Бесплатный аккаунт %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 免费账户"
+          }
+        }
+      }
+    },
+    "settings__xabber_account__premium_format": {
+      "comment": "Settings account button: tier recognized by the native client. %1$@ is the configured app name.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حساب %1$@ المميز"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Premium %1$@ Account"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuenta Premium de %1$@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compte %1$@ Premium"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Премиум-аккаунт %1$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 高级账户"
           }
         }
       }

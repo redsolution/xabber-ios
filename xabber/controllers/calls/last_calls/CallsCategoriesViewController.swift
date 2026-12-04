@@ -14,6 +14,8 @@ import RxSwift
 import CocoaLumberjack
 
 class CallsCategoriesViewController: BaseViewController {
+    private let wallpaperBackdrop = ChatBackgroundBackdropView()
+
     var datasource: [[CallsListCoordinator.CategoryItem]] = []
     var bag: DisposeBag = DisposeBag()
     private var selectedFilter: CallsListFilter = .all
@@ -86,13 +88,12 @@ class CallsCategoriesViewController: BaseViewController {
 
     public func configure() {
         title = nil
-        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
         applyNavigationAppearance()
         NavigationLargeTitlePolicy.apply(to: self)
 
         view.addSubview(tableView)
         tableView.fillSuperview()
-        tableView.applyContinuousSplitInsetGroupedAppearance()
+        updateWallpaper()
         tableView.delegate = self
         tableView.dataSource = self
     }
@@ -103,6 +104,12 @@ class CallsCategoriesViewController: BaseViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            wallpaperBackdrop,
+            selector: #selector(ChatBackgroundBackdropView.reloadFromSettings),
+            name: .chatBackgroundChanged,
+            object: nil
+        )
         observer()
         configure()
         subscribe()
@@ -110,10 +117,19 @@ class CallsCategoriesViewController: BaseViewController {
         selectFilter(.all, animated: false, notify: true)
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateWallpaper()
+    }
+
+    private func updateWallpaper() {
+        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
+        wallpaperBackdrop.applyListBackground(to: tableView, in: self)
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
-        tableView.applyContinuousSplitInsetGroupedAppearance()
+        updateWallpaper()
         applyNavigationAppearance()
         NavigationLargeTitlePolicy.apply(to: self)
     }
@@ -154,6 +170,7 @@ class CallsCategoriesViewController: BaseViewController {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(wallpaperBackdrop)
         unsubscribe()
     }
 

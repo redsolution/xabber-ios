@@ -1,0 +1,163 @@
+import RealmSwift
+import XCTest
+@testable import xabber
+
+@MainActor
+final class WebPremiumRecognitionTests: XCTestCase {
+    private let owner = "web-premium@example.invalid"
+    private let appleSKU = "com_xabber_premium_account.monthly"
+    private let storageSKU = "com_xabber_cloud_storage.50gb.monthly"
+    private var previousConfiguration: Realm.Configuration!
+
+    override func setUp() {
+        super.setUp()
+        previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: UUID().uuidString)
+        clearAccount()
+    }
+
+    override func tearDown() {
+        clearAccount()
+        Realm.Configuration.defaultConfiguration = previousConfiguration
+        super.tearDown()
+    }
+
+    func testOwnedAndSharedWebPlansEnableNativePremiumForTheRequestedOwner() {
+        let manager = SubscribtionsManager.shared
+        let products = [
+            ("basic", "premium"), ("basic", "premium_multiple"),
+            ("third_party", "tp_premium"), ("third_party", "tp_premium_multiple")
+        ]
+        for (group, id) in products {
+            var sharedPlan = plan(id: id, group: group, status: 2)
+            sharedPlan["is_shared"] = true
+            XCTAssertEqual(manager.reconcileAccountProductsRefresh([sharedPlan], for: owner), true)
+            XCTAssertTrue(manager.hasActiveSubsription(for: owner))
+            XCTAssertFalse(manager.hasActiveSubsription(for: "different@example.invalid"))
+            XCTAssertTrue(manager.subscriptionPresentationState(for: owner).isExternallyManaged)
+            XCTAssertFalse(PremiumSubscribtionViewController.shouldShowManageSubscriptionSection(
+                manager.subscriptionPresentationState(for: owner)
+            ))
+            XCTAssertTrue(manager.isDuplicateActivePremiumPurchase(targetProductId: appleSKU, jid: owner))
+            XCTAssertTrue(manager.getPurchasedProductIds(for: owner).isEmpty)
+        }
+    }
+
+    func testHigherWeightWebPlanSuppliesGalleryAddress() {
+        let manager = SubscribtionsManager.shared
+        let lower = plan(id: "premium", weight: 1, galleryURL: "https://lower.example/api/")
+        let higher = plan(id: "premium_multiple", weight: 10, galleryURL: "https://higher.example/api/")
+
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([lower, higher], for: owner), true)
+        XCTAssertEqual(manager.subscriptionPresentationState(for: owner).activeProductId, "services.premium_multiple")
+        XCTAssertEqual(
+            AccountGalleryConfiguration(owner: owner).premiumGalleryURL?.absoluteString,
+            "https://higher.example/api/"
+        )
+    }
+
+    func testSharedWebPlanKeepsSeparateCacheEntriesForEachRecipient() {
+        let manager = SubscribtionsManager.shared
+        let recipient = "web-premium-shared@example.invalid"
+        defer {
+            manager.remove(for: recipient, commitTransaction: true)
+            AccountGalleryConfiguration(owner: recipient).clearPersistedState()
+        }
+        var sharedPlan = plan(id: "premium_multiple")
+        sharedPlan["is_shared"] = true
+
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([sharedPlan], for: owner), true)
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([sharedPlan], for: recipient), true)
+        XCTAssertTrue(manager.hasActiveSubsription(for: owner))
+        XCTAssertTrue(manager.hasActiveSubsription(for: recipient))
+
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([], for: owner), false)
+        XCTAssertTrue(manager.hasActiveSubsription(for: recipient))
+    }
+
+    func testExpiredDisabledMismatchedAndZeroQuantityPlansCannotGrantWebPremium() {
+        let invalid = [
+            plan(id: "free"),
+            plan(id: "tp_premium", group: "basic"),
+            plan(id: "premium", group: "ios_storage"),
+            plan(id: "premium", status: "disabled"),
+            plan(id: "premium", quantity: 0),
+            plan(id: "premium", expires: Date(timeIntervalSinceNow: -60))
+        ]
+
+        XCTAssertEqual(SubscribtionsManager.shared.reconcileAccountProductsRefresh(invalid, for: owner), false)
+        XCTAssertFalse(AccountGalleryConfiguration(owner: owner).isPremiumGalleryAvailable)
+    }
+
+    func testValidFreeSnapshotWithdrawsWebPremiumButMalformedSnapshotKeepsIt() {
+        let manager = SubscribtionsManager.shared
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "premium")], for: owner), true)
+
+        let malformed: NSArray = [plan(id: "free"), "not an account product"]
+        XCTAssertNil(manager.reconcileAccountProductsRefresh(malformed, for: owner))
+        XCTAssertNil(manager.reconcileAccountProductsRefresh([["id": 65]], for: owner))
+        XCTAssertTrue(manager.hasActiveSubsription(for: owner))
+
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "free")], for: owner), false)
+        XCTAssertFalse(AccountGalleryConfiguration(owner: owner).isPremiumGalleryAvailable)
+    }
+
+    func testWebRefreshAndWithdrawalPreserveIndependentAppleAndStoragePurchases() {
+        let manager = SubscribtionsManager.shared
+        for sku in [appleSKU, storageSKU] {
+            XCTAssertTrue(manager.saveSubscriptionInfo(
+                productId: sku,
+                jid: owner,
+                accountUUID: SubscribtionsManager.appAccountToken(for: owner).uuidString,
+                expires: Date(timeIntervalSinceNow: 3_600),
+                purchaseDate: Date(),
+                transactionId: sku
+            ))
+        }
+
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "premium")], for: owner), true)
+        XCTAssertTrue(manager.subscriptionPresentationState(for: owner).isExternallyManaged)
+        XCTAssertTrue(AccountGalleryConfiguration(owner: owner).isPremiumGalleryAvailable)
+        XCTAssertEqual(manager.getPurchasedProductIds(for: owner), [appleSKU, storageSKU])
+
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([], for: owner), true)
+        XCTAssertEqual(manager.subscriptionPresentationState(for: owner).activeProductId, appleSKU)
+        XCTAssertEqual(manager.getPurchasedProductIds(for: owner), [appleSKU, storageSKU])
+        XCTAssertFalse(AccountGalleryConfiguration(owner: owner).isPremiumGalleryAvailable)
+    }
+
+    func testAppleRevocationPreservesWebPremiumAndItsGallery() {
+        let manager = SubscribtionsManager.shared
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "premium")], for: owner), true)
+
+        XCTAssertTrue(manager.handleTerminalSubscriptionRemoval(
+            transactionId: "expired-apple-transaction",
+            productId: appleSKU,
+            accountUUID: SubscribtionsManager.appAccountToken(for: owner).uuidString,
+            fallbackJid: owner
+        ))
+        XCTAssertTrue(manager.subscriptionPresentationState(for: owner).isExternallyManaged)
+        XCTAssertTrue(AccountGalleryConfiguration(owner: owner).isPremiumGalleryAvailable)
+    }
+
+    private func clearAccount() {
+        SubscribtionsManager.shared.remove(for: owner, commitTransaction: true)
+        AccountGalleryConfiguration(owner: owner).clearPersistedState()
+    }
+
+    private func plan(
+        id: String,
+        group: String = "basic",
+        weight: Int = 10,
+        status: Any = "active",
+        quantity: Int = 1,
+        expires: Date = Date(timeIntervalSinceNow: 3_600),
+        galleryURL: String = "https://gallery.example/api/"
+    ) -> [String: Any] {
+        [
+            "id": 65, "status": status, "quantity": quantity, "expires": expires.XMPPFormattedDate,
+            "product_data": ["product_id": id, "group": group, "weight": weight],
+            "attributes": ["storage_url": galleryURL, "storage": 3072]
+        ]
+    }
+}

@@ -583,6 +583,72 @@ class SettingsViewController: BaseViewController {
 
     var nickname = ""
 
+    private var observingXabberAccountStatus = false
+    private var xabberAccountStatusRequestID: UUID?
+    private var xabberAccountStatusOwner: String?
+    private var verifiedXabberAccountStatus = false
+
+    private var showsXabberAccountStatus: Bool {
+        !jid.isEmpty && !multiAccounts && CommonConfigManager.shared.config.support_xabber_account
+    }
+
+    private func renderXabberAccountStatus() {
+        guard showsXabberAccountStatus else { return }
+        let manager = XabberAccountManager.shared
+        let premium = SubscribtionsManager.shared.hasActiveSubsription(for: jid)
+        let state = XabberAccountButtonState.resolve(
+            connected: manager.token(for: jid) != nil,
+            premium: premium,
+            checked: xabberAccountStatusOwner == jid && verifiedXabberAccountStatus,
+            linked: manager.hasLinkedAccount(for: jid, previouslyVerified: premium)
+        )
+        headerView.setupXabberAccountButton(state: state, accentColor: AccountColorManager.shared.palette(for: jid).tint500)
+    }
+
+    private func refreshXabberAccountStatus() {
+        guard observingXabberAccountStatus, showsXabberAccountStatus else { return }
+        let owner = jid
+        xabberAccountStatusOwner = owner
+        xabberAccountStatusRequestID = nil
+        verifiedXabberAccountStatus = false
+        renderXabberAccountStatus()
+
+        guard XabberAccountManager.shared.token(for: owner) != nil else { return }
+        let requestID = UUID()
+        xabberAccountStatusRequestID = requestID
+        SubscribtionsManager.shared.refreshAccountProducts(for: owner) { [weak self] verified in
+            DispatchQueue.main.async {
+                guard let self, self.observingXabberAccountStatus,
+                      self.jid == owner, self.xabberAccountStatusRequestID == requestID else { return }
+                self.xabberAccountStatusRequestID = nil
+                self.verifiedXabberAccountStatus = verified
+                self.renderXabberAccountStatus()
+            }
+        }
+    }
+
+    @objc private func xabberAccountAuthorizationChanged(_ notification: Notification) {
+        let owner = notification.userInfo?["jid"] as? String
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.observingXabberAccountStatus, owner == self.jid else { return }
+            if self.xabberAccountStatusOwner == owner, self.xabberAccountStatusRequestID != nil {
+                self.renderXabberAccountStatus()
+            } else {
+                self.refreshXabberAccountStatus()
+            }
+        }
+    }
+
+    @objc private func xabberAccountPremiumChanged(_ notification: Notification) {
+        let owner = notification.userInfo?["jid"] as? String
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.observingXabberAccountStatus, owner == self.jid else { return }
+            self.renderXabberAccountStatus()
+            self.updateCloudStorageQuotaDetailText()
+            self.reloadCloudStorageRow()
+        }
+    }
+
     internal var resources: Results<ResourceStorageItem>? = nil
     internal var sessionsCount: Int = 0
     internal var omemoDeviceActionsRequired: Bool = false
@@ -614,6 +680,11 @@ class SettingsViewController: BaseViewController {
     internal func subscribe() {
 
         bag = DisposeBag()
+        if !observingXabberAccountStatus {
+            observingXabberAccountStatus = true
+            NotificationCenter.default.addObserver(self, selector: #selector(xabberAccountAuthorizationChanged(_:)), name: XabberAccountManager.authorizationDidChange, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(xabberAccountPremiumChanged(_:)), name: .premiumEntitlementDidChange, object: nil)
+        }
 
         do {
             let realm = try Realm()
@@ -798,6 +869,10 @@ class SettingsViewController: BaseViewController {
 
     internal func unsubscribe() {
         bag = DisposeBag()
+        observingXabberAccountStatus = false
+        xabberAccountStatusRequestID = nil
+        NotificationCenter.default.removeObserver(self, name: XabberAccountManager.authorizationDidChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .premiumEntitlementDidChange, object: nil)
     }
 
     private func updateCloudStorageQuota(from item: AccountQuotaStorageItem?, reloadRow: Bool) {
@@ -991,10 +1066,14 @@ class SettingsViewController: BaseViewController {
         self.nickname = item.username
         self.jid = item.jid
 
-        if accounts.count > 1 {
-            multiAccounts = true
+        let wasMultiAccounts = multiAccounts
+        multiAccounts = accounts.count > 1
+        if multiAccounts {
             datasource.append(Datasource(section: .xmppAccounts, title: Datasource.Section.xmppAccounts.description()))
-            headerView.removeFromSuperview()
+            xabberAccountStatusOwner = nil
+            xabberAccountStatusRequestID = nil
+            verifiedXabberAccountStatus = false
+            tableView.tableHeaderView = nil
             tableView.fillSuperview()
             if #available(iOS 11.0, *) {
                 let topOffset = (UIApplication.shared.delegate as? AppDelegate)?.window?.safeAreaInsets.top
@@ -1007,7 +1086,9 @@ class SettingsViewController: BaseViewController {
         } else {
             tableView.setEditing(false, animated: false)
             navigationBarButtonsConfigure(multiAccounts: false)
-//            headerViewConfig(multiAccounts: false)
+            if wasMultiAccounts {
+                headerViewConfig()
+            }
 
             do {
                 let realm = try WRealm.safe()
@@ -1022,7 +1103,11 @@ class SettingsViewController: BaseViewController {
                         thirdLine: nil
                     )
                     if CommonConfigManager.shared.config.support_xabber_account {
-                        self.headerView.setupXabberAccountButton()
+                        if observingXabberAccountStatus, xabberAccountStatusOwner != jid {
+                            refreshXabberAccountStatus()
+                        } else {
+                            renderXabberAccountStatus()
+                        }
                     }
                 }
 
@@ -1221,8 +1306,6 @@ class SettingsViewController: BaseViewController {
                                                selector: #selector(cloudStorageGalleryDidChange(_:)),
                                                name: .cloudStorageGalleryDidChange,
                                                object: nil)
-        XabberAccountManager.shared.requestTokenIfNeeded(for: self.jid)
-
     }
 
     @objc
@@ -1329,6 +1412,7 @@ class SettingsViewController: BaseViewController {
         NotifyManager.shared.setLastChats(displayed: false)
         headerViewConfig()
         subscribe()
+        refreshXabberAccountStatus()
         refreshCloudStorageQuotaForCurrentAccount()
         configureSettingsLeadingNavigationItem(animated: false)
 

@@ -329,6 +329,7 @@ extension Account: XMPPStreamDelegate {
             DDLogDebug("ignore stale primary stream didAuthenticate jid=\(self.jid)")
             return
         }
+        DispatchQueue.main.async { XabberAccountManager.shared.recoverAuthorization(for: self.jid) }
         self.noteAuthenticatedArchiveIngressStream(sender)
         DDLogDebug("primary stream didAuthenticate jid=\(self.jid) resource=\(sender.myJID?.resource ?? "none") phase=\(self.connectionGate.snapshot().phase.rawValue)")
         self.logConnectionDiagnostics(

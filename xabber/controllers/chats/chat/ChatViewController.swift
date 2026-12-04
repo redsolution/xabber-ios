@@ -32,12 +32,20 @@ import AVFoundation
 import XMPPFramework.XMPPJID
 
 private final class ChatNavigationTitleButton: UIButton {
+    var preferredPillWidth: CGFloat = 0 {
+        didSet {
+            if abs(oldValue - preferredPillWidth) > 0.5 {
+                invalidateIntrinsicContentSize()
+            }
+        }
+    }
+
     override var intrinsicContentSize: CGSize {
-        NativeGlassBarStyle.navigationTitleIntrinsicSize
+        NavigationTitlePillStyle.sizeThatFits(.zero, preferredWidth: preferredPillWidth)
     }
 
     override func sizeThatFits(_ size: CGSize) -> CGSize {
-        NativeGlassBarStyle.navigationTitleSizeThatFits(size)
+        NavigationTitlePillStyle.sizeThatFits(size, preferredWidth: preferredPillWidth)
     }
 }
 
@@ -4257,7 +4265,8 @@ class ChatViewController: MessagesViewController {
 
     private let navigationTitleEffectView: UIVisualEffectView = {
         let view = UIVisualEffectView(effect: nil)
-        NativeGlassBarStyle.applySurface(to: view, cornerStyle: .capsule)
+        XabberGlassStyle.applySurface(to: view, role: .clearInputSurface, cornerStyle: .capsule)
+        view.accessibilityIdentifier = NavigationTitlePillStyle.accessibilityIdentifier
         view.translatesAutoresizingMaskIntoConstraints = false
         view.isUserInteractionEnabled = false
         return view
@@ -5664,6 +5673,7 @@ class ChatViewController: MessagesViewController {
             reconcileChatComposerLayout(
                 isComposerFirstResponder: xabberInputView?.textField.isFirstResponder == true
             )
+            updateNavigationTitlePillLayout()
         }
         synchronizeReadVisibleGeometryEpoch()
         updateFloatingControlsFrames(animated: false, ensureComposerLayout: false)
@@ -6632,13 +6642,17 @@ class ChatViewController: MessagesViewController {
 
     private func setupNavigationTitleView() {
         if navigationTitleEffectView.superview !== titleButton {
-            titleButton.addSubview(navigationTitleEffectView)
+            titleButton.insertSubview(navigationTitleEffectView, at: 0)
             NSLayoutConstraint.activate([
                 navigationTitleEffectView.leadingAnchor.constraint(equalTo: titleButton.leadingAnchor),
                 navigationTitleEffectView.trailingAnchor.constraint(equalTo: titleButton.trailingAnchor),
                 navigationTitleEffectView.topAnchor.constraint(equalTo: titleButton.topAnchor),
                 navigationTitleEffectView.bottomAnchor.constraint(equalTo: titleButton.bottomAnchor)
             ])
+        }
+        NavigationTitlePillStyle.matchContentAppearance(of: titleButton, in: self)
+        if #available(iOS 26.0, *) {
+            messagesCollectionView.topEdgeEffect.isHidden = true
         }
         if titleStack.arrangedSubviews.isEmpty {
             titleStack.addArrangedSubview(titleLabel)
@@ -6648,10 +6662,10 @@ class ChatViewController: MessagesViewController {
             navigationTitleEffectView.contentView.addSubview(titleStack)
             titleStack.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                titleStack.leadingAnchor.constraint(equalTo: titleButton.leadingAnchor, constant: 12),
-                titleStack.trailingAnchor.constraint(equalTo: titleButton.trailingAnchor, constant: -12),
-                titleStack.topAnchor.constraint(greaterThanOrEqualTo: titleButton.topAnchor, constant: 4),
-                titleStack.bottomAnchor.constraint(lessThanOrEqualTo: titleButton.bottomAnchor, constant: -4),
+                titleStack.leadingAnchor.constraint(equalTo: titleButton.leadingAnchor, constant: 16),
+                titleStack.trailingAnchor.constraint(equalTo: titleButton.trailingAnchor, constant: -16),
+                titleStack.topAnchor.constraint(greaterThanOrEqualTo: titleButton.topAnchor),
+                titleStack.bottomAnchor.constraint(lessThanOrEqualTo: titleButton.bottomAnchor),
                 titleStack.centerYAnchor.constraint(equalTo: titleButton.centerYAnchor)
             ])
         }
@@ -6688,6 +6702,16 @@ class ChatViewController: MessagesViewController {
         if navigationItem.titleView !== titleButton {
             navigationItem.titleView = titleButton
         }
+    }
+
+    private func updateNavigationTitlePillLayout() {
+        guard navigationItem.titleView === titleButton,
+              let titleButton = titleButton as? ChatNavigationTitleButton else { return }
+        NavigationTitlePillStyle.matchContentAppearance(of: titleButton, in: self)
+        titleButton.preferredPillWidth = NavigationTitlePillStyle.preferredWidth(
+            columnWidth: navigationController?.navigationBar.bounds.width ?? view.bounds.width,
+            bottomPillWidth: xabberInputView?.composerPillWidth ?? 0
+        )
     }
 
     private func setupNavigationTrailingItem() {
