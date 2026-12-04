@@ -4049,21 +4049,6 @@
       }
     },
     {
-      "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
-      "sink": "title",
-      "value": "Increase storage",
-      "key": "cloud_storage__overview__increase_storage",
-      "comment": "Cloud Storage / overview: user-visible screen, row, or action title.",
-      "translations": {
-        "en": "Increase storage",
-        "ru": "Увеличить хранилище",
-        "fr": "Augmenter le stockage",
-        "es": "Aumentar almacenamiento",
-        "ar": "زيادة مساحة التخزين",
-        "zh-Hans": "扩展存储空间"
-      }
-    },
-    {
       "path": "xabber/controllers/chats/info_screens/account_info/quota/FileDeletionConfirmation.swift",
       "sink": "message",
       "value": "Cloud Storage was not changed. Check your connection and try again.",

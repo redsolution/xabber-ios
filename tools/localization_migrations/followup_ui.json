@@ -1454,36 +1454,6 @@
       "value": "Deleting…"
     },
     {
-      "comment": "Hard-coded body copy used by CloudStorageViewController. Shown to the user or exposed through accessibility/error presentation.",
-      "key": "cloud_storage__body__buy_external_storage_space_100_gb_for_5",
-      "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
-      "sink": "body",
-      "translations": {
-        "ar": "اشترِ مساحة تخزين خارجية: 100 غيغابايت مقابل 5 دولارات.",
-        "en": "Buy external storage space: 100 GB for $5.",
-        "es": "Compra almacenamiento externo: 100 GB por 5 $.",
-        "fr": "Achetez un espace de stockage externe : 100 Go pour 5 $.",
-        "ru": "Купите дополнительное хранилище: 100 ГБ за 5 $.",
-        "zh-Hans": "购买外部存储空间：100 GB，价格 5 美元。"
-      },
-      "value": "Buy external storage space: 100 GB for $5."
-    },
-    {
-      "comment": "Hard-coded body copy used by CloudStorageViewController. Shown to the user or exposed through accessibility/error presentation.",
-      "key": "cloud_storage__body__upgrade_to_premium_to_increase_your_cloud_storage_capacity_and_store_more",
-      "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
-      "sink": "body",
-      "translations": {
-        "ar": "قم بالترقية إلى Premium لزيادة سعة التخزين السحابي وحفظ المزيد من الوسائط.",
-        "en": "Upgrade to Premium to increase your cloud storage capacity and store more media.",
-        "es": "Mejora a Premium para aumentar la capacidad de Almacenamiento en la nube y guardar más contenido multimedia.",
-        "fr": "Passez à Premium pour augmenter la capacité de votre Stockage cloud et conserver plus de médias.",
-        "ru": "Перейдите на Премиум, чтобы увеличить объём Облачного хранилища и хранить больше медиафайлов.",
-        "zh-Hans": "升级到高级版以扩充云存储容量并保存更多媒体。"
-      },
-      "value": "Upgrade to Premium to increase your cloud storage capacity and store more media."
-    },
-    {
       "comment": "Hard-coded text copy used by CloudStorageViewController. Shown to the user or exposed through accessibility/error presentation.",
       "key": "cloud_storage__text__cloud_storage_is_unavailable",
       "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
