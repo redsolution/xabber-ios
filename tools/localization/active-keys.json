@@ -64561,7 +64561,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 50,
+          "line": 52,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -67116,7 +67116,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't refresh subscriptions. Showing fallback catalog.",
           "formatSignature": [],
-          "line": 1786,
+          "line": 1780,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67130,7 +67130,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't refresh subscriptions. Showing fallback catalog.",
           "formatSignature": [],
-          "line": 1820,
+          "line": 1814,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67166,7 +67166,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't load subscriptions. Please try again.",
           "formatSignature": [],
-          "line": 1787,
+          "line": 1781,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67180,7 +67180,7 @@
           "argumentCount": 0,
           "fallback": "We couldn't load subscriptions. Please try again.",
           "formatSignature": [],
-          "line": 1821,
+          "line": 1815,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -67652,7 +67652,7 @@
           "argumentCount": 0,
           "fallback": "Error",
           "formatSignature": [],
-          "line": 46,
+          "line": 48,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -68849,7 +68849,7 @@
           "argumentCount": 0,
           "fallback": "No subscriptions available right now.",
           "formatSignature": [],
-          "line": 1749,
+          "line": 1743,
           "origin": "sourceLiteral",
           "path": "xabber/common/SubscribtionsManager/SubscribtionsManager.swift",
           "surfaces": [
@@ -89581,7 +89581,7 @@
           "argumentCount": 0,
           "fallback": "Could not sign in. Try again.",
           "formatSignature": [],
-          "line": 47,
+          "line": 49,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [

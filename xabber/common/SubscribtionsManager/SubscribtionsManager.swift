@@ -1717,15 +1717,9 @@ class SubscribtionsManager: NSObject {
     func fetchCloudStorageProducts(
         for tier: CloudStorageSubscriptionTier
     ) async throws -> [(plan: CloudStorageSubscriptionPlan, product: Product)] {
-        guard let apiURL = SubscribtionsSecretStore.bundle?.api_url else { return [] }
-        let data = try await AF.request(
-            apiURL + "accounts/products/",
-            parameters: ["group": CloudStorageSubscriptionPlan.catalogGroup],
-            headers: ["Cache-Control": "no-cache"]
-        )
-        .validate(statusCode: 200..<300)
-        .serializingData().value
-        let plans = Self.cloudStoragePlans(for: tier, in: try JSONSerialization.jsonObject(with: data))
+        guard SubscribtionsSecretStore.bundle != nil else { return [] }
+        let catalog = try await fetchAccountProductCatalog(group: CloudStorageSubscriptionPlan.catalogGroup)
+        let plans = Self.cloudStoragePlans(for: tier, in: catalog)
         guard !plans.isEmpty else { return [] }
 
         let products = try await Product.products(for: plans.map(\.productID))
@@ -1891,8 +1885,8 @@ class SubscribtionsManager: NSObject {
     }
 
     func refreshAccountProducts(for jid: String, completion: @escaping (Bool) -> Void) {
-        checkXMPPAccountState(jid: jid, diagnosticSource: .accountProductsRefresh) { _, verified in
-            completion(verified)
+        checkXMPPAccountState(jid: jid, diagnosticSource: .accountProductsRefresh) { _, rows in
+            completion(rows != nil)
         }
     }
 
@@ -1902,7 +1896,7 @@ class SubscribtionsManager: NSObject {
         diagnosticAttemptID: UUID? = nil,
         diagnosticSource: SubscriptionDiagnosticEvent.Source,
         diagnosticProductID: String? = nil,
-        completion: ((Bool, Bool) -> Void)? = nil
+        completion: ((Bool, [[String: Any]]?) -> Void)? = nil
     ) {
         logSubscriptionDiagnostic(
             event: .accountProductsRefreshStarted,
@@ -1922,7 +1916,7 @@ class SubscribtionsManager: NSObject {
                 reason: .apiConfigurationMissing,
                 entitlementActive: hasActiveEntitlement
             )
-            completion?(hasActiveEntitlement, false)
+            completion?(hasActiveEntitlement, nil)
             return
         }
         let refreshGeneration = beginAccountProductsRefresh(for: jid)
@@ -2026,7 +2020,7 @@ class SubscribtionsManager: NSObject {
                     reason: .staleRefresh,
                     entitlementActive: hasActiveEntitlement
                 )
-                completion?(hasActiveEntitlement, false)
+                completion?(hasActiveEntitlement, nil)
                 return
             }
             switch executionResult {
@@ -2041,7 +2035,7 @@ class SubscribtionsManager: NSObject {
                     reason: .authenticationUnavailable,
                     entitlementActive: hasActiveEntitlement
                 )
-                completion?(hasActiveEntitlement, false)
+                completion?(hasActiveEntitlement, nil)
 
             case .response(let response):
                 guard (200..<300).contains(response.statusCode ?? 500) else {
@@ -2056,7 +2050,7 @@ class SubscribtionsManager: NSObject {
                         entitlementActive: hasActiveEntitlement,
                         httpStatus: response.statusCode
                     )
-                    completion?(hasActiveEntitlement, false)
+                    completion?(hasActiveEntitlement, nil)
                     return
                 }
                 switch response.result {
@@ -2073,7 +2067,7 @@ class SubscribtionsManager: NSObject {
                             entitlementActive: hasActiveEntitlement,
                             httpStatus: response.statusCode
                         )
-                        completion?(hasActiveEntitlement, false)
+                        completion?(hasActiveEntitlement, nil)
                         return
                     }
                     logSubscriptionDiagnostic(
@@ -2086,7 +2080,7 @@ class SubscribtionsManager: NSObject {
                         entitlementActive: isActive,
                         httpStatus: response.statusCode
                     )
-                    completion?(isActive, true)
+                    completion?(isActive, value as? [[String: Any]])
 
                 case .failure(let error):
                     DDLogDebug(error.localizedDescription)
@@ -2102,7 +2096,7 @@ class SubscribtionsManager: NSObject {
                         httpStatus: response.statusCode,
                         error: error
                     )
-                    completion?(hasActiveEntitlement, false)
+                    completion?(hasActiveEntitlement, nil)
                 }
             }
         }
@@ -2145,6 +2139,7 @@ class SubscribtionsManager: NSObject {
         storeProduct: Product?,
         accountUUID: String?,
         jid: String?,
+        authorize: (@MainActor ([[String: Any]]) -> Bool)? = nil,
         completion: @escaping (SubscriptionPurchaseOutcome) -> Void
     ) {
         let attemptID = UUID()
@@ -2228,7 +2223,7 @@ class SubscribtionsManager: NSObject {
                 diagnosticAttemptID: attemptID,
                 diagnosticSource: .purchase,
                 diagnosticProductID: id
-            ) { [weak self] hasActiveEntitlement, _ in
+            ) { [weak self] hasActiveEntitlement, rows in
                 guard let self = self else {
                     logSubscriptionDiagnostic(
                         event: .purchasePreflightCompleted,
@@ -2266,11 +2261,21 @@ class SubscribtionsManager: NSObject {
                     accountBinding: accountBinding,
                     entitlementActive: hasActiveEntitlement
                 )
+                let canStart: (@MainActor () -> Bool)?
+                if let authorize {
+                    canStart = {
+                        guard let rows else { return false }
+                        return authorize(rows)
+                    }
+                } else {
+                    canStart = nil
+                }
                 self.performStoreKitPurchase(
                     product: product,
                     accountUUID: ownerAccountUUID,
                     jid: purchaseJid,
                     diagnosticAttemptID: attemptID,
+                    canStart: canStart,
                     completion: completion
                 )
             }
@@ -2282,6 +2287,7 @@ class SubscribtionsManager: NSObject {
         accountUUID: String?,
         jid: String?,
         diagnosticAttemptID: UUID,
+        canStart: (@MainActor () -> Bool)?,
         completion: @escaping (SubscriptionPurchaseOutcome) -> Void
     ) {
         var options: Set<Product.PurchaseOption> = []
@@ -2295,6 +2301,10 @@ class SubscribtionsManager: NSObject {
             accountBinding = .invalid
         }
         Task {
+            guard await canStart?() != false else {
+                completion(.accountUnavailable)
+                return
+            }
             let storeKitStartedAt = ProcessInfo.processInfo.systemUptime
             let flowDiagnostics = await MainActor.run {
                 StoreKitPurchaseFlowDiagnostics(
@@ -3179,4 +3189,147 @@ class SubscribtionsManager: NSObject {
         )
     }
 
+}
+
+// The cabinet uses the same account refresh and StoreKit purchase paths as the native app.
+extension SubscribtionsManager {
+    private enum CabinetCatalogError: Error {
+        case configurationMissing
+        case invalidResponse
+    }
+
+    private func fetchAccountProductCatalog(group: String) async throws -> Any {
+        guard let apiURL = SubscribtionsSecretStore.bundle?.api_url else { throw CabinetCatalogError.configurationMissing }
+        let data = try await AF.request(
+            apiURL + "accounts/products/",
+            parameters: ["group": group],
+            headers: ["Cache-Control": "no-cache"]
+        )
+        .validate(statusCode: 200..<300)
+        .serializingData().value
+        return try JSONSerialization.jsonObject(with: data)
+    }
+
+    func cabinetStoreKitCatalog(group: String) async throws -> [(offer: XabberAccountStoreKitOffer, product: Product)] {
+        let catalog = try await fetchAccountProductCatalog(group: group)
+        guard let offers = Self.cabinetStoreKitOffers(from: catalog, group: group) else {
+            throw CabinetCatalogError.invalidResponse
+        }
+        guard !offers.isEmpty else { return [] }
+        let products = try await Product.products(for: Set(offers.map(\.storeProductID)))
+
+        return offers.compactMap { offer in
+            guard let product = products.first(where: { $0.id == offer.storeProductID }),
+                  product.type == .autoRenewable,
+                  let period = product.subscription?.subscriptionPeriod, period.value == 1,
+                  (period.unit == .month && offer.period == "monthly")
+                    || (period.unit == .year && offer.period == "yearly") else { return nil }
+            return (offer, product)
+        }
+    }
+
+    static func cabinetStoreKitOffers(from catalog: Any, group: String) -> [XabberAccountStoreKitOffer]? {
+        guard let rows = dictionaries(from: dictionary(from: catalog)?["results"]) else { return nil }
+        var seen = Set<String>()
+        return rows.compactMap(apiProduct(fromDictionary:)).filter { !$0.isDefault && $0.group == group }
+            .flatMap { product in
+                product.prices.compactMap {
+                    cabinetStoreKitOffer(group: group, productID: product.productId, priceID: $0.priceId, period: $0.period)
+                }
+            }
+            .filter { seen.insert($0.storeProductID).inserted }
+    }
+
+    static func cabinetStoreKitGroup(for storeID: String) -> String? {
+        if CloudStorageSubscriptionPlan.BillingPeriod.allCases.contains(where: {
+            storeID == "\(premiumProductId).\($0.rawValue)"
+        }) { return "ios" }
+        return cabinetStoreKitStoragePlan(for: storeID) == nil ? nil : CloudStorageSubscriptionPlan.catalogGroup
+    }
+
+    static func cabinetStoreKitAccount(from rows: [[String: Any]], now: Date = Date()) -> XabberAccountStoreKitAccount {
+        let plans = rows.compactMap { row -> XabberAccountStoreKitAccount.ActivePlan? in
+            guard accountProductStatusIsActive(row["status"]),
+                  let product = dictionary(from: row["product_data"]),
+                  let group = nonEmptyString(from: product["group"]),
+                  let productID = nonEmptyString(from: product["product_id"]),
+                  !["free", "tp_free"].contains(productID), bool(from: product["default"]) != true,
+                  (int(from: row["quantity"]) ?? 1) > 0 else { return nil }
+            if let expires = nonEmptyString(from: row["expires"]).flatMap(Date.parseXMPPFormattedString(_:)),
+               expires <= now { return nil }
+
+            let price = dictionary(from: row["price_data"])
+            let priceID = string(from: price?["price_id"]) ?? ""
+            let premiumPlans = ["premium", "premium_multiple", "tp_premium", "tp_premium_multiple"]
+            guard ["ios", "ios_storage", "storage", "android"].contains(group) || premiumPlans.contains(productID)
+                    || (Decimal(string: priceText(from: price?["price"])) ?? 0) > 0 else { return nil }
+
+            let billingProvider = string(from: row["billing_provider"]) ?? string(from: product["billing_provider"])
+            let legacyAppleStorage = group == "storage" && cabinetStoreKitStoragePlan(for: priceID) != nil
+            let isApple = billingProvider.map { $0 == "app_store" }
+                ?? (group == "ios" || group == CloudStorageSubscriptionPlan.catalogGroup || legacyAppleStorage)
+            let offer: XabberAccountStoreKitOffer?
+            if isApple, (int(from: row["quantity"]) ?? 1) == 1, activeAccountProduct(from: row, now: now) != nil {
+                offer = cabinetStoreKitOffer(group: group, productID: productID, priceID: priceID,
+                                             period: string(from: price?["period"]) ?? "")
+            } else {
+                offer = nil
+            }
+            return .init(isApple: isApple, shared: bool(from: row["is_shared"]) == true, confirmedOffer: offer)
+        }
+        return XabberAccountStoreKitAccount(activePlans: plans)
+    }
+
+    private static func cabinetStoreKitOffer(
+        group: String, productID: String, priceID: String, period: String
+    ) -> XabberAccountStoreKitOffer? {
+        guard let billingPeriod = CloudStorageSubscriptionPlan.BillingPeriod(rawValue: period) else { return nil }
+        let storeID = storeKitProductIdentifier(productId: productID, priceId: priceID)
+        if group == "ios", productID == premiumProductId, storeID == "\(premiumProductId).\(period)" {
+            return .init(productID: productID, priceID: priceID, storeProductID: storeID, period: period, storageGB: nil)
+        }
+        guard let plan = cabinetStoreKitStoragePlan(for: storeID), plan.billingPeriod == billingPeriod,
+              priceID == storeID else { return nil }
+
+        let storageGB = plan.tier.rawValue
+        let isAppleStorage = group == CloudStorageSubscriptionPlan.catalogGroup && productID == "ios_add_quota_\(storageGB)"
+        let isLegacyStorage = group == "storage" && productID == "add_quota_\(storageGB)"
+        guard isAppleStorage || isLegacyStorage else { return nil }
+        return .init(productID: productID, priceID: priceID, storeProductID: storeID, period: period, storageGB: storageGB)
+    }
+
+    private static func cabinetStoreKitStoragePlan(for storeID: String) -> CloudStorageSubscriptionPlan? {
+        for tier in CloudStorageSubscriptionTier.allCases {
+            for billingPeriod in CloudStorageSubscriptionPlan.BillingPeriod.allCases {
+                let plan = CloudStorageSubscriptionPlan(tier: tier, billingPeriod: billingPeriod)
+                if plan.productID == storeID { return plan }
+            }
+        }
+        return nil
+    }
+
+    func cabinetStoreKitAccount(for owner: String) async -> XabberAccountStoreKitAccount? {
+        await withCheckedContinuation { continuation in
+            checkXMPPAccountState(jid: owner, diagnosticSource: .accountProductsRefresh) { _, rows in
+                continuation.resume(returning: rows.map { Self.cabinetStoreKitAccount(from: $0) })
+            }
+        }
+    }
+
+    func purchaseFromCabinet(
+        _ product: Product, owner: String, authorize: @escaping @MainActor ([[String: Any]]) -> Bool
+    ) async -> SubscriptionPurchaseOutcome {
+        await withCheckedContinuation { continuation in
+            purchase(id: product.id, storeProduct: product, accountUUID: nil, jid: owner, authorize: authorize) {
+                continuation.resume(returning: $0)
+            }
+        }
+    }
+
+    func ownsCabinetStoreKitTransaction(_ transaction: Transaction, owner: String) -> Bool {
+        if let token = transaction.appAccountToken {
+            return token == Self.appAccountToken(for: owner)
+        }
+        return localOwnerForUnboundSubscription(originalID: String(transaction.originalID)) == owner
+    }
 }

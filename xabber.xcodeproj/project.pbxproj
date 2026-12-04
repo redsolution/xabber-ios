@@ -166,6 +166,7 @@
 		7C2100023200000000ABC001 /* CloudStorageManagementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */; };
 		8AB06446E3524B16A9533BB3 /* CloudStorageSubscriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */; };
 		A47CDA810000000000000012 /* XabberAccountBackNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A47CDA810000000000000011 /* XabberAccountBackNavigationTests.swift */; };
+		B37D60A10000000000000006 /* XabberAccountStoreKitBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37D60A10000000000000005 /* XabberAccountStoreKitBridgeTests.swift */; };
 		B025434335DF4880BF2DFEE6 /* WebPremiumRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */; };
 		1D3EF4325A5643D4950761E6 /* SettingsXabberAccountStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */; };
 		A71C00023200000000ABC001 /* AccountProductsAuthenticationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71C00013200000000ABC001 /* AccountProductsAuthenticationTests.swift */; };
@@ -564,6 +565,8 @@
 		6612EAAA2F3DDED00048C471 /* AbuseReportViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6612EAA92F3DDEC80048C471 /* AbuseReportViewController.swift */; };
 		6613EF1D2327793200AA3021 /* MessageManager+CommonReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6613EF1C2327793200AA3021 /* MessageManager+CommonReceiver.swift */; };
 		6614411A2F596EC000D2D9A7 /* XabberAccountWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 661441192F596EB500D2D9A7 /* XabberAccountWebViewController.swift */; };
+		B37D60A10000000000000002 /* XabberAccountStoreKitContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37D60A10000000000000001 /* XabberAccountStoreKitContract.swift */; };
+		B37D60A10000000000000004 /* XabberAccountStoreKitBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B37D60A10000000000000003 /* XabberAccountStoreKitBridge.swift */; };
 		6614411D2F59938C00D2D9A7 /* XabberAccountManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6614411C2F59938400D2D9A7 /* XabberAccountManager.swift */; };
 		66153B4A22E1BF87005D4567 /* SearchResultsViewController+SearchResultsUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66153B4922E1BF87005D4567 /* SearchResultsViewController+SearchResultsUpdater.swift */; };
 		66159DFB201EDC7D00B1CF92 /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 66159DF9201EDC7D00B1CF92 /* Main.storyboard */; };
@@ -1532,6 +1535,7 @@
 		7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageManagementTests.swift; sourceTree = "<group>"; };
 		3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudStorageSubscriptionTests.swift; sourceTree = "<group>"; };
 		A47CDA810000000000000011 /* XabberAccountBackNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountBackNavigationTests.swift; sourceTree = "<group>"; };
+		B37D60A10000000000000005 /* XabberAccountStoreKitBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountStoreKitBridgeTests.swift; sourceTree = "<group>"; };
 		A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebPremiumRecognitionTests.swift; sourceTree = "<group>"; };
 		A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsXabberAccountStatusTests.swift; sourceTree = "<group>"; };
 		A71C00013200000000ABC001 /* AccountProductsAuthenticationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountProductsAuthenticationTests.swift; sourceTree = "<group>"; };
@@ -1899,6 +1903,8 @@
 		6612EAA92F3DDEC80048C471 /* AbuseReportViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AbuseReportViewController.swift; sourceTree = "<group>"; };
 		6613EF1C2327793200AA3021 /* MessageManager+CommonReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MessageManager+CommonReceiver.swift"; sourceTree = "<group>"; };
 		661441192F596EB500D2D9A7 /* XabberAccountWebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountWebViewController.swift; sourceTree = "<group>"; };
+		B37D60A10000000000000001 /* XabberAccountStoreKitContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountStoreKitContract.swift; sourceTree = "<group>"; };
+		B37D60A10000000000000003 /* XabberAccountStoreKitBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountStoreKitBridge.swift; sourceTree = "<group>"; };
 		6614411C2F59938400D2D9A7 /* XabberAccountManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountManager.swift; sourceTree = "<group>"; };
 		66153B4922E1BF87005D4567 /* SearchResultsViewController+SearchResultsUpdater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SearchResultsViewController+SearchResultsUpdater.swift"; sourceTree = "<group>"; };
 		66159DFA201EDC7D00B1CF92 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
@@ -3059,6 +3065,8 @@
 			isa = PBXGroup;
 			children = (
 				661441192F596EB500D2D9A7 /* XabberAccountWebViewController.swift */,
+				B37D60A10000000000000001 /* XabberAccountStoreKitContract.swift */,
+				B37D60A10000000000000003 /* XabberAccountStoreKitBridge.swift */,
 			);
 			path = xabber_account;
 			sourceTree = "<group>";
@@ -4845,6 +4853,7 @@
 				7C2100013200000000ABC001 /* CloudStorageManagementTests.swift */,
 				3A38CF4F61F3441BBE22E951 /* CloudStorageSubscriptionTests.swift */,
 				A47CDA810000000000000011 /* XabberAccountBackNavigationTests.swift */,
+				B37D60A10000000000000005 /* XabberAccountStoreKitBridgeTests.swift */,
 				A964B7EF9C294F7DB6021187 /* WebPremiumRecognitionTests.swift */,
 				A49996F5FABB4C61924558EC /* SettingsXabberAccountStatusTests.swift */,
 				A71C00013200000000ABC001 /* AccountProductsAuthenticationTests.swift */,
@@ -6815,6 +6824,8 @@
 				660951A92833C18800FDEAAF /* PincodePresenter.swift in Sources */,
 				1A24A7C927B292B60052F12B /* VideosMediaCollectionCell.swift in Sources */,
 				6614411A2F596EC000D2D9A7 /* XabberAccountWebViewController.swift in Sources */,
+				B37D60A10000000000000002 /* XabberAccountStoreKitContract.swift in Sources */,
+				B37D60A10000000000000004 /* XabberAccountStoreKitBridge.swift in Sources */,
 				66022FA023E16AA300E88473 /* BaseNibView.swift in Sources */,
 				4DC843CB28AA22BC00F61AEE /* PasscodeViewController.swift in Sources */,
 				66FF657B21FF347500BFDC22 /* DeleteContactPresenter.swift in Sources */,
@@ -7392,6 +7403,7 @@
 				7C2100023200000000ABC001 /* CloudStorageManagementTests.swift in Sources */,
 				8AB06446E3524B16A9533BB3 /* CloudStorageSubscriptionTests.swift in Sources */,
 				A47CDA810000000000000012 /* XabberAccountBackNavigationTests.swift in Sources */,
+				B37D60A10000000000000006 /* XabberAccountStoreKitBridgeTests.swift in Sources */,
 				B025434335DF4880BF2DFEE6 /* WebPremiumRecognitionTests.swift in Sources */,
 				1D3EF4325A5643D4950761E6 /* SettingsXabberAccountStatusTests.swift in Sources */,
 				A71C00023200000000ABC001 /* AccountProductsAuthenticationTests.swift in Sources */,

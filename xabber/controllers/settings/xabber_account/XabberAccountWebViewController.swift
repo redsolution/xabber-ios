@@ -30,6 +30,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     }
 
     var webView: WKWebView!
+    private var cabinetOrigin: XabberAccountCabinetOrigin?
     private var canGoBackObservation: NSKeyValueObservation?
     private var urlObservation: NSKeyValueObservation?
 
@@ -38,9 +39,10 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         super.viewDidLoad()
         setupNavigationBar()
 
-        XabberAccountManager.shared.prepareAccount(for: self.owner) { [weak self] token in
+        let owner = self.owner
+        XabberAccountManager.shared.prepareAccount(for: owner) { [weak self] token in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self, self.owner == owner else { return }
                 guard let token = token else {
                     let alert = UIAlertController(
                         title: L10n.text("premium__dialog__error_title", fallback: "Error"),
@@ -51,7 +53,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
                     self.present(alert, animated: true)
                     return
                 }
-                self.setupAndLoadWebView(token: token)
+                self.setupAndLoadWebView(token: token, owner: owner)
             }
         }
     }
@@ -80,8 +82,10 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         }
     }
 
-    private func setupAndLoadWebView(token: String) {
-        webView = createWebViewWithPreSavedLocalStorage(token: token)
+    private func setupAndLoadWebView(token: String, owner: String) {
+        guard let url = initialURL, let origin = XabberAccountCabinetOrigin(url: url) else { return }
+        cabinetOrigin = origin
+        webView = createWebViewWithPreSavedLocalStorage(token: token, owner: owner, origin: origin)
         view.addSubview(webView)
 
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -102,47 +106,41 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
             self?.updateTitleFromRoute()
         }
 
-        if let url = initialURL {
-            webView.load(URLRequest(url: url))
-        }
+        webView.load(URLRequest(url: url))
     }
 
-    private func createWebViewWithPreSavedLocalStorage(token: String) -> WKWebView {
+    private func createWebViewWithPreSavedLocalStorage(
+        token: String, owner: String, origin: XabberAccountCabinetOrigin
+    ) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore.nonPersistent()
-
-        let clearScript = WKUserScript(
-            source: "localStorage.clear();",
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-        config.userContentController.addUserScript(clearScript)
 
         let data: [String: String] = [
             "token": token,
             "platform": "ios"
         ]
 
-        guard let jsonData = try? JSONSerialization.data(withJSONObject: data),
-              let jsonString = String(data: jsonData, encoding: .utf8) else {
-            return WKWebView(frame: .zero, configuration: config)
-        }
-
-        let jsSource = """
-        (function() {
-            const data = \(jsonString);
-            for (const [key, value] of Object.entries(data)) {
-                localStorage.setItem(key, value);
+        if let jsonData = try? JSONEncoder().encode(data), let originData = try? JSONEncoder().encode(origin.javascriptOrigin) {
+            let jsSource = """
+            (function() {
+                if (location.origin !== \(String(decoding: originData, as: UTF8.self))) return;
+                localStorage.clear();
+                for (const [key, value] of Object.entries(\(String(decoding: jsonData, as: UTF8.self)))) {
+                    localStorage.setItem(key, value);
+                }
+            })();
+            """
+            config.userContentController.addUserScript(
+                WKUserScript(source: jsSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            )
+            if CommonConfigManager.shared.config.support_subscribtions {
+                config.userContentController.addScriptMessageHandler(
+                    XabberAccountStoreKitBridge(controller: self, owner: owner, origin: origin),
+                    contentWorld: .page,
+                    name: XabberAccountStoreKitBridge.name
+                )
             }
-        })();
-        """
-
-        let script = WKUserScript(
-            source: jsSource,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-        config.userContentController.addUserScript(script)
+        }
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -164,14 +162,14 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
             return
         }
 
-        let baseHost = URL(string: CommonConfigManager.shared.config.xabber_account_url)?.host
-
-        if url.host == baseHost || url.scheme == "about" {
+        if cabinetOrigin?.matches(url) == true || url.scheme == "about" {
             decisionHandler(.allow)
             return
         }
 
-        UIApplication.shared.open(url)
+        if navigationAction.targetFrame?.isMainFrame != false {
+            UIApplication.shared.open(url)
+        }
         decisionHandler(.cancel)
     }
 }
