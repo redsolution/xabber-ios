@@ -166,8 +166,32 @@ class CommonConfigManager: NSObject {
         var developer_operated_xmpp_domains: [String]?
         var support_xabber_account: Bool
         var xabber_account_url: String
+        var xabber_account_storage_url: String?
         var xabber_account_api_url: String
         var xabber_account_xmpp_jid: String
+
+        var xabberAccountStorageURL: URL? {
+            guard var account = URLComponents(string: xabber_account_url),
+                  account.scheme?.lowercased() == "https",
+                  let host = account.host, !host.isEmpty,
+                  account.user == nil, account.password == nil else { return nil }
+
+            if let value = xabber_account_storage_url,
+               let storage = URLComponents(string: value),
+               storage.scheme?.lowercased() == "https",
+               storage.host?.caseInsensitiveCompare(host) == .orderedSame,
+               (storage.port ?? 443) == (account.port ?? 443),
+               storage.user == nil, storage.password == nil,
+               let url = storage.url {
+                return url
+            }
+
+            if !account.percentEncodedPath.hasSuffix("/") {
+                account.percentEncodedPath += "/"
+            }
+            account.fragment = "/storage/"
+            return account.url
+        }
 
         var privacyProxyPolicy: PrivacyProxyPolicy {
             privacy_proxy_policy.flatMap(PrivacyProxyPolicy.init(rawValue:)) ?? .never

@@ -140,15 +140,6 @@ private final class CloudStorageIncreaseView: UIControl {
         return label
     }()
 
-    private let bodyLabel: UILabel = {
-        let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .subheadline)
-        label.adjustsFontForContentSizeCategory = true
-        label.textColor = .secondaryLabel
-        label.numberOfLines = 0
-        return label
-    }()
-
     override var isHighlighted: Bool {
         didSet {
             alpha = isHighlighted ? 0.6 : 1
@@ -174,16 +165,9 @@ private final class CloudStorageIncreaseView: UIControl {
         return self
     }
 
-    func configure(state: CloudStorageUpsellCardState?, action: (() -> Void)?) {
-        isHidden = state == nil
-        titleLabel.text = state?.title
-        bodyLabel.text = state?.body
+    func configure(action: (() -> Void)?) {
+        isHidden = action == nil
         self.action = action
-
-        accessibilityIdentifier = "cloudStorage.increaseStorage"
-        accessibilityLabel = state?.title
-        accessibilityValue = state?.body
-        accessibilityTraits = .button
     }
 
     @objc private func tapped() {
@@ -192,18 +176,18 @@ private final class CloudStorageIncreaseView: UIControl {
 
     private func setupViewHierarchy() {
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
+        let title = L10n.text("cloud_storage__overview__increase_storage", fallback: "Increase storage")
+        titleLabel.text = title
         isAccessibilityElement = true
+        accessibilityIdentifier = "cloudStorage.increaseStorage"
+        accessibilityLabel = title
+        accessibilityTraits = .button
 
         let separator = UIView()
         separator.backgroundColor = .separator
         separator.translatesAutoresizingMaskIntoConstraints = false
 
-        let labels = UIStackView(arrangedSubviews: [titleLabel, bodyLabel])
-        labels.axis = .vertical
-        labels.alignment = .fill
-        labels.spacing = 3
-        labels.isUserInteractionEnabled = false
-        labels.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let chevronConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
         let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: chevronConfiguration))
@@ -213,21 +197,26 @@ private final class CloudStorageIncreaseView: UIControl {
         chevron.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(separator)
-        addSubview(labels)
+        addSubview(titleLabel)
         addSubview(chevron)
+        let minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        minimumHeight.priority = UILayoutPriority(999)
+        let titleBottom = titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
+        titleBottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
+            minimumHeight,
             separator.leadingAnchor.constraint(equalTo: leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: trailingAnchor),
             separator.topAnchor.constraint(equalTo: topAnchor),
             separator.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
 
-            labels.leadingAnchor.constraint(equalTo: leadingAnchor),
-            labels.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -10),
-            labels.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 12),
-            labels.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            titleLabel.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -10),
+            titleLabel.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 12),
+            titleBottom,
 
             chevron.trailingAnchor.constraint(equalTo: trailingAnchor),
-            chevron.centerYAnchor.constraint(equalTo: labels.centerYAnchor),
+            chevron.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             chevron.widthAnchor.constraint(equalToConstant: 8),
             chevron.heightAnchor.constraint(equalToConstant: 14)
         ])
@@ -282,7 +271,7 @@ final class QuotaInfoCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         resetObservation()
-        increaseView.configure(state: nil, action: nil)
+        increaseView.configure(action: nil)
     }
 
     func setup(
@@ -290,13 +279,12 @@ final class QuotaInfoCell: UITableViewCell {
         owner: String,
         displayState: CloudStorageQuotaDisplayState = .loading,
         requiresDataFromServer: Bool = false,
-        increaseStorage: CloudStorageUpsellCardState? = nil,
         onIncreaseStorage: (() -> Void)? = nil
     ) {
         resetObservation()
         self.owner = owner
         titleLabel.text = title
-        increaseView.configure(state: increaseStorage, action: onIncreaseStorage)
+        increaseView.configure(action: onIncreaseStorage)
 
         switch displayState {
         case .loading:

@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import xabber
 
@@ -172,23 +173,78 @@ final class CloudStorageManagementTests: XCTestCase {
         XCTAssertNil(controller.datasource.flatMap(\.children).first { $0.key == "storage_upsell" })
     }
 
-    func testInlineIncreaseStorageOfferExistsOnlyWithoutPremium() {
-        XCTAssertNotNil(CloudStorageUpsellCardState.inlineState(hasActivePremium: false))
-        XCTAssertNil(CloudStorageUpsellCardState.inlineState(hasActivePremium: true))
+    @MainActor
+    func testIncreaseStorageOpensConfiguredAccountPageForViewedOwner() throws {
+        let manager = CommonConfigManager.shared
+        let originalConfig = manager.config
+        defer { manager.config = originalConfig }
+        manager.config.support_xabber_account = true
+        manager.config.support_subscribtions = false
+        manager.config.xabber_account_url = "https://account.example.test:8443/"
+        let expectedURL = "https://account.example.test:8443/cabinet/#/storage/"
+        manager.config.xabber_account_storage_url = expectedURL
+
+        let controller = CloudStorageViewController()
+        controller.jid = "owner@example.com"
+        let navigationController = CloudStorageNavigationSpy(rootViewController: controller)
+        controller.rebuildDatasource()
+
+        let cell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        let button = try XCTUnwrap(increaseStorageControl(in: cell))
+        XCTAssertFalse(button.isHidden)
+        button.sendActions(for: .touchUpInside)
+
+        let accountController = try XCTUnwrap(navigationController.openedAccount)
+        XCTAssertEqual(accountController.owner, controller.jid)
+        XCTAssertEqual(accountController.jid, controller.jid)
+        XCTAssertEqual(accountController.initialURL?.absoluteString, expectedURL)
+        XCTAssertEqual(XabberAccountWebViewController().initialURL?.absoluteString, manager.config.xabber_account_url)
     }
 
-    func testInlineIncreaseRoutesToPremiumPurchaseScreen() throws {
-        let controller = NonPremiumCloudStorageViewController()
+    @MainActor
+    func testIncreaseStorageIsHiddenWhenXabberAccountIsDisabled() throws {
+        let manager = CommonConfigManager.shared
+        let originalConfig = manager.config
+        defer { manager.config = originalConfig }
+        manager.config.support_xabber_account = false
+        manager.config.support_subscribtions = true
+        manager.config.xabber_account_url = "https://account.example.test/"
+
+        let controller = CloudStorageViewController()
         controller.jid = "owner@example.com"
-        let navigationController = UINavigationController(rootViewController: controller)
+        controller.rebuildDatasource()
 
-        controller.openPremiumSubscription()
+        let cell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(try XCTUnwrap(increaseStorageControl(in: cell)).isHidden)
+    }
 
-        let purchaseController = try XCTUnwrap(
-            navigationController.topViewController as? PremiumSubscribtionViewController
-        )
-        XCTAssertEqual(purchaseController.owner, "owner@example.com")
-        XCTAssertEqual(purchaseController.jid, "owner@example.com")
+    func testAccountStorageURLFallsBackToTheConfiguredCabinetForOlderConfigs() {
+        var config = CommonConfigManager.shared.config
+        config.xabber_account_url = "https://account.example.test:8443/cabinet"
+        config.xabber_account_storage_url = nil
+
+        XCTAssertEqual(config.xabberAccountStorageURL?.absoluteString, "https://account.example.test:8443/cabinet/#/storage/")
+    }
+
+    func testAccountStorageURLKeepsTheCabinetOriginWhenTheOverrideChangesThePort() {
+        var config = CommonConfigManager.shared.config
+        config.xabber_account_url = "https://account.example.test:8443/"
+        config.xabber_account_storage_url = "https://account.example.test/#/storage/"
+
+        XCTAssertEqual(config.xabberAccountStorageURL?.absoluteString, "https://account.example.test:8443/#/storage/")
+    }
+
+    @MainActor
+    private func increaseStorageControl(in view: UIView) -> UIControl? {
+        if view.accessibilityIdentifier == "cloudStorage.increaseStorage" {
+            return view as? UIControl
+        }
+        for subview in view.subviews {
+            if let control = increaseStorageControl(in: subview) {
+                return control
+            }
+        }
+        return nil
     }
 
     func testCategoryGridHasDeterministicHeightAtPhoneWidth() {
@@ -685,8 +741,14 @@ private final class CloudStorageGalleryTestCancellation: CloudStorageRequestCanc
     }
 }
 
-private final class NonPremiumCloudStorageViewController: CloudStorageViewController {
-    override func currentInlineUpsellState() -> CloudStorageUpsellCardState? {
-        return .inlineState(hasActivePremium: false)
+private final class CloudStorageNavigationSpy: UINavigationController {
+    private(set) var openedAccount: XabberAccountWebViewController?
+
+    override func pushViewController(_ viewController: UIViewController, animated: Bool) {
+        if let account = viewController as? XabberAccountWebViewController {
+            openedAccount = account
+        } else {
+            super.pushViewController(viewController, animated: animated)
+        }
     }
 }

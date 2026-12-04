@@ -92,46 +92,44 @@ final class QuotaInfoCellTests: XCTestCase {
         XCTAssertEqual(usage[.avatars], 6)
     }
 
-    func testInlineIncreaseOfferExpandsQuotaCardAtPhoneWidth() {
-        let premiumCell = QuotaInfoCell(style: .default, reuseIdentifier: nil)
-        premiumCell.setup(
+    func testInlineIncreaseButtonAddsATappableRowAtPhoneWidth() {
+        let cellWithoutAction = QuotaInfoCell(style: .default, reuseIdentifier: nil)
+        cellWithoutAction.setup(
             title: "Media Gallery",
             owner: "owner@example.com",
-            displayState: .loading,
-            increaseStorage: nil
+            displayState: .loading
         )
 
-        let basicCell = QuotaInfoCell(style: .default, reuseIdentifier: nil)
-        basicCell.setup(
+        let cellWithAction = QuotaInfoCell(style: .default, reuseIdentifier: nil)
+        cellWithAction.setup(
             title: "Media Gallery",
             owner: "owner@example.com",
             displayState: .loading,
-            increaseStorage: .inlineState(hasActivePremium: false)
+            onIncreaseStorage: {}
         )
 
         let fittingSize = CGSize(width: 350, height: UIView.layoutFittingCompressedSize.height)
-        let premiumHeight = premiumCell.contentView.systemLayoutSizeFitting(
+        let heightWithoutAction = cellWithoutAction.contentView.systemLayoutSizeFitting(
             fittingSize,
             withHorizontalFittingPriority: .required,
             verticalFittingPriority: .fittingSizeLevel
         ).height
-        let basicHeight = basicCell.contentView.systemLayoutSizeFitting(
+        let heightWithAction = cellWithAction.contentView.systemLayoutSizeFitting(
             fittingSize,
             withHorizontalFittingPriority: .required,
             verticalFittingPriority: .fittingSizeLevel
         ).height
 
-        XCTAssertGreaterThan(basicHeight, premiumHeight + 60)
+        XCTAssertGreaterThanOrEqual(heightWithAction - heightWithoutAction, 44)
     }
 
-    func testWholeInlineIncreaseSurfaceTriggersPremiumAction() throws {
+    func testWholeInlineIncreaseSurfaceTriggersStorageAction() throws {
         var actionCount = 0
         let cell = QuotaInfoCell(style: .default, reuseIdentifier: nil)
         cell.setup(
             title: "Media Gallery",
             owner: "owner@example.com",
             displayState: .loading,
-            increaseStorage: .inlineState(hasActivePremium: false),
             onIncreaseStorage: { actionCount += 1 }
         )
 
@@ -148,6 +146,7 @@ final class QuotaInfoCellTests: XCTestCase {
         let increaseView = try XCTUnwrap(
             findSubview(in: cell.contentView, accessibilityIdentifier: "cloudStorage.increaseStorage") as? UIControl
         )
+        XCTAssertTrue(increaseView.accessibilityTraits.contains(.button))
         let points = [
             CGPoint(x: 2, y: 2),
             CGPoint(x: increaseView.bounds.midX, y: increaseView.bounds.midY),

@@ -668,8 +668,6 @@ clear,Clear,Очистить,Effacer,Limpiar,إزالة,清除
 clear_group_chat_history_dialog_message,All message history in this group will be cleared. This action can not be undone.,Все история сообщений в этом чате будет удалена. Это действие не может быть отменено.,Tout l’historique des messages de ce groupe sera effacé. Cette action est irréversible.,Se borrará todo el historial de mensajes de este grupo. Esta acción no se puede deshacer.,سيتم مسح سجل الرسائل بالكامل في هذه المجموعة. لا يمكن التراجع عن هذا الإجراء.,此群组中的所有消息历史记录都将被清除。此操作无法撤销。
 clear_history,Clear history,Очистить историю сообщений,Effacer l'historique,Borrar historial,مسح سجل الرسائل,清除历史
 close,Close,Закрыть,Fermer,Cerrar,إغلاق,关闭
-cloud_storage__body__buy_external_storage_space_100_gb_for_5,Buy external storage space: 100 GB for $5.,Купите дополнительное хранилище: 100 ГБ за 5 $.,Achetez un espace de stockage externe : 100 Go pour 5 $.,Compra almacenamiento externo: 100 GB por 5 $.,اشترِ مساحة تخزين خارجية: 100 غيغابايت مقابل 5 دولارات.,购买外部存储空间：100 GB，价格 5 美元。
-cloud_storage__body__upgrade_to_premium_to_increase_your_cloud_storage_capacity_and_store_more,Upgrade to Premium to increase your cloud storage capacity and store more media.,"Перейдите на Премиум, чтобы увеличить объём Облачного хранилища и хранить больше медиафайлов.",Passez à Premium pour augmenter la capacité de votre Stockage cloud et conserver plus de médias.,Mejora a Premium para aumentar la capacidad de Almacenamiento en la nube y guardar más contenido multimedia.,قم بالترقية إلى Premium لزيادة سعة التخزين السحابي وحفظ المزيد من الوسائط.,升级到高级版以扩充云存储容量并保存更多媒体。
 cloud_storage__category__account_avatars,Account avatars,Аватары аккаунта,Avatars du compte,Avatares de la cuenta,صور الحساب الرمزية,账户头像
 cloud_storage__category__call_recordings,Call recordings,Записи звонков,Enregistrements d’appels,Grabaciones de llamadas,تسجيلات المكالمات,通话录音
 cloud_storage__category__count_and_size_format,%@ · %@,%@ · %@,%@ · %@,%@ · %@,%@ · %@,%@ · %@
@@ -704,12 +702,6 @@ cloud_storage__overview__increase_storage,Increase storage,Увеличить х
 cloud_storage__overview__stored_in_cloud_storage,Stored in Cloud Storage,Хранится в Cloud Storage,Stocké dans Cloud Storage,Guardado en Cloud Storage,مخزّن في Cloud Storage,存储在 Cloud Storage 中
 cloud_storage__premium__gigabyte_plan_format,%1$@ GB plan,Тариф на %1$@ ГБ,Forfait de %1$@ Go,Plan de %1$@ GB,خطة بسعة %1$@ غيغابايت,%1$@ GB 套餐
 cloud_storage__premium__megabyte_plan_format,%1$@ MB plan,Тариф на %1$@ МБ,Forfait de %1$@ Mo,Plan de %1$@ MB,خطة بسعة %1$@ ميغابايت,%1$@ MB 套餐
-cloud_storage__purchase__already_active,This subscription is already active.,Эта подписка уже действует.,Cet abonnement est déjà actif.,Esta suscripción ya está activa.,هذا الاشتراك نشط بالفعل.,此订阅已生效。
-cloud_storage__purchase__buy_gigabytes,Buy %1$@ GB,Купить %1$@ ГБ,Acheter %1$@ Go,Comprar %1$@ GB,شراء %1$@ غيغابايت,购买 %1$@ GB
-cloud_storage__purchase__failed,Couldn’t complete the purchase. Try again.,Не удалось завершить покупку. Попробуйте ещё раз.,Impossible de terminer l’achat. Réessayez.,No se pudo completar la compra. Inténtalo de nuevo.,تعذّر إتمام الشراء. حاول مرة أخرى.,无法完成购买。请重试。
-cloud_storage__purchase__monthly_price,Monthly · %1$@,Месяц · %1$@,Mensuel · %1$@,Mensual · %1$@,شهريًا · %1$@,每月 · %1$@
-cloud_storage__purchase__pending,Your purchase is awaiting approval.,Покупка ожидает подтверждения.,Votre achat est en attente d’approbation.,La compra está pendiente de aprobación.,عملية الشراء في انتظار الموافقة.,你的购买正在等待批准。
-cloud_storage__purchase__yearly_price,Yearly · %1$@,Год · %1$@,Annuel · %1$@,Anual · %1$@,سنويًا · %1$@,每年 · %1$@
 cloud_storage__quota__usage_accessibility_label,Cloud storage usage,Использование облачного хранилища,Utilisation du stockage cloud,Uso del almacenamiento en la nube,استخدام التخزين السحابي,云存储用量
 cloud_storage__text__cloud_storage_is_unavailable,Cloud Storage is unavailable.,Облачное хранилище недоступно.,Le Stockage cloud est indisponible.,El Almacenamiento en la nube no está disponible.,التخزين السحابي غير متاح.,云存储不可用。
 cloud_storage__voice__fallback_name,Audio message,Аудиосообщение,Message vocal,Mensaje de voz,رسالة صوتية,语音消息

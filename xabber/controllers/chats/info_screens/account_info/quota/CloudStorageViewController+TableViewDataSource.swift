@@ -35,45 +35,18 @@ extension CloudStorageViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let item = datasource[indexPath.section].children[indexPath.row]
 
-        if case let .storageSubscription(tier) = item.kind {
-            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-            let canPurchase = purchasingStorageTier == nil
-            var content = cell.defaultContentConfiguration()
-            content.text = item.title
-            content.textProperties.color = canPurchase ? tableView.tintColor : .secondaryLabel
-            content.image = UIImage(systemName: "plus.circle")
-            cell.contentConfiguration = content
-            cell.accessibilityIdentifier = "cloudStorage.buy\(tier.rawValue)GB"
-            cell.accessibilityTraits.insert(.button)
-
-            if canPurchase {
-                cell.accessoryType = .disclosureIndicator
-            } else {
-                cell.selectionStyle = .none
-                cell.accessibilityTraits.insert(.notEnabled)
-                if purchasingStorageTier == tier {
-                    let spinner = UIActivityIndicatorView(style: .medium)
-                    spinner.startAnimating()
-                    cell.accessoryView = spinner
-                }
-            }
-            return cell
-        }
-
         switch item.key {
         case "quota_info":
             let cell = tableView.dequeueReusableCell(withIdentifier: QuotaInfoCell.cellName, for: indexPath) as? QuotaInfoCell
             cell?.selectionStyle = .none
+            let onIncreaseStorage: (() -> Void)? = canIncreaseStorage ? { [weak self] in
+                self?.openXabberAccountStorage()
+            } : nil
             cell?.setup(
                 title: item.title,
                 owner: jid,
                 displayState: currentDisplayState(),
-                increaseStorage: CommonConfigManager.shared.config.support_subscribtions
-                    ? currentInlineUpsellState()
-                    : nil,
-                onIncreaseStorage: { [weak self] in
-                    self?.openPremiumSubscription()
-                }
+                onIncreaseStorage: onIncreaseStorage
             )
             return cell!
         case "category_grid":

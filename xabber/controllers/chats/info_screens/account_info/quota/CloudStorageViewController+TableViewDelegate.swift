@@ -24,9 +24,6 @@ import UIKit
 extension CloudStorageViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         let item = datasource[indexPath.section].children[indexPath.row]
-        if case .storageSubscription = item.kind {
-            return UITableView.automaticDimension
-        }
         if item.key == "quota_info" || item.key == "category_grid" {
             return UITableView.automaticDimension
         }
@@ -45,10 +42,6 @@ extension CloudStorageViewController: UITableViewDelegate {
 
         let item = datasource[indexPath.section].children[indexPath.row]
         tableView.deselectRow(at: indexPath, animated: true)
-        if case let .storageSubscription(tier) = item.kind {
-            openStorageSubscription(for: tier)
-            return
-        }
         switch item.key {
         case "delete_files":
             if !canFreeUpSpace() {
@@ -95,9 +88,10 @@ extension CloudStorageViewController: UITableViewDelegate {
         navigationController?.pushViewController(viewController, animated: true)
     }
 
-    func openPremiumSubscription() {
-        guard currentInlineUpsellState() != nil else { return }
-        let viewController = PremiumSubscribtionViewController()
+    func openXabberAccountStorage() {
+        guard canIncreaseStorage else { return }
+        let viewController = XabberAccountWebViewController()
+        viewController.destination = .storage
         viewController.owner = jid
         viewController.jid = jid
         navigationController?.pushViewController(viewController, animated: true)

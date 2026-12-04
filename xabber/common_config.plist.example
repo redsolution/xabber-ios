@@ -105,6 +105,8 @@
 	<true/>
 	<key>xabber_account_url</key>
 	<string></string>
+	<key>xabber_account_storage_url</key>
+	<string></string>
 	<key>xabber_account_api_url</key>
 	<string></string>
 	<key>skip_vcard_nickname_onboarding_step</key>

@@ -7,43 +7,12 @@ final class CloudStorageSubscriptionTests: XCTestCase {
     private let owner = "storage-buyer@example.test"
 
     @MainActor
-    func testOverviewOffersAllStorageSizesAndRoutesTapsForViewedOwner() throws {
-        let controller = CloudStorageWithPurchaseSpy()
-        controller.jid = owner
-        controller.rebuildDatasource(supportsSubscriptions: true)
-
-        let rows = controller.datasource[0].children.indices.dropFirst()
-        let options: [(CloudStorageSubscriptionTier, String)] = [
-            (.gb3, "cloudStorage.buy3GB"),
-            (.gb50, "cloudStorage.buy50GB"),
-            (.gb100, "cloudStorage.buy100GB")
-        ]
-        XCTAssertEqual(rows.count, options.count)
-        for (row, option) in zip(rows, options) {
-            let (tier, identifier) = option
-            let indexPath = IndexPath(row: row, section: 0)
-            let cell = controller.tableView(controller.tableView, cellForRowAt: indexPath)
-            XCTAssertEqual(cell.accessibilityIdentifier, identifier)
-            XCTAssertTrue(cell.accessibilityTraits.contains(.button))
-            let title = try XCTUnwrap((cell.contentConfiguration as? UIListContentConfiguration)?.text)
-            let capacity = try XCTUnwrap(
-                L10n.formatters.numberFormatter().string(from: NSNumber(value: tier.rawValue))
-            )
-            XCTAssertTrue(title.contains(capacity))
-
-            controller.tableView(controller.tableView, didSelectRowAt: indexPath)
-            XCTAssertEqual(controller.purchaseOwner, owner)
-            XCTAssertEqual(controller.purchaseTier, tier)
-        }
-    }
-
-    @MainActor
-    func testOverviewHidesBuyButtonsWhenSubscriptionsAreDisabled() {
+    func testOverviewOmitsNativeStoragePurchaseRows() {
         let controller = CloudStorageViewController()
         controller.jid = owner
-        controller.rebuildDatasource(supportsSubscriptions: false)
+        controller.rebuildDatasource()
 
-        XCTAssertEqual(controller.datasource[0].children.map(\.key), ["quota_info"])
+        XCTAssertEqual(controller.datasource.flatMap(\.children).map(\.key), ["quota_info", "category_grid", "delete_files"])
     }
 
     func testStorageCatalogUsesExactAppleIDsForEachSizeInBillingOrder() {
@@ -281,15 +250,5 @@ final class CloudStorageSubscriptionTests: XCTestCase {
             "product_data": ["product_id": productId, "group": group],
             "price_data": ["price_id": priceId]
         ]
-    }
-}
-
-private final class CloudStorageWithPurchaseSpy: CloudStorageViewController {
-    private(set) var purchaseOwner: String?
-    private(set) var purchaseTier: CloudStorageSubscriptionTier?
-
-    override func openStorageSubscription(for tier: CloudStorageSubscriptionTier) {
-        purchaseOwner = jid
-        purchaseTier = tier
     }
 }

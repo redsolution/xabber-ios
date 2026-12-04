@@ -41184,32 +41184,6 @@ final class AccountGalleryConfigurationTests: XCTestCase {
     }
 }
 
-final class CloudStorageUpsellCardStateTests: XCTestCase {
-    func testNonPremiumAccountReturnsPremiumUpsell() {
-        let state = CloudStorageUpsellCardState.resolve(hasActivePremium: false)
-
-        XCTAssertEqual(state.title, "Increase storage")
-        XCTAssertEqual(state.body, "Upgrade to Premium to increase your cloud storage capacity and store more media.")
-        XCTAssertEqual(state.action, .openPremium)
-        XCTAssertTrue(state.isEnabled)
-    }
-
-    func testPremiumAccountReturnsDisabledExternalStorageOffer() {
-        let state = CloudStorageUpsellCardState.resolve(hasActivePremium: true)
-
-        XCTAssertEqual(state.title, "Increase storage")
-        XCTAssertEqual(state.body, "Buy external storage space: 100 GB for $5.")
-        XCTAssertEqual(state.action, .disabled)
-        XCTAssertFalse(state.isEnabled)
-    }
-
-    func testPremiumExternalStorageOfferDoesNotRouteToPremium() {
-        let state = CloudStorageUpsellCardState.resolve(hasActivePremium: true)
-
-        XCTAssertNotEqual(state.action, .openPremium)
-    }
-}
-
 final class CloudStorageQuotaRefreshTests: XCTestCase {
     private lazy var owner = "quota-\(UUID().uuidString)@external.example"
     private let basicGalleryURL = URL(string: "https://gallery.example/api/")!

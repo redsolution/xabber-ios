@@ -12,6 +12,22 @@ import CocoaLumberjack
 import WebKit
 
 class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDelegate {
+    enum Destination {
+        case home
+        case storage
+    }
+
+    var destination: Destination = .home
+
+    var initialURL: URL? {
+        let config = CommonConfigManager.shared.config
+        switch destination {
+        case .home:
+            return URL(string: config.xabber_account_url)
+        case .storage:
+            return config.xabberAccountStorageURL
+        }
+    }
 
     var webView: WKWebView!
     private var canGoBackObservation: NSKeyValueObservation?
@@ -88,7 +104,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
             self?.updateTitleFromRoute()
         }
 
-        if let url = URL(string: CommonConfigManager.shared.config.xabber_account_url) {
+        if let url = initialURL {
             webView.load(URLRequest(url: url))
         }
     }
