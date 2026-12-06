@@ -19,7 +19,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         var navigationTitle: String {
             switch self {
             case .home: return L10n.text("settings__title__account_overview", fallback: "Account overview")
-            case .storage: return L10n.text("account_cloud_storage", fallback: "Cloud Storage")
+            case .storage: return L10n.text("account_cloud_storage", fallback: "Cloud storage")
             }
         }
     }
@@ -194,7 +194,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
               !["xabber services ui", "xabber account"].contains(pageTitle.lowercased()) else { return }
         switch pageTitle {
         case "Account overview": title = Destination.home.navigationTitle
-        case "Cloud Storage": title = Destination.storage.navigationTitle
+        case "Cloud storage", "Cloud Storage": title = Destination.storage.navigationTitle
         default: title = pageTitle
         }
         revealPage()

@@ -2686,7 +2686,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cloud Storage"
+            "value": "Cloud storage"
           }
         },
         "es": {
@@ -91897,16 +91897,40 @@
     "placeholder_loading": {
       "extractionState": "manual",
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ التحميل…"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Loading…"
           }
         },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chargement…"
+          }
+        },
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Загрузка…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载…"
           }
         }
       }

@@ -32,7 +32,7 @@ account_change_profile_picture_hint,Open profile picture options,Открыть 
 account_choose_color,Choose color,Выберите цвет,Choisir une couleur,Elegir color,اختر اللون,选择颜色
 account_circle_already_exists,"Circle ""%@"" already exists",Круг «%@» уже существует,Le cercle « %@ » existe déjà,"El círculo ""%@"" ya existe","الدائرة ""%@"" موجودة بالفعل",圈子“%@”已存在
 account_clear_avatar,Clear avatar,Удалить аватар,Supprimer l’avatar,Borrar avatar,إزالة الصورة الرمزية,清除头像
-account_cloud_storage,Cloud Storage,Облачное хранилище,Stockage dans le cloud,Almacenamiento en la nube,التخزين السحابي,云存储
+account_cloud_storage,Cloud storage,Облачное хранилище,Stockage dans le cloud,Almacenamiento en la nube,التخزين السحابي,云存储
 account_color,Account color,Цвет учётной записи,Couleur du compte,Color de la cuenta,لون الحساب,账户颜色
 account_color_name_amber,Amber,Янтарный,Ambre,Ambar,برتقالي خريفي,琥珀色
 account_color_name_blue,Blue,Синий,Bleu,Azul,أزرق,蓝色
@@ -3907,6 +3907,7 @@ pentagon_mask_name,Pentagon,Пятиугольник,Pentagone,Pentágono,خما
 photo_gallery__page_count_format,%1$lld of %2$lld,%1$lld из %2$lld,%1$lld sur %2$lld,%1$lld de %2$lld,%1$lld من %2$lld,%1$lld/%2$lld
 photo_library,Photo Library,Медиатека,Photothèque,Fototeca,مكتبة الصور,照片图库
 photo_sent_by,Sent by %@,Отправитель: %@,Envoyé par %@,Enviada por %@,أرسلها %@,由 %@ 发送
+placeholder_loading,Loading…,Загрузка…,Chargement…,Cargando…,جارٍ التحميل…,正在加载…
 plurals.new_chat_messages.item_0,New message,Новое сообщение,Nouveau message,Mensaje nuevo,رسالة جديدة,新消息
 plurals.recent_chat__last_message__locations.item_0,Location,Местоположение,Localisation,Ubicación,الموقع,位置
 premium__about__open_source_and_subscription_support,"%1$@ has always been a free, open-source messenger committed to user privacy and security. Premium features require additional server resources — persistent message archives need dedicated storage infrastructure, extended cloud capacity demands powerful servers, and digital verification certificates rely on secure cryptographic services.
@@ -4214,6 +4215,7 @@ settings__section__premium_features,Premium Features,Премиум-возмож
 settings__section__security,Security,Безопасность,Sécurité,Seguridad,الأمان,安全
 settings__section__subscriptions,Subscriptions,Подписки,Abonnements,Suscripciones,الاشتراكات,订阅
 settings__title__account_color,Account color,Цвет учётной записи,Couleur du compte,Color de la cuenta,لون الحساب,账户颜色
+settings__title__account_overview,Account overview,Обзор аккаунта,Vue d’ensemble du compte,Resumen de la cuenta,نظرة عامة على الحساب,账户概览
 settings__title__attempts,Attempts,Попытки,Tentatives,Intentos,المحاولات,尝试次数
 settings__title__auto_lock,Auto-Lock,Автоблокировка,Verrouillage auto,Bloqueo automático,القفل التلقائي,自动锁定
 settings__title__avatar_upload_error,Avatar upload error,Ошибка загрузки аватара,Erreur d’envoi de l’avatar,Error al subir el avatar,خطأ في رفع الصورة الرمزية,头像上传错误

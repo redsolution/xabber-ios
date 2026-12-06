@@ -461,7 +461,7 @@ class CloudStorageViewController: BaseViewController {
 
     func configure(jid: String) {
         self.jid = jid
-        title = "Cloud Storage".localizeString(id: "account_cloud_storage", arguments: [])
+        title = L10n.text("account_cloud_storage", fallback: "Cloud storage")
 
         rebuildDatasource()
 

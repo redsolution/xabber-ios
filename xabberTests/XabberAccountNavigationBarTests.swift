@@ -17,7 +17,7 @@ final class XabberAccountNavigationBarTests: XCTestCase {
 
     func testCabinetWaitsForThePageTitleThroughDocumentStartup() throws {
         let destinations: [(XabberAccountWebViewController.Destination, String)] = [
-            (.home, "Account overview"), (.storage, "Cloud Storage"),
+            (.home, "Account overview"), (.storage, "Cloud storage"),
         ]
         for (destination, expected) in destinations {
             let cabinet = CabinetWithoutAuthorization()
@@ -90,8 +90,11 @@ final class XabberAccountNavigationBarTests: XCTestCase {
         let webView = TitleChangingWebView(frame: .zero, configuration: WKWebViewConfiguration())
         cabinet.webView = webView
 
+        webView.setDocumentTitle("Cloud storage")
+        XCTAssertEqual(cabinet.navigationItem.title, "Cloud storage")
+
         webView.setDocumentTitle("Cloud Storage")
-        XCTAssertEqual(cabinet.navigationItem.title, "Cloud Storage")
+        XCTAssertEqual(cabinet.navigationItem.title, "Cloud storage")
 
         webView.setDocumentTitle("Billing")
         XCTAssertEqual(cabinet.navigationItem.title, "Billing")

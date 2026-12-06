@@ -924,7 +924,7 @@
           "argumentCount": 0,
           "fallback": "Reconnecting",
           "formatSignature": [],
-          "line": 604,
+          "line": 606,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/views/InfoScreenHeaderView.swift",
           "surfaces": [
@@ -1557,13 +1557,13 @@
     },
     {
       "apis": [
-        "legacy"
+        "text"
       ],
       "callsites": [
         {
-          "api": "legacy",
+          "api": "text",
           "argumentCount": 0,
-          "fallback": "Cloud Storage",
+          "fallback": "Cloud storage",
           "formatSignature": [],
           "line": 464,
           "origin": "sourceLiteral",
@@ -1572,15 +1572,29 @@
             "app"
           ],
           "symbol": "configure",
-          "typeSafety": "typeUnchecked"
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Cloud storage",
+          "formatSignature": [],
+          "line": 22,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "Destination",
+          "typeSafety": "typed"
         }
       ],
       "english": {
         "fallbackStatus": "consistent",
-        "value": "Cloud Storage"
+        "value": "Cloud storage"
       },
       "fallbacks": [
-        "Cloud Storage"
+        "Cloud storage"
       ],
       "formatSignature": [],
       "key": "account_cloud_storage",
@@ -4368,7 +4382,7 @@
           "argumentCount": 0,
           "fallback": "Debug",
           "formatSignature": [],
-          "line": 1250,
+          "line": 1259,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -4723,7 +4737,7 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
-          "line": 1243,
+          "line": 1252,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -14687,7 +14701,7 @@
           "argumentCount": 0,
           "fallback": "Interface",
           "formatSignature": [],
-          "line": 1236,
+          "line": 1245,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -48497,7 +48511,7 @@
           "argumentCount": 0,
           "fallback": "End User License Agreement",
           "formatSignature": [],
-          "line": 1196,
+          "line": 1205,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -64561,13 +64575,13 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 63,
+          "line": 215,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "viewDidLoad",
+          "symbol": "showLoadingError",
           "typeSafety": "typed"
         }
       ],
@@ -66700,6 +66714,42 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Loading…",
+          "formatSignature": [],
+          "line": 56,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "Destination",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Loading…"
+      },
+      "fallbacks": [
+        "Loading…"
+      ],
+      "formatSignature": [],
+      "key": "placeholder_loading",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "New message",
           "formatSignature": [],
           "line": 717,
@@ -67652,13 +67702,13 @@
           "argumentCount": 0,
           "fallback": "Error",
           "formatSignature": [],
-          "line": 59,
+          "line": 211,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "viewDidLoad",
+          "symbol": "showLoadingError",
           "typeSafety": "typed"
         }
       ],
@@ -77062,7 +77112,7 @@
           "argumentCount": 0,
           "fallback": "Language",
           "formatSignature": [],
-          "line": 1258,
+          "line": 1267,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -77128,35 +77178,13 @@
               "width": null
             }
           ],
-          "line": 610,
+          "line": 612,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/views/InfoScreenHeaderView.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "resolve",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "format",
-          "argumentCount": 1,
-          "fallback": "%1$@ Account",
-          "formatSignature": [
-            {
-              "argument": 1,
-              "conversion": "@",
-              "flags": "",
-              "precision": null,
-              "width": null
-            }
-          ],
-          "line": 175,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "updateNavigationTitle",
           "typeSafety": "typed"
         }
       ],
@@ -77511,7 +77539,7 @@
           "argumentCount": 0,
           "fallback": "Protect the app with a passcode. If you forget it, you will need to reinstall the app.",
           "formatSignature": [],
-          "line": 1172,
+          "line": 1181,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78781,9 +78809,45 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Account overview",
+          "formatSignature": [],
+          "line": 21,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "Destination",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Account overview"
+      },
+      "fallbacks": [
+        "Account overview"
+      ],
+      "formatSignature": [],
+      "key": "settings__title__account_overview",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Attempts",
           "formatSignature": [],
-          "line": 1179,
+          "line": 1188,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78833,7 +78897,7 @@
           "argumentCount": 0,
           "fallback": "Auto-Lock",
           "formatSignature": [],
-          "line": 1178,
+          "line": 1187,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78919,7 +78983,7 @@
           "argumentCount": 0,
           "fallback": "Biometrics",
           "formatSignature": [],
-          "line": 1174,
+          "line": 1183,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -78969,7 +79033,7 @@
           "argumentCount": 0,
           "fallback": "Change Passcode",
           "formatSignature": [],
-          "line": 1173,
+          "line": 1182,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79005,7 +79069,7 @@
           "argumentCount": 0,
           "fallback": "Cloud storage",
           "formatSignature": [],
-          "line": 1147,
+          "line": 1156,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79041,7 +79105,7 @@
           "argumentCount": 0,
           "fallback": "Devices",
           "formatSignature": [],
-          "line": 1133,
+          "line": 1142,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79055,7 +79119,7 @@
           "argumentCount": 0,
           "fallback": "Devices",
           "formatSignature": [],
-          "line": 1139,
+          "line": 1148,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79169,7 +79233,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock",
           "formatSignature": [],
-          "line": 1171,
+          "line": 1180,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79233,7 +79297,7 @@
           "argumentCount": 0,
           "fallback": "Premium",
           "formatSignature": [],
-          "line": 1166,
+          "line": 1175,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79361,7 +79425,7 @@
           "argumentCount": 0,
           "fallback": "Profile, status, password",
           "formatSignature": [],
-          "line": 1132,
+          "line": 1141,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79375,7 +79439,7 @@
           "argumentCount": 0,
           "fallback": "Profile, status, password",
           "formatSignature": [],
-          "line": 1138,
+          "line": 1147,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79411,7 +79475,7 @@
           "argumentCount": 0,
           "fallback": "Show attempts left",
           "formatSignature": [],
-          "line": 1180,
+          "line": 1189,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79461,7 +79525,7 @@
           "argumentCount": 0,
           "fallback": "Turn Passcode Off",
           "formatSignature": [],
-          "line": 1175,
+          "line": 1184,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79497,7 +79561,7 @@
           "argumentCount": 0,
           "fallback": "YubiKey signature",
           "formatSignature": [],
-          "line": 1190,
+          "line": 1199,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -79577,7 +79641,7 @@
               "width": null
             }
           ],
-          "line": 602,
+          "line": 604,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/views/InfoScreenHeaderView.swift",
           "surfaces": [
@@ -79629,7 +79693,7 @@
               "width": null
             }
           ],
-          "line": 606,
+          "line": 608,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/views/InfoScreenHeaderView.swift",
           "surfaces": [
@@ -79681,7 +79745,7 @@
               "width": null
             }
           ],
-          "line": 608,
+          "line": 610,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/views/InfoScreenHeaderView.swift",
           "surfaces": [
@@ -81561,7 +81625,7 @@
           "argumentCount": 0,
           "fallback": "Safety and Reporting",
           "formatSignature": [],
-          "line": 1203,
+          "line": 1212,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -83386,7 +83450,7 @@
           "argumentCount": 0,
           "fallback": "Unlimited",
           "formatSignature": [],
-          "line": 884,
+          "line": 893,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController.swift",
           "surfaces": [
@@ -89603,7 +89667,7 @@
           "argumentCount": 0,
           "fallback": "Could not sign in. Try again.",
           "formatSignature": [],
-          "line": 60,
+          "line": 79,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -95180,10 +95244,6 @@
     },
     {
       "classification": "reviewCandidate",
-      "key": "placeholder_loading"
-    },
-    {
-      "classification": "reviewCandidate",
       "key": "placeholder_no_archived"
     },
     {
@@ -99805,10 +99865,10 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1931,
+    "activeKeys": 1933,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3481,
-    "catalogOnlyKeys": 1550,
+    "catalogKeys": 3482,
+    "catalogOnlyKeys": 1549,
     "computedFallbacks": 12,
     "directLookups": 0,
     "domainReservedKeys": 9,
