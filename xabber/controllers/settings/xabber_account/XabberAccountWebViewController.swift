@@ -217,8 +217,15 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView === self.webView else { return }
-        revealPage()
+        guard webView === self.webView, loadingIndicator.isAnimating else { return }
+        // The cabinet may still be fetching account data after its HTML loads.
+        // Older cabinets have no loading marker and can be shown at didFinish.
+        let isPageLoading = "document.documentElement.hasAttribute('data-native-cabinet-loading')"
+        webView.evaluateJavaScript(isPageLoading) { [weak self, weak webView] result, _ in
+            guard let self, let webView, webView === self.webView, self.loadingIndicator.isAnimating,
+                  result as? Bool != true else { return }
+            self.revealPage()
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

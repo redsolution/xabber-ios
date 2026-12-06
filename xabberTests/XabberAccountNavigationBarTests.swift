@@ -37,15 +37,31 @@ final class XabberAccountNavigationBarTests: XCTestCase {
         }
     }
 
-    func testCabinetRevealsALegacyPageThatFinishesWithAPlaceholderTitle() throws {
+    func testCabinetKeepsOneSpinnerWhileTheDocumentLoadsAccountData() async throws {
         let cabinet = CabinetWithoutAuthorization()
         cabinet.loadViewIfNeeded()
-        let webView = TitleChangingWebView(frame: .zero, configuration: WKWebViewConfiguration())
-        cabinet.webView = webView
-        webView.isHidden = true
-        webView.setDocumentTitle("Xabber Services UI")
+        let webView = try await loadCabinetDocument(
+            "<html data-native-cabinet-loading><title>Xabber Services UI</title><body>Loading your account…</body></html>",
+            in: cabinet
+        )
 
-        cabinet.webView(webView, didFinish: nil)
+        let indicator = try loadingIndicator(in: cabinet)
+        XCTAssertTrue(webView.isHidden)
+        XCTAssertTrue(indicator.isAnimating)
+        XCTAssertNil(cabinet.navigationItem.title)
+
+        _ = try await webView.evaluateJavaScript("document.body.textContent = 'Account ready'; document.title = 'Account overview';")
+        let overviewShown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !webView.isHidden && cabinet.navigationItem.title == "Account overview"
+        }, object: nil)
+        await fulfillment(of: [overviewShown], timeout: 5)
+        XCTAssertFalse(indicator.isAnimating)
+    }
+
+    func testCabinetRevealsALegacyPageThatFinishesWithAPlaceholderTitle() async throws {
+        let cabinet = CabinetWithoutAuthorization()
+        cabinet.loadViewIfNeeded()
+        let webView = try await loadCabinetDocument("<title>Xabber Services UI</title><body>Legacy account</body>", in: cabinet)
 
         XCTAssertFalse(webView.isHidden)
         XCTAssertFalse(try loadingIndicator(in: cabinet).isAnimating)
@@ -103,10 +119,32 @@ final class XabberAccountNavigationBarTests: XCTestCase {
             $0.accessibilityIdentifier == "cabinet.loading"
         } as? UIActivityIndicatorView)
     }
+
+    private func loadCabinetDocument(_ html: String, in cabinet: CabinetWithoutAuthorization) async throws -> WKWebView {
+        let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        cabinet.webView = webView
+        webView.isHidden = true
+        webView.navigationDelegate = cabinet
+
+        let documentLoaded = expectation(description: "Cabinet document loaded")
+        cabinet.onDocumentLoaded = { documentLoaded.fulfill() }
+        webView.loadHTMLString(html, baseURL: nil)
+        await fulfillment(of: [documentLoaded], timeout: 10)
+        // Wait for JavaScript queued by the navigation callback as well.
+        _ = try await webView.evaluateJavaScript("document.readyState")
+        return webView
+    }
 }
 
 private final class CabinetWithoutAuthorization: XabberAccountWebViewController {
+    var onDocumentLoaded: (() -> Void)?
+
     override func viewDidLoad() { configure() }
+
+    override func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        super.webView(webView, didFinish: navigation)
+        onDocumentLoaded?()
+    }
 }
 
 private final class TitleChangingWebView: WKWebView {
