@@ -5,16 +5,17 @@ import XCTest
 
 @MainActor
 final class XabberAccountNavigationBarTests: XCTestCase {
-    func testCabinetShowsItsInlineTitleBeforeThePageLoads() {
+    func testCabinetShowsLoadingWithAnEmptyTitleBeforeThePageLoads() throws {
         let cabinet = CabinetWithoutAuthorization()
         cabinet.loadViewIfNeeded()
 
         XCTAssertNil(cabinet.webView)
-        XCTAssertEqual(cabinet.navigationItem.title, "Account overview")
+        XCTAssertNil(cabinet.navigationItem.title)
+        XCTAssertTrue(try loadingIndicator(in: cabinet).isAnimating)
         XCTAssertEqual(cabinet.navigationItem.largeTitleDisplayMode, .never)
     }
 
-    func testCabinetKeepsItsEntryTitleThroughDocumentStartup() {
+    func testCabinetWaitsForThePageTitleThroughDocumentStartup() throws {
         let destinations: [(XabberAccountWebViewController.Destination, String)] = [
             (.home, "Account overview"), (.storage, "Cloud Storage"),
         ]
@@ -24,11 +25,31 @@ final class XabberAccountNavigationBarTests: XCTestCase {
             cabinet.loadViewIfNeeded()
             let webView = TitleChangingWebView(frame: .zero, configuration: WKWebViewConfiguration())
             cabinet.webView = webView
+            let indicator = try loadingIndicator(in: cabinet)
             for title in [nil, "Xabber Services UI", "Xabber account", "Xabber Account", " \n"] as [String?] {
                 webView.setDocumentTitle(title)
-                XCTAssertEqual(cabinet.navigationItem.title, expected)
+                XCTAssertNil(cabinet.navigationItem.title)
+                XCTAssertTrue(indicator.isAnimating)
             }
+            webView.setDocumentTitle(expected)
+            XCTAssertEqual(cabinet.navigationItem.title, expected)
+            XCTAssertFalse(indicator.isAnimating)
         }
+    }
+
+    func testCabinetRevealsALegacyPageThatFinishesWithAPlaceholderTitle() throws {
+        let cabinet = CabinetWithoutAuthorization()
+        cabinet.loadViewIfNeeded()
+        let webView = TitleChangingWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        cabinet.webView = webView
+        webView.isHidden = true
+        webView.setDocumentTitle("Xabber Services UI")
+
+        cabinet.webView(webView, didFinish: nil)
+
+        XCTAssertFalse(webView.isHidden)
+        XCTAssertFalse(try loadingIndicator(in: cabinet).isAnimating)
+        XCTAssertNil(cabinet.navigationItem.title)
     }
 
     func testCabinetHasTransparentBarAppearancesAtEveryScrollPosition() throws {
@@ -75,6 +96,12 @@ final class XabberAccountNavigationBarTests: XCTestCase {
 
         webView.setDocumentTitle(nil)
         XCTAssertEqual(cabinet.navigationItem.title, "Billing")
+    }
+
+    private func loadingIndicator(in cabinet: UIViewController) throws -> UIActivityIndicatorView {
+        try XCTUnwrap(cabinet.view.subviews.first {
+            $0.accessibilityIdentifier == "cabinet.loading"
+        } as? UIActivityIndicatorView)
     }
 }
 

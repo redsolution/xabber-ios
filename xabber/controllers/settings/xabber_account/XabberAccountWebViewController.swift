@@ -47,11 +47,25 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     private var cabinetOrigin: XabberAccountCabinetOrigin?
     private var canGoBackObservation: NSKeyValueObservation?
     private var titleObservation: NSKeyValueObservation?
+    private let loadingIndicator: UIActivityIndicatorView = {
+        let indicator = UIActivityIndicatorView(style: .medium)
+        indicator.translatesAutoresizingMaskIntoConstraints = false
+        indicator.hidesWhenStopped = true
+        indicator.isAccessibilityElement = true
+        indicator.accessibilityIdentifier = "cabinet.loading"
+        indicator.accessibilityLabel = L10n.text("placeholder_loading", fallback: "Loading…")
+        return indicator
+    }()
 
     override func configure() {
         super.configure()
         setupNavigationBar()
-        updateNavigationTitle()
+        view.addSubview(loadingIndicator)
+        NSLayoutConstraint.activate([
+            loadingIndicator.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            loadingIndicator.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+        ])
+        loadingIndicator.startAnimating()
     }
 
     override func viewDidLoad() {
@@ -62,13 +76,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
             DispatchQueue.main.async {
                 guard let self, self.owner == owner else { return }
                 guard let token = token else {
-                    let alert = UIAlertController(
-                        title: L10n.text("premium__dialog__error_title", fallback: "Error"),
-                        message: L10n.text("xabber_account__login__could_not_sign_in", fallback: "Could not sign in. Try again."),
-                        preferredStyle: .alert
-                    )
-                    alert.addAction(UIAlertAction(title: L10n.text("ok", fallback: "OK"), style: .default))
-                    self.present(alert, animated: true)
+                    self.showLoadingError(L10n.text("xabber_account__login__could_not_sign_in", fallback: "Could not sign in. Try again."))
                     return
                 }
                 self.setupAndLoadWebView(token: token, owner: owner)
@@ -110,10 +118,14 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     }
 
     private func setupAndLoadWebView(token: String, owner: String) {
-        guard let url = initialURL, let origin = XabberAccountCabinetOrigin(url: url) else { return }
+        guard let url = initialURL, let origin = XabberAccountCabinetOrigin(url: url) else {
+            showLoadingError(URLError(.badURL).localizedDescription)
+            return
+        }
         cabinetOrigin = origin
         webView = createWebViewWithPreSavedLocalStorage(token: token, owner: owner, origin: origin)
-        view.addSubview(webView)
+        webView.isHidden = true
+        view.insertSubview(webView, belowSubview: loadingIndicator)
 
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.scrollView.contentInsetAdjustmentBehavior = .always
@@ -176,7 +188,6 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     }
 
     private func updateNavigationTitle() {
-        if title == nil { title = destination.navigationTitle }
         // The HTML shell and older cabinets publish placeholder titles before their first route.
         guard let pageTitle = webView?.title?.trimmingCharacters(in: .whitespacesAndNewlines),
               !pageTitle.isEmpty,
@@ -186,6 +197,42 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         case "Cloud Storage": title = Destination.storage.navigationTitle
         default: title = pageTitle
         }
+        revealPage()
+    }
+
+    private func revealPage() {
+        webView?.isHidden = false
+        loadingIndicator.stopAnimating()
+    }
+
+    private func showLoadingError(_ message: String) {
+        loadingIndicator.stopAnimating()
+        let alert = UIAlertController(
+            title: L10n.text("premium__dialog__error_title", fallback: "Error"),
+            message: message,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.text("ok", fallback: "OK"), style: .default))
+        present(alert, animated: true)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        revealPage()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleLoadingFailure(webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleLoadingFailure(webView, error: error)
+    }
+
+    private func handleLoadingFailure(_ webView: WKWebView, error: Error) {
+        guard webView === self.webView, loadingIndicator.isAnimating,
+              (error as? URLError)?.code != .cancelled else { return }
+        showLoadingError(error.localizedDescription)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
