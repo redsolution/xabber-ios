@@ -588,8 +588,10 @@ internal enum InfoScreenSectionMetrics {
 enum XabberAccountButtonState: Equatable {
     case disconnected, reconnecting, unknown, free, premium
 
-    static func resolve(connected: Bool, premium: Bool, checked: Bool, linked: Bool = false) -> Self {
-        guard connected else { return linked ? .reconnecting : .disconnected }
+    static func resolve(connected: Bool, premium: Bool, checked: Bool, linked: Bool = false, refreshing: Bool = false) -> Self {
+        guard connected || (linked && refreshing && (premium || checked)) else {
+            return linked ? .reconnecting : .disconnected
+        }
         if premium { return .premium }
         return checked ? .free : .unknown
     }

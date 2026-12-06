@@ -23,6 +23,21 @@ final class SettingsXabberAccountStatusTests: XCTestCase {
         XCTAssertNotEqual(button.accessibilityLabel, XabberAccountButtonState.disconnected.title)
     }
 
+    func testARefreshKeepsTheVerifiedBadgeWhileARenewalIsInProgress() {
+        XCTAssertEqual(XabberAccountButtonState.resolve(
+            connected: false, premium: false, checked: true, linked: true, refreshing: true
+        ), .free)
+        XCTAssertEqual(XabberAccountButtonState.resolve(
+            connected: false, premium: true, checked: true, linked: true, refreshing: true
+        ), .premium)
+        XCTAssertEqual(XabberAccountButtonState.resolve(
+            connected: false, premium: false, checked: false, linked: true, refreshing: true
+        ), .reconnecting)
+        XCTAssertEqual(XabberAccountButtonState.resolve(
+            connected: false, premium: true, checked: true, linked: false, refreshing: true
+        ), .disconnected)
+    }
+
     func testOnlyPremiumHasRainbowAndStarAndReuseClearsThem() {
         let button = GradientBorderButton(frame: CGRect(x: 0, y: 0, width: 300, height: 44))
         button.setAccountState(.premium, accentColor: .systemGreen)

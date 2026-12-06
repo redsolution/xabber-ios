@@ -108416,6 +108416,18 @@
         }
       }
     },
+    "settings__title__account_overview": {
+      "comment": "Title of the account cabinet overview before the web view loads.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": { "stringUnit": { "state": "translated", "value": "نظرة عامة على الحساب" } },
+        "en": { "stringUnit": { "state": "translated", "value": "Account overview" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Resumen de la cuenta" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Vue d’ensemble du compte" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Обзор аккаунта" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "账户概览" } }
+      }
+    },
     "settings__title__biometrics": {
       "comment": "Settings: visible title or action.",
       "extractionState": "manual",

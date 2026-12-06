@@ -600,7 +600,8 @@ class SettingsViewController: BaseViewController {
             connected: manager.token(for: jid) != nil,
             premium: premium,
             checked: xabberAccountStatusOwner == jid && verifiedXabberAccountStatus,
-            linked: manager.hasLinkedAccount(for: jid, previouslyVerified: premium)
+            linked: manager.hasLinkedAccount(for: jid, previouslyVerified: premium),
+            refreshing: xabberAccountStatusRequestID != nil
         )
         headerView.setupXabberAccountButton(state: state, accentColor: AccountColorManager.shared.palette(for: jid).tint500)
     }
@@ -608,20 +609,32 @@ class SettingsViewController: BaseViewController {
     private func refreshXabberAccountStatus() {
         guard observingXabberAccountStatus, showsXabberAccountStatus else { return }
         let owner = jid
-        xabberAccountStatusOwner = owner
-        xabberAccountStatusRequestID = nil
-        verifiedXabberAccountStatus = false
-        renderXabberAccountStatus()
+        if xabberAccountStatusOwner != owner {
+            xabberAccountStatusOwner = owner
+            xabberAccountStatusRequestID = nil
+            verifiedXabberAccountStatus = false
+        }
 
-        guard XabberAccountManager.shared.token(for: owner) != nil else { return }
+        let manager = XabberAccountManager.shared
+        guard manager.token(for: owner) != nil || manager.hasLinkedAccount(for: owner) else {
+            xabberAccountStatusRequestID = nil
+            verifiedXabberAccountStatus = false
+            renderXabberAccountStatus()
+            return
+        }
+        guard xabberAccountStatusRequestID == nil else {
+            renderXabberAccountStatus()
+            return
+        }
         let requestID = UUID()
         xabberAccountStatusRequestID = requestID
+        renderXabberAccountStatus()
         SubscribtionsManager.shared.refreshAccountProducts(for: owner) { [weak self] verified in
             DispatchQueue.main.async {
                 guard let self, self.observingXabberAccountStatus,
                       self.jid == owner, self.xabberAccountStatusRequestID == requestID else { return }
                 self.xabberAccountStatusRequestID = nil
-                self.verifiedXabberAccountStatus = verified
+                if verified { self.verifiedXabberAccountStatus = true }
                 self.renderXabberAccountStatus()
             }
         }
@@ -631,11 +644,7 @@ class SettingsViewController: BaseViewController {
         let owner = notification.userInfo?["jid"] as? String
         DispatchQueue.main.async { [weak self] in
             guard let self, self.observingXabberAccountStatus, owner == self.jid else { return }
-            if self.xabberAccountStatusOwner == owner, self.xabberAccountStatusRequestID != nil {
-                self.renderXabberAccountStatus()
-            } else {
-                self.refreshXabberAccountStatus()
-            }
+            self.refreshXabberAccountStatus()
         }
     }
 

@@ -7,12 +7,28 @@ import XCTest
 final class XabberAccountNavigationBarTests: XCTestCase {
     func testCabinetShowsItsInlineTitleBeforeThePageLoads() {
         let cabinet = CabinetWithoutAuthorization()
-        cabinet.destination = .storage
         cabinet.loadViewIfNeeded()
 
         XCTAssertNil(cabinet.webView)
-        XCTAssertEqual(cabinet.navigationItem.title, XabberAccountButtonState.unknown.title)
+        XCTAssertEqual(cabinet.navigationItem.title, "Account overview")
         XCTAssertEqual(cabinet.navigationItem.largeTitleDisplayMode, .never)
+    }
+
+    func testCabinetKeepsItsEntryTitleThroughDocumentStartup() {
+        let destinations: [(XabberAccountWebViewController.Destination, String)] = [
+            (.home, "Account overview"), (.storage, "Cloud Storage"),
+        ]
+        for (destination, expected) in destinations {
+            let cabinet = CabinetWithoutAuthorization()
+            cabinet.destination = destination
+            cabinet.loadViewIfNeeded()
+            let webView = TitleChangingWebView(frame: .zero, configuration: WKWebViewConfiguration())
+            cabinet.webView = webView
+            for title in [nil, "Xabber Services UI", "Xabber account", "Xabber Account", " \n"] as [String?] {
+                webView.setDocumentTitle(title)
+                XCTAssertEqual(cabinet.navigationItem.title, expected)
+            }
+        }
     }
 
     func testCabinetHasTransparentBarAppearancesAtEveryScrollPosition() throws {
@@ -42,9 +58,12 @@ final class XabberAccountNavigationBarTests: XCTestCase {
 
         webView.setDocumentTitle("Billing")
         XCTAssertEqual(cabinet.navigationItem.title, "Billing")
+
+        webView.setDocumentTitle("Account overview")
+        XCTAssertEqual(cabinet.navigationItem.title, "Account overview")
     }
 
-    func testCabinetUsesItsDefaultTitleIfThePageHasNoTitle() {
+    func testCabinetKeepsLastTitleIfThePageTemporarilyHasNoTitle() {
         let cabinet = CabinetWithoutAuthorization()
         cabinet.loadViewIfNeeded()
         let webView = TitleChangingWebView(frame: .zero, configuration: WKWebViewConfiguration())
@@ -52,10 +71,10 @@ final class XabberAccountNavigationBarTests: XCTestCase {
         webView.setDocumentTitle("Billing")
 
         webView.setDocumentTitle(" \n")
-        XCTAssertEqual(cabinet.navigationItem.title, XabberAccountButtonState.unknown.title)
+        XCTAssertEqual(cabinet.navigationItem.title, "Billing")
 
         webView.setDocumentTitle(nil)
-        XCTAssertEqual(cabinet.navigationItem.title, XabberAccountButtonState.unknown.title)
+        XCTAssertEqual(cabinet.navigationItem.title, "Billing")
     }
 }
 

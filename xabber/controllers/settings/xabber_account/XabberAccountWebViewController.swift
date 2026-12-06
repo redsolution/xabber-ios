@@ -15,6 +15,13 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     enum Destination {
         case home
         case storage
+
+        var navigationTitle: String {
+            switch self {
+            case .home: return L10n.text("settings__title__account_overview", fallback: "Account overview")
+            case .storage: return L10n.text("account_cloud_storage", fallback: "Cloud Storage")
+            }
+        }
     }
 
     var destination: Destination = .home
@@ -169,10 +176,15 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
     }
 
     private func updateNavigationTitle() {
-        if let pageTitle = webView?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !pageTitle.isEmpty {
-            title = pageTitle
-        } else {
-            title = L10n.format("settings__menu_item__xabber_account", fallback: "%1$@ Account", arguments: ["Xabber"])
+        if title == nil { title = destination.navigationTitle }
+        // The HTML shell and older cabinets publish placeholder titles before their first route.
+        guard let pageTitle = webView?.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pageTitle.isEmpty,
+              !["xabber services ui", "xabber account"].contains(pageTitle.lowercased()) else { return }
+        switch pageTitle {
+        case "Account overview": title = Destination.home.navigationTitle
+        case "Cloud Storage": title = Destination.storage.navigationTitle
+        default: title = pageTitle
         }
     }
 
