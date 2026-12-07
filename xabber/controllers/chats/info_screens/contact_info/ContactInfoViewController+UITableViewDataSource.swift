@@ -214,12 +214,12 @@ extension ContactInfoViewController: UITableViewDataSource {
         return title.isEmpty ? nil : title
     }
     
-//    func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-//        if datasource[section].key == "about_section" {
-//            return "View full vCard"
-//        }
-//        return nil
-//    }
+    func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard datasource.indices.contains(section), datasource[section].key == Self.xmppIDSectionKey else {
+            return nil
+        }
+        return lastSeenFooterText
+    }
     
     func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
         if datasource.isEmpty {

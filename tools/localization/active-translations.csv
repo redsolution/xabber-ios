@@ -1717,6 +1717,8 @@ last_chats__subtitle__new_contact_requests_from_value_and_others,New contact req
 last_chats_empty_add_contact,Add Contact,Добавить контакт,Ajouter un contact,Añadir Contacto,إضافة جهة اتصال,添加联系人
 last_chats_empty_subtitle,Add your first contact to start messaging.,"Добавьте первый контакт, чтобы начать переписку.",Ajoutez votre premier contact pour commencer à échanger des messages.,Añade tu primer contacto para empezar a enviar mensajes.,أضف أول جهة اتصال لبدء المراسلة.,添加第一个联系人即可开始发送消息。
 last_chats_empty_title,No chats yet,Чатов пока нет,Aucune discussion,Aún no hay chats,لا توجد محادثات بعد,暂无聊天
+last_seen_date,last seen %1$@,был в сети %1$@,vu %1$@,visto por última vez %1$@,اخر ظهور %1$@,最后上线于 %1$@
+last_seen_now,last seen just now,был в сети только что,vu à l’instant,visto hace un momento,آخر ظهور منذ قليل,最后上线于刚才
 last_seen_recently,last seen recently,недавно в сети,vu récemment,visto recientemente,آخر ظهور مؤخرًا,最近在线
 left_menu__premium__description,More cloud storage and customisation. Support %1$@ development.,Больше места в облаке и настроек. Поддержите развитие %1$@.,Plus d’espace cloud et de personnalisation. Soutenez le développement de %1$@.,Más espacio en la nube y personalización. Apoya el desarrollo de %1$@.,مساحة سحابية أكبر وخيارات تخصيص أكثر. ادعم تطوير %1$@.,更多云端存储空间和个性化设置。支持 %1$@ 的开发。
 localpart,Localpart,Локальная часть,Partie locale,Parte local,الجزء المحلي,本地部分

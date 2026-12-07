@@ -361,6 +361,13 @@ class ContactInfoViewController: BaseViewController {
     
     
     internal var datasource: [Datasource] = []
+    static let xmppIDSectionKey = "xmpp_id_section"
+    private(set) var lastSeenFooterText: String?
+    private var onlineResources: Results<ResourceStorageItem>?
+    private var lastSeenObservation: NotificationToken?
+    private var lastSeenRefresh: AccountConnectionResilienceCancellable?
+    private var lastSeenPresenceIsOnline: Bool?
+    private var lastSeenRequest: UUID?
     
     internal var isBlocked: Bool = false
     internal var isMuted: Bool = false
@@ -381,10 +388,12 @@ class ContactInfoViewController: BaseViewController {
     }()
     
     internal func subscribe() {
+        stopObservingLastSeen()
         datasource = []
         bag = DisposeBag()
         do {
             let realm = try WRealm.safe()
+            observeLastSeen(in: realm)
 
             let blockedItems = realm.objects(BlockStorageItem.self)
                 .filter("owner == %@ AND jid == %@", owner, jid)
@@ -527,7 +536,8 @@ class ContactInfoViewController: BaseViewController {
 //                            Datasource(.button, icon: "phone", title: "Call".localizeString(id: "contact_bar_call", arguments: []), key: "call"),
 //                            Datasource(.button, isDanger: true, icon: "circle.slash", title: "Block".localizeString(id: "contact_bar_block", arguments: []), key: "block")
 //                        ]),
-                        Datasource(.text, title: "XMPP ID".localizeString(id: "jid", arguments: []), childs: [
+                        Datasource(.text, title: "XMPP ID".localizeString(id: "jid", arguments: []),
+                                   key: Self.xmppIDSectionKey, childs: [
                             Datasource(.jid, title: self.jid, subtitle: self.jid),
                         ]),
                     ])
@@ -687,7 +697,126 @@ class ContactInfoViewController: BaseViewController {
     }
     
     internal func unsubscribe() {
+        stopObservingLastSeen()
         bag = DisposeBag()
+    }
+
+    private func observeLastSeen(in realm: Realm) {
+        guard let contact = XMPPJID(string: jid)?.bare, let account = AccountManager.shared.find(for: owner),
+              contact != owner else { return }
+        let onlineStatuses = [ResourceStatus.chat, .online, .away, .xa, .dnd].map(\.rawValue)
+        let groupEntities = [RosterItemEntity.groupchat.rawValue, RosterItemEntity.incognitoChat.rawValue,
+                             ResourceStorageItem.pendingGroupStatusExt]
+        let resources = realm.objects(ResourceStorageItem.self)
+            .filter("owner == %@ AND jid == %@ AND status_ IN %@ AND NOT (statusExt IN %@)",
+                    owner, contact, onlineStatuses, groupEntities)
+        onlineResources = resources
+        lastSeenObservation = resources.observe { [weak self, weak account] change in
+            guard let self, let account else { return }
+            if case .error = change {
+                self.setLastSeenFooterText(nil)
+                self.stopObservingLastSeen()
+                return
+            }
+            self.updateLastSeenPresence(for: contact, account: account)
+        }
+        updateLastSeenPresence(for: contact, account: account)
+    }
+
+    private func updateLastSeenPresence(for contact: String, account: Account) {
+        guard let onlineResources else { return }
+        let isOnline = !onlineResources.isEmpty
+        guard lastSeenPresenceIsOnline != isOnline else { return }
+        lastSeenPresenceIsOnline = isOnline
+        if isOnline {
+            // Invalidate any result or callback belonging to the previous offline period.
+            lastSeenRequest = nil
+            lastSeenRefresh?.cancel()
+            lastSeenRefresh = nil
+            setLastSeenFooterText(nil)
+            account.action { account, _ in account.contactLastActivity.contactBecameAvailable(contact) }
+            return
+        }
+        let request = UUID()
+        lastSeenRequest = request
+        setLastSeenFooterText(L10n.text("groupchat_status_offline", fallback: "Offline"))
+        account.requestContactLastActivity(for: contact) { [weak self, weak account] sample in
+            guard let sample else { return }
+            DispatchQueue.main.async {
+                guard let self, let account else { return }
+                self.showLastSeen(sample, for: contact, account: account, request: request)
+            }
+        }
+    }
+
+    private func showLastSeen(_ sample: ContactLastActivitySample, for contact: String,
+                              account: Account, request: UUID) {
+        guard lastSeenRequest == request, onlineResources?.isEmpty == true,
+              XMPPJID(string: jid)?.bare == contact, AccountManager.shared.find(for: owner) === account else { return }
+        let scheduler = account.contactLastActivity.scheduler
+        let elapsed = sample.secondsAtReceipt + max(0, scheduler.now - sample.receivedAt)
+        let (text, nextUpdate) = Self.lastSeenPresentation(elapsed: elapsed, date: sample.lastSeenAt)
+        setLastSeenFooterText(text)
+        lastSeenRefresh = nextUpdate.map { boundary in
+            scheduler.schedule(after: boundary - elapsed) { [weak self, weak account] in
+                DispatchQueue.main.async {
+                    guard let self, let account else { return }
+                    self.showLastSeen(sample, for: contact, account: account, request: request)
+                }
+            }
+        }
+    }
+
+    private static func lastSeenPresentation(elapsed: TimeInterval, date: Date) -> (String, TimeInterval?) {
+        let minute: TimeInterval = 60
+        let hour = 60 * minute
+        let day = 24 * hour
+        if elapsed < 121 {
+            return (L10n.text("last_seen_now", fallback: "last seen just now"), 121)
+        }
+        if elapsed >= 7 * day {
+            let dateText = L10n.formatters.dateFormatter(dateStyle: .medium).string(from: date)
+            return (L10n.format("last_seen_date", fallback: "last seen %1$@", arguments: [dateText]), nil)
+        }
+
+        let components: DateComponents
+        let nextUpdate: TimeInterval
+        if elapsed < hour {
+            let minutes = Int(elapsed / minute)
+            components = DateComponents(minute: -minutes)
+            nextUpdate = TimeInterval(minutes + 1) * minute
+        } else if elapsed < day {
+            let hours = Int(elapsed / hour)
+            components = DateComponents(hour: -hours)
+            nextUpdate = TimeInterval(hours + 1) * hour
+        } else {
+            let days = Int(elapsed / day)
+            components = DateComponents(day: -days)
+            nextUpdate = TimeInterval(days + 1) * day
+        }
+        let style: RelativeDateTimeFormatter.DateTimeStyle = components.day == -1 ? .named : .numeric
+        let timeText = L10n.formatters.relativeDateTimeFormatter(dateTimeStyle: style).localizedString(from: components)
+        return (L10n.format("last_seen_date", fallback: "last seen %1$@", arguments: [timeText]), nextUpdate)
+    }
+
+    private func setLastSeenFooterText(_ text: String?) {
+        guard lastSeenFooterText != text else { return }
+        lastSeenFooterText = text
+        if let section = datasource.firstIndex(where: { $0.key == Self.xmppIDSectionKey }),
+           tableView.numberOfSections == datasource.count {
+            tableView.reloadSections(IndexSet(integer: section), with: .none)
+        }
+    }
+
+    private func stopObservingLastSeen() {
+        lastSeenObservation?.invalidate()
+        lastSeenObservation = nil
+        onlineResources = nil
+        lastSeenPresenceIsOnline = nil
+        lastSeenRequest = nil
+        lastSeenRefresh?.cancel()
+        lastSeenRefresh = nil
+        lastSeenFooterText = nil
     }
     
     

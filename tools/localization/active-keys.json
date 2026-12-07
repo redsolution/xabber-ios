@@ -124,7 +124,7 @@
           "argumentCount": 0,
           "fallback": "About",
           "formatSignature": [],
-          "line": 548,
+          "line": 558,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -824,7 +824,7 @@
           "argumentCount": 0,
           "fallback": "Server not found",
           "formatSignature": [],
-          "line": 5133,
+          "line": 5229,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -838,7 +838,7 @@
           "argumentCount": 0,
           "fallback": "Server not found",
           "formatSignature": [],
-          "line": 567,
+          "line": 568,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -924,7 +924,7 @@
           "argumentCount": 0,
           "fallback": "Reconnecting",
           "formatSignature": [],
-          "line": 5170,
+          "line": 5266,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5280,7 +5280,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5132,
+          "line": 5228,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5294,7 +5294,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5185,
+          "line": 5281,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5308,7 +5308,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 5841,
+          "line": 5937,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5322,7 +5322,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 6265,
+          "line": 6373,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -5364,7 +5364,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 564,
+          "line": 565,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -5761,7 +5761,7 @@
           "argumentCount": 0,
           "fallback": "Incoming contact request",
           "formatSignature": [],
-          "line": 557,
+          "line": 561,
           "origin": "sourceLiteral",
           "path": "xabber-push-extension/NotificationService.swift",
           "surfaces": [
@@ -5775,7 +5775,7 @@
           "argumentCount": 0,
           "fallback": "Incoming contact request",
           "formatSignature": [],
-          "line": 620,
+          "line": 624,
           "origin": "sourceLiteral",
           "path": "xabber-push-extension/NotificationService.swift",
           "surfaces": [
@@ -5789,7 +5789,7 @@
           "argumentCount": 0,
           "fallback": "Incoming contact request",
           "formatSignature": [],
-          "line": 636,
+          "line": 640,
           "origin": "sourceLiteral",
           "path": "xabber-push-extension/NotificationService.swift",
           "surfaces": [
@@ -24165,7 +24165,7 @@
           "argumentCount": 0,
           "fallback": "Invitation to incognito group",
           "formatSignature": [],
-          "line": 1099,
+          "line": 1118,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -24426,7 +24426,7 @@
           "argumentCount": 0,
           "fallback": "Invitation to private chat",
           "formatSignature": [],
-          "line": 1104,
+          "line": 1123,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -24481,7 +24481,7 @@
           "argumentCount": 0,
           "fallback": "Invitation to public group",
           "formatSignature": [],
-          "line": 1109,
+          "line": 1128,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -25437,7 +25437,7 @@
           "argumentCount": 0,
           "fallback": "More",
           "formatSignature": [],
-          "line": 728,
+          "line": 857,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -32604,7 +32604,7 @@
           "argumentCount": 0,
           "fallback": "Edit",
           "formatSignature": [],
-          "line": 733,
+          "line": 862,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -32618,7 +32618,7 @@
           "argumentCount": 0,
           "fallback": "Edit",
           "formatSignature": [],
-          "line": 736,
+          "line": 865,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -32632,7 +32632,7 @@
           "argumentCount": 0,
           "fallback": "Edit",
           "formatSignature": [],
-          "line": 769,
+          "line": 898,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -32646,7 +32646,7 @@
           "argumentCount": 0,
           "fallback": "Edit",
           "formatSignature": [],
-          "line": 772,
+          "line": 901,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -34006,7 +34006,7 @@
               "width": null
             }
           ],
-          "line": 1393,
+          "line": 1422,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -34050,7 +34050,7 @@
           "argumentCount": 0,
           "fallback": "SM session not found",
           "formatSignature": [],
-          "line": 1389,
+          "line": 1418,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -34619,7 +34619,7 @@
           "argumentCount": 0,
           "fallback": "Block",
           "formatSignature": [],
-          "line": 744,
+          "line": 873,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -34633,7 +34633,7 @@
           "argumentCount": 0,
           "fallback": "Block",
           "formatSignature": [],
-          "line": 747,
+          "line": 876,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -34647,7 +34647,7 @@
           "argumentCount": 0,
           "fallback": "Block",
           "formatSignature": [],
-          "line": 793,
+          "line": 922,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -34661,7 +34661,7 @@
           "argumentCount": 0,
           "fallback": "Block",
           "formatSignature": [],
-          "line": 796,
+          "line": 925,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -34725,7 +34725,7 @@
           "argumentCount": 0,
           "fallback": "Call",
           "formatSignature": [],
-          "line": 715,
+          "line": 844,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -34803,7 +34803,7 @@
           "argumentCount": 0,
           "fallback": "Chat",
           "formatSignature": [],
-          "line": 720,
+          "line": 849,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -35390,7 +35390,7 @@
           "argumentCount": 0,
           "fallback": "Circles",
           "formatSignature": [],
-          "line": 570,
+          "line": 580,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -35404,7 +35404,7 @@
           "argumentCount": 0,
           "fallback": "Circles",
           "formatSignature": [],
-          "line": 571,
+          "line": 581,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -36511,7 +36511,7 @@
           "argumentCount": 0,
           "fallback": "Secret chat",
           "formatSignature": [],
-          "line": 781,
+          "line": 910,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -36525,7 +36525,7 @@
           "argumentCount": 0,
           "fallback": "Secret chat",
           "formatSignature": [],
-          "line": 784,
+          "line": 913,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -37190,7 +37190,7 @@
           "argumentCount": 0,
           "fallback": "View full vCard",
           "formatSignature": [],
-          "line": 548,
+          "line": 558,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -48003,7 +48003,7 @@
           "argumentCount": 0,
           "fallback": "Error during password or resource update",
           "formatSignature": [],
-          "line": 6014,
+          "line": 6110,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/Account.swift",
           "surfaces": [
@@ -48709,7 +48709,7 @@
           "argumentCount": 0,
           "fallback": "Sound",
           "formatSignature": [],
-          "line": 724,
+          "line": 853,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -49001,7 +49001,7 @@
           "argumentCount": 0,
           "fallback": "Files",
           "formatSignature": [],
-          "line": 578,
+          "line": 588,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -54635,9 +54635,24 @@
     },
     {
       "apis": [
-        "legacy"
+        "legacy",
+        "text"
       ],
       "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Offline",
+          "formatSignature": [],
+          "line": 742,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "updateLastSeenPresence",
+          "typeSafety": "typed"
+        },
         {
           "api": "legacy",
           "argumentCount": 0,
@@ -56238,7 +56253,7 @@
           "argumentCount": 0,
           "fallback": "Images",
           "formatSignature": [],
-          "line": 576,
+          "line": 586,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -57544,7 +57559,7 @@
           "argumentCount": 0,
           "fallback": "XMPP ID",
           "formatSignature": [],
-          "line": 530,
+          "line": 539,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -58259,6 +58274,116 @@
       ],
       "formatSignature": [],
       "key": "last_chats_empty_title",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "format"
+      ],
+      "callsites": [
+        {
+          "api": "format",
+          "argumentCount": 1,
+          "fallback": "last seen %1$@",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
+          "line": 779,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "lastSeenPresentation",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "format",
+          "argumentCount": 1,
+          "fallback": "last seen %1$@",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
+          "line": 799,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "lastSeenPresentation",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "last seen %1$@"
+      },
+      "fallbacks": [
+        "last seen %1$@"
+      ],
+      "formatSignature": [
+        {
+          "argument": 1,
+          "conversion": "@",
+          "flags": "",
+          "precision": null,
+          "width": null
+        }
+      ],
+      "key": "last_seen_date",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "last seen just now",
+          "formatSignature": [],
+          "line": 775,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "lastSeenPresentation",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "last seen just now"
+      },
+      "fallbacks": [
+        "last seen just now"
+      ],
+      "formatSignature": [],
+      "key": "last_seen_now",
       "origins": [
         "sourceLiteral"
       ],
@@ -69981,7 +70106,7 @@
               "width": null
             }
           ],
-          "line": 1407,
+          "line": 1426,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -70027,7 +70152,7 @@
           "argumentCount": 0,
           "fallback": "Somebody",
           "formatSignature": [],
-          "line": 1403,
+          "line": 1422,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/PushNotificationRouting.swift",
           "surfaces": [
@@ -72157,7 +72282,7 @@
           "argumentCount": 0,
           "fallback": "Safety",
           "formatSignature": [],
-          "line": 582,
+          "line": 592,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -72523,7 +72648,7 @@
           "argumentCount": 0,
           "fallback": "Report User",
           "formatSignature": [],
-          "line": 583,
+          "line": 593,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -72537,7 +72662,7 @@
           "argumentCount": 0,
           "fallback": "Report User",
           "formatSignature": [],
-          "line": 755,
+          "line": 884,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -72551,7 +72676,7 @@
           "argumentCount": 0,
           "fallback": "Report User",
           "formatSignature": [],
-          "line": 758,
+          "line": 887,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -72565,7 +72690,7 @@
           "argumentCount": 0,
           "fallback": "Report User",
           "formatSignature": [],
-          "line": 804,
+          "line": 933,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -72579,7 +72704,7 @@
           "argumentCount": 0,
           "fallback": "Report User",
           "formatSignature": [],
-          "line": 807,
+          "line": 936,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -87082,7 +87207,7 @@
           "argumentCount": 0,
           "fallback": "Birthday",
           "formatSignature": [],
-          "line": 544,
+          "line": 554,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -87346,7 +87471,7 @@
           "argumentCount": 0,
           "fallback": "Surname",
           "formatSignature": [],
-          "line": 541,
+          "line": 551,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -87490,7 +87615,7 @@
           "argumentCount": 0,
           "fallback": "First name",
           "formatSignature": [],
-          "line": 538,
+          "line": 548,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -88580,7 +88705,7 @@
           "argumentCount": 0,
           "fallback": "Videos",
           "formatSignature": [],
-          "line": 577,
+          "line": 587,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -88672,7 +88797,7 @@
           "argumentCount": 0,
           "fallback": "Voice messages",
           "formatSignature": [],
-          "line": 579,
+          "line": 589,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/contact_info/ContactInfoViewController.swift",
           "surfaces": [
@@ -94223,19 +94348,11 @@
     },
     {
       "classification": "reviewCandidate",
-      "key": "last_seen_date"
-    },
-    {
-      "classification": "reviewCandidate",
       "key": "last_seen_hours"
     },
     {
       "classification": "reviewCandidate",
       "key": "last_seen_minutes"
-    },
-    {
-      "classification": "reviewCandidate",
-      "key": "last_seen_now"
     },
     {
       "classification": "reviewCandidate",
@@ -99544,10 +99661,10 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1928,
+    "activeKeys": 1930,
     "activeWithoutEnglish": 0,
     "catalogKeys": 3470,
-    "catalogOnlyKeys": 1542,
+    "catalogOnlyKeys": 1540,
     "computedFallbacks": 12,
     "directLookups": 0,
     "domainReservedKeys": 9,

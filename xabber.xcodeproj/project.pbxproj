@@ -801,6 +801,7 @@
 		666E267624752C9500E316DE /* InlineQuoteGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 666E267524752C9500E316DE /* InlineQuoteGridView.swift */; };
 		6671E1B62EAFA32D00229708 /* GroupchatSettingsViewControllerT.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6671E1B52EAFA31600229708 /* GroupchatSettingsViewControllerT.swift */; };
 		66731BC221ECCDEE00B082FD /* ResourceStorageItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66731BC121ECCDEE00B082FD /* ResourceStorageItem.swift */; };
+		4E5612020000000000000002 /* ContactLastActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5612010000000000000002 /* ContactLastActivity.swift */; };
 		667810A923F6746C007F25B3 /* FeedbackManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 667810A823F6746C007F25B3 /* FeedbackManager.swift */; };
 		6678A6BC2E0D5C2B00C2449B /* BaseRootViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6678A6BB2E0D5C0500C2449B /* BaseRootViewController.swift */; };
 		6678DFF72497810600B3640B /* GroupchatContactInfoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6678DFF62497810600B3640B /* GroupchatContactInfoViewController.swift */; };
@@ -2134,6 +2135,7 @@
 		666E267524752C9500E316DE /* InlineQuoteGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineQuoteGridView.swift; sourceTree = "<group>"; };
 		6671E1B52EAFA31600229708 /* GroupchatSettingsViewControllerT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupchatSettingsViewControllerT.swift; sourceTree = "<group>"; };
 		66731BC121ECCDEE00B082FD /* ResourceStorageItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResourceStorageItem.swift; sourceTree = "<group>"; };
+		4E5612010000000000000002 /* ContactLastActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactLastActivity.swift; sourceTree = "<group>"; };
 		667810A823F6746C007F25B3 /* FeedbackManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackManager.swift; sourceTree = "<group>"; };
 		6678A6BB2E0D5C0500C2449B /* BaseRootViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaseRootViewController.swift; sourceTree = "<group>"; };
 		6678DFF62497810600B3640B /* GroupchatContactInfoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupchatContactInfoViewController.swift; sourceTree = "<group>"; };
@@ -5463,6 +5465,7 @@
 				6620094021F89D2F00941CE5 /* PresenceManager.swift */,
 				6681B291256EA9C7005B28FB /* PresenceManager+TemporaryReceiver.swift */,
 				66731BC121ECCDEE00B082FD /* ResourceStorageItem.swift */,
+				4E5612010000000000000002 /* ContactLastActivity.swift */,
 				66BEDA8A247FD3900059F65F /* PreaprovedSubscribtionStorageItem.swift */,
 			);
 			path = presence;
@@ -7152,6 +7155,7 @@
 				66DED55722AA60CE008E5710 /* AccountColorViewController+UITableViewDatasource.swift in Sources */,
 				66A995EE28473E2E00F241C5 /* MessageSigningInfoViewController.swift in Sources */,
 				66731BC221ECCDEE00B082FD /* ResourceStorageItem.swift in Sources */,
+				4E5612020000000000000002 /* ContactLastActivity.swift in Sources */,
 				66F2B3842EB25307004A3F76 /* GroupchatSettingsPermissionsViewController.swift in Sources */,
 				663926A6247E3F6F00FE6335 /* ContactsViewController+ContactCell.swift in Sources */,
 				666813EA2689987000DE6C7B /* EmptyStateView.swift in Sources */,

@@ -78625,6 +78625,12 @@
             "value": "visto por última vez %1$@"
           }
         },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vu %1$@"
+          }
+        },
         "ru": {
           "stringUnit": {
             "state": "translated",
@@ -78727,7 +78733,13 @@
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "visto por última vez hace un momento"
+            "value": "visto hace un momento"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vu à l’instant"
           }
         },
         "ru": {

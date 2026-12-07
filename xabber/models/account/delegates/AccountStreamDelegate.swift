@@ -546,6 +546,7 @@ extension Account: XMPPStreamDelegate {
         self.push.clearSession()
         self.messageSchedule.clearSession()
         if sender === self.xmppStream { self.msgDeleteManager.clearSession() }
+        self.contactLastActivity.clearSession()
         self.vcards.clearSession()
         self.avatarManager.clearSession()
         self.omemo.clearSession()
@@ -651,6 +652,9 @@ extension Account: XMPPStreamDelegate {
         if !isTrackedPingResult {
             self.connectionResilience.noteInboundActivity("iq")
         }
+        if sender === self.xmppStream, sender.isAuthenticated, self.contactLastActivity.read(iq, from: sender) {
+            return true
+        }
         let didRouteCanonicalGroupIQ: Bool
         do {
             didRouteCanonicalGroupIQ = try self.groupchatService.receive(iq)
@@ -724,6 +728,10 @@ extension Account: XMPPStreamDelegate {
             self.presences.observeBotPresence(presence)
         }
         if self.presences.read(withPresence: presence) {
+            if let from = presence.from, from.resource != nil, from.bare != jid,
+               presence.type == nil || presence.type == "available" {
+                self.contactLastActivity.contactBecameAvailable(from.bare)
+            }
             return
         }
         if SettingManager.logEnabled {
@@ -1245,7 +1253,10 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didFailToSend iq: XMPPIQ, error: Error) {
-        if sender === self.xmppStream { self.messageSchedule.outgoingIQWasBlocked(iq) }
+        if sender === self.xmppStream {
+            self.messageSchedule.outgoingIQWasBlocked(iq)
+            self.contactLastActivity.sendFailed(iq, on: sender)
+        }
         self.notePrimaryStreamStanzaDidFailToSend(iq, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_failed_iq",

@@ -3623,6 +3623,7 @@ final class Account: NSObject {
     var csi: ClientStateIndicateManager
     var push: PushNotificationsManager
     var vcards: VCardManager
+    let contactLastActivity: ContactLastActivity
     var avatarManager: XmppAvatarManager
     var ping: PingManager
     var cloudStorage: XabberUploadManager
@@ -3758,7 +3759,9 @@ final class Account: NSObject {
         String(jid.split(separator: "@").first ?? "")
     }
     
-    init(jid: String, queue: DispatchQueue) {
+    init(jid: String, queue: DispatchQueue,
+         lastActivityScheduler: AccountConnectionResilienceScheduling? = nil,
+         lastActivityDate: @escaping () -> Date = Date.init) {
         // set default connection fields
         self.jid = jid
         self.host = ""
@@ -3782,6 +3785,11 @@ final class Account: NSObject {
         self.lastChats = LastChats(withOwner: self.jid)
         self.blocked = BlockManager(withOwner: self.jid)
         self.vcards = VCardManager(withOwner: self.jid)
+        self.contactLastActivity = ContactLastActivity(
+            owner: jid,
+            scheduler: lastActivityScheduler ?? DispatchAccountConnectionResilienceScheduler(queue: queue),
+            date: lastActivityDate
+        )
         self.avatarManager = XmppAvatarManager(withOwner: self.jid)
 //        self.vCardAvatars = vCardAvatarManager(withOwner: self.j2id)
 //        self.PEPAvatars = PEPAvatarManager(withOwner: self.jid)
@@ -6299,6 +6307,18 @@ final class Account: NSObject {
         }
     }
     
+    func requestContactLastActivity(for contact: String, completion: @escaping ContactLastActivity.Completion) {
+        action { account, stream in
+            account.contactLastActivity.request(for: contact, stream: stream, send: { iq in
+                guard account.preparePrimaryStreamStanzaForSend(iq, allowStartupDeferral: false) else {
+                    return false
+                }
+                stream.send(iq)
+                return true
+            }, completion: completion)
+        }
+    }
+
     func delayedAction(delay: TimeInterval, toExecute: @escaping ((Account, XMPPStream) -> Void)) {
         AccountDelayedActionScheduler.schedule(
             owner: self,
