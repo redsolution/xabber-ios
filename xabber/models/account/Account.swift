@@ -3717,6 +3717,34 @@ final class Account: NSObject {
     
     var isRegularPushRequestSended: Bool = false
     var isVoIPPushRequestSended: Bool = false
+
+    private let pushRegistrationQueue = DispatchQueue(label: "com.xabber.push.endpoint-registration")
+    private var pushRegistrationLoaded = false
+    private var pushRegistrationInFlight = false
+    private var pushRegisteredThisProcess = false
+    private var lastPushRegistration: PushRegistrationTokens?
+    private var pushRegistrationRetry: DispatchWorkItem?
+    private var pushRegistrationRetryAttempt = 0
+    private var pushRegistrationKey: String { [jid, "pushEndpointRegistration"].prp() }
+
+    lazy var pushRegistrationLoad: () -> PushRegistrationTokens? = { [weak self] in
+        guard let self else { return nil }
+        let keychain = KeychainWrapper(serviceName: CredentialsManager.uniqueServiceName(),
+                                       accessGroup: CredentialsManager.uniqueKeychainAccessGroup())
+        guard let data = keychain.data(forKey: self.pushRegistrationKey) else { return nil }
+        return try? JSONDecoder().decode(PushRegistrationTokens.self, from: data)
+    }
+    lazy var pushRegistrationStore: (PushRegistrationTokens?) -> Bool = { [weak self] tokens in
+        guard let self else { return false }
+        let keychain = KeychainWrapper(serviceName: CredentialsManager.uniqueServiceName(),
+                                       accessGroup: CredentialsManager.uniqueKeychainAccessGroup())
+        guard let tokens else {
+            guard keychain.data(forKey: self.pushRegistrationKey) != nil else { return true }
+            return keychain.removeObject(forKey: self.pushRegistrationKey)
+        }
+        guard let data = try? JSONEncoder().encode(tokens) else { return false }
+        return keychain.set(data, forKey: self.pushRegistrationKey, withAccessibility: .alwaysThisDeviceOnly)
+    }
     
     var isSubscribedOnStateChange: Bool = false
     var isSynced: Bool = false
@@ -4736,32 +4764,92 @@ final class Account: NSObject {
     
     public final func registerRegularPushForAccount() {
         if deferWorkUntilStartupSynchronizationCompletes(key: "registerRegularPush", work: { user, _ in user.registerRegularPushForAccount() }) { return }
-        if !self.isRegularPushRequestSended {
-            self.isRegularPushRequestSended = true
-            DispatchQueue.global(qos: .background).async {
-                let didStart = APNSManager.shared.sendRegistrationRequest(forJid: self.jid, voip: false) { success in
-                    self.isRegularPushRequestSended = success
-                }
-                if !didStart {
-                    self.isRegularPushRequestSended = false
-                }
-            }
-        }
+        schedulePushEndpointRegistration()
     }
     
     public final func registerVoIPPushForAccount() {
         if deferWorkUntilStartupSynchronizationCompletes(key: "registerVoIPPush", work: { user, _ in user.registerVoIPPushForAccount() }) { return }
-        if !self.isVoIPPushRequestSended {
-            self.isVoIPPushRequestSended = true
-            DispatchQueue.global(qos: .background).async {
-                let didStart = APNSManager.shared.sendRegistrationRequest(forJid: self.jid, voip: true) { success in
-                    self.isVoIPPushRequestSended = success
+        schedulePushEndpointRegistration()
+    }
+
+    private func schedulePushEndpointRegistration() {
+        pushRegistrationQueue.async { [weak self] in self?.reconcilePushEndpointRegistration() }
+    }
+
+    private func reconcilePushEndpointRegistration() {
+        dispatchPrecondition(condition: .onQueue(pushRegistrationQueue))
+        guard AccountManager.shared.find(for: jid) === self else { return }
+        guard !pushRegistrationInFlight, let tokens = APNSManager.shared.registrationTokens else { return }
+        if !pushRegistrationLoaded {
+            lastPushRegistration = pushRegistrationLoad()
+            pushRegistrationLoaded = true
+        }
+        if let previous = lastPushRegistration, previous != tokens {
+            pushRegistrationInFlight = true
+            APNSManager.shared.deleteRegistration(forJid: jid, deviceToken: previous.device) { [weak self] success in
+                guard let self else { return }
+                self.pushRegistrationQueue.async {
+                    self.pushRegistrationInFlight = false
+                    guard AccountManager.shared.find(for: self.jid) === self else { return }
+                    guard success, self.pushRegistrationStore(nil) else {
+                        self.schedulePushRegistrationRetry()
+                        return
+                    }
+                    self.lastPushRegistration = nil
+                    self.pushRegisteredThisProcess = false
+                    self.reconcilePushEndpointRegistration()
                 }
-                if !didStart {
-                    self.isVoIPPushRequestSended = false
+            }
+            return
+        }
+        guard !pushRegisteredThisProcess || lastPushRegistration != tokens else { return }
+        // A failed HTTP response may still mean that the server accepted the request.
+        // Persist its identity before sending so a later token change can remove it.
+        guard pushRegistrationStore(tokens) else {
+            schedulePushRegistrationRetry()
+            return
+        }
+        lastPushRegistration = tokens
+        pushRegistrationInFlight = true
+        isRegularPushRequestSended = true
+        isVoIPPushRequestSended = true
+        _ = APNSManager.shared.sendRegistrationRequest(forJid: jid, voip: false, tokens: tokens, shouldAccept: { [weak self] in
+            guard let self else { return false }
+            return AccountManager.shared.find(for: self.jid) === self
+        }) { [weak self] success in
+            guard let self else { return }
+            self.pushRegistrationQueue.async {
+                self.pushRegistrationInFlight = false
+                guard AccountManager.shared.find(for: self.jid) === self else { return }
+                self.isRegularPushRequestSended = success
+                self.isVoIPPushRequestSended = success
+                if success {
+                    self.pushRegisteredThisProcess = true
+                    self.pushRegistrationRetry?.cancel()
+                    self.pushRegistrationRetry = nil
+                    self.pushRegistrationRetryAttempt = 0
+                }
+                if APNSManager.shared.registrationTokens != tokens {
+                    self.reconcilePushEndpointRegistration()
+                } else if !success {
+                    self.schedulePushRegistrationRetry()
                 }
             }
         }
+    }
+
+    private func schedulePushRegistrationRetry() {
+        dispatchPrecondition(condition: .onQueue(pushRegistrationQueue))
+        guard pushRegistrationRetry == nil else { return }
+        let delay = min(60.0, pow(2.0, Double(min(pushRegistrationRetryAttempt, 6)))) * Double.random(in: 0.8...1.2)
+        pushRegistrationRetryAttempt += 1
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pushRegistrationRetry = nil
+            self.reconcilePushEndpointRegistration()
+        }
+        pushRegistrationRetry = work
+        pushRegistrationQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
     
 /**

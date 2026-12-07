@@ -24,6 +24,11 @@ import XMPPFramework
 import CryptoSwift
 import RealmSwift
 
+struct PushRegistrationTokens: Codable, Equatable {
+    let device: String
+    let voip: String
+}
+
 class APNSManager: NSObject {
 
     private let diagnostics: APNSDiagnosticLogger
@@ -95,8 +100,28 @@ class APNSManager: NSObject {
         super.init()
     }
     
-    internal var voipToken: String? = nil
-    internal var deviceToken: String? = nil
+    private let tokenLock = NSLock()
+    private var storedVoIPToken: String?
+    private var storedDeviceToken: String?
+    internal var voipToken: String? {
+        get { tokenLock.lock(); defer { tokenLock.unlock() }; return storedVoIPToken }
+        set { tokenLock.lock(); storedVoIPToken = newValue; tokenLock.unlock() }
+    }
+    internal var deviceToken: String? {
+        get { tokenLock.lock(); defer { tokenLock.unlock() }; return storedDeviceToken }
+        set { tokenLock.lock(); storedDeviceToken = newValue; tokenLock.unlock() }
+    }
+    #if DEBUG
+    var registrationRequestOverride: (([String: String], @escaping (Bool) -> Void) -> Void)?
+    var registrationDeleteOverride: (([String: String], @escaping (Bool) -> Void) -> Void)?
+    #endif
+
+    var registrationTokens: PushRegistrationTokens? {
+        tokenLock.lock()
+        defer { tokenLock.unlock() }
+        guard let device = storedDeviceToken, !device.isEmpty, let voip = storedVoIPToken else { return nil }
+        return PushRegistrationTokens(device: device, voip: voip)
+    }
 
     internal var buildEnvironmentComponent: String {
         #if RELEASE
