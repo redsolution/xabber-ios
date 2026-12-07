@@ -20654,6 +20654,48 @@ final class LastChatUnreadCounterTests: XCTestCase {
         XCTAssertEqual(live.unreadCounterBucket, .none)
     }
 
+    func testReadBeforeSnapshotWithSameMillisecondPreservesUnreadUntilExactEdge() throws {
+        let chat = try insertChat()
+        let realm = try WRealm.safe()
+        let target = makeMessage(
+            primary: "z-target", archivedId: "target-id",
+            date: 1_711_283_200.000_001
+        )
+        let edge = makeMessage(
+            primary: "a-snapshot", archivedId: "snapshot-id",
+            date: 1_711_283_200.000_010
+        )
+        XCTAssertLessThan(target.date, edge.date)
+        XCTAssertGreaterThan(
+            MessageHistoryOrderKey(message: target),
+            MessageHistoryOrderKey(message: edge),
+            "the test must exercise the arbitrary same-millisecond identity tie-break"
+        )
+
+        try realm.write {
+            realm.add([target, edge], update: .modified)
+            LastChatUnreadCounter.applySynchronizationSnapshot(
+                to: chat, count: 1, afterId: "previous-id",
+                snapshotLastArchiveId: edge.archivedId, in: realm
+            )
+            LastChatUnreadCounter.markRead(
+                through: target, in: chat, clearWholeDialog: false, realm: realm
+            )
+        }
+        XCTAssertEqual(chat.syncUnreadCount, 1)
+        XCTAssertEqual(chat.unread, 1)
+        XCTAssertEqual(chat.syncUnreadAfterId, "previous-id")
+
+        try realm.write {
+            LastChatUnreadCounter.markRead(
+                through: edge, in: chat, clearWholeDialog: false, realm: realm
+            )
+        }
+        XCTAssertEqual(chat.syncUnreadCount, 0)
+        XCTAssertEqual(chat.unread, 0)
+        XCTAssertEqual(chat.syncUnreadAfterId, edge.archivedId)
+    }
+
     func testReadMarkerDoesNotRecountLocalGapMessages() throws {
         let chat = try insertChat()
         let realm = try WRealm.safe()

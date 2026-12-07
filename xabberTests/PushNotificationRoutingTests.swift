@@ -1491,6 +1491,20 @@ final class PushNotificationRoutingTests: XCTestCase {
             conversations: [conversation]
         )
         defer { harness.tearDown() }
+        let fixtureRealm = try WRealm.safe()
+        let targetRow = try XCTUnwrap(fixtureRealm.object(
+            ofType: MessageStorageItem.self,
+            forPrimaryKey: conversation.targetPrimary
+        ))
+        let snapshotEdgeRow = try XCTUnwrap(fixtureRealm.object(
+            ofType: MessageStorageItem.self,
+            forPrimaryKey: try XCTUnwrap(conversation.messagePrimaries.last)
+        ))
+        XCTAssertLessThan(
+            MessageHistoryOrderKey(message: targetRow),
+            MessageHistoryOrderKey(message: snapshotEdgeRow),
+            "the test target must precede the synchronization snapshot edge"
+        )
         let mutationAudit = try ProductionPushRealmMutationAudit(
             conversation: conversation
         )
@@ -1766,6 +1780,38 @@ final class PushNotificationRoutingTests: XCTestCase {
             destination.anchorTransactionGate.snapshot.transactionBeginCount,
             1
         )
+    }
+
+    func testProductionPushFixtureKeepsMessageChronologyBeforeSnapshotEdge() throws {
+        let seed = ProductionPushConversationSeed(
+            owner: "chronology-\(UUID().uuidString)@example.com",
+            jid: "peer@example.com",
+            conversationType: .regular,
+            primaryPrefix: "chronology",
+            archiveBase: 1_731_000_000_000_000,
+            messageCount: 12,
+            targetIndex: 7,
+            targetIsUnread: true
+        )
+        let realm = try Realm(configuration: Realm.Configuration(
+            inMemoryIdentifier: UUID().uuidString
+        ))
+        try realm.write { try seed.persist(in: realm) }
+        let messages = try seed.messagePrimaries.map { primary in
+            try XCTUnwrap(realm.object(
+                ofType: MessageStorageItem.self,
+                forPrimaryKey: primary
+            ))
+        }
+
+        XCTAssertEqual(messages[seed.targetIndex].date, seed.targetDate)
+        for (index, pair) in zip(messages, messages.dropFirst()).enumerated() {
+            XCTAssertLessThan(
+                MessageHistoryOrderKey(message: pair.0),
+                MessageHistoryOrderKey(message: pair.1),
+                "fixture messages \(index) and \(index + 1) must remain chronological"
+            )
+        }
     }
 
     private func parseArchivedMessage(_ messageXML: String) throws -> PushNotificationPreview {
@@ -2529,9 +2575,14 @@ private struct ProductionPushConversationSeed {
         "\(primaryPrefix)-message-\(targetIndex)"
     }
     var targetDate: Date {
+        messageDate(at: targetIndex)
+    }
+
+    private func messageDate(at index: Int) -> Date {
+        // History order has millisecond precision; keep fixture rows distinct.
         Date(
             timeIntervalSince1970:
-                TimeInterval(archiveBase + Int64(targetIndex)) / 1_000_000
+                TimeInterval(archiveBase) / 1_000_000 + TimeInterval(index)
         )
     }
     var notificationSourceDate: Date {
@@ -2605,10 +2656,7 @@ private struct ProductionPushConversationSeed {
             message.messageId = "\(primaryPrefix)-message-\(index)"
             message.body = "Production push row \(index)"
             message.legacyBody = message.body
-            message.date = Date(
-                timeIntervalSince1970:
-                    TimeInterval(archiveBase + Int64(index)) / 1_000_000
-            )
+            message.date = messageDate(at: index)
             message.sentDate = message.date
             message.outgoing = false
             message.displayAs = .text
