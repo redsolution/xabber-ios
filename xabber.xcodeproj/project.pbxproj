@@ -158,6 +158,7 @@
 		A1B2C3D4321200000ABC0012 /* LastChatsSpecialMessageVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4321200000ABC0011 /* LastChatsSpecialMessageVisibilityTests.swift */; };
 		4E5039120000000000000001 /* RedmineIssue50391Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5039110000000000000001 /* RedmineIssue50391Tests.swift */; };
 		4E5039220000000000000001 /* RedmineIssue50392Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5039210000000000000001 /* RedmineIssue50392Tests.swift */; };
+		4E5089820000000000000001 /* RedmineIssue50898Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5089810000000000000001 /* RedmineIssue50898Tests.swift */; };
 		4EC100023A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */; };
 		5A1300023B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */; };
 		5A1400023B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */; };
@@ -1520,6 +1521,7 @@
 		A1B2C3D4321200000ABC0011 /* LastChatsSpecialMessageVisibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LastChatsSpecialMessageVisibilityTests.swift; sourceTree = "<group>"; };
 		4E5039110000000000000001 /* RedmineIssue50391Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedmineRegression/RedmineIssue50391Tests.swift; sourceTree = "<group>"; };
 		4E5039210000000000000001 /* RedmineIssue50392Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedmineRegression/RedmineIssue50392Tests.swift; sourceTree = "<group>"; };
+		4E5089810000000000000001 /* RedmineIssue50898Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedmineRegression/RedmineIssue50898Tests.swift; sourceTree = "<group>"; };
 		4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APNSManagerDiagnosticPrivacyTests.swift; sourceTree = "<group>"; };
 		5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubscriptionDiagnosticsTests.swift; sourceTree = "<group>"; };
 		5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountProductsAuthorizationRaceTests.swift; sourceTree = "<group>"; };
@@ -4829,6 +4831,7 @@
 				A1B2C3D4321200000ABC0011 /* LastChatsSpecialMessageVisibilityTests.swift */,
 				4E5039110000000000000001 /* RedmineRegression/RedmineIssue50391Tests.swift */,
 				4E5039210000000000000001 /* RedmineRegression/RedmineIssue50392Tests.swift */,
+				4E5089810000000000000001 /* RedmineRegression/RedmineIssue50898Tests.swift */,
 				4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */,
 				5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */,
 				5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */,
@@ -7372,6 +7375,7 @@
 				A1B2C3D4321200000ABC0012 /* LastChatsSpecialMessageVisibilityTests.swift in Sources */,
 				4E5039120000000000000001 /* RedmineRegression/RedmineIssue50391Tests.swift in Sources */,
 				4E5039220000000000000001 /* RedmineRegression/RedmineIssue50392Tests.swift in Sources */,
+				4E5089820000000000000001 /* RedmineRegression/RedmineIssue50898Tests.swift in Sources */,
 				4EC100023A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift in Sources */,
 				5A1300023B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift in Sources */,
 				5A1400023B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift in Sources */,
