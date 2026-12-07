@@ -788,6 +788,12 @@ extension Account: XMPPStreamDelegate {
         if SettingManager.logEnabled {
             DDLogInfo("R. message: to \(message.to?.bare ?? "none"), from \(message.from?.bare ?? "none"), id \(message.elementID ?? "none")")
         }
+        // MUC is unsupported. Inspect transport leaves, not forwarded message content.
+        if !isArchivedMessage(message) {
+            let leaf = getCarbonCopyMessageContainer(message)
+                ?? getCarbonForwardedMessageContainer(message) ?? message
+            if MUCMessagePolicy.shouldIgnore(message) || MUCMessagePolicy.shouldIgnore(leaf) { return }
+        }
         //pass delayed message from offline storage, cos it doesnt have unique stanza id
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
             if sender === self.xmppStream && sender.isAuthenticated,
@@ -822,6 +828,11 @@ extension Account: XMPPStreamDelegate {
             }
             omemoCleanup.finishIngress(id: omemoIngress)
         }
+        if MUCMessagePolicy.shouldIgnore(message) ||
+            getArchivedMessageContainer(message).map(MUCMessagePolicy.shouldIgnore) == true {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
         let context: OMEMOReceiveContext = isArchivedMessage(message) ? .archive :
             ((isCarbonCopy(message) || isCarbonForwarded(message)) ? .carbon : .live)
         let authenticatedScheduleDelivery = sender === self.xmppStream && sender.isAuthenticated &&
@@ -836,6 +847,13 @@ extension Account: XMPPStreamDelegate {
             return
         }
         guard let message = prepared.message else {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        let preparedLeaf = getArchivedMessageContainer(message)
+            ?? getCarbonCopyMessageContainer(message)
+            ?? getCarbonForwardedMessageContainer(message) ?? message
+        if MUCMessagePolicy.shouldIgnore(message) || MUCMessagePolicy.shouldIgnore(preparedLeaf) {
             didIntentionallyConsumeArchiveResult = true
             return
         }
