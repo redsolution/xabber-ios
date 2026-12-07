@@ -2517,6 +2517,10 @@ private struct ProductionPushConversationSeed {
         (0..<messageCount).map { "\(primaryPrefix)-primary-\($0)" }
     }
 
+    var archiveIDs: [String] {
+        (0..<messageCount).map { String(archiveBase + Int64($0)) }
+    }
+
     var targetPrimary: String { messagePrimaries[targetIndex] }
     var targetArchivedId: String {
         String(archiveBase + Int64(targetIndex))
@@ -2589,13 +2593,15 @@ private struct ProductionPushConversationSeed {
         precondition((0..<messageCount).contains(targetIndex))
         var messages: [MessageStorageItem] = []
         messages.reserveCapacity(messageCount)
+        let archiveIDs = self.archiveIDs
         for index in 0..<messageCount {
             let message = MessageStorageItem()
             message.primary = messagePrimaries[index]
             message.owner = owner
             message.opponent = jid
             message.conversationType = conversationType
-            message.archivedId = String(archiveBase + Int64(index))
+            message.archivedId = archiveIDs[index]
+            message.mamArchiveId = archiveIDs[index]
             message.messageId = "\(primaryPrefix)-message-\(index)"
             message.body = "Production push row \(index)"
             message.legacyBody = message.body
@@ -2717,18 +2723,13 @@ private actor ProductionPushArchiveFixtureRepository:
     ArchiveCoverageRepository {
     private struct Window: Sendable {
         let messagePrimaryIDs: [String]
-        let oldest: ArchiveCursor
-        let newest: ArchiveCursor
+        let archiveIDs: [ArchiveCursor]
     }
 
     private let windows: [ArchiveConversationKey: Window]
 
     init(conversations: [ProductionPushConversationSeed]) {
         windows = Dictionary(uniqueKeysWithValues: conversations.map { seed in
-            let oldest = ArchiveCursor(rawValue: String(seed.archiveBase))!
-            let newest = ArchiveCursor(
-                rawValue: String(seed.archiveBase + Int64(seed.messageCount - 1))
-            )!
             return (
                 ArchiveConversationKey(
                     owner: seed.owner,
@@ -2737,8 +2738,9 @@ private actor ProductionPushArchiveFixtureRepository:
                 ),
                 Window(
                     messagePrimaryIDs: seed.messagePrimaries,
-                    oldest: oldest,
-                    newest: newest
+                    archiveIDs: seed.archiveIDs.map {
+                        ArchiveCursor(rawValue: $0)!
+                    }
                 )
             )
         })
@@ -2750,8 +2752,7 @@ private actor ProductionPushArchiveFixtureRepository:
     ) async throws -> ArchiveRepositoryAdmission? {
         guard let window = windows[intent.conversation],
               let segment = ArchiveCoverageSegment(
-                  oldest: window.oldest,
-                  newest: window.newest,
+                  orderedArchiveIDs: window.archiveIDs,
                   reachesArchiveStart: true,
                   reachesLiveEdge: true,
                   fingerprint: freshnessToken.fingerprint,
