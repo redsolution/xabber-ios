@@ -181,8 +181,8 @@ final class CloudStorageManagementTests: XCTestCase {
         manager.config.support_xabber_account = true
         manager.config.support_subscribtions = false
         manager.config.xabber_account_url = "https://account.example.test:8443/"
-        let expectedURL = "https://account.example.test:8443/cabinet/#/storage/"
-        manager.config.xabber_account_storage_url = expectedURL
+        manager.config.xabber_account_storage_url = "https://account.example.test:8443/cabinet/#/storage/"
+        let expectedURL = "https://account.example.test:8443/cabinet/storage/?platform=ios&theme=light"
 
         let controller = CloudStorageViewController()
         controller.jid = "owner@example.com"
@@ -198,7 +198,7 @@ final class CloudStorageManagementTests: XCTestCase {
         XCTAssertEqual(accountController.owner, controller.jid)
         XCTAssertEqual(accountController.jid, controller.jid)
         XCTAssertEqual(accountController.initialURL?.absoluteString, expectedURL)
-        XCTAssertEqual(XabberAccountWebViewController().initialURL?.absoluteString, manager.config.xabber_account_url)
+        XCTAssertEqual(XabberAccountWebViewController().initialURL?.absoluteString, "https://account.example.test:8443/?platform=ios&theme=light")
     }
 
     @MainActor
@@ -223,7 +223,7 @@ final class CloudStorageManagementTests: XCTestCase {
         config.xabber_account_url = "https://account.example.test:8443/cabinet"
         config.xabber_account_storage_url = nil
 
-        XCTAssertEqual(config.xabberAccountStorageURL?.absoluteString, "https://account.example.test:8443/cabinet/#/storage/")
+        XCTAssertEqual(config.xabberAccountStorageURL?.absoluteString, "https://account.example.test:8443/cabinet/storage/")
     }
 
     func testAccountStorageURLKeepsTheCabinetOriginWhenTheOverrideChangesThePort() {
@@ -231,7 +231,31 @@ final class CloudStorageManagementTests: XCTestCase {
         config.xabber_account_url = "https://account.example.test:8443/"
         config.xabber_account_storage_url = "https://account.example.test/#/storage/"
 
-        XCTAssertEqual(config.xabberAccountStorageURL?.absoluteString, "https://account.example.test:8443/#/storage/")
+        XCTAssertEqual(config.xabberAccountStorageURL?.absoluteString, "https://account.example.test:8443/storage/")
+    }
+
+    // #89402: the cabinet uses path routes; a page is a path under the base.
+    func testCabinetPagesArePathsUnderTheConfiguredBase() {
+        var config = CommonConfigManager.shared.config
+        config.xabber_account_url = "https://testrun.xabber.com:8084/"
+        XCTAssertEqual(config.xabberAccountURL()?.absoluteString, "https://testrun.xabber.com:8084/")
+        XCTAssertEqual(config.xabberAccountURL(.billing)?.absoluteString, "https://testrun.xabber.com:8084/billing/")
+        XCTAssertEqual(config.xabberAccountURL(.addStorage)?.absoluteString, "https://testrun.xabber.com:8084/feature/add-storage/")
+        XCTAssertEqual(config.xabberAccountURL(.storage, query: [URLQueryItem(name: "add", value: "1")])?.absoluteString,
+                       "https://testrun.xabber.com:8084/storage/?add=1")
+
+        config.xabber_account_url = "https://example.test/cabinet"
+        XCTAssertEqual(config.xabberAccountURL(.email)?.absoluteString, "https://example.test/cabinet/email/")
+
+        config.xabber_account_url = "http://example.test/"
+        XCTAssertNil(config.xabberAccountURL(.billing))
+    }
+
+    func testAPathFormStorageOverrideIsUsedAsIs() {
+        var config = CommonConfigManager.shared.config
+        config.xabber_account_url = "https://account.example.test/"
+        config.xabber_account_storage_url = "https://account.example.test/storage/?add=1"
+        XCTAssertEqual(config.xabberAccountStorageURL?.absoluteString, "https://account.example.test/storage/?add=1")
     }
 
     @MainActor

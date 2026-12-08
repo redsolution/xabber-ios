@@ -12,21 +12,24 @@ import CocoaLumberjack
 import WebKit
 
 class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDelegate {
-    enum Destination {
-        case home
-        case storage
-    }
+    /// The cabinet page to open (#89402: a path under the configured base).
+    var destination: XabberAccountCabinetPath = .account
 
-    var destination: Destination = .home
-
+    /// The page, with the parameters the cabinet styles itself from: platform,
+    /// this account's colour and our light/dark choice. The token is never in
+    /// the URL; it goes through the pre-saved localStorage below.
     var initialURL: URL? {
         let config = CommonConfigManager.shared.config
-        switch destination {
-        case .home:
-            return URL(string: config.xabber_account_url)
-        case .storage:
-            return config.xabberAccountStorageURL
+        let page = destination == .storage ? config.xabberAccountStorageURL : config.xabberAccountURL(destination)
+        guard let page, var components = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return nil }
+        var items = (components.queryItems ?? []).filter { !["platform", "color", "theme"].contains($0.name) }
+        items.append(URLQueryItem(name: "platform", value: "ios"))
+        if let color = AccountColorManager.shared.accounts.first(where: { $0.jid == owner })?.color.key {
+            items.append(URLQueryItem(name: "color", value: color))
         }
+        items.append(URLQueryItem(name: "theme", value: traitCollection.userInterfaceStyle == .dark ? "dark" : "light"))
+        components.queryItems = items
+        return components.url
     }
 
     var webView: WKWebView! {

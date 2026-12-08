@@ -170,27 +170,40 @@ class CommonConfigManager: NSObject {
         var xabber_account_api_url: String
         var xabber_account_xmpp_jid: String
 
-        var xabberAccountStorageURL: URL? {
+        /// The cabinet (xabber_account_url) with `path` under its base path and
+        /// `query` as its query. The cabinet uses path routes (#89402): a page is
+        /// `<base>/storage/`, never a `#/storage/` fragment.
+        func xabberAccountURL(_ path: XabberAccountCabinetPath = .account, query: [URLQueryItem] = []) -> URL? {
             guard var account = URLComponents(string: xabber_account_url),
                   account.scheme?.lowercased() == "https",
                   let host = account.host, !host.isEmpty,
                   account.user == nil, account.password == nil else { return nil }
+            account.percentEncodedPath = XabberAccountCabinetPath.join(account.percentEncodedPath, path.rawValue)
+            account.fragment = nil
+            account.queryItems = query.isEmpty ? nil : query
+            return account.url
+        }
+
+        /// Cloud storage in the cabinet. `xabber_account_storage_url` may point
+        /// it elsewhere on the same scheme, host and port; an override written
+        /// for the old hash routes (`…/#/storage/`) is read as the path it names.
+        var xabberAccountStorageURL: URL? {
+            guard let fallback = xabberAccountURL(.storage),
+                  let account = URLComponents(url: fallback, resolvingAgainstBaseURL: false) else { return nil }
 
             if let value = xabber_account_storage_url,
-               let storage = URLComponents(string: value),
+               var storage = URLComponents(string: value),
                storage.scheme?.lowercased() == "https",
-               storage.host?.caseInsensitiveCompare(host) == .orderedSame,
+               storage.host?.caseInsensitiveCompare(account.host ?? "") == .orderedSame,
                (storage.port ?? 443) == (account.port ?? 443),
-               storage.user == nil, storage.password == nil,
-               let url = storage.url {
-                return url
+               storage.user == nil, storage.password == nil {
+                if let route = storage.fragment, route.hasPrefix("/") {
+                    storage.percentEncodedPath = XabberAccountCabinetPath.join(storage.percentEncodedPath, route)
+                    storage.fragment = nil
+                }
+                if let url = storage.url { return url }
             }
-
-            if !account.percentEncodedPath.hasSuffix("/") {
-                account.percentEncodedPath += "/"
-            }
-            account.fragment = "/storage/"
-            return account.url
+            return fallback
         }
 
         var privacyProxyPolicy: PrivacyProxyPolicy {
@@ -487,5 +500,25 @@ struct MessageStyleConfig: Decodable {
     enum CodingKeys: String, CodingKey {
         case messageBubbles = "message_bubbles"
         case containers = "containers"
+    }
+}
+
+/// Pages of the Xabber account cabinet (xabber-services-ui
+/// src/router/paths.mjs), #89402.
+enum XabberAccountCabinetPath: String, CaseIterable {
+    case account = "/"
+    case billing = "/billing/"
+    case storage = "/storage/"
+    case manageStorage = "/storage/manage/"
+    case addStorage = "/feature/add-storage/"
+    case messageHistory = "/message_history/"
+    case email = "/email/"
+    case screenLock = "/feature/screen-lock/"
+    case callRecording = "/feature/call-recording/"
+
+    /// `base` path + `route`, with exactly one slash between them.
+    static func join(_ base: String, _ route: String) -> String {
+        let head = base.hasSuffix("/") ? String(base.dropLast()) : base
+        return head + (route.hasPrefix("/") ? route : "/" + route)
     }
 }
