@@ -99,6 +99,10 @@ final class NetworkManager {
         stateLock.unlock()
         switch outcome {
         case .message(let message):
+            if PushNotificationArchiveParser.isUnsupportedMUCMessage(message) {
+                if isActive { delegate?.networkManagerDidIgnoreMUCMessage(self) }
+                return
+            }
             guard let preview = PushNotificationArchiveParser.parseHTTPArchivedMessage(message, owner: jid) else {
                 if containsBotPayload {
                     PushExtensionDiagnostics.log("event=archive_preview_rejected bot_payload_redacted")
@@ -138,6 +142,7 @@ final class NetworkManager {
 }
 
 protocol PushPayloadDelegate: AnyObject {
+    func networkManagerDidIgnoreMUCMessage(_ manager: NetworkManager)
     func networkManager(_ manager: NetworkManager, didDisconnectWithError error: String)
     func networkManagerDidRejectAuthorization(_ manager: NetworkManager)
     func networkManager(_ manager: NetworkManager, didUpdateContent preview: PushNotificationPreview) async

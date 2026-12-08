@@ -1491,6 +1491,20 @@ final class PushNotificationRoutingTests: XCTestCase {
             conversations: [conversation]
         )
         defer { harness.tearDown() }
+        let fixtureRealm = try WRealm.safe()
+        let targetRow = try XCTUnwrap(fixtureRealm.object(
+            ofType: MessageStorageItem.self,
+            forPrimaryKey: conversation.targetPrimary
+        ))
+        let snapshotEdgeRow = try XCTUnwrap(fixtureRealm.object(
+            ofType: MessageStorageItem.self,
+            forPrimaryKey: try XCTUnwrap(conversation.messagePrimaries.last)
+        ))
+        XCTAssertLessThan(
+            MessageHistoryOrderKey(message: targetRow),
+            MessageHistoryOrderKey(message: snapshotEdgeRow),
+            "the test target must precede the synchronization snapshot edge"
+        )
         let mutationAudit = try ProductionPushRealmMutationAudit(
             conversation: conversation
         )
@@ -1766,6 +1780,38 @@ final class PushNotificationRoutingTests: XCTestCase {
             destination.anchorTransactionGate.snapshot.transactionBeginCount,
             1
         )
+    }
+
+    func testProductionPushFixtureKeepsMessageChronologyBeforeSnapshotEdge() throws {
+        let seed = ProductionPushConversationSeed(
+            owner: "chronology-\(UUID().uuidString)@example.com",
+            jid: "peer@example.com",
+            conversationType: .regular,
+            primaryPrefix: "chronology",
+            archiveBase: 1_731_000_000_000_000,
+            messageCount: 12,
+            targetIndex: 7,
+            targetIsUnread: true
+        )
+        let realm = try Realm(configuration: Realm.Configuration(
+            inMemoryIdentifier: UUID().uuidString
+        ))
+        try realm.write { try seed.persist(in: realm) }
+        let messages = try seed.messagePrimaries.map { primary in
+            try XCTUnwrap(realm.object(
+                ofType: MessageStorageItem.self,
+                forPrimaryKey: primary
+            ))
+        }
+
+        XCTAssertEqual(messages[seed.targetIndex].date, seed.targetDate)
+        for (index, pair) in zip(messages, messages.dropFirst()).enumerated() {
+            XCTAssertLessThan(
+                MessageHistoryOrderKey(message: pair.0),
+                MessageHistoryOrderKey(message: pair.1),
+                "fixture messages \(index) and \(index + 1) must remain chronological"
+            )
+        }
     }
 
     private func parseArchivedMessage(_ messageXML: String) throws -> PushNotificationPreview {
@@ -2517,6 +2563,10 @@ private struct ProductionPushConversationSeed {
         (0..<messageCount).map { "\(primaryPrefix)-primary-\($0)" }
     }
 
+    var archiveIDs: [String] {
+        (0..<messageCount).map { String(archiveBase + Int64($0)) }
+    }
+
     var targetPrimary: String { messagePrimaries[targetIndex] }
     var targetArchivedId: String {
         String(archiveBase + Int64(targetIndex))
@@ -2525,9 +2575,14 @@ private struct ProductionPushConversationSeed {
         "\(primaryPrefix)-message-\(targetIndex)"
     }
     var targetDate: Date {
+        messageDate(at: targetIndex)
+    }
+
+    private func messageDate(at index: Int) -> Date {
+        // History order has millisecond precision; keep fixture rows distinct.
         Date(
             timeIntervalSince1970:
-                TimeInterval(archiveBase + Int64(targetIndex)) / 1_000_000
+                TimeInterval(archiveBase) / 1_000_000 + TimeInterval(index)
         )
     }
     var notificationSourceDate: Date {
@@ -2589,20 +2644,19 @@ private struct ProductionPushConversationSeed {
         precondition((0..<messageCount).contains(targetIndex))
         var messages: [MessageStorageItem] = []
         messages.reserveCapacity(messageCount)
+        let archiveIDs = self.archiveIDs
         for index in 0..<messageCount {
             let message = MessageStorageItem()
             message.primary = messagePrimaries[index]
             message.owner = owner
             message.opponent = jid
             message.conversationType = conversationType
-            message.archivedId = String(archiveBase + Int64(index))
+            message.archivedId = archiveIDs[index]
+            message.mamArchiveId = archiveIDs[index]
             message.messageId = "\(primaryPrefix)-message-\(index)"
             message.body = "Production push row \(index)"
             message.legacyBody = message.body
-            message.date = Date(
-                timeIntervalSince1970:
-                    TimeInterval(archiveBase + Int64(index)) / 1_000_000
-            )
+            message.date = messageDate(at: index)
             message.sentDate = message.date
             message.outgoing = false
             message.displayAs = .text
@@ -2717,18 +2771,13 @@ private actor ProductionPushArchiveFixtureRepository:
     ArchiveCoverageRepository {
     private struct Window: Sendable {
         let messagePrimaryIDs: [String]
-        let oldest: ArchiveCursor
-        let newest: ArchiveCursor
+        let archiveIDs: [ArchiveCursor]
     }
 
     private let windows: [ArchiveConversationKey: Window]
 
     init(conversations: [ProductionPushConversationSeed]) {
         windows = Dictionary(uniqueKeysWithValues: conversations.map { seed in
-            let oldest = ArchiveCursor(rawValue: String(seed.archiveBase))!
-            let newest = ArchiveCursor(
-                rawValue: String(seed.archiveBase + Int64(seed.messageCount - 1))
-            )!
             return (
                 ArchiveConversationKey(
                     owner: seed.owner,
@@ -2737,8 +2786,9 @@ private actor ProductionPushArchiveFixtureRepository:
                 ),
                 Window(
                     messagePrimaryIDs: seed.messagePrimaries,
-                    oldest: oldest,
-                    newest: newest
+                    archiveIDs: seed.archiveIDs.map {
+                        ArchiveCursor(rawValue: $0)!
+                    }
                 )
             )
         })
@@ -2750,8 +2800,7 @@ private actor ProductionPushArchiveFixtureRepository:
     ) async throws -> ArchiveRepositoryAdmission? {
         guard let window = windows[intent.conversation],
               let segment = ArchiveCoverageSegment(
-                  oldest: window.oldest,
-                  newest: window.newest,
+                  orderedArchiveIDs: window.archiveIDs,
                   reachesArchiveStart: true,
                   reachesLiveEdge: true,
                   fingerprint: freshnessToken.fingerprint,

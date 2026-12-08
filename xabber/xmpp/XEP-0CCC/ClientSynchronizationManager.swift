@@ -1621,6 +1621,14 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         return messages[0]
     }
 
+    private static func isUnsupportedMUCConversation(_ conversation: DDXMLElement) -> Bool {
+        // A deletion remains authoritative even if it carries an old preview.
+        guard conversation.attributeStringValue(forName: "status") != ConversationStatus.deleted.rawValue,
+              conversation.element(forName: "deleted") == nil,
+              let message = syncLastMessage(from: syncMetadata(from: conversation)) else { return false }
+        return MUCMessagePolicy.shouldIgnore(message)
+    }
+
     private func isHiddenRewritePreview(_ element: DDXMLElement, jid: String,
                                         type: ConversationType, isAccountServer: Bool, in realm: Realm) -> Bool {
         if isAccountServer, let date = Self.archivedMessageDate(from: element, owner: owner),
@@ -2754,7 +2762,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         _ query: DDXMLElement,
         serverContext: OMEMOReceiveServerContext = .unverified
     ) -> [ClientSyncConversationValue] {
-        let source = query.elements(forName: "conversation")
+        let source = query.elements(forName: "conversation").filter { !Self.isUnsupportedMUCConversation($0) }
         let generation = currentSyncSessionGeneration()
         let context = serverContext == .accountServer ? "server:" : "unverified:"
         let keys = source.map { context + Self.syncFingerprint($0.xmlString) }
@@ -2790,7 +2798,10 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 }
             }
         }
-        return keys.compactMap { prepared[$0] }
+        return keys.compactMap { prepared[$0] }.filter { value in
+            guard let element = value.materializedElement() else { return true }
+            return !Self.isUnsupportedMUCConversation(element)
+        }
     }
     
     internal func readError(_ iq: XMPPIQ) -> Bool {

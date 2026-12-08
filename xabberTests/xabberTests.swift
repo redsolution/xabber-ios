@@ -8556,6 +8556,91 @@ final class AccountConnectionResilienceCoordinatorTests: XCTestCase {
         XCTAssertTrue(harness.recorder.reconnectTriggers.isEmpty)
     }
 
+    func testRedmine50393MissingSMResponseClosesAndRequestsReconnect() {
+        let harness = makeHarness(canResume: true)
+        var ackRequests = 0
+        let ackCoordinator = AccountPrimaryStreamAckRequestCoordinator(
+            scheduler: harness.scheduler,
+            requestAck: { ackRequests += 1 },
+            onAckRequestNotSent: { XCTFail("The SM request must be sent") },
+            onAckResponseTimeout: { harness.coordinator.noteStreamManagementAckTimeout() }
+        )
+        harness.coordinator.setForegroundActive(true)
+        harness.coordinator.streamDidReachOnline(resumed: false)
+
+        XCTAssertTrue(ackCoordinator.requestAckForLiveness())
+        XCTAssertEqual(ackRequests, 1)
+        ackCoordinator.noteAckRequestSent()
+        harness.scheduler.advance(by: 29.9)
+        XCTAssertTrue(harness.recorder.forceCloseCauses.isEmpty)
+        XCTAssertTrue(harness.recorder.reconnectTriggers.isEmpty)
+
+        harness.scheduler.advance(by: 0.1)
+        XCTAssertEqual(harness.recorder.forceCloseCauses, [.streamManagementAckTimeout])
+        XCTAssertEqual(harness.recorder.reconnectTriggers, [.resilienceRetry])
+        XCTAssertEqual(harness.recorder.staleReasons, [.streamManagementAckTimeout])
+    }
+
+    func testRedmine50393MessagesPersistOnceAfterSimulatedResume() throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "Redmine50393-\(UUID())")
+        let realm = try WRealm.safe()
+        let owner = "issue50393@example.org"
+        let peer = "contact@example.org"
+        let account = Account(jid: owner, queue: .main)
+        account.messages.unsubscribeReceiver()
+        AccountManager.shared.users.append(account)
+        defer {
+            account.messages.unsubscribeReceiver()
+            AccountManager.shared.users.removeAll { $0 === account }
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let harness = makeHarness(canResume: true)
+        harness.coordinator.setForegroundActive(true)
+        harness.coordinator.streamDidReachOnline(resumed: false)
+        harness.coordinator.streamDidDisconnect(cause: .accidentalSocket)
+        harness.scheduler.advance(by: 0)
+        harness.coordinator.streamManagementResumeCompleted(didResume: true, responseName: "resumed")
+        harness.scheduler.advance(by: 0)
+        XCTAssertEqual(harness.recorder.skipFullSetupCount, 1)
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let incoming = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(peer)/phone' to='\(owner)/ios' type='chat' id='50393-in'>
+          <origin-id xmlns='urn:xmpp:sid:0' id='50393-in'/>
+          <time xmlns='https://xabber.com/protocol/delivery' stamp='\(timestamp)'/>
+          <body>Incoming after resume</body>
+        </message>
+        """)
+        let carbon = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(owner)/laptop' to='\(owner)/ios' type='chat'>
+          <sent xmlns='urn:xmpp:carbons:2'><forwarded xmlns='urn:xmpp:forward:0'>
+            <delay xmlns='urn:xmpp:delay' stamp='\(timestamp)'/>
+            <message xmlns='jabber:client' from='\(owner)/laptop' to='\(peer)/phone' type='chat' id='50393-sent'>
+              <origin-id xmlns='urn:xmpp:sid:0' id='50393-sent'/>
+              <body>Sent after resume</body>
+            </message>
+          </forwarded></sent>
+        </message>
+        """)
+        for _ in 0..<2 {
+            account.xmppStream(account.xmppStream, didReceive: incoming)
+            account.xmppStream(account.xmppStream, didReceive: carbon)
+            _ = account.messages.storeMessagesNow()
+        }
+        realm.refresh()
+        let rows = realm.objects(MessageStorageItem.self).filter("owner == %@", owner)
+        XCTAssertEqual(rows.count, 2)
+        let received = try XCTUnwrap(rows.first(where: { $0.messageId == "50393-in" }))
+        let sent = try XCTUnwrap(rows.first(where: { $0.messageId == "50393-sent" }))
+        XCTAssertEqual(received.opponent, peer)
+        XCTAssertEqual(received.body, "Incoming after resume")
+        XCTAssertFalse(received.outgoing)
+        XCTAssertEqual(sent.opponent, peer)
+        XCTAssertEqual(sent.body, "Sent after resume")
+        XCTAssertTrue(sent.outgoing)
+    }
+
     func testStreamManagementAckTimeoutClosesEstablishedStream() {
         let harness = makeHarness(canResume: true)
 
@@ -20567,6 +20652,48 @@ final class LastChatUnreadCounterTests: XCTestCase {
         XCTAssertEqual(chat.runtimeUnreadCount, 0)
         XCTAssertEqual(chat.unread, 0)
         XCTAssertEqual(live.unreadCounterBucket, .none)
+    }
+
+    func testReadBeforeSnapshotWithSameMillisecondPreservesUnreadUntilExactEdge() throws {
+        let chat = try insertChat()
+        let realm = try WRealm.safe()
+        let target = makeMessage(
+            primary: "z-target", archivedId: "target-id",
+            date: 1_711_283_200.000_001
+        )
+        let edge = makeMessage(
+            primary: "a-snapshot", archivedId: "snapshot-id",
+            date: 1_711_283_200.000_010
+        )
+        XCTAssertLessThan(target.date, edge.date)
+        XCTAssertGreaterThan(
+            MessageHistoryOrderKey(message: target),
+            MessageHistoryOrderKey(message: edge),
+            "the test must exercise the arbitrary same-millisecond identity tie-break"
+        )
+
+        try realm.write {
+            realm.add([target, edge], update: .modified)
+            LastChatUnreadCounter.applySynchronizationSnapshot(
+                to: chat, count: 1, afterId: "previous-id",
+                snapshotLastArchiveId: edge.archivedId, in: realm
+            )
+            LastChatUnreadCounter.markRead(
+                through: target, in: chat, clearWholeDialog: false, realm: realm
+            )
+        }
+        XCTAssertEqual(chat.syncUnreadCount, 1)
+        XCTAssertEqual(chat.unread, 1)
+        XCTAssertEqual(chat.syncUnreadAfterId, "previous-id")
+
+        try realm.write {
+            LastChatUnreadCounter.markRead(
+                through: edge, in: chat, clearWholeDialog: false, realm: realm
+            )
+        }
+        XCTAssertEqual(chat.syncUnreadCount, 0)
+        XCTAssertEqual(chat.unread, 0)
+        XCTAssertEqual(chat.syncUnreadAfterId, edge.archivedId)
     }
 
     func testReadMarkerDoesNotRecountLocalGapMessages() throws {

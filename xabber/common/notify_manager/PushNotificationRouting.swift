@@ -752,6 +752,12 @@ enum PushNotificationArchiveParser {
         return parseArchivedMessage(root, owner: owner)
     }
 
+    static func isUnsupportedMUCMessage(_ stanza: DDXMLElement) -> Bool {
+        if MUCMessagePolicy.shouldIgnore(stanza) { return true }
+        guard let envelope = messageEnvelope(in: stanza) else { return false }
+        return MUCMessagePolicy.shouldIgnore(envelope.message)
+    }
+
     /// Only explicitly recognized headline notification routes may become visible.
     static func parsePushHeadline(_ message: DDXMLElement, owner: String) -> PushNotificationPreview? {
         guard message.localName == "message", [nil, "jabber:client"].contains(message.uri),
@@ -800,7 +806,8 @@ enum PushNotificationArchiveParser {
 
     static func parseArchivedMessage(_ archiveMessage: DDXMLElement, owner: String,
                                      archiveResultID: String? = nil) -> PushNotificationPreview? {
-        guard !SCEReceivePolicy.hasRewriteControl(archiveMessage) else { return nil }
+        guard !SCEReceivePolicy.hasRewriteControl(archiveMessage),
+              !isUnsupportedMUCMessage(archiveMessage) else { return nil }
         // A transport wrapper cannot hide ciphertext carried by its parent.
         // Only an authenticated app projection may expose such content.
         if SCEReceivePolicy.hasOMEMO2(archiveMessage) {
@@ -855,6 +862,7 @@ enum PushNotificationArchiveParser {
 
     fileprivate static func parseVerifiedProjection(_ projection: DDXMLElement, owner: String) -> PushNotificationPreview? {
         guard !SCEReceivePolicy.hasRewriteControl(projection),
+              !isUnsupportedMUCMessage(projection),
               let envelope = messageEnvelope(in: projection),
               !SCEReceivePolicy.hasRewriteControl(envelope.message) else { return nil }
         return parseVisibleMessage(envelope.message, archiveMessage: projection, owner: owner,
@@ -980,6 +988,7 @@ enum PushNotificationArchiveParser {
         unverifiedOMEMO: Bool = false,
         archiveResultID: String? = nil
     ) -> PushNotificationPreview? {
+        guard !MUCMessagePolicy.shouldIgnore(message) else { return nil }
         let fromBare = bareJid(message.attributeString("from") ?? "")
         let toBare = bareJid(message.attributeString("to") ?? "")
         let groupUser = unverifiedOMEMO ? nil : groupchatUserElement(from: message)
