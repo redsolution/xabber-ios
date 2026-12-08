@@ -58,11 +58,13 @@ class PrivacySettingsViewController: SimpleBaseViewController {
         }
     }
     
-    private let tableView: UITableView = {
+    let tableView: UITableView = {
         let view = UITableView(frame: .zero, style: .insetGrouped)
         
         view.register(CheckmarkCell.self, forCellReuseIdentifier: CheckmarkCell.cellName)
         view.register(BoolCell.self, forCellReuseIdentifier: BoolCell.cellName)
+        view.register(PrivacyPushChoiceCell.self, forCellReuseIdentifier: PrivacyPushChoiceCell.reuseIdentifier)
+        view.estimatedRowHeight = 44
         
         return view
     }()
@@ -72,11 +74,13 @@ class PrivacySettingsViewController: SimpleBaseViewController {
             case privacy
             case typing
             case media
+            case pushNotifications
         }
         
         enum ValueType {
             case boolean
             case checkobox
+            case payloadChoice
         }
         
         let section: Section
@@ -89,6 +93,8 @@ class PrivacySettingsViewController: SimpleBaseViewController {
     
     var datasource: [Datasource] = []
     var selectedValue: String = CommonConfigManager.shared.config.default_privacy_level
+    var payloadModeProvider: () -> PushPayloadMode = { PushPayloadPreferences.current }
+    var payloadModeSetter: (PushPayloadMode) -> Void = { PushPayloadPreferences.set($0) }
     
     override func loadDatasource() {
         super.loadDatasource()
@@ -143,13 +149,32 @@ class PrivacySettingsViewController: SimpleBaseViewController {
                         childs: []
                     )
                 ]
+            ),
+            Datasource(
+                section: .pushNotifications,
+                valueType: .payloadChoice,
+                title: L10n.text("settings_account__label_push_notifications", fallback: "Push notifications"),
+                key: "",
+                footerLabel: L10n.text("notifications_settings__payload_mode__footer", fallback: "Choose preferred push content. Full can include the message; partial loads it when needed."),
+                childs: [
+                    Datasource(section: .pushNotifications, valueType: .payloadChoice,
+                               title: L10n.text("notifications_settings__payload_mode__full", fallback: "Full"),
+                               key: PushPayloadMode.full.rawValue, footerLabel: "", childs: []),
+                    Datasource(section: .pushNotifications, valueType: .payloadChoice,
+                               title: L10n.text("notifications_settings__payload_mode__partial", fallback: "Partial"),
+                               key: PushPayloadMode.summary.rawValue, footerLabel: "", childs: [])
+                ]
             )
-            
         ]
         
         self.selectedValue = SettingManager.shared.getString(for: "privacy_level") ?? CommonConfigManager.shared.config.default_privacy_level
     }
     
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        tableView.reloadData()
+    }
+
     override func activateConstraints() {
         super.activateConstraints()
         self.tableView.fillSuperview()
@@ -201,6 +226,12 @@ extension PrivacySettingsViewController: UITableViewDataSource {
                 }
                 
                 return cell
+            case .payloadChoice:
+                guard let cell = tableView.dequeueReusableCell(withIdentifier: PrivacyPushChoiceCell.reuseIdentifier, for: indexPath) as? PrivacyPushChoiceCell,
+                      let mode = PushPayloadMode(rawValue: item.key) else { return UITableViewCell() }
+                cell.configure(title: item.title, isSelected: payloadModeProvider() == mode,
+                               accessibilityIdentifier: mode == .full ? "notifications.payloadMode.full" : "notifications.payloadMode.partial")
+                return cell
             case .boolean:
                 guard let cell = tableView.dequeueReusableCell(withIdentifier: BoolCell.cellName, for: indexPath) as? BoolCell else {
                     fatalError()
@@ -220,9 +251,8 @@ extension PrivacySettingsViewController: UITableViewDataSource {
     
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         let item = datasource[section]
-        if item.section != .privacy {
-            return nil
-        }
+        if item.section == .pushNotifications { return item.footerLabel }
+        if item.section != .privacy { return nil }
         guard let index = item.childs.firstIndex(where: { $0.key == self.selectedValue }) else {
             return nil
         }
@@ -230,7 +260,7 @@ extension PrivacySettingsViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        return 40
+        return datasource[indexPath.section].section == .pushNotifications ? UITableView.automaticDimension : 40
     }
     
 }
@@ -242,8 +272,42 @@ extension PrivacySettingsViewController: UITableViewDelegate {
             self.selectedValue = item.childs[indexPath.row].key
             tableView.reloadSections(IndexSet([indexPath.section]), with: .none)
             SettingManager.shared.saveItem(key: "privacy_level", string: self.selectedValue)
+        } else if item.section == .pushNotifications,
+                  let mode = PushPayloadMode(rawValue: item.childs[indexPath.row].key) {
+            tableView.deselectRow(at: indexPath, animated: true)
+            guard payloadModeProvider() != mode else { return }
+            payloadModeSetter(mode)
+            tableView.reloadSections(IndexSet(integer: indexPath.section), with: .none)
         }
     }
 }
 
+
+
+private final class PrivacyPushChoiceCell: UITableViewCell {
+    static let reuseIdentifier = "PrivacyPushChoiceCell"
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: .default, reuseIdentifier: reuseIdentifier)
+        textLabel?.font = .preferredFont(forTextStyle: .body)
+        textLabel?.adjustsFontForContentSizeCategory = true
+        textLabel?.numberOfLines = 0
+        textLabel?.isAccessibilityElement = false
+        isAccessibilityElement = true
+        selectionStyle = .default
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(title: String, isSelected: Bool, accessibilityIdentifier: String) {
+        textLabel?.text = title
+        textLabel?.textColor = .label
+        accessoryType = isSelected ? .checkmark : .none
+        accessoryView = nil
+        imageView?.image = nil
+        self.accessibilityIdentifier = accessibilityIdentifier
+        accessibilityLabel = title
+        accessibilityTraits = isSelected ? [.button, .selected] : [.button]
+    }
+}
 

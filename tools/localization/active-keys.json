@@ -62827,7 +62827,7 @@
           "argumentCount": 0,
           "fallback": "In-App Sounds",
           "formatSignature": [],
-          "line": 216,
+          "line": 192,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -62863,7 +62863,7 @@
           "argumentCount": 0,
           "fallback": "Invites",
           "formatSignature": [],
-          "line": 196,
+          "line": 172,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -62899,7 +62899,7 @@
           "argumentCount": 0,
           "fallback": "Messages",
           "formatSignature": [],
-          "line": 186,
+          "line": 162,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -62935,7 +62935,7 @@
           "argumentCount": 0,
           "fallback": "Open iOS Notification Settings",
           "formatSignature": [],
-          "line": 252,
+          "line": 212,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -62971,7 +62971,7 @@
           "argumentCount": 0,
           "fallback": "Show Banners in Chats",
           "formatSignature": [],
-          "line": 225,
+          "line": 201,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -63007,7 +63007,7 @@
           "argumentCount": 0,
           "fallback": "Subscription Requests",
           "formatSignature": [],
-          "line": 206,
+          "line": 182,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -63721,7 +63721,7 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
-          "line": 99,
+          "line": 81,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -64125,7 +64125,7 @@
               "width": null
             }
           ],
-          "line": 461,
+          "line": 370,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -64177,7 +64177,7 @@
               "width": null
             }
           ],
-          "line": 43,
+          "line": 41,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -64221,7 +64221,7 @@
           "argumentCount": 0,
           "fallback": "In-App Notifications",
           "formatSignature": [],
-          "line": 32,
+          "line": 31,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -64257,13 +64257,13 @@
           "argumentCount": 0,
           "fallback": "Choose preferred push content. Full can include the message; partial loads it when needed.",
           "formatSignature": [],
-          "line": 49,
+          "line": 158,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "Section",
+          "symbol": "loadDatasource",
           "typeSafety": "typed"
         }
       ],
@@ -64293,13 +64293,13 @@
           "argumentCount": 0,
           "fallback": "Full",
           "formatSignature": [],
-          "line": 235,
+          "line": 161,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "tableView",
+          "symbol": "loadDatasource",
           "typeSafety": "typed"
         }
       ],
@@ -64329,13 +64329,13 @@
           "argumentCount": 0,
           "fallback": "Partial",
           "formatSignature": [],
-          "line": 243,
+          "line": 164,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "tableView",
+          "symbol": "loadDatasource",
           "typeSafety": "typed"
         }
       ],
@@ -64363,45 +64363,9 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Push Content",
-          "formatSignature": [],
-          "line": 33,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "Section",
-          "typeSafety": "typed"
-        }
-      ],
-      "english": {
-        "fallbackStatus": "consistent",
-        "value": "Push Content"
-      },
-      "fallbacks": [
-        "Push Content"
-      ],
-      "formatSignature": [],
-      "key": "notifications_settings__payload_mode__title",
-      "origins": [
-        "sourceLiteral"
-      ],
-      "surfaces": [
-        "app"
-      ]
-    },
-    {
-      "apis": [
-        "text"
-      ],
-      "callsites": [
-        {
-          "api": "text",
-          "argumentCount": 0,
           "fallback": "Turn sounds on or off independently for each notification type.",
           "formatSignature": [],
-          "line": 41,
+          "line": 39,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -64437,7 +64401,7 @@
           "argumentCount": 0,
           "fallback": "Notification Sounds",
           "formatSignature": [],
-          "line": 31,
+          "line": 30,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -64473,7 +64437,7 @@
           "argumentCount": 0,
           "fallback": "Lock Screen previews, permissions, badges and notification delivery are controlled in iOS Settings.",
           "formatSignature": [],
-          "line": 51,
+          "line": 47,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/NotificationsSettingsViewController.swift",
           "surfaces": [
@@ -69290,7 +69254,7 @@
           "argumentCount": 0,
           "fallback": "Device Metadata Sharing",
           "formatSignature": [],
-          "line": 100,
+          "line": 106,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69326,7 +69290,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode",
           "formatSignature": [],
-          "line": 123,
+          "line": 129,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69362,7 +69326,7 @@
           "argumentCount": 0,
           "fallback": "Privacy settings",
           "formatSignature": [],
-          "line": 161,
+          "line": 186,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69398,7 +69362,7 @@
           "argumentCount": 0,
           "fallback": "Send typing notifications",
           "formatSignature": [],
-          "line": 140,
+          "line": 146,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69434,7 +69398,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts",
           "formatSignature": [],
-          "line": 107,
+          "line": 113,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69470,7 +69434,7 @@
           "argumentCount": 0,
           "fallback": "Server Only",
           "formatSignature": [],
-          "line": 115,
+          "line": 121,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69506,7 +69470,7 @@
           "argumentCount": 0,
           "fallback": "Typing Notifications",
           "formatSignature": [],
-          "line": 133,
+          "line": 139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69542,7 +69506,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode offers maximum privacy by not sharing any device details. Both the server and your contacts will see only anonymized data, even in the context of device management. This setting ensures your device information remains completely private, prioritizing user anonymity over personalized device management.",
           "formatSignature": [],
-          "line": 125,
+          "line": 131,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69578,7 +69542,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode text description",
           "formatSignature": [],
-          "line": 102,
+          "line": 108,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69614,7 +69578,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts text description",
           "formatSignature": [],
-          "line": 142,
+          "line": 148,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69650,7 +69614,7 @@
           "argumentCount": 0,
           "fallback": "This option shares your device information (type and OS) with both the server and your contacts. The server uses this data solely for device management purposes, allowing users to see which devices are connected to their account. Your contacts might see this information during device verification, enhancing the user experience at the cost of some privacy.",
           "formatSignature": [],
-          "line": 109,
+          "line": 115,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69686,7 +69650,7 @@
           "argumentCount": 0,
           "fallback": "typing notifications text description",
           "formatSignature": [],
-          "line": 135,
+          "line": 141,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69722,7 +69686,7 @@
           "argumentCount": 0,
           "fallback": "With this setting, your device information is shared only with the server for device management, ensuring users can manage their connected devices. Contacts, however, will see anonymized data instead, preserving your privacy. This setting provides a balance between functional device management and personal privacy.",
           "formatSignature": [],
-          "line": 117,
+          "line": 123,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -80573,7 +80537,8 @@
     },
     {
       "apis": [
-        "legacy"
+        "legacy",
+        "text"
       ],
       "callsites": [
         {
@@ -80589,6 +80554,20 @@
           ],
           "symbol": "loadDatasource",
           "typeSafety": "typeUnchecked"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Push notifications",
+          "formatSignature": [],
+          "line": 156,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "loadDatasource",
+          "typeSafety": "typed"
         }
       ],
       "english": {
@@ -95129,6 +95108,10 @@
     },
     {
       "classification": "reviewCandidate",
+      "key": "notifications_settings__payload_mode__title"
+    },
+    {
+      "classification": "reviewCandidate",
       "key": "notofications__desktop_notification__text"
     },
     {
@@ -100146,10 +100129,10 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1936,
+    "activeKeys": 1935,
     "activeWithoutEnglish": 0,
     "catalogKeys": 3486,
-    "catalogOnlyKeys": 1550,
+    "catalogOnlyKeys": 1551,
     "computedFallbacks": 12,
     "directLookups": 0,
     "domainReservedKeys": 9,
