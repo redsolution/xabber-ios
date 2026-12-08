@@ -40,7 +40,44 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testYubikeyAppearsInSecurityOnlyWhenEnabledInCommonConfig() {
+        let previous = CommonConfigManager.shared.config.use_yubikey
+        defer { CommonConfigManager.shared.config.use_yubikey = previous }
+
+        CommonConfigManager.shared.config.use_yubikey = false
+        let disabled = SecuritySettingsViewController(owners: ["alice@example.com"])
+        disabled.loadViewIfNeeded()
+        XCTAssertEqual(disabled.numberOfSections(in: disabled.tableView), 3)
+
+        CommonConfigManager.shared.config.use_yubikey = true
+        let enabled = SecuritySettingsViewController(owners: ["alice@example.com"])
+        enabled.loadViewIfNeeded()
+        XCTAssertEqual(enabled.numberOfSections(in: enabled.tableView), 4)
+        guard enabled.numberOfSections(in: enabled.tableView) == 4 else { return }
+        let cell = enabled.tableView(enabled.tableView, cellForRowAt: IndexPath(row: 0, section: 3))
+        XCTAssertEqual(cell.accessibilityIdentifier, "settings.security.yubikey")
+        XCTAssertEqual(cell.textLabel?.text, L10n.text("settings__title__yubikey_signature", fallback: "YubiKey signature"))
+        XCTAssertEqual(cell.accessoryType, .disclosureIndicator)
+        var tappedYubikey = false
+        enabled.onYubikeyPressed = { tappedYubikey = true }
+        enabled.tableView(enabled.tableView, didSelectRowAt: IndexPath(row: 0, section: 3))
+        XCTAssertTrue(tappedYubikey)
+
+        let proxy = SecuritySettingsViewController(owners: ["alice@example.com"], mode: .privacyProxy)
+        proxy.loadViewIfNeeded()
+        for section in 0..<proxy.numberOfSections(in: proxy.tableView) {
+            for row in 0..<proxy.tableView(proxy.tableView, numberOfRowsInSection: section) {
+                let cell = proxy.tableView(proxy.tableView, cellForRowAt: IndexPath(row: row, section: section))
+                XCTAssertNotEqual(cell.accessibilityIdentifier, "settings.security.yubikey")
+            }
+        }
+    }
+
+    @MainActor
     func testSecurityShowsScreenLockFileEncryptionAndPhotoMetadata() {
+        let previous = CommonConfigManager.shared.config.use_yubikey
+        CommonConfigManager.shared.config.use_yubikey = false
+        defer { CommonConfigManager.shared.config.use_yubikey = previous }
         let controller = SecuritySettingsViewController(owners: ["alice@example.com"], proxyPolicy: .never) { _ in
             XCTFail("Security must not create proxy settings")
             return self.makeSettings(availability: .notAdvertised)
@@ -65,6 +102,9 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
 
     @MainActor
     func testFileEncryptionCanChangeWithoutPremiumAcrossProxyPolicies() throws {
+        let previous = CommonConfigManager.shared.config.use_yubikey
+        CommonConfigManager.shared.config.use_yubikey = false
+        defer { CommonConfigManager.shared.config.use_yubikey = previous }
         let owners = ["alice-\(UUID().uuidString)@example.org", "bob-\(UUID().uuidString)@example.org"]
         let originalDefault = CommonConfigManager.shared.config.use_file_enryption_by_default
         CommonConfigManager.shared.config.use_file_enryption_by_default = true

@@ -78,6 +78,7 @@ extension SettingsViewController: UITableViewDelegate {
                     let owners = accounts?.filter("enabled == true").map(\.jid) ?? [jid]
                     let controller = SecuritySettingsViewController(owners: owners)
                     controller.jid = jid
+                    controller.onYubikeyPressed = { [weak self] in self?.showYubikey() }
                     navigationController?.pushViewController(controller, animated: true)
                     return
                 case .privacyProxy:
@@ -150,24 +151,9 @@ extension SettingsViewController: UITableViewDelegate {
                     return
                 
                 case .yubikey:
-                    if SignatureManager.shared.certificate != nil {
-                        let vc = YubikeySetupViewController()
-                        vc.isFromOnboarding = false
-                        vc.isModal = true
-                        vc.owner = AccountManager.shared.users.first?.jid ?? ""
-                        self.navigationController?.pushViewController(vc, animated: true)
-                    } else {
-                        SignatureManager.shared.delegate = self
-                        FeedbackManager.shared.tap()
-                        if YubiKitDeviceCapabilities.supportsISO7816NFCTags {
-                            YubiKitExternalLocalization.nfcScanAlertMessage = L10n.text("last_calls__nfc_scan_alert_message__register_yubikey_for_account", fallback: "Register Yubikey for account")
-                            YubiKitManager.shared.startNFCConnection()
-                            YubiKitManager.shared.delegate = SignatureManager.shared
-                            SignatureManager.shared.currentAction = .certificate
-                        }
-                    }
+                    showYubikey()
                     return
-                
+
                 case .passcode:
                     switch PasscodeLockPolicy.accessForCurrentState(jid: self.jid) {
                     case .available:
@@ -224,6 +210,25 @@ extension SettingsViewController: UITableViewDelegate {
         }
     }
     
+    private func showYubikey() {
+        if SignatureManager.shared.certificate != nil {
+            let vc = YubikeySetupViewController()
+            vc.isFromOnboarding = false
+            vc.isModal = true
+            vc.owner = AccountManager.shared.users.first?.jid ?? ""
+            navigationController?.pushViewController(vc, animated: true)
+        } else {
+            SignatureManager.shared.delegate = self
+            FeedbackManager.shared.tap()
+            if YubiKitDeviceCapabilities.supportsISO7816NFCTags {
+                YubiKitExternalLocalization.nfcScanAlertMessage = L10n.text("last_calls__nfc_scan_alert_message__register_yubikey_for_account", fallback: "Register Yubikey for account")
+                YubiKitManager.shared.startNFCConnection()
+                YubiKitManager.shared.delegate = SignatureManager.shared
+                SignatureManager.shared.currentAction = .certificate
+            }
+        }
+    }
+
     func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
         switch editingStyle {
         case .none:

@@ -7,6 +7,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         case screenLock
         case fileEncryption
         case photoMetadata
+        case yubikey
         case proxy(Int?)
         case proxyInformation
     }
@@ -17,6 +18,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     private let proxySettings: [PrivacyProxySettings]
     private let sections: [Section]
     private var isObserving = false
+    var onYubikeyPressed: (() -> Void)?
 
     convenience init(owners: [String], mode: Mode = .security) {
         self.init(owners: owners, proxyPolicy: CommonConfigManager.shared.config.privacyProxyPolicy, mode: mode) {
@@ -30,6 +32,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         if mode == .security {
             self.proxySettings = []
             self.sections = [.screenLock, .fileEncryption, .photoMetadata]
+                + (CommonConfigManager.shared.config.use_yubikey ? [.yubikey] : [])
         } else if proxyPolicy == .never {
             self.proxySettings = []
             self.sections = [.proxy(nil), .proxyInformation]
@@ -117,7 +120,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch sections[section] {
-        case .screenLock, .photoMetadata: return 1
+        case .screenLock, .photoMetadata, .yubikey: return 1
         case .fileEncryption: return owners.count
         case .proxy: return 1
         case .proxyInformation: return 2
@@ -126,7 +129,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch sections[section] {
-        case .screenLock, .photoMetadata:
+        case .screenLock, .photoMetadata, .yubikey:
             return nil
         case .fileEncryption:
             return L10n.text("settings__file_encryption__title", fallback: "File encryption")
@@ -183,6 +186,12 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
             cell.selectionStyle = .none
             cell.accessibilityIdentifier = "settings.security.photoMetadata"
             return cell
+        case .yubikey:
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            cell.textLabel?.text = L10n.text("settings__title__yubikey_signature", fallback: "YubiKey signature")
+            cell.accessibilityIdentifier = "settings.security.yubikey"
+            cell.accessoryType = .disclosureIndicator
+            return cell
         case .fileEncryption:
             return fileEncryptionCell(for: owners[indexPath.row])
         case .proxyInformation:
@@ -194,6 +203,10 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if case .yubikey = sections[indexPath.section] {
+            onYubikeyPressed?()
+            return
+        }
         guard case .screenLock = sections[indexPath.section] else { return }
         let account = jid.isEmpty ? (owners.first ?? "") : jid
         switch PasscodeLockPolicy.accessForCurrentState(jid: account) {

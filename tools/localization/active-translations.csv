@@ -4233,6 +4233,7 @@ settings__title__premium,Premium,Премиум,Premium,Premium,بريميوم,�
 settings__title__profile,Profile,Профиль,Profil,Perfil,الملف الشخصي,个人资料
 settings__title__show_attempts_left,Show attempts left,Показывать оставшиеся попытки,Afficher les tentatives restantes,Mostrar intentos restantes,إظهار المحاولات المتبقية,显示剩余尝试次数
 settings__title__turn_passcode_off,Turn Passcode Off,Отключить код-пароль,Désactiver le code,Desactivar el código,إيقاف رمز الدخول,关闭密码
+settings__title__yubikey_signature,YubiKey signature,Подпись YubiKey,Signature YubiKey,Firma YubiKey,توقيع YubiKey,YubiKey 签名
 settings__toast__passcode_lock_is_unavailable,Passcode Lock is unavailable,Блокировка кодом-паролем недоступна,Le verrouillage par code est indisponible,El bloqueo con código no está disponible,القفل برمز الدخول غير متاح,密码锁不可用
 settings__xabber_account__connect_format,Connect %1$@ account,Подключить аккаунт %1$@,Connecter le compte %1$@,Conectar cuenta de %1$@,ربط حساب %1$@,连接 %1$@ 账户
 settings__xabber_account__free_format,Free %1$@ Account,Бесплатный аккаунт %1$@,Compte %1$@ gratuit,Cuenta gratuita de %1$@,حساب %1$@ مجاني,%1$@ 免费账户
