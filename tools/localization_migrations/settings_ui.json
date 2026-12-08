@@ -605,16 +605,16 @@
     {
       "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
       "sink": "title",
-      "value": "Device Metadata Sharing",
+      "value": "Device metadata",
       "key": "privacy__title__device_metadata_sharing",
       "comment": "Privacy settings: visible title or action.",
       "translations": {
-        "en": "Device Metadata Sharing",
-        "ru": "Передача метаданных устройства",
-        "fr": "Partage des métadonnées de l’appareil",
-        "es": "Compartir metadatos del dispositivo",
-        "ar": "مشاركة البيانات الوصفية للجهاز",
-        "zh-Hans": "共享设备元数据"
+        "en": "Device metadata",
+        "ru": "Метаданные устройства",
+        "fr": "Métadonnées de l’appareil",
+        "es": "Metadatos del dispositivo",
+        "ar": "البيانات الوصفية للجهاز",
+        "zh-Hans": "设备元数据"
       }
     },
     {

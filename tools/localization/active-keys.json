@@ -64257,7 +64257,7 @@
           "argumentCount": 0,
           "fallback": "Choose preferred push content. Full can include the message; partial loads it when needed.",
           "formatSignature": [],
-          "line": 158,
+          "line": 182,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -64293,7 +64293,7 @@
           "argumentCount": 0,
           "fallback": "Full",
           "formatSignature": [],
-          "line": 161,
+          "line": 185,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -64329,7 +64329,7 @@
           "argumentCount": 0,
           "fallback": "Partial",
           "formatSignature": [],
-          "line": 164,
+          "line": 188,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69252,9 +69252,9 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Device Metadata Sharing",
+          "fallback": "Device metadata",
           "formatSignature": [],
-          "line": 106,
+          "line": 130,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69266,10 +69266,10 @@
       ],
       "english": {
         "fallbackStatus": "consistent",
-        "value": "Device Metadata Sharing"
+        "value": "Device metadata"
       },
       "fallbacks": [
-        "Device Metadata Sharing"
+        "Device metadata"
       ],
       "formatSignature": [],
       "key": "privacy__title__device_metadata_sharing",
@@ -69290,7 +69290,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode",
           "formatSignature": [],
-          "line": 129,
+          "line": 153,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69326,7 +69326,7 @@
           "argumentCount": 0,
           "fallback": "Privacy settings",
           "formatSignature": [],
-          "line": 186,
+          "line": 210,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69362,7 +69362,7 @@
           "argumentCount": 0,
           "fallback": "Send typing notifications",
           "formatSignature": [],
-          "line": 146,
+          "line": 170,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69398,7 +69398,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts",
           "formatSignature": [],
-          "line": 113,
+          "line": 137,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69434,7 +69434,7 @@
           "argumentCount": 0,
           "fallback": "Server Only",
           "formatSignature": [],
-          "line": 121,
+          "line": 145,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69470,7 +69470,7 @@
           "argumentCount": 0,
           "fallback": "Typing Notifications",
           "formatSignature": [],
-          "line": 139,
+          "line": 163,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69506,7 +69506,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode offers maximum privacy by not sharing any device details. Both the server and your contacts will see only anonymized data, even in the context of device management. This setting ensures your device information remains completely private, prioritizing user anonymity over personalized device management.",
           "formatSignature": [],
-          "line": 131,
+          "line": 155,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69542,7 +69542,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode text description",
           "formatSignature": [],
-          "line": 108,
+          "line": 132,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69578,7 +69578,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts text description",
           "formatSignature": [],
-          "line": 148,
+          "line": 172,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69612,9 +69612,9 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "This option shares your device information (type and OS) with both the server and your contacts. The server uses this data solely for device management purposes, allowing users to see which devices are connected to their account. Your contacts might see this information during device verification, enhancing the user experience at the cost of some privacy.",
+          "fallback": "This option shares your device information (type and OS) with both the server and your contacts, allowing users to see which devices are connected to their account. Your contacts will also see information about your device, enhancing the user experience at the cost of some privacy.",
           "formatSignature": [],
-          "line": 115,
+          "line": 139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69626,10 +69626,10 @@
       ],
       "english": {
         "fallbackStatus": "consistent",
-        "value": "This option shares your device information (type and OS) with both the server and your contacts. The server uses this data solely for device management purposes, allowing users to see which devices are connected to their account. Your contacts might see this information during device verification, enhancing the user experience at the cost of some privacy."
+        "value": "This option shares your device information (type and OS) with both the server and your contacts, allowing users to see which devices are connected to their account. Your contacts will also see information about your device, enhancing the user experience at the cost of some privacy."
       },
       "fallbacks": [
-        "This option shares your device information (type and OS) with both the server and your contacts. The server uses this data solely for device management purposes, allowing users to see which devices are connected to their account. Your contacts might see this information during device verification, enhancing the user experience at the cost of some privacy."
+        "This option shares your device information (type and OS) with both the server and your contacts, allowing users to see which devices are connected to their account. Your contacts will also see information about your device, enhancing the user experience at the cost of some privacy."
       ],
       "formatSignature": [],
       "key": "privacy_settings__footer_label__this_option_shares_your_device_information_type_and_os_with_both_the",
@@ -69650,7 +69650,7 @@
           "argumentCount": 0,
           "fallback": "typing notifications text description",
           "formatSignature": [],
-          "line": 141,
+          "line": 165,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -69686,7 +69686,7 @@
           "argumentCount": 0,
           "fallback": "With this setting, your device information is shared only with the server for device management, ensuring users can manage their connected devices. Contacts, however, will see anonymized data instead, preserving your privacy. This setting provides a balance between functional device management and personal privacy.",
           "formatSignature": [],
-          "line": 123,
+          "line": 147,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -80560,7 +80560,7 @@
           "argumentCount": 0,
           "fallback": "Push notifications",
           "formatSignature": [],
-          "line": 156,
+          "line": 180,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [

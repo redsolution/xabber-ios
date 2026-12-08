@@ -13,6 +13,30 @@ class PrivacySettingsViewController: SimpleBaseViewController {
     
     class CheckmarkCell: UITableViewCell {
         static let cellName: String = "PrivacySettingsViewControllerCheckmarkCell"
+
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            selectionStyle = .none
+            textLabel?.font = .preferredFont(forTextStyle: .body)
+            textLabel?.adjustsFontForContentSizeCategory = true
+            textLabel?.numberOfLines = 0
+            textLabel?.isAccessibilityElement = false
+            isAccessibilityElement = true
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func configure(title: String, key: String, isSelected: Bool) {
+            textLabel?.text = title
+            let configuration = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
+            imageView?.image = UIImage(systemName: isSelected ? "largecircle.fill.circle" : "circle", withConfiguration: configuration)
+            imageView?.tintColor = isSelected ? .systemTeal : .secondaryLabel
+            imageView?.isAccessibilityElement = false
+            accessoryType = .none
+            accessibilityIdentifier = "privacy.deviceMetadata.\(key)"
+            accessibilityLabel = title
+            accessibilityTraits = isSelected ? [.button, .selected] : [.button]
+        }
     }
     
     class BoolCell: UITableViewCell {
@@ -103,7 +127,7 @@ class PrivacySettingsViewController: SimpleBaseViewController {
             Datasource(
                 section: .privacy,
                 valueType: .checkobox,
-                title: L10n.text("privacy__title__device_metadata_sharing", fallback: "Device Metadata Sharing"),
+                title: L10n.text("privacy__title__device_metadata_sharing", fallback: "Device metadata"),
                 key: "",
                 footerLabel: L10n.text("privacy_settings__footer_label__incognito_mode_text_description", fallback: "Incognito Mode text description"),
                 childs: [
@@ -112,7 +136,7 @@ class PrivacySettingsViewController: SimpleBaseViewController {
                         valueType: .checkobox,
                         title: L10n.text("privacy__title__server_and_contacts", fallback: "Server and Contacts"),
                         key: SettingManager.PrivacyLevel.serverContacts.rawValue,
-                        footerLabel: L10n.text("privacy_settings__footer_label__this_option_shares_your_device_information_type_and_os_with_both_the", fallback: "This option shares your device information (type and OS) with both the server and your contacts. The server uses this data solely for device management purposes, allowing users to see which devices are connected to their account. Your contacts might see this information during device verification, enhancing the user experience at the cost of some privacy."),
+                        footerLabel: L10n.text("privacy_settings__footer_label__this_option_shares_your_device_information_type_and_os_with_both_the", fallback: "This option shares your device information (type and OS) with both the server and your contacts, allowing users to see which devices are connected to their account. Your contacts will also see information about your device, enhancing the user experience at the cost of some privacy."),
                         childs: []
                     ),
                     Datasource(
@@ -216,15 +240,7 @@ extension PrivacySettingsViewController: UITableViewDataSource {
                 guard let cell = tableView.dequeueReusableCell(withIdentifier: CheckmarkCell.cellName, for: indexPath) as? CheckmarkCell else {
                     fatalError()
                 }
-                cell.selectionStyle = .none
-                cell.textLabel?.text = item.title
-                
-                if self.selectedValue == item.key {
-                    cell.accessoryType = .checkmark
-                } else {
-                    cell.accessoryType = .none
-                }
-                
+                cell.configure(title: item.title, key: item.key, isSelected: selectedValue == item.key)
                 return cell
             case .payloadChoice:
                 guard let cell = tableView.dequeueReusableCell(withIdentifier: PrivacyPushChoiceCell.reuseIdentifier, for: indexPath) as? PrivacyPushChoiceCell,
@@ -260,7 +276,10 @@ extension PrivacySettingsViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        return datasource[indexPath.section].section == .pushNotifications ? UITableView.automaticDimension : 40
+        switch datasource[indexPath.section].section {
+        case .privacy, .pushNotifications: return UITableView.automaticDimension
+        default: return 40
+        }
     }
     
 }

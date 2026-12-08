@@ -173,3 +173,74 @@ final class NotificationsPushPayloadModeTests: XCTestCase {
         return cell
     }
 }
+
+final class PrivacyDeviceMetadataTests: XCTestCase {
+    private let expectedDescription = "This option shares your device information (type and OS) with both the server and your contacts, allowing users to see which devices are connected to their account. Your contacts will also see information about your device, enhancing the user experience at the cost of some privacy."
+
+    @MainActor
+    func testDeviceMetadataSectionShowsRequestedTitleAndDescription() {
+        let runtime = LocalizationRuntime.shared
+        let previous = runtime.context
+        runtime.replaceContext(selection: .fixed(.english), preferredLanguages: ["en"])
+        defer { runtime.replaceContext(previous) }
+        let controller = PrivacySettingsViewController()
+        controller.loadDatasource()
+        controller.selectedValue = SettingManager.PrivacyLevel.serverContacts.rawValue
+        XCTAssertEqual(controller.tableView(controller.tableView, titleForHeaderInSection: 0), "Device metadata")
+        XCTAssertEqual(controller.datasource[0].childs.map(\.title), ["Server and Contacts", "Server Only", "Incognito Mode"])
+        XCTAssertEqual(controller.tableView(controller.tableView, titleForFooterInSection: 0), expectedDescription)
+    }
+
+    @MainActor
+    func testDeviceMetadataChoicesShowLeadingRadioAndAccessibleSelection() throws {
+        let controller = makeController()
+        controller.selectedValue = SettingManager.PrivacyLevel.serverContacts.rawValue
+        controller.tableView.reloadData()
+        controller.view.layoutIfNeeded()
+        controller.tableView.layoutIfNeeded()
+        let first = try XCTUnwrap(controller.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let second = try XCTUnwrap(controller.tableView.cellForRow(at: IndexPath(row: 1, section: 0)))
+        XCTAssertEqual(first.accessoryType, .none)
+        XCTAssertEqual(second.accessoryType, .none)
+        XCTAssertNotNil(first.imageView?.image)
+        XCTAssertNotNil(second.imageView?.image)
+        XCTAssertFalse(first.imageView?.image?.isEqual(second.imageView?.image) ?? true)
+        XCTAssertTrue(first.accessibilityTraits.contains(.selected))
+        XCTAssertFalse(second.accessibilityTraits.contains(.selected))
+        XCTAssertTrue(first.isAccessibilityElement)
+        XCTAssertEqual(first.accessibilityLabel, controller.datasource[0].childs[0].title)
+        let icon = try XCTUnwrap(first.imageView)
+        let title = try XCTUnwrap(first.textLabel)
+        XCTAssertTrue(icon.frame.maxX < title.frame.minX)
+        XCTAssertTrue(first.textLabel?.adjustsFontForContentSizeCategory == true)
+        XCTAssertEqual(first.textLabel?.numberOfLines, 0)
+        XCTAssertEqual(controller.tableView(controller.tableView, heightForRowAt: IndexPath(row: 0, section: 0)), UITableView.automaticDimension)
+    }
+
+    @MainActor
+    func testChangingDeviceMetadataChoiceSavesPreferenceAndUpdatesFooter() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup()))
+        let saved = defaults.object(forKey: "privacy_level")
+        defer {
+            if let saved { defaults.set(saved, forKey: "privacy_level") }
+            else { defaults.removeObject(forKey: "privacy_level") }
+        }
+        let controller = makeController()
+        for (row, value) in [(1, SettingManager.PrivacyLevel.server.rawValue), (2, SettingManager.PrivacyLevel.incognito.rawValue), (0, SettingManager.PrivacyLevel.serverContacts.rawValue)] {
+            controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: row, section: 0))
+            XCTAssertEqual(defaults.string(forKey: "privacy_level"), value)
+            XCTAssertEqual(controller.tableView(controller.tableView, titleForFooterInSection: 0), controller.datasource[0].childs[row].footerLabel)
+        }
+    }
+
+    @MainActor
+    private func makeController() -> PrivacySettingsViewController {
+        let controller = PrivacySettingsViewController()
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 2_000)
+        controller.viewWillAppear(false)
+        controller.view.layoutIfNeeded()
+        controller.tableView.layoutIfNeeded()
+        return controller
+    }
+}
