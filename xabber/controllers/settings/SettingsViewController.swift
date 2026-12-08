@@ -1154,7 +1154,7 @@ class SettingsViewController: BaseViewController {
             Datasource(
                 section: .settings,
                 title: "Safety and Reporting".localizeString(id: "settings_safety_reporting_title", arguments: []),
-                icon:"exclamationmark.bubble.fill",
+                icon:"custom.exclamationmark.bubble.square.fill",
                 color: UIColor.systemRed,
                 key: .safetyReporting
             ),
@@ -1194,7 +1194,7 @@ class SettingsViewController: BaseViewController {
             Datasource(section: .security, title: Datasource.Section.security.description(),
                        icon: "custom.shield.pattern.checkered.square.fill", color: .systemGreen, key: .securitySettings),
             Datasource(section: .settings, title: L10n.text("settings__title__data_and_storage", fallback: "Data and storage"),
-                       icon: "externaldrive.fill", color: .systemGreen, key: .dataStorage),
+                       icon: "custom.opticaldiscdrive.square.fill", color: .systemGreen, key: .dataStorage),
             Datasource(section: .settings, title: L10n.text("settings__menu_item__interface_language", fallback: "Interface language"),
                        icon: "xabber.translate.square.fill", color: .systemPurple, key: .languages),
             Datasource(section: .settings, title: L10n.text("account_settings_developer", fallback: "Developer"),

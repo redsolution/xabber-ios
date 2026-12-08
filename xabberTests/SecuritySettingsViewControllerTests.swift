@@ -1,4 +1,5 @@
 import UIKit
+import RealmSwift
 import XCTest
 @testable import xabber
 
@@ -15,6 +16,29 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
             L10n.text("settings__menu_item__interface_language", fallback: "Interface language"),
             L10n.text("account_settings_developer", fallback: "Developer")
         ])
+    }
+
+    @MainActor
+    func testStorageAndSafetySymbolsAreAvailableAndStorageUsesItsSymbol() throws {
+        let storage = try XCTUnwrap(SettingsViewController.makeSettingsRows().first { $0.key == .dataStorage })
+        XCTAssertEqual(storage.icon, "custom.opticaldiscdrive.square.fill")
+        XCTAssertNotNil(imageLiteral("custom.opticaldiscdrive.square.fill", dimension: SettingsMenuIconMetrics.dimension))
+        XCTAssertNotNil(imageLiteral("custom.exclamationmark.bubble.square.fill", dimension: SettingsMenuIconMetrics.dimension))
+    }
+
+    @MainActor
+    func testSettingsRowsUseStorageAndSafetySymbols() throws {
+        let realm = try Realm(configuration: Realm.Configuration(inMemoryIdentifier: UUID().uuidString))
+        let account = AccountStorageItem()
+        account.jid = "icons@example.test"
+        account.username = "Icons"
+        try realm.write { realm.add(account) }
+        let controller = SettingsViewController()
+        controller.accounts = realm.objects(AccountStorageItem.self)
+        controller.load()
+        let rows = controller.datasource.flatMap(\.childs)
+        XCTAssertEqual(rows.first { $0.key == .dataStorage }?.icon, "custom.opticaldiscdrive.square.fill")
+        XCTAssertEqual(rows.first { $0.key == .safetyReporting }?.icon, "custom.exclamationmark.bubble.square.fill")
     }
 
     @MainActor
