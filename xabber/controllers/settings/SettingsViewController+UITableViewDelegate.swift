@@ -77,7 +77,20 @@ extension SettingsViewController: UITableViewDelegate {
                 case .securitySettings:
                     let owners = accounts?.filter("enabled == true").map(\.jid) ?? [jid]
                     let controller = SecuritySettingsViewController(owners: owners)
+                    controller.jid = jid
                     navigationController?.pushViewController(controller, animated: true)
+                    return
+                case .privacyProxy:
+                    let controller = SecuritySettingsViewController(owners: [jid], mode: .privacyProxy)
+                    navigationController?.pushViewController(controller, animated: true)
+                    return
+                case .dataStorage:
+                    navigationController?.pushViewController(SettingsPlaceholderViewController(
+                        screenTitle: L10n.text("settings__title__data_and_storage", fallback: "Data and storage")
+                    ), animated: true)
+                    return
+                case .aboutPage:
+                    navigationController?.pushViewController(SettingsAboutWebViewController(), animated: true)
                     return
                 case .accountSessions:
                     let vc = DevicesListViewController()

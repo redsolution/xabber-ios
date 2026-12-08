@@ -332,7 +332,7 @@ final class SettingsProfileMenuTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(cell.detailTextLabel?.text, "300 MB")
+        XCTAssertEqual(cell.detailTextLabel?.text, "286.10 MiB")
         XCTAssertTrue(cell.imageView?.image?.isEqual(expectedIcon) == true)
     }
 

@@ -280,6 +280,9 @@ class SettingsViewController: BaseViewController {
             case developer = "developer"
             case languages = "languages"
             case securitySettings = "security_settings"
+            case privacyProxy = "privacy_proxy"
+            case dataStorage = "data_storage"
+            case aboutPage = "about_page"
             case turnPasscodeOff = "turn_passcode_off"
             case changePasscode = "change_passcode"
             case turnBiometricsOnOff = "turn_biometrics_on_off"
@@ -1057,10 +1060,6 @@ class SettingsViewController: BaseViewController {
     internal func load() {
         datasource = []
         activeVerificationSessionSid = nil
-        guard let userDefaults = UserDefaults.init(suiteName: CredentialsManager.uniqueAccessGroup())
-            else { fatalError() }
-        let dict = userDefaults.dictionaryRepresentation()
-
         guard let accounts = self.accounts,
               let item = accounts.first else { return }
         self.nickname = item.username
@@ -1124,34 +1123,9 @@ class SettingsViewController: BaseViewController {
                 DDLogDebug("SettingsViewController:\(#function). \(error.localizedDescription)")
             }
 
-            let profileSections = SettingsAccountProfileMenuFactory.makeSections(
+            datasource.append(Datasource(section: .accountSettings, childs: Self.makeAccountRows(
                 accountColorLocked: CommonConfigManager.shared.config.locked_account_color.isNotEmpty
-            )
-            if CommonConfigManager.shared.config.should_block_application_when_subscribtion_end {
-                datasource.append(Datasource(section: .accountSettings, childs: [
-                    Datasource(section: .accountSettings, title: L10n.text("settings__title__profile_status_password", fallback: "Profile, status, password"), icon: "custom.person.square.fill", color: UIColor.systemBlue, viewController: SimpleTableViewController.self, childs: profileSections),
-                    Datasource(section: .accountSettings, title: L10n.text("settings__title__devices", fallback: "Devices"), icon: "custom.desktopcomputer.square.fill", color: UIColor.systemBlue, key: .accountSessions),
-//                    Datasource(section: .accountSettings, title: "Subscriptions", icon: "xabber.lightbulb.square.fill", color: UIColor.systemBlue, key: .subscriptions)
-                ]))
-            } else {
-                datasource.append(Datasource(section: .accountSettings, childs: [
-                    Datasource(section: .accountSettings, title: L10n.text("settings__title__profile_status_password", fallback: "Profile, status, password"), icon: "custom.person.square.fill", color: UIColor.systemBlue, viewController: SimpleTableViewController.self, childs: profileSections),
-                    Datasource(section: .accountSettings, title: L10n.text("settings__title__devices", fallback: "Devices"), icon: "custom.desktopcomputer.square.fill", color: UIColor.systemBlue, key: .accountSessions),
-//                    Datasource(section: .accountSettings, title: "Subscriptions", icon: "xabber.lightbulb.square.fill", color: UIColor.systemBlue, key: .subscriptions)
-                ]))
-            }
-
-            if AccountManager.shared.find(for: self.jid)?.cloudStorage.isAvailable() ?? false {
-                let item = Datasource(
-                    section: .accountSettings,
-                    title: L10n.text("settings__title__cloud_storage", fallback: "Cloud storage"),
-                    icon: SettingsCloudStorageQuotaDisplayState.basicIconName,
-                    color: UIColor.systemBlue,
-                    key: .manageStorage
-                )
-                let sectionToInsert = datasource.firstIndex(where: { $0.section == .accountSettings })
-                datasource[sectionToInsert!].childs.insert(item, at: 1)
-            }
+            )))
         }
 
         datasource.append(Datasource(
@@ -1166,29 +1140,8 @@ class SettingsViewController: BaseViewController {
                 Datasource(section: .accountSettings, title: L10n.text("settings__title__premium", fallback: "Premium"), icon: "star.square.fill", color: MDCPalette.deepPurple.tint500, key: .premium)
             )
         }
-        if PasscodeLockPolicy.shouldShowSettingsEntry {
-            premiumFeatures.append(
-                Datasource(section: .premiumFeatures, title: L10n.text("settings__title__passcode_lock", fallback: "Passcode Lock"), icon:"custom.hand.raised.square.fill", color: UIColor.systemOrange, premiumOnly: true, viewController: SimpleTableViewController.self, childs: [
-                    Datasource(section: .security, subtitle: L10n.text("settings__passcode__warning", fallback: "Protect the app with a passcode. If you forget it, you will need to reinstall the app."), childs: [
-                        Datasource(section: .security, title: L10n.text("settings__title__change_passcode", fallback: "Change Passcode"), key: .changePasscode),
-                        Datasource(section: .security, title: L10n.text("settings__title__biometrics", fallback: "Biometrics"), key: .turnBiometricsOnOff),
-                        Datasource(section: .security, title: L10n.text("settings__title__turn_passcode_off", fallback: "Turn Passcode Off"), key: .turnPasscodeOff)
-                    ]),
-                    Datasource(section: .autolock, childs: [
-                        Datasource(section: .autolock, title: L10n.text("settings__title__auto_lock", fallback: "Auto-Lock"), key: .passcodeTimer),
-                        Datasource(section: .autolock, title: L10n.text("settings__title__attempts", fallback: "Attempts"), key: .passcodeAttempts),
-                        Datasource(section: .autolock, title: L10n.text("settings__title__show_attempts_left", fallback: "Show attempts left"), itemType: .toggle, toggle: (dict[Datasource.Keys.showAttempts.rawValue] as? Bool) ?? false, key: .showAttempts)
-                    ])
-                ], key: .passcode)
-            )
-        }
         if premiumFeatures.isNotEmpty {
-            datasource.append(Datasource(section: .premiumFeatures, title: Datasource.Section.premiumFeatures.description(), childs: premiumFeatures))
-        }
-        if CommonConfigManager.shared.config.use_yubikey {
-            datasource.append(Datasource(section: .security, title: Datasource.Section.security.description(), subtitle: Datasource.Section.security.secondaryDescription(), childs: [
-                    Datasource(section: .security, title: L10n.text("settings__title__yubikey_signature", fallback: "YubiKey signature"), icon: "custom.key.square.fill", color: UIColor.systemOrange, viewController: YubikeySetupViewController.self, key: .yubikey),
-                ]))
+            datasource.append(Datasource(section: .premiumFeatures, title: "", childs: premiumFeatures))
         }
         datasource.append(Datasource(section: .premiumFeatures, title: "", childs: [
             Datasource(
@@ -1204,64 +1157,49 @@ class SettingsViewController: BaseViewController {
                 icon:"exclamationmark.bubble.fill",
                 color: UIColor.systemRed,
                 key: .safetyReporting
-            )
+            ),
+            Datasource(section: .settings, title: L10n.text("about", fallback: "About"),
+                       icon: "info.square.fill", color: .systemBlue, key: .aboutPage)
         ]))
         
     }
 
 
-    static func makeSettingsRows() -> [Datasource] {
-        var rows = [
-            Datasource(
-                section: .privacy,
-                title: Datasource.Section.privacy.description(),
-                subtitle: nil,
-                icon:"xabber.incognito.fill.square.fill",
-                color: UIColor.systemGreen,
-                premiumOnly: false,
-                viewController: PrivacySettingsViewController.self,
-                childs: []
-              ),
-            Datasource(
-                section: .security,
-                title: Datasource.Section.security.description(),
-                icon: "custom.shield.pattern.checkered.square.fill",
-                color: .systemGreen,
-                key: .securitySettings
-            )
+    static func makeAccountRows(accountColorLocked: Bool) -> [Datasource] {
+        [
+            Datasource(section: .accountSettings, title: L10n.text("settings__title__profile", fallback: "Profile"),
+                       icon: "custom.person.square.fill", color: .systemBlue,
+                       viewController: SimpleTableViewController.self,
+                       childs: SettingsAccountProfileMenuFactory.makeSections(accountColorLocked: accountColorLocked)),
+            Datasource(section: .accountSettings, title: L10n.text("settings__title__cloud_storage", fallback: "Cloud storage"),
+                       icon: SettingsCloudStorageQuotaDisplayState.basicIconName, color: .systemBlue, key: .manageStorage),
+            Datasource(section: .accountSettings, title: L10n.text("settings__proxy__title", fallback: "Privacy proxy"),
+                       icon: "custom.shield.pattern.checkered.square.fill", color: .systemBlue, key: .privacyProxy),
+            Datasource(section: .accountSettings, title: L10n.text("settings__title__devices", fallback: "Devices"),
+                       icon: "custom.desktopcomputer.square.fill", color: .systemBlue, key: .accountSessions)
         ]
-        rows += [
-            Datasource(
-                section: .interface,
-                title: L10n.text("category_interface", fallback: "Interface"),
-                icon: "custom.paintpalette.square.fill",
-                color: UIColor.systemGreen,
-                viewController: InterfaceSettingsViewController.self
-            ),
-            Datasource(
-                section: .settings,
-                title: L10n.text("account_settings_notificaions", fallback: "Notifications"),
-                icon: "custom.bell.square.fill",
-                color: UIColor.systemGreen,
-                viewController: NotificationsSettingsViewController.self
-            ),
-            Datasource(
-                section: .settings,
-                title: L10n.text("account_settings_developer", fallback: "Debug"),
-                icon:"custom.ant.square.fill",
-                color: UIColor.systemGreen,
-                key: .developer
-            ),
+    }
 
-            Datasource(
-                section: .settings,
-                title: L10n.text("settings__menu_item__interface_language", fallback: "Language"),
-                icon:"xabber.translate.square.fill",
-                color: UIColor.systemPurple,
-                key: .languages
-            )
+    static func makeSettingsRows() -> [Datasource] {
+        [
+            Datasource(section: .interface, title: L10n.text("category_interface", fallback: "Interface"),
+                       icon: "custom.paintpalette.square.fill", color: .systemGreen,
+                       viewController: InterfaceSettingsViewController.self),
+            Datasource(section: .settings, title: L10n.text("account_settings_notificaions", fallback: "Notifications"),
+                       icon: "custom.bell.square.fill", color: .systemGreen,
+                       viewController: NotificationsSettingsViewController.self),
+            Datasource(section: .privacy, title: Datasource.Section.privacy.description(),
+                       icon: "xabber.incognito.fill.square.fill", color: .systemGreen,
+                       viewController: PrivacySettingsViewController.self),
+            Datasource(section: .security, title: Datasource.Section.security.description(),
+                       icon: "custom.shield.pattern.checkered.square.fill", color: .systemGreen, key: .securitySettings),
+            Datasource(section: .settings, title: L10n.text("settings__title__data_and_storage", fallback: "Data and storage"),
+                       icon: "externaldrive.fill", color: .systemGreen, key: .dataStorage),
+            Datasource(section: .settings, title: L10n.text("settings__menu_item__interface_language", fallback: "Interface language"),
+                       icon: "xabber.translate.square.fill", color: .systemPurple, key: .languages),
+            Datasource(section: .settings, title: L10n.text("account_settings_developer", fallback: "Developer"),
+                       icon: "custom.ant.square.fill", color: .systemGreen, key: .developer)
         ]
-        return rows
     }
 
     internal func configure() {

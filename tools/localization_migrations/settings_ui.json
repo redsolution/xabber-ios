@@ -1161,7 +1161,7 @@
       }
     },
     {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
+      "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
       "sink": "subtitle",
       "value": "Protect the app with a passcode. If you forget it, you will need to reinstall the app.",
       "key": "settings__passcode__warning",
@@ -1191,7 +1191,7 @@
       }
     },
     {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
+      "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
       "sink": "title",
       "value": "Attempts",
       "key": "settings__title__attempts",
@@ -1221,7 +1221,7 @@
       }
     },
     {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
+      "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
       "sink": "title",
       "value": "Biometrics",
       "key": "settings__title__biometrics",
@@ -1236,7 +1236,7 @@
       }
     },
     {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
+      "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
       "sink": "title",
       "value": "Change Passcode",
       "key": "settings__title__change_passcode",
@@ -1283,21 +1283,6 @@
     {
       "path": "xabber/controllers/settings/SettingsViewController.swift",
       "sink": "title",
-      "value": "Passcode Lock",
-      "key": "settings__title__passcode_lock",
-      "comment": "Settings: visible title or action.",
-      "translations": {
-        "en": "Passcode Lock",
-        "ru": "Блокировка кодом-паролем",
-        "fr": "Verrouillage par code",
-        "es": "Bloqueo con código",
-        "ar": "القفل برمز الدخول",
-        "zh-Hans": "密码锁"
-      }
-    },
-    {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
-      "sink": "title",
       "value": "Premium",
       "key": "settings__title__premium",
       "comment": "Settings: visible title or action.",
@@ -1326,22 +1311,7 @@
       }
     },
     {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
-      "sink": "title",
-      "value": "Profile, status, password",
-      "key": "settings__title__profile_status_password",
-      "comment": "Settings: visible title or action.",
-      "translations": {
-        "en": "Profile, status, password",
-        "ru": "Профиль, статус, пароль",
-        "fr": "Profil, statut, mot de passe",
-        "es": "Perfil, estado y contraseña",
-        "ar": "الملف الشخصي والحالة وكلمة المرور",
-        "zh-Hans": "个人资料、状态和密码"
-      }
-    },
-    {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
+      "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
       "sink": "title",
       "value": "Show attempts left",
       "key": "settings__title__show_attempts_left",
@@ -1356,7 +1326,7 @@
       }
     },
     {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
+      "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
       "sink": "title",
       "value": "Turn Passcode Off",
       "key": "settings__title__turn_passcode_off",
@@ -1368,22 +1338,6 @@
         "es": "Desactivar el código",
         "ar": "إيقاف رمز الدخول",
         "zh-Hans": "关闭密码"
-      }
-    },
-    {
-      "path": "xabber/controllers/settings/SettingsViewController.swift",
-      "sink": "title",
-      "value": "Yubikey signature",
-      "key": "settings__title__yubikey_signature",
-      "fallback": "YubiKey signature",
-      "comment": "Settings: visible title or action.",
-      "translations": {
-        "en": "YubiKey signature",
-        "ru": "Подпись YubiKey",
-        "fr": "Signature YubiKey",
-        "es": "Firma YubiKey",
-        "ar": "توقيع YubiKey",
-        "zh-Hans": "YubiKey 签名"
       }
     },
     {

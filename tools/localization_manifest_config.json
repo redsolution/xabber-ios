@@ -295,7 +295,6 @@
   "fallbackConflictAllowlist": {
     "account_camera_permission": "Profile and group-picture flows still share this legacy key; catalog English remains canonical until the callsites are split.",
     "account_emoji_profile_image_button": "Existing callsites vary capitalization and verb choice; catalog English remains canonical pending copy cleanup.",
-    "account_settings_developer": "Legacy settings surfaces use both Debug and Developer; catalog English remains canonical pending a semantic split.",
     "account_user_name": "Existing fallbacks differ only by capitalization; catalog English remains canonical.",
     "action_mark_as_read": "Compact and expanded action labels share this legacy key; catalog English remains canonical pending a split.",
     "chat_attachment_source_contact": "Singular and plural attachment-source labels share this legacy key; catalog English remains canonical pending plural-aware keys.",

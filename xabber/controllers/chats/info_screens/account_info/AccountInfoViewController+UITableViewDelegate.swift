@@ -149,6 +149,15 @@ extension AccountInfoViewController: UITableViewDelegate {
         
         if let key = menuItem.key {
             switch key {
+            case .privacyProxy:
+                let controller = SecuritySettingsViewController(owners: [jid], mode: .privacyProxy)
+                navigationController?.pushViewController(controller, animated: true)
+                return
+            case .accountSessions:
+                let controller = DevicesListViewController()
+                controller.configure(for: jid)
+                navigationController?.pushViewController(controller, animated: true)
+                return
             case .manageStorage:
                 let vc = CloudStorageViewController()
                 vc.configure(jid: jid)

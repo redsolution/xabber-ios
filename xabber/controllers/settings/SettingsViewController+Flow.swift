@@ -20,6 +20,7 @@
 
 import Foundation
 import UIKit
+import WebKit
 
 extension SettingsViewController {
 
@@ -118,5 +119,49 @@ extension SettingsViewController {
         QuitAccountPresenter(jid: jid).presentAndQuit(in: self) {
             self.unsubscribe()
         }
+    }
+}
+
+
+final class SettingsPlaceholderViewController: UIViewController {
+    private let screenTitle: String
+    init(screenTitle: String) {
+        self.screenTitle = screenTitle
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = screenTitle
+        view.backgroundColor = .systemGroupedBackground
+        let label = UILabel()
+        label.text = L10n.text("settings__placeholder__coming_soon", fallback: "Coming soon")
+        label.textColor = .secondaryLabel
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
+    }
+}
+
+final class SettingsAboutWebViewController: UIViewController {
+    static let pageURL = URL(string: "https://www.xabber.com/")!
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = L10n.text("about", fallback: "About")
+        let webView = WKWebView(frame: .zero)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+        webView.load(URLRequest(url: Self.pageURL))
     }
 }

@@ -71,7 +71,6 @@ account_info__menu__avatar_upload_error,Avatar upload error,Ошибка заг�
 account_info__menu__devices,Devices,Устройства,Appareils,Dispositivos,الأجهزة,设备
 account_info__menu__manage_cloud_storage,Manage Cloud Storage,Управление Cloud Storage,Gérer Cloud Storage,Gestionar Cloud Storage,إدارة Cloud Storage,管理 Cloud Storage
 account_info__menu__profile,Profile,Профиль,Profil,Perfil,الملف الشخصي,个人资料
-account_info__menu__profile_status_password,"Profile, status, password","Профиль, статус, пароль","Profil, statut, mot de passe","Perfil, estado y contraseña",الملف الشخصي والحالة وكلمة المرور,个人资料、状态和密码
 account_invalid_qr_message,Invalid QR code,Недействительный QR-код,Code QR non valide,Código QR no válido,رمز الاستجابة السريعة غير صالح,二维码无效
 account_last_updated,Last updated,Последнее обновление,Dernière mise à jour,Última actualización,آخر تحديث,上次更新
 account_media_gallery,Media Gallery,Медиагалерея,Galerie multimédia,Galería multimedia,معرض الوسائط,媒体库
@@ -4172,6 +4171,7 @@ settings__content__updating,Updating...,Обновление…,Mise à jour…,
 settings__dialog_change_language__header,Change Interface Language,Изменить язык интерфейса,Changer la langue de l’interface,Cambiar idioma de la interfaz,تغيير لغة الواجهة,更改界面语言
 settings__feature__not_implemented_toast,This feature is not implemented.,Эта функция ещё не реализована.,Cette fonctionnalité n’est pas encore disponible.,Esta función aún no está implementada.,هذه الميزة غير متاحة بعد.,此功能尚未实现。
 settings__file_encryption__explanation,"In regular direct chats, file storage receives encrypted files. The key and image thumbnails are sent in the message.",В обычных личных чатах хранилище получает зашифрованные файлы. Ключ и миниатюры изображений передаются в сообщении.,"Dans les conversations individuelles ordinaires, le service de stockage reçoit les fichiers chiffrés. La clé et les miniatures des images sont envoyées dans le message.","En los chats individuales normales, el servicio de almacenamiento recibe los archivos cifrados. La clave y las miniaturas de las imágenes se envían en el mensaje.",في المحادثات الفردية العادية، تستقبل خدمة التخزين الملفات مشفّرة. يُرسَل المفتاح والصور المصغّرة ضمن الرسالة.,在普通单聊中，文件存储服务收到的是加密文件。密钥和图片缩略图会随消息发送。
+settings__file_encryption__title,File encryption,Шифрование файлов,Chiffrement des fichiers,Cifrado de archivos,تشفير الملفات,文件加密
 settings__file_encryption__toggle,Encrypt files before uploading,Шифровать файлы перед загрузкой,Chiffrer les fichiers avant leur envoi,Cifrar archivos antes de subirlos,تشفير الملفات قبل رفعها,上传前加密文件
 settings__menu_item__appearance,Appearance,Внешний вид,Apparence,Apariencia,المظهر,外观
 settings__menu_item__interface_language,Interface language,Язык интерфейса,Langue de l’interface,Idioma de la interfaz,لغة الواجهة,界面语言
@@ -4183,6 +4183,8 @@ settings__passcode__enter_current_to_change,Enter your current passcode to chang
 settings__passcode__enter_current_to_disable,Enter your current passcode to turn Passcode Lock off,"Введите текущий код-пароль, чтобы отключить блокировку",Saisissez votre code actuel pour désactiver le verrouillage,Introduce tu código actual para desactivar el bloqueo,أدخل رمز الدخول الحالي لإيقاف القفل,输入当前密码以关闭密码锁
 settings__passcode__premium_required_status,Premium,Премиум,Premium,Premium,بريميوم,高级版
 settings__passcode__warning,"Protect the app with a passcode. If you forget it, you will need to reinstall the app.","Защитите приложение кодом-паролем. Если вы его забудете, приложение придётся переустановить.","Protégez l’application avec un code. Si vous l’oubliez, vous devrez réinstaller l’application.","Protege la app con un código. Si lo olvidas, tendrás que reinstalar la app.",احمِ التطبيق برمز دخول. إذا نسيته، فستحتاج إلى إعادة تثبيت التطبيق.,使用密码保护应用。如果忘记密码，你将需要重新安装应用。
+settings__photo_metadata__title,Photo metadata,Метаданные фотографий,Métadonnées des photos,Metadatos de fotos,البيانات الوصفية للصور,照片元数据
+settings__placeholder__coming_soon,Coming soon,Скоро появится,Bientôt disponible,Próximamente,قريبًا,即将推出
 settings__proxy__arrow_direct,your IP address,ваш IP-адрес,votre adresse IP,tu dirección IP,عنوان IP الخاص بك,您的 IP 地址
 settings__proxy__arrow_proxy,proxy’s address,адрес прокси,adresse du proxy,dirección del proxy,عنوان الوكيل,代理的地址
 settings__proxy__arrow_user,your IP,ваш IP,votre IP,tu IP,عنوان IP الخاص بك,您的 IP
@@ -4206,6 +4208,7 @@ settings__proxy__route_proxied,With a privacy proxy,С прокси конфид
 settings__proxy__title,Privacy proxy,Прокси конфиденциальности,Proxy de confidentialité,Proxy de privacidad,وكيل الخصوصية,隐私代理
 settings__proxy__toggle,Load external media through the privacy proxy,Загружать внешние медиа через прокси конфиденциальности,Charger les médias externes via le proxy de confidentialité,Cargar contenido externo a través del proxy de privacidad,تحميل الوسائط الخارجية عبر وكيل الخصوصية,通过隐私代理加载外部媒体
 settings__proxy__what_it_does,What it does,Для чего нужен прокси,À quoi sert-il,Qué hace,وظيفته,用途
+settings__screen_lock__title,Screen lock,Блокировка экрана,Verrouillage de l’écran,Bloqueo de pantalla,قفل الشاشة,屏幕锁定
 settings__section__attention_calls,Attention calls,Запросы внимания,Demandes d’attention,Llamadas de atención,طلبات الانتباه,提醒请求
 settings__section__badge_counter,Badge counter,Счётчик на значке,Compteur de pastille,Contador de insignia,عداد الشارة,角标计数
 settings__section__burning_messages,Burning messages,Исчезающие сообщения,Messages éphémères,Mensajes temporales,الرسائل المؤقتة,定时销毁消息
@@ -4222,15 +4225,14 @@ settings__title__avatar_upload_error,Avatar upload error,Ошибка загру
 settings__title__biometrics,Biometrics,Биометрия,Données biométriques,Biometría,المصادقة الحيوية,生物识别
 settings__title__change_passcode,Change Passcode,Изменить код-пароль,Modifier le code,Cambiar código,تغيير رمز الدخول,更改密码
 settings__title__cloud_storage,Cloud storage,Облачное хранилище,Stockage cloud,Almacenamiento en la nube,التخزين السحابي,云存储
+settings__title__data_and_storage,Data and storage,Данные и хранилище,Données et stockage,Datos y almacenamiento,البيانات والتخزين,数据与存储
 settings__title__devices,Devices,Устройства,Appareils,Dispositivos,الأجهزة,设备
 settings__title__manage_cloud_storage,Manage Cloud Storage,Управление облачным хранилищем,Gérer le stockage cloud,Gestionar almacenamiento en la nube,إدارة التخزين السحابي,管理云存储
 settings__title__passcode_lock,Passcode Lock,Блокировка кодом-паролем,Verrouillage par code,Bloqueo con código,القفل برمز الدخول,密码锁
 settings__title__premium,Premium,Премиум,Premium,Premium,بريميوم,高级版
 settings__title__profile,Profile,Профиль,Profil,Perfil,الملف الشخصي,个人资料
-settings__title__profile_status_password,"Profile, status, password","Профиль, статус, пароль","Profil, statut, mot de passe","Perfil, estado y contraseña",الملف الشخصي والحالة وكلمة المرور,个人资料、状态和密码
 settings__title__show_attempts_left,Show attempts left,Показывать оставшиеся попытки,Afficher les tentatives restantes,Mostrar intentos restantes,إظهار المحاولات المتبقية,显示剩余尝试次数
 settings__title__turn_passcode_off,Turn Passcode Off,Отключить код-пароль,Désactiver le code,Desactivar el código,إيقاف رمز الدخول,关闭密码
-settings__title__yubikey_signature,YubiKey signature,Подпись YubiKey,Signature YubiKey,Firma YubiKey,توقيع YubiKey,YubiKey 签名
 settings__toast__passcode_lock_is_unavailable,Passcode Lock is unavailable,Блокировка кодом-паролем недоступна,Le verrouillage par code est indisponible,El bloqueo con código no está disponible,القفل برمز الدخول غير متاح,密码锁不可用
 settings__xabber_account__connect_format,Connect %1$@ account,Подключить аккаунт %1$@,Connecter le compte %1$@,Conectar cuenta de %1$@,ربط حساب %1$@,连接 %1$@ 账户
 settings__xabber_account__free_format,Free %1$@ Account,Бесплатный аккаунт %1$@,Compte %1$@ gratuit,Cuenta gratuita de %1$@,حساب %1$@ مجاني,%1$@ 免费账户

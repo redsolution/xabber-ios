@@ -212,7 +212,7 @@ class AccountInfoViewController: BaseViewController {
             ]
         }
         self.datasource.append(SettingsViewController.Datasource(section: .accountSettings, childs: [
-                SettingsViewController.Datasource(section: .accountSettings, title: L10n.text("account_info__menu__profile_status_password", fallback: "Profile, status, password"), viewController: SimpleTableViewController.self, childs: [
+                SettingsViewController.Datasource(section: .accountSettings, title: L10n.text("settings__title__profile", fallback: "Profile"), viewController: SimpleTableViewController.self, childs: [
                     SettingsViewController.Datasource(section: .status, childs: [
                         SettingsViewController.Datasource(section: .status, title: SettingsViewController.Datasource.Section.status.description(), current: "Offline", key: .accountStatus)
                     ]),
@@ -222,6 +222,7 @@ class AccountInfoViewController: BaseViewController {
                     ]),
                 ]),
                 SettingsViewController.Datasource(section: .accountSettings, title: L10n.text("signin_cloud_storage", fallback: "Cloud storage"), key: .manageStorage),
+                SettingsViewController.Datasource(section: .accountSettings, title: L10n.text("settings__proxy__title", fallback: "Privacy proxy"), key: .privacyProxy),
                 SettingsViewController.Datasource(section: .accountSettings, title: L10n.text("account_info__menu__devices", fallback: "Devices"), key: .accountSessions)
             ]))
     }

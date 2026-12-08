@@ -1,8 +1,12 @@
 import UIKit
 
-final class SecuritySettingsViewController: BaseViewController, UITableViewDataSource {
+final class SecuritySettingsViewController: BaseViewController, UITableViewDataSource, UITableViewDelegate {
+    enum Mode { case security, privacyProxy }
+    private let mode: Mode
     private enum Section {
+        case screenLock
         case fileEncryption
+        case photoMetadata
         case proxy(Int?)
         case proxyInformation
     }
@@ -14,21 +18,25 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     private let sections: [Section]
     private var isObserving = false
 
-    convenience init(owners: [String]) {
-        self.init(owners: owners, proxyPolicy: CommonConfigManager.shared.config.privacyProxyPolicy) {
+    convenience init(owners: [String], mode: Mode = .security) {
+        self.init(owners: owners, proxyPolicy: CommonConfigManager.shared.config.privacyProxyPolicy, mode: mode) {
             PrivacyProxySettings(owner: $0)
         }
     }
 
-    init(owners: [String], proxyPolicy: CommonConfigManager.PrivacyProxyPolicy, makeSettings: (String) -> PrivacyProxySettings) {
+    init(owners: [String], proxyPolicy: CommonConfigManager.PrivacyProxyPolicy, mode: Mode = .security, makeSettings: (String) -> PrivacyProxySettings) {
         self.owners = owners.filter { !$0.isEmpty }
-        if proxyPolicy == .never {
+        self.mode = mode
+        if mode == .security {
             self.proxySettings = []
-            self.sections = [.fileEncryption]
+            self.sections = [.screenLock, .fileEncryption, .photoMetadata]
+        } else if proxyPolicy == .never {
+            self.proxySettings = []
+            self.sections = [.proxy(nil), .proxyInformation]
         } else {
             self.proxySettings = self.owners.map(makeSettings)
             let proxySections: [Section] = self.owners.isEmpty ? [.proxy(nil)] : self.owners.indices.map { .proxy($0) }
-            self.sections = [.fileEncryption] + proxySections + [.proxyInformation]
+            self.sections = proxySections + [.proxyInformation]
         }
         super.init(nibName: nil, bundle: nil)
     }
@@ -39,10 +47,13 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = SettingsViewController.Datasource.Section.security.description()
+        title = mode == .security
+            ? SettingsViewController.Datasource.Section.security.description()
+            : L10n.text("settings__proxy__title", fallback: "Privacy proxy")
         view.backgroundColor = .systemGroupedBackground
         tableView.accessibilityIdentifier = "settings.security.table"
         tableView.dataSource = self
+        tableView.delegate = self
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 52
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -106,6 +117,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch sections[section] {
+        case .screenLock, .photoMetadata: return 1
         case .fileEncryption: return owners.count
         case .proxy: return 1
         case .proxyInformation: return 2
@@ -114,8 +126,10 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch sections[section] {
-        case .fileEncryption:
+        case .screenLock, .photoMetadata:
             return nil
+        case .fileEncryption:
+            return L10n.text("settings__file_encryption__title", fallback: "File encryption")
         case .proxyInformation:
             return L10n.text("settings__proxy__what_it_does", fallback: "What it does")
         case .proxy(let index):
@@ -156,6 +170,19 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         switch sections[indexPath.section] {
+        case .screenLock:
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            cell.textLabel?.text = L10n.text("settings__screen_lock__title", fallback: "Screen lock")
+            cell.accessibilityIdentifier = "settings.security.screenLock"
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        case .photoMetadata:
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            cell.textLabel?.text = L10n.text("settings__photo_metadata__title", fallback: "Photo metadata")
+            cell.detailTextLabel?.text = L10n.text("settings__placeholder__coming_soon", fallback: "Coming soon")
+            cell.selectionStyle = .none
+            cell.accessibilityIdentifier = "settings.security.photoMetadata"
+            return cell
         case .fileEncryption:
             return fileEncryptionCell(for: owners[indexPath.row])
         case .proxyInformation:
@@ -163,6 +190,47 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         case .proxy(let index):
             return proxyCell(settings: index.map { proxySettings[$0] })
         }
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard case .screenLock = sections[indexPath.section] else { return }
+        let account = jid.isEmpty ? (owners.first ?? "") : jid
+        switch PasscodeLockPolicy.accessForCurrentState(jid: account) {
+        case .available:
+            if !CredentialsManager.shared.isPincodeSetted() {
+                navigationController?.pushViewController(PasscodeViewController(mode: .createNew), animated: true)
+                return
+            }
+            let controller = SimpleTableViewController()
+            controller.datasource = Self.passcodeDatasource()
+            controller.jid = account
+            navigationController?.pushViewController(controller, animated: true)
+        case .premiumRequired:
+            let controller = PremiumSubscribtionViewController()
+            controller.owner = account
+            controller.jid = account
+            navigationController?.pushViewController(controller, animated: true)
+        case .disabledByConfig:
+            view.makeToast(L10n.text("settings__toast__passcode_lock_is_unavailable", fallback: "Passcode Lock is unavailable"))
+        }
+    }
+
+    private static func passcodeDatasource() -> SettingsViewController.Datasource {
+        typealias D = SettingsViewController.Datasource
+        return D(section: .security, title: L10n.text("settings__screen_lock__title", fallback: "Screen lock"), childs: [
+            D(section: .security, subtitle: L10n.text("settings__passcode__warning", fallback: "Protect the app with a passcode. If you forget it, you will need to reinstall the app."), childs: [
+                D(section: .security, title: L10n.text("settings__title__change_passcode", fallback: "Change Passcode"), key: .changePasscode),
+                D(section: .security, title: L10n.text("settings__title__biometrics", fallback: "Biometrics"), key: .turnBiometricsOnOff),
+                D(section: .security, title: L10n.text("settings__title__turn_passcode_off", fallback: "Turn Passcode Off"), key: .turnPasscodeOff)
+            ]),
+            D(section: .autolock, childs: [
+                D(section: .autolock, title: L10n.text("settings__title__auto_lock", fallback: "Auto-Lock"), key: .passcodeTimer),
+                D(section: .autolock, title: L10n.text("settings__title__attempts", fallback: "Attempts"), key: .passcodeAttempts),
+                D(section: .autolock, title: L10n.text("settings__title__show_attempts_left", fallback: "Show attempts left"), itemType: .toggle,
+                  toggle: SettingManager.shared.get(bool: D.Keys.showAttempts.rawValue), key: .showAttempts)
+            ])
+        ], key: .passcode)
     }
 
     private func fileEncryptionCell(for owner: String) -> UITableViewCell {
