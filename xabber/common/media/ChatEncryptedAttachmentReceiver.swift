@@ -16,7 +16,9 @@ struct ChatEncryptedAttachmentDescriptor: Hashable, CustomStringConvertible, Cus
     fileprivate let ciphertextHash: Data?
     fileprivate let originalSize: Int?
     fileprivate let fileExtension: String
+    fileprivate let mediaKind: DataStorageFileKind
 
+    var sizeInBytes: Int? { originalSize }
     var requiresAuthentication: Bool { state != .plaintext }
     var description: String { "ChatEncryptedAttachmentDescriptor(\(state))" }
     var debugDescription: String { description }
@@ -36,6 +38,7 @@ struct ChatEncryptedAttachmentDescriptor: Hashable, CustomStringConvertible, Cus
         let mime = (metadata?["media-type"] as? String)?.lowercased() ?? ""
         let fallback = ["image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "video/mp4": "mp4", "video/quicktime": "mov", "audio/ogg": "ogg", "audio/opus": "ogg", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mpeg": "mp3", "application/pdf": "pdf", "text/plain": "txt"][mime] ?? "bin"
         fileExtension = !suffix.isEmpty && suffix.count <= 12 && suffix.utf8.allSatisfy({ (48...57).contains($0) || (97...122).contains($0) }) ? suffix : fallback
+        mediaKind = DataStorageFileKind(mimeType: mime, pathExtension: fileExtension)
         let validURL = url.map { ["https", "http"].contains($0.scheme?.lowercased() ?? "") && $0.host?.isEmpty == false && $0.user == nil && $0.password == nil && $0.fragment == nil } ?? false
         let validOwner = !owner.isEmpty && owner.contains("@") && !owner.contains("/") && !owner.contains(where: { $0.isWhitespace })
         state = !protected ? .plaintext : (key != nil && iv != nil && (!hashAdvertised || ciphertextHash != nil) && originalSize != nil && validURL && validOwner && !referenceIdentity.isEmpty ? .encrypted : .invalid)
@@ -199,7 +202,7 @@ final class ChatEncryptedAttachmentReceiver {
         let route: Route
     }
     private enum Route: Hashable {
-        case media, image, automaticImage
+        case media, image, automaticImage, automaticFile, cacheOnly
     }
     private struct CacheRecord: Codable {
         let version: Int
@@ -207,6 +210,7 @@ final class ChatEncryptedAttachmentReceiver {
         let bytes: Int
         let plaintextSHA256: String
         let authentication: String
+        let mediaKind: DataStorageFileKind?
     }
     private let session: URLSession
     private let cacheDirectory: URL
@@ -214,8 +218,39 @@ final class ChatEncryptedAttachmentReceiver {
     private let resolveMediaURL: (URL, String) async throws -> URL
     private let resolveImageURL: (URL, String) async throws -> URL
     private let resolveAutomaticImageURL: (URL, String) async throws -> URL
+    private let resolveAutomaticFileURL: (URL, String) async throws -> URL
     private let queue = DispatchQueue(label: "com.xabber.authenticated-attachment-receiver", qos: .userInitiated)
     private var workByIdentity: [WorkIdentity: Work] = [:]
+    private var lastCachePrune = Date.distantPast
+    private var managedCache: DataStorageFileCache { DataStorageFileCache(directory: cacheDirectory) }
+
+    func cacheInventory(completion: @escaping (Result<DataStorageCacheInventory, Error>) -> Void) {
+        queue.async {
+            let result = Result { try self.managedCache.inventory() }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    func clearCache(kind: DataStorageFileKind? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+        queue.async {
+            let result = Result { try self.managedCache.clear(kind) }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    func applyCachePolicy(completion: (() -> Void)? = nil) {
+        queue.async {
+            self.pruneCache(force: true)
+            if let completion { DispatchQueue.main.async(execute: completion) }
+        }
+    }
+
+    private func pruneCache(force: Bool = false, excluding: String? = nil) {
+        guard force || Date().timeIntervalSince(lastCachePrune) > 60 else { return }
+        lastCachePrune = Date()
+        let prefs = DataStoragePreferences.shared
+        try? managedCache.prune(keepDays: prefs.keepDays, maximumBytes: prefs.maximumBytes, excluding: excluding)
+    }
 
     init(session: URLSession? = nil, cacheDirectory: URL? = nil, maximumCiphertextBytes: Int = 512 * 1_024 * 1_024,
          resolveMediaURL: @escaping (URL, String) async throws -> URL = { url, owner in
@@ -224,10 +259,13 @@ final class ChatEncryptedAttachmentReceiver {
              try await PrivacyProxyMediaRouter.shared.resolveImage(url, owner: owner)
          }, resolveAutomaticImageURL: @escaping (URL, String) async throws -> URL = { url, owner in
              try await PrivacyProxyMediaRouter.shared.resolveAutomaticImage(url, owner: owner)
+         }, resolveAutomaticFileURL: @escaping (URL, String) async throws -> URL = { url, owner in
+             try await PrivacyProxyMediaRouter.shared.resolveAutomaticFile(url, owner: owner)
          }) {
         self.resolveMediaURL = resolveMediaURL
         self.resolveImageURL = resolveImageURL
         self.resolveAutomaticImageURL = resolveAutomaticImageURL
+        self.resolveAutomaticFileURL = resolveAutomaticFileURL
         if let session { self.session = session } else {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.urlCache = nil; configuration.httpCookieStorage = nil; configuration.httpShouldSetCookies = false
@@ -248,6 +286,16 @@ final class ChatEncryptedAttachmentReceiver {
         receive(descriptor, route: allowsConsent ? .image : .automaticImage, completion: completion)
     }
 
+    @discardableResult
+    func receiveAutomaticFile(_ descriptor: ChatEncryptedAttachmentDescriptor, completion: @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
+        receive(descriptor, route: .automaticFile, completion: completion)
+    }
+
+    @discardableResult
+    func receiveCachedImage(_ descriptor: ChatEncryptedAttachmentDescriptor, completion: @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
+        receive(descriptor, route: .cacheOnly, completion: completion)
+    }
+
     private func receive(_ descriptor: ChatEncryptedAttachmentDescriptor, route: Route, completion: @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
         let subscriber = UUID()
         let identity = WorkIdentity(cacheKey: descriptor.cacheIdentity, route: route)
@@ -260,7 +308,9 @@ final class ChatEncryptedAttachmentReceiver {
             if let existing = self.workByIdentity[identity] { existing.subscribers[subscriber] = delivery; return }
             let work = Work(descriptor: descriptor, identity: identity, subscriber: subscriber, delivery: delivery)
             self.workByIdentity[identity] = work
+            if self === Self.shared { self.pruneCache() }
             if let file = self.readCache(descriptor) { self.finish(work, result: .success(file)); return }
+            if route == .cacheOnly { self.finish(work, result: .failure(.downloadFailed)); return }
             work.resolution = Task { [weak self, weak work] in
                 guard let self, let work else { return }
                 let restrictsRedirects = route != .media || PrivacyProxyMediaRouter.shared.restrictsRedirects(owner: descriptor.owner)
@@ -269,6 +319,8 @@ final class ChatEncryptedAttachmentReceiver {
                 case .media: resolve = self.resolveMediaURL
                 case .image: resolve = self.resolveImageURL
                 case .automaticImage: resolve = self.resolveAutomaticImageURL
+                case .automaticFile: resolve = self.resolveAutomaticFileURL
+                case .cacheOnly: return
                 }
                 let resolved = try? await resolve(url, descriptor.owner)
                 guard !Task.isCancelled else { return }
@@ -304,6 +356,7 @@ final class ChatEncryptedAttachmentReceiver {
                     let plaintext = try self.authenticate(data, descriptor: descriptor)
                     guard work.hasActiveSubscribers else { self.workByIdentity.removeValue(forKey: work.identity); return }
                     let file = try self.writeCache(plaintext, descriptor: descriptor)
+                    if self === Self.shared { self.pruneCache(force: true, excluding: descriptor.cacheIdentity) }
                     guard work.hasActiveSubscribers else { self.removeCache(descriptor); self.workByIdentity.removeValue(forKey: work.identity); return }
                     self.finish(work, result: .success(file))
                 } catch let error as ChatEncryptedAttachmentReceiveError { self.finish(work, result: .failure(error)) }
@@ -344,7 +397,8 @@ final class ChatEncryptedAttachmentReceiver {
         work.subscribers.values.forEach { deliver(result, to: $0) }
     }
     private func paths(_ descriptor: ChatEncryptedAttachmentDescriptor) -> (file: URL, record: URL) {
-        (cacheDirectory.appendingPathComponent(descriptor.cacheIdentity + "." + descriptor.fileExtension), cacheDirectory.appendingPathComponent(descriptor.cacheIdentity + ".json"))
+        let suffix = descriptor.fileExtension == "json" ? ".payload.json" : "." + descriptor.fileExtension
+        return (cacheDirectory.appendingPathComponent(descriptor.cacheIdentity + suffix), cacheDirectory.appendingPathComponent(descriptor.cacheIdentity + ".json"))
     }
     private func cacheAuthentication(_ descriptor: ChatEncryptedAttachmentDescriptor, bytes: Int, digest: String) -> Data {
         let material = ChatEncryptedAttachmentDescriptor.framed([Data("xabber-authenticated-file-cache-v1".utf8), Data(descriptor.cacheIdentity.utf8), Data(String(bytes).utf8), Data(digest.utf8)])
@@ -361,6 +415,7 @@ final class ChatEncryptedAttachmentReceiver {
             let plaintext = try Data(contentsOf: path.file, options: .mappedIfSafe)
             let digest = ChatEncryptedAttachmentDescriptor.sha256(plaintext)
             guard digest == record.plaintextSHA256, let authentication = Data(base64Encoded: record.authentication), authentication == cacheAuthentication(descriptor, bytes: record.bytes, digest: digest) else { removeCache(descriptor); return nil }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.record.path)
             return ChatAuthenticatedAttachmentFile(fileURL: path.file, byteCount: record.bytes, plaintextSHA256: digest, cacheIdentity: descriptor.cacheIdentity)
         } catch { removeCache(descriptor); return nil }
     }
@@ -370,7 +425,7 @@ final class ChatEncryptedAttachmentReceiver {
             try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             var directory = cacheDirectory; var values = URLResourceValues(); values.isExcludedFromBackup = true; try directory.setResourceValues(values)
             let digest = ChatEncryptedAttachmentDescriptor.sha256(plaintext)
-            let record = CacheRecord(version: 1, identity: descriptor.cacheIdentity, bytes: plaintext.count, plaintextSHA256: digest, authentication: cacheAuthentication(descriptor, bytes: plaintext.count, digest: digest).base64EncodedString())
+            let record = CacheRecord(version: 1, identity: descriptor.cacheIdentity, bytes: plaintext.count, plaintextSHA256: digest, authentication: cacheAuthentication(descriptor, bytes: plaintext.count, digest: digest).base64EncodedString(), mediaKind: descriptor.mediaKind)
             try plaintext.write(to: path.file, options: .atomic)
             try JSONEncoder().encode(record).write(to: path.record, options: .atomic)
             for url in [path.file, path.record] { try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path) }

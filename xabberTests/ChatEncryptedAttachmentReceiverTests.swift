@@ -59,6 +59,20 @@ final class ChatEncryptedAttachmentReceiverTests: XCTestCase {
         }
         return file
     }
+    func testJSONAttachmentDoesNotOverwriteItsCacheAuthenticationRecord() throws {
+        let value = descriptor(["name": "data.json", "media-type": "application/json"])
+        let first = try XCTUnwrap(validFile(value))
+        XCTAssertEqual(first.fileURL.pathExtension, "json")
+        XCTAssertEqual(try Data(contentsOf: first.fileURL), plaintext)
+        let second = try XCTUnwrap(validFile(value))
+        XCTAssertEqual(try Data(contentsOf: second.fileURL), plaintext)
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 1)
+        let cache = DataStorageFileCache(directory: directory)
+        XCTAssertEqual(try cache.inventory().bytes[.document], Int64(plaintext.count))
+        try cache.clear(.document)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.fileURL.path))
+    }
+
     func testIndependentAES128GCMVectorReturnsVerifiedOriginalBytesAndHash() throws {
         guard let file = validFile(descriptor()) else { return }
         XCTAssertTrue(file.fileURL.isFileURL)
@@ -173,6 +187,38 @@ final class ChatEncryptedAttachmentReceiverTests: XCTestCase {
         let value = ChatEncryptedAttachmentDescriptor(metadata: metadata(), url: descriptor().sourceURL, owner: "owner@example.test", referenceIdentity: "other-reference")
         XCTAssertEqual(value.cacheIdentity, descriptor().cacheIdentity)
     }
+    func testCacheOnlyImageNeverStartsNetworkAndCanReadCachedFile() throws {
+        let value = descriptor()
+        let miss = expectation(description: "Cache miss")
+        tasks.append(receiver.receiveCachedImage(value) { result in
+            guard case .failure(.downloadFailed) = result else { XCTFail("Expected cache miss"); miss.fulfill(); return }
+            miss.fulfill()
+        })
+        wait(for: [miss], timeout: 3)
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 0)
+        _ = try XCTUnwrap(validFile(value))
+        let hit = expectation(description: "Cached file")
+        tasks.append(receiver.receiveCachedImage(value) { result in
+            XCTAssertEqual(try? Data(contentsOf: result.get().fileURL), self.plaintext)
+            hit.fulfill()
+        })
+        wait(for: [hit], timeout: 3)
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 1)
+    }
+
+    func testAutomaticFileUsesConsentFreeRouteAndDoesNotFallBackToOriginal() {
+        receiver = ChatEncryptedAttachmentReceiver(session: session, cacheDirectory: directory, resolveAutomaticFileURL: { _, _ in
+            throw URLError(.cannotConnectToHost)
+        })
+        let done = expectation(description: "Automatic route denied")
+        tasks.append(receiver.receiveAutomaticFile(descriptor()) { result in
+            guard case .failure(.downloadFailed) = result else { XCTFail("Expected routing failure"); done.fulfill(); return }
+            done.fulfill()
+        })
+        wait(for: [done], timeout: 3)
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 0)
+    }
+
     func testCachedPlaintextIsReusedWithoutAnotherHTTPDownload() throws {
         guard let first = validFile(descriptor()), let second = validFile(descriptor()) else { return }
         XCTAssertEqual(first.fileURL, second.fileURL)

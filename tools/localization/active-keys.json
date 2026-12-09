@@ -5716,7 +5716,7 @@
           "argumentCount": 0,
           "fallback": "Mark as read",
           "formatSignature": [],
-          "line": 525,
+          "line": 528,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -13089,7 +13089,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10530,
+          "line": 10541,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -14418,6 +14418,20 @@
           "typeSafety": "typeUnchecked"
         },
         {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Cancel",
+          "formatSignature": [],
+          "line": 148,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "confirmClear",
+          "typeSafety": "typed"
+        },
+        {
           "api": "legacy",
           "argumentCount": 0,
           "fallback": "Cancel",
@@ -15117,7 +15131,7 @@
           "argumentCount": 0,
           "fallback": "Server",
           "formatSignature": [],
-          "line": 5546,
+          "line": 5547,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -15373,7 +15387,7 @@
           "argumentCount": 0,
           "fallback": "Show information",
           "formatSignature": [],
-          "line": 385,
+          "line": 387,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineForwardsContainerView.swift",
           "surfaces": [
@@ -15409,7 +15423,7 @@
           "argumentCount": 0,
           "fallback": "Messages aren’t loaded yet",
           "formatSignature": [],
-          "line": 4398,
+          "line": 4399,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -17946,7 +17960,7 @@
           "argumentCount": 0,
           "fallback": "Loading earlier messages",
           "formatSignature": [],
-          "line": 9085,
+          "line": 9086,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -25010,7 +25024,7 @@
           "argumentCount": 0,
           "fallback": "Message text",
           "formatSignature": [],
-          "line": 517,
+          "line": 520,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -25705,7 +25719,7 @@
           "argumentCount": 0,
           "fallback": "Reply",
           "formatSignature": [],
-          "line": 514,
+          "line": 517,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -28080,7 +28094,7 @@
           "argumentCount": 0,
           "fallback": "Send",
           "formatSignature": [],
-          "line": 516,
+          "line": 519,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -30990,7 +31004,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 5368,
+          "line": 5369,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -31754,7 +31768,7 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 6605,
+          "line": 6606,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -32116,7 +32130,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 4336,
+          "line": 4337,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -57671,7 +57685,7 @@
           "argumentCount": 0,
           "fallback": "Register Yubikey for account",
           "formatSignature": [],
-          "line": 224,
+          "line": 222,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
           "surfaces": [
@@ -58349,7 +58363,7 @@
           "argumentCount": 0,
           "fallback": "last seen recently",
           "formatSignature": [],
-          "line": 4164,
+          "line": 4165,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -64622,6 +64636,20 @@
           ],
           "symbol": "presentUnavailableSearchResult",
           "typeSafety": "typeUnchecked"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "OK",
+          "formatSignature": [],
+          "line": 157,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "confirmClear",
+          "typeSafety": "typed"
         },
         {
           "api": "legacy",
@@ -75187,7 +75215,7 @@
           "argumentCount": 0,
           "fallback": "Search",
           "formatSignature": [],
-          "line": 6734,
+          "line": 6735,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -75401,7 +75429,7 @@
           "argumentCount": 0,
           "fallback": "Search this chat",
           "formatSignature": [],
-          "line": 4392,
+          "line": 4393,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -76946,6 +76974,1212 @@
       ],
       "formatSignature": [],
       "key": "settings__content__updating",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Any size",
+          "formatSignature": [],
+          "line": 121,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "preloadTitle",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Any size",
+          "formatSignature": [],
+          "line": 212,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Any size"
+      },
+      "fallbacks": [
+        "Any size"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__any_size",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Voice and audio",
+          "formatSignature": [],
+          "line": 55,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "kindTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Voice and audio"
+      },
+      "fallbacks": [
+        "Voice and audio"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__audio",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Automatic download",
+          "formatSignature": [],
+          "line": 41,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Automatic download"
+      },
+      "fallbacks": [
+        "Automatic download"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__automatic_download",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Encrypted file copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included.",
+          "formatSignature": [],
+          "line": 45,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Encrypted file copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included."
+      },
+      "fallbacks": [
+        "Encrypted file copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included."
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__cache_explanation",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Clear",
+          "formatSignature": [],
+          "line": 149,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "confirmClear",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Clear"
+      },
+      "fallbacks": [
+        "Clear"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__clear",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Remove the cached copies from this device?",
+          "formatSignature": [],
+          "line": 147,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "confirmClear",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Remove the cached copies from this device?"
+      },
+      "fallbacks": [
+        "Remove the cached copies from this device?"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__clear_confirmation",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Could not clear the cache",
+          "formatSignature": [],
+          "line": 156,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "confirmClear",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Could not clear the cache"
+      },
+      "fallbacks": [
+        "Could not clear the cache"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__clear_failed",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Clear file cache",
+          "formatSignature": [],
+          "line": 83,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Clear file cache",
+          "formatSignature": [],
+          "line": 147,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "confirmClear",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Clear file cache"
+      },
+      "fallbacks": [
+        "Clear file cache"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__clear_file_cache",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Documents",
+          "formatSignature": [],
+          "line": 56,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "kindTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Documents"
+      },
+      "fallbacks": [
+        "Documents"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__documents",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Encrypted chats",
+          "formatSignature": [],
+          "line": 63,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "chatTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Encrypted chats"
+      },
+      "fallbacks": [
+        "Encrypted chats"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__encrypted_chats",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Encrypted files",
+          "formatSignature": [],
+          "line": 73,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Encrypted files"
+      },
+      "fallbacks": [
+        "Encrypted files"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__encrypted_files",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Encrypted videos and files",
+          "formatSignature": [],
+          "line": 199,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Encrypted videos and files"
+      },
+      "fallbacks": [
+        "Encrypted videos and files"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__encrypted_videos_files",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Files on this device",
+          "formatSignature": [],
+          "line": 40,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Files on this device"
+      },
+      "fallbacks": [
+        "Files on this device"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__files_on_device",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Forever",
+          "formatSignature": [],
+          "line": 113,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "keepTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Forever"
+      },
+      "fallbacks": [
+        "Forever"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__forever",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Groups",
+          "formatSignature": [],
+          "line": 62,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "chatTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Groups"
+      },
+      "fallbacks": [
+        "Groups"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__groups",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "iOS may also remove cached files when storage is low.",
+          "formatSignature": [],
+          "line": 46,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "iOS may also remove cached files when storage is low."
+      },
+      "fallbacks": [
+        "iOS may also remove cached files when storage is low."
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__ios_cache_explanation",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Keep media",
+          "formatSignature": [],
+          "line": 90,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Keep media",
+          "formatSignature": [],
+          "line": 134,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Keep media"
+      },
+      "fallbacks": [
+        "Keep media"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__keep_media",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Maximum cache size",
+          "formatSignature": [],
+          "line": 94,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Maximum cache size",
+          "formatSignature": [],
+          "line": 134,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Maximum cache size"
+      },
+      "fallbacks": [
+        "Maximum cache size"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__maximum_cache",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "No limit",
+          "formatSignature": [],
+          "line": 95,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "No limit",
+          "formatSignature": [],
+          "line": 132,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "No limit"
+      },
+      "fallbacks": [
+        "No limit"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__no_limit",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Off",
+          "formatSignature": [],
+          "line": 118,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "preloadTitle",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Off",
+          "formatSignature": [],
+          "line": 212,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Off"
+      },
+      "fallbacks": [
+        "Off"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__off",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "1 month",
+          "formatSignature": [],
+          "line": 112,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "keepTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "1 month"
+      },
+      "fallbacks": [
+        "1 month"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__one_month",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "1 week",
+          "formatSignature": [],
+          "line": 111,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "keepTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "1 week"
+      },
+      "fallbacks": [
+        "1 week"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__one_week",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Photos",
+          "formatSignature": [],
+          "line": 53,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "kindTitle",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Photos",
+          "formatSignature": [],
+          "line": 207,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Photos"
+      },
+      "fallbacks": [
+        "Photos"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__photos",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Encrypted files are subject to the app's 512 MB download limit.",
+          "formatSignature": [],
+          "line": 202,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Encrypted files are subject to the app's 512 MB download limit."
+      },
+      "fallbacks": [
+        "Encrypted files are subject to the app's 512 MB download limit."
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__preload_limit_note",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Private chats",
+          "formatSignature": [],
+          "line": 61,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "chatTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Private chats"
+      },
+      "fallbacks": [
+        "Private chats"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__private_chats",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Storage usage",
+          "formatSignature": [],
+          "line": 39,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Storage usage"
+      },
+      "fallbacks": [
+        "Storage usage"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__storage_usage",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Tap to download",
+          "formatSignature": [],
+          "line": 173,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineImagesGridView.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showDownloadPlaceholder",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Tap to download"
+      },
+      "fallbacks": [
+        "Tap to download"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__tap_to_download",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Up to 100 MB",
+          "formatSignature": [],
+          "line": 120,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "preloadTitle",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Up to 100 MB",
+          "formatSignature": [],
+          "line": 212,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Up to 100 MB"
+      },
+      "fallbacks": [
+        "Up to 100 MB"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__up_to_100_mb",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Up to 10 MB",
+          "formatSignature": [],
+          "line": 119,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "preloadTitle",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Up to 10 MB",
+          "formatSignature": [],
+          "line": 212,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Up to 10 MB"
+      },
+      "fallbacks": [
+        "Up to 10 MB"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__up_to_10_mb",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Videos",
+          "formatSignature": [],
+          "line": 54,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "kindTitle",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Videos"
+      },
+      "fallbacks": [
+        "Videos"
+      ],
+      "formatSignature": [],
+      "key": "settings__data_storage__videos",
       "origins": [
         "sourceLiteral"
       ],
@@ -79364,13 +80598,13 @@
           "argumentCount": 0,
           "fallback": "Data and storage",
           "formatSignature": [],
-          "line": 90,
+          "line": 18,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
+          "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "tableView",
+          "symbol": "viewDidLoad",
           "typeSafety": "typed"
         },
         {
@@ -79870,7 +81104,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock is unavailable",
           "formatSignature": [],
-          "line": 179,
+          "line": 177,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
           "surfaces": [
@@ -86250,7 +87484,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10462,
+          "line": 10473,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -86264,7 +87498,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10532,
+          "line": 10543,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -100157,9 +101391,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1935,
+    "activeKeys": 1965,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3486,
+    "catalogKeys": 3516,
     "catalogOnlyKeys": 1551,
     "computedFallbacks": 12,
     "directLookups": 0,

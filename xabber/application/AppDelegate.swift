@@ -315,6 +315,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             return true
         }
 
+        // Cache maintenance runs off the main thread and touches only
+        // authenticated attachment copies, never account or key storage.
+        ChatEncryptedAttachmentReceiver.shared.applyCachePolicy()
         NotifyManager.shared.setLastChats(displayed: true)
         
         pushRegistry = PKPushRegistry(queue: nil)

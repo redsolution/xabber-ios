@@ -3061,6 +3061,7 @@ class ChatViewController: MessagesViewController {
     internal lazy var scrollWorkScheduler = ChatScrollWorkScheduler { [weak self] request in
         self?.performCoalescedScrollWork(request)
     }
+    internal let dataStoragePreloader = DataStorageFilePreloader()
     internal lazy var collectionPrefetchCoordinator: ChatCollectionPrefetchCoordinator = {
         ChatCollectionPrefetchCoordinator(
             itemProvider: { [weak self] indexPath in
@@ -9092,6 +9093,13 @@ class ChatViewController: MessagesViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         self.configure()
+        NotificationCenter.default.addObserver(self, selector: #selector(dataStorageDownloadPolicyChanged), name: .dataStorageDownloadPolicyDidChange, object: nil)
+    }
+
+    @objc private func dataStorageDownloadPolicyChanged() {
+        collectionPrefetchCoordinator.cancelAll()
+        dataStoragePreloader.cancelAll()
+        messagesCollectionView.reloadData()
     }
     
     @objc func updateBackground() {
@@ -9351,6 +9359,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        dataStoragePreloader.cancelAll()
         self.pauseArchiveAutomaticRecovery()
         self.didCancelNavigationDisappearanceTransition = false
         self.beginNavigationTransitionDeferralIfNeeded(
@@ -9629,6 +9638,8 @@ class ChatViewController: MessagesViewController {
     }
     
     deinit {
+        NotificationCenter.default.removeObserver(self, name: .dataStorageDownloadPolicyDidChange, object: nil)
+        self.dataStoragePreloader.cancelAll()
         self.mediaOpenTasks.forEach { $0.cancel() }
         self.mediaDownloadTask?.cancel()
         // Do not initialize lazy coordinators while the object is already in

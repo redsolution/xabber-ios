@@ -392,6 +392,12 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         (cell as? ChatOffscreenWorkManaging)?.resumeOnscreenWork()
+        if let message = datasourceItem(at: indexPath), !message.isOutgoing {
+            let kind = DataStorageChatKind(conversationType: conversationType)
+            let videos = message.videos.filter { !$0.isSensitive || $0.isSensitiveRevealed }.compactMap(\.encryptedAttachment)
+            let files = message.files.compactMap(\.encryptedAttachment)
+            dataStoragePreloader.enqueue(videos + files, limitMB: DataStoragePreferences.shared.preloadMegabytes(kind))
+        }
 
         self.enqueueScrollWork(
             visibleIndexPaths: self.currentVisibleIndexPaths(including: indexPath),

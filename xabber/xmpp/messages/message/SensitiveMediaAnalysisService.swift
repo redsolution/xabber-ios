@@ -382,6 +382,8 @@ final class SensitiveMediaAnalysisService {
         let localFileURL: URL?
         let downloadURL: URL?
         let remoteURLIsEncrypted: Bool
+        let conversationType: ClientSynchronizationManager.ConversationType
+        let isUploaded: Bool
         let failedAt: Date?
         let isSensitiveChecked: Bool
     }
@@ -521,6 +523,15 @@ final class SensitiveMediaAnalysisService {
         guard mediaType != .unsupported else {
             return
         }
+        let hasReadableLocalImage = [snapshot.localFileURL, snapshot.downloadURL].compactMap { $0 }.contains {
+            $0.isFileURL && FileManager.default.isReadableFile(atPath: $0.path)
+        }
+        if mediaType == .image, !hasReadableLocalImage,
+           !snapshot.isUploaded,
+           !DataStoragePreferences.shared.photos(DataStorageChatKind(conversationType: snapshot.conversationType)),
+           !DataStorageManualPhotoPermissions.shared.contains(snapshot.primary) {
+            return
+        }
 
         switch analyzer.analysisPolicy {
         case .enabled:
@@ -597,6 +608,8 @@ final class SensitiveMediaAnalysisService {
                 downloadURL: reference.downloadUrl,
                 remoteURLIsEncrypted: ChatEncryptedAttachmentDescriptor(metadata: metadata,
                     url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary).requiresAuthentication,
+                conversationType: reference.conversationType,
+                isUploaded: reference.isUploaded,
                 failedAt: reference.sensitivityAnalysisFailedAt,
                 isSensitiveChecked: reference.isSensitiveChecked
             )

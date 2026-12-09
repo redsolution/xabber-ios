@@ -34,6 +34,20 @@
   ],
   "reviewedExceptions": [
     {
+      "key": "settings__data_storage__off",
+      "locale": "es",
+      "branch": "stringUnit",
+      "translation": "Desactivado",
+      "reason": "Standard Spanish state label; it fits the full-width choice row."
+    },
+    {
+      "key": "settings__data_storage__keep_media",
+      "locale": "es",
+      "branch": "stringUnit",
+      "translation": "Conservar archivos multimedia",
+      "reason": "Clear Spanish media label; the settings row supports multiple lines."
+    },
+    {
       "key": "chat__self_destruct_timer__off",
       "locale": "es",
       "branch": "stringUnit",

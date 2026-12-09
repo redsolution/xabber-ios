@@ -147,6 +147,7 @@ struct ChatCollectionPrefetchItem: Hashable {
     let messagePrimary: String
     let owner: String
     let jid: String
+    var allowsAutomaticPhotos = true
     let avatarURL: URL?
     let avatarEntityIdentity: String
     let avatarDisplayName: String
@@ -380,6 +381,7 @@ enum ChatCollectionPrefetchPlanner {
         let imageFrames = mediaFrames(count: item.images.count, containerSize: context.mediaContainerSize)
         item.images.enumerated().forEach { index, image in
             guard let url = image.previewURL ?? image.url else { return }
+            guard item.allowsAutomaticPhotos || url.isFileURL || url.scheme?.lowercased() == "data" else { return }
             resources.insert(.image(
                 identity: identity(.image, messagePrimary: item.messagePrimary, referencePrimary: image.primary),
                 request: imageRequest(
@@ -757,7 +759,10 @@ extension ChatViewController.Datasource {
 
 extension ChatViewController {
     internal func chatCollectionPrefetchItem(at indexPath: IndexPath) -> ChatCollectionPrefetchItem? {
-        datasourceItem(at: indexPath)?.collectionPrefetchItem
+        guard let message = datasourceItem(at: indexPath) else { return nil }
+        var item = message.collectionPrefetchItem
+        item.allowsAutomaticPhotos = message.isOutgoing || DataStoragePreferences.shared.photos(DataStorageChatKind(conversationType: conversationType))
+        return item
     }
 
     internal func chatCollectionPrefetchContext() -> ChatCollectionPrefetchContext {

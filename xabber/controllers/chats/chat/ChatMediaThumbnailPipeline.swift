@@ -60,6 +60,7 @@ struct ChatThumbnailRequest: Hashable {
     let owner: String
     let allowsImageConsent: Bool
     let isSticker: Bool
+    let cacheOnly: Bool
 
     init(
         url: URL,
@@ -69,7 +70,8 @@ struct ChatThumbnailRequest: Hashable {
         encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil,
         owner: String = "",
         allowsImageConsent: Bool = true,
-        isSticker: Bool = false
+        isSticker: Bool = false,
+        cacheOnly: Bool = false
     ) {
         self.url = url
         self.displaySize = ChatCollectionPrefetchSize(
@@ -82,6 +84,7 @@ struct ChatThumbnailRequest: Hashable {
         self.owner = owner
         self.allowsImageConsent = allowsImageConsent
         self.isSticker = isSticker
+        self.cacheOnly = cacheOnly
     }
 
     var pixelSize: ChatCollectionPrefetchSize {
@@ -621,7 +624,7 @@ final class KingfisherChatThumbnailLoader: ChatThumbnailLoading {
                 completion(.failure(.authenticationFailed))
                 return token
             }
-            let task = attachmentReceiver.receiveImage(descriptor, allowsConsent: request.allowsImageConsent) { [weak self] result in
+            let completionHandler: (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void = { [weak self] result in
                 guard let self, !token.isCancelled else { return }
                 switch result {
                 case .success(let file):
@@ -637,6 +640,9 @@ final class KingfisherChatThumbnailLoader: ChatThumbnailLoading {
                     completion(.failure(.authenticationFailed))
                 }
             }
+            let task = request.cacheOnly
+                ? attachmentReceiver.receiveCachedImage(descriptor, completion: completionHandler)
+                : attachmentReceiver.receiveImage(descriptor, allowsConsent: request.allowsImageConsent, completion: completionHandler)
             token.updateAttachmentTask(task)
             return token
         }
@@ -684,6 +690,7 @@ final class KingfisherChatThumbnailLoader: ChatThumbnailLoading {
             .waitForCache
         ]
         if case .network = source {
+            if request.cacheOnly { options.append(.onlyFromCache) }
             let modifier = PrivacyProxyImageRequestModifier(
                 owner: request.owner,
                 allowsConsent: request.allowsImageConsent,

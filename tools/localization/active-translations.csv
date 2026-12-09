@@ -4167,6 +4167,36 @@ settings__circles__accessibility_label,"{""one"":""%2$@, %1$lld contact"",""othe
 settings__cloud_storage__zero_quota,0 MB,0 МБ,0 Mo,0 MB,0 م.ب,0 MB
 settings__content__unavailable,Unavailable,Недоступно,Indisponible,No disponible,غير متاح,不可用
 settings__content__updating,Updating...,Обновление…,Mise à jour…,Actualizando…,جارٍ التحديث…,正在更新…
+settings__data_storage__any_size,Any size,Любой размер,Toute taille,Cualquier tamaño,أي حجم,任意大小
+settings__data_storage__audio,Voice and audio,Голосовые и аудио,Messages vocaux et audio,Voz y audio,الرسائل الصوتية والصوت,语音和音频
+settings__data_storage__automatic_download,Automatic download,Автозагрузка,Téléchargement automatique,Descarga automática,التنزيل التلقائي,自动下载
+settings__data_storage__cache_explanation,"Encrypted file copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included.","Копии зашифрованных файлов на этом устройстве. Сообщения, ключи и файлы на сервере не удаляются. Миниатюры и другие системные кэши не учитываются.","Copies des fichiers chiffrés sur cet appareil. Les messages, clés et fichiers sur le serveur ne sont pas supprimés. Les miniatures et autres caches système ne sont pas inclus.","Copias de archivos cifrados en este dispositivo. No se eliminan mensajes, claves ni archivos del servidor. No se incluyen miniaturas ni otras cachés del sistema.",نسخ الملفات المشفرة على هذا الجهاز. لا تُحذف الرسائل والمفاتيح والملفات على الخادم. لا تُحتسب الصور المصغرة وذاكرات النظام المؤقتة الأخرى.,此设备上的加密文件副本。不会删除服务器上的消息、密钥和文件。不包括缩略图和其他系统缓存。
+settings__data_storage__clear,Clear,Очистить,Effacer,Borrar,مسح,清除
+settings__data_storage__clear_confirmation,Remove the cached copies from this device?,Удалить кэшированные копии с этого устройства?,Supprimer les copies en cache de cet appareil ?,¿Eliminar las copias en caché de este dispositivo?,هل تريد حذف النسخ المخزنة مؤقتًا من هذا الجهاز؟,从此设备删除缓存副本？
+settings__data_storage__clear_failed,Could not clear the cache,Не удалось очистить кэш,Impossible de vider le cache,No se pudo borrar la caché,تعذر مسح الذاكرة المؤقتة,无法清除缓存
+settings__data_storage__clear_file_cache,Clear file cache,Очистить кэш файлов,Vider le cache des fichiers,Borrar caché de archivos,مسح ذاكرة الملفات المؤقتة,清除文件缓存
+settings__data_storage__documents,Documents,Документы,Documents,Documentos,المستندات,文档
+settings__data_storage__encrypted_chats,Encrypted chats,Зашифрованные чаты,Discussions chiffrées,Chats cifrados,المحادثات المشفرة,加密聊天
+settings__data_storage__encrypted_files,Encrypted files,Зашифрованные файлы,Fichiers chiffrés,Archivos cifrados,الملفات المشفرة,加密文件
+settings__data_storage__encrypted_videos_files,Encrypted videos and files,Зашифрованные видео и файлы,Vidéos et fichiers chiffrés,Vídeos y archivos cifrados,الفيديوهات والملفات المشفرة,加密视频和文件
+settings__data_storage__files_on_device,Files on this device,Файлы на устройстве,Fichiers sur cet appareil,Archivos en este dispositivo,الملفات على هذا الجهاز,此设备上的文件
+settings__data_storage__forever,Forever,Всегда,Toujours,Siempre,دائمًا,永久
+settings__data_storage__groups,Groups,Группы,Groupes,Grupos,المجموعات,群组
+settings__data_storage__ios_cache_explanation,iOS may also remove cached files when storage is low.,iOS также может удалять кэшированные файлы при нехватке места.,iOS peut aussi supprimer les fichiers en cache lorsque le stockage est faible.,iOS también puede eliminar archivos en caché cuando queda poco espacio.,قد يحذف iOS الملفات المخزنة مؤقتًا عند انخفاض المساحة.,存储空间不足时，iOS 也可能删除缓存文件。
+settings__data_storage__keep_media,Keep media,Хранить медиа,Conserver les médias,Conservar archivos multimedia,الاحتفاظ بالوسائط,保留媒体
+settings__data_storage__maximum_cache,Maximum cache size,Максимальный размер кэша,Taille maximale du cache,Tamaño máximo de caché,الحد الأقصى للذاكرة المؤقتة,最大缓存大小
+settings__data_storage__no_limit,No limit,Без ограничений,Sans limite,Sin límite,بلا حد,无限制
+settings__data_storage__off,Off,Выключено,Désactivé,Desactivado,إيقاف,关闭
+settings__data_storage__one_month,1 month,1 месяц,1 mois,1 mes,شهر واحد,1 个月
+settings__data_storage__one_week,1 week,1 неделя,1 semaine,1 semana,أسبوع واحد,1 周
+settings__data_storage__photos,Photos,Фотографии,Photos,Fotos,الصور,照片
+settings__data_storage__preload_limit_note,Encrypted files are subject to the app's 512 MB download limit.,Для зашифрованных файлов действует ограничение приложения на загрузку в 512 МБ.,Les fichiers chiffrés sont soumis à la limite de téléchargement de 512 Mo de l’application.,Los archivos cifrados están sujetos al límite de descarga de 512 MB de la aplicación.,تخضع الملفات المشفرة لحد التنزيل في التطبيق البالغ 512 ميغابايت.,加密文件受应用 512 MB 下载限制。
+settings__data_storage__private_chats,Private chats,Личные чаты,Discussions privées,Chats privados,المحادثات الخاصة,私人聊天
+settings__data_storage__storage_usage,Storage usage,Использование хранилища,Utilisation du stockage,Uso del almacenamiento,استخدام التخزين,存储使用情况
+settings__data_storage__tap_to_download,Tap to download,Нажмите для загрузки,Toucher pour télécharger,Toca para descargar,اضغط للتنزيل,轻点下载
+settings__data_storage__up_to_100_mb,Up to 100 MB,До 100 МБ,Jusqu’à 100 Mo,Hasta 100 MB,حتى 100 ميغابايت,最大 100 MB
+settings__data_storage__up_to_10_mb,Up to 10 MB,До 10 МБ,Jusqu’à 10 Mo,Hasta 10 MB,حتى 10 ميغابايت,最大 10 MB
+settings__data_storage__videos,Videos,Видео,Vidéos,Vídeos,الفيديوهات,视频
 settings__dialog_change_language__header,Change Interface Language,Изменить язык интерфейса,Changer la langue de l’interface,Cambiar idioma de la interfaz,تغيير لغة الواجهة,更改界面语言
 settings__feature__not_implemented_toast,This feature is not implemented.,Эта функция ещё не реализована.,Cette fonctionnalité n’est pas encore disponible.,Esta función aún no está implementada.,هذه الميزة غير متاحة بعد.,此功能尚未实现。
 settings__file_encryption__explanation,"In regular direct chats, file storage receives encrypted files. The key and image thumbnails are sent in the message.",В обычных личных чатах хранилище получает зашифрованные файлы. Ключ и миниатюры изображений передаются в сообщении.,"Dans les conversations individuelles ordinaires, le service de stockage reçoit les fichiers chiffrés. La clé et les miniatures des images sont envoyées dans le message.","En los chats individuales normales, el servicio de almacenamiento recibe los archivos cifrados. La clave y las miniaturas de las imágenes se envían en el mensaje.",في المحادثات الفردية العادية، تستقبل خدمة التخزين الملفات مشفّرة. يُرسَل المفتاح والصور المصغّرة ضمن الرسالة.,在普通单聊中，文件存储服务收到的是加密文件。密钥和图片缩略图会随消息发送。

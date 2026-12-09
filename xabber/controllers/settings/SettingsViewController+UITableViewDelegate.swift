@@ -86,9 +86,7 @@ extension SettingsViewController: UITableViewDelegate {
                     navigationController?.pushViewController(controller, animated: true)
                     return
                 case .dataStorage:
-                    navigationController?.pushViewController(SettingsPlaceholderViewController(
-                        screenTitle: L10n.text("settings__title__data_and_storage", fallback: "Data and storage")
-                    ), animated: true)
+                    navigationController?.pushViewController(DataStorageSettingsViewController(), animated: true)
                     return
                 case .aboutPage:
                     navigationController?.pushViewController(SettingsAboutWebViewController(), animated: true)

@@ -160,6 +160,18 @@ final class PrivacyProxyMediaRouter {
         try await resolveImage(url, owner: owner, allowsConsent: false)
     }
 
+    /// Automatic file preloads must not expose the device to a third-party
+    /// host, even when the user has not enabled the proxy for manual loads.
+    func resolveAutomaticFile(_ url: URL, owner: String) async throws -> URL {
+        try Task.checkCancellation()
+        guard let jid = XMPPJID(string: owner), jid.user != nil else { throw RoutingError.invalidOwner }
+        guard Self.isHTTPImageURL(url) else { throw RoutingError.invalidSource }
+        let current = context(jid.bare)
+        if isTrustedImage(url, jid: jid, context: current) { return url }
+        guard current.usesProxy else { throw RoutingError.unavailable }
+        return try await resolveUsingProxy(url, jid: jid, current: current)
+    }
+
     private func resolveImage(_ url: URL, owner: String, allowsConsent: Bool) async throws -> URL {
         try Task.checkCancellation()
         if url.isFileURL || url.scheme?.lowercased() == "data" { return url }

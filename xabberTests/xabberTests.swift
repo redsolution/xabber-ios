@@ -18492,6 +18492,33 @@ final class SensitiveMediaAnalysisServiceTests: XCTestCase {
         XCTAssertEqual(reference.sensitivitySource, SensitiveMediaAnalysisService.sourceAppleSCA)
     }
 
+    func testDisabledPhotoDownloadAlsoStopsBackgroundSensitiveMediaFetchUntilManualRequest() async throws {
+        let key = "data-storage.v1.photos.privateChat"
+        let defaults = UserDefaults.standard
+        let original = defaults.object(forKey: key)
+        defer {
+            if let original { defaults.set(original, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+        DataStoragePreferences.shared.setPhotos(false, for: .privateChat)
+        let url = try XCTUnwrap(URL(string: "https://outside.example.org/manual-photo.jpg"))
+        let primary = try insertMediaReference(primary: UUID().uuidString, mimeType: "image/jpeg", mediaType: "image", fileExtension: "jpg", remoteURL: url)
+        let setupRealm = try WRealm.safe()
+        let setupReference = try XCTUnwrap(setupRealm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: primary))
+        try setupRealm.write { setupReference.metadata?["localFileUri"] = "https://example.test/not-a-local-file" }
+        let analyzer = FakeSensitiveMediaAnalyzer()
+        let attempted = expectation(description: "Manual request permits analysis")
+        let service = SensitiveMediaAnalysisService(analyzer: analyzer, downloadAutomaticImage: { _, _ in
+            attempted.fulfill()
+            throw PrivacyProxyMediaRouter.RoutingError.imageConsentRequired
+        })
+        await service.analyzeMessageReference(primaryKey: primary)
+        let reference = try XCTUnwrap(WRealm.safe().object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: primary))
+        XCTAssertNil(reference.sensitivityAnalysisFailedAt)
+        DataStorageManualPhotoPermissions.shared.allow(primary)
+        await service.analyzeMessageReference(primaryKey: primary)
+        await fulfillment(of: [attempted], timeout: 1)
+    }
+
     func testExternalImageAwaitingConsentRemainsEligibleForAnalysis() async throws {
         let url = try XCTUnwrap(URL(string: "https://outside.example.org/photo.jpg"))
         let primary = try insertMediaReference(
