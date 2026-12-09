@@ -394,6 +394,30 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         XCTAssertTrue(f.manager.isOmemoPrepared)
         XCTAssertEqual(publicationCount(f), before + 1)
     }
+
+    func testSMResumeRequestsOneFullSyncForLegacyMissingLastMessage() throws {
+        let f = try fixture()
+        f.account.syncManager.isAvailable = true
+        for key in ["last_completed_snapshot_stamp", "last_recognized_event_stamp"] {
+            SettingManager.shared.saveItem(for: f.owner, scope: .clientSynchronization,
+                key: key, value: "1700000000000000")
+        }
+        try keeper.write {
+            let chat = LastChatsStorageItem()
+            chat.jid = "resume-legacy@example.test"
+            chat.conversationType = .regular
+            chat.setPrimary(withOwner: f.owner)
+            chat.lastMessageId = "missing-last-message"
+            keeper.add(chat)
+        }
+        resume(f)
+        waitForAccountQueue(f.account)
+        let packet = try XCTUnwrap(syncQueries(f).last)
+        let query = try XCTUnwrap(packet.element(forName: "query", xmlns: "https://xabber.com/protocol/synchronization"))
+        XCTAssertNil(query.attributeStringValue(forName: "stamp"))
+        XCTAssertEqual(SettingManager.shared.getKey(for: f.owner, scope: .clientSynchronization,
+            key: "last_recognized_event_stamp"), "1700000000000000")
+    }
     func testActualSMResumeDoesNotLiftSameAuthenticationPolicyBlock() throws {
         let f = try fixture(); var handled = Set<String>()
         f.manager.beginOMEMO2Registration(f.wire)

@@ -903,7 +903,7 @@
           "argumentCount": 0,
           "fallback": "Incorrect username or password",
           "formatSignature": [],
-          "line": 198,
+          "line": 203,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -1003,7 +1003,7 @@
           "argumentCount": 0,
           "fallback": "Subscription expired",
           "formatSignature": [],
-          "line": 184,
+          "line": 189,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -5384,7 +5384,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 206,
+          "line": 211,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -5448,7 +5448,7 @@
           "argumentCount": 0,
           "fallback": "Synchronization",
           "formatSignature": [],
-          "line": 343,
+          "line": 348,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [

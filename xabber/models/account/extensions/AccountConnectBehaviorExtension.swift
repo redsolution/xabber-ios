@@ -108,6 +108,11 @@ extension Account {
         )
         self.connectionGate.markOnline()
         if didResume {
+            // Legacy list-only sync may have left chat rows without their
+            // stored last message. Repair those rows once even on SM resume.
+            if self.syncManager.needsLegacyLastMessageRecovery() {
+                _ = self.syncManager.sync(self.xmppStream)
+            }
             self.restorePushRegistrationAfterResume()
             if !restoredSMCheckpoint {
                 if messageSchedule.isAvailable {
