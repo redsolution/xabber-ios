@@ -35,6 +35,7 @@ def main() -> None:
         "subscribtions_secret.plist": {
             "api_url": "https://subscriptions.example.invalid",
             "product_list": [],
+            "uuid_ns": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
         },
         "xabber.entitlements": {
             "com.apple.security.application-groups": [f"group.{bundle_id}"],
