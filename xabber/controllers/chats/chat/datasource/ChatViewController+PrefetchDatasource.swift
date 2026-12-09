@@ -392,11 +392,21 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         (cell as? ChatOffscreenWorkManaging)?.resumeOnscreenWork()
-        if let message = datasourceItem(at: indexPath), !message.isOutgoing {
+        if let message = datasourceItem(at: indexPath), !message.isOutgoing, DataStoragePreferences.shared.maximumBytes > 0 {
             let kind = DataStorageChatKind(conversationType: conversationType)
-            let videos = message.videos.filter { !$0.isSensitive || $0.isSensitiveRevealed }.compactMap(\.encryptedAttachment)
-            let files = message.files.compactMap(\.encryptedAttachment)
-            dataStoragePreloader.enqueue(videos + files, limitMB: DataStoragePreferences.shared.preloadMegabytes(kind))
+            let prefs = DataStoragePreferences.shared
+            let videos = message.videos.filter { !$0.isSensitive || $0.isSensitiveRevealed }.compactMap(\.downloadDescriptor).filter {
+                DataStorageMediaPolicy.shouldPreload(media: .video, kind: kind, preferences: prefs, bytes: $0.sizeInBytes)
+            }
+            let voices = message.audios.compactMap(\.downloadDescriptor).filter {
+                DataStorageMediaPolicy.shouldPreload(media: .voice, kind: kind, preferences: prefs, bytes: $0.sizeInBytes)
+            }
+            let files = message.files.compactMap { attachment -> ChatEncryptedAttachmentDescriptor? in
+                guard let descriptor = attachment.downloadDescriptor else { return nil }
+                let type: DataStorageDownloadKind = attachment.presentation.mimeType.lowercased().hasPrefix("audio/") ? .audio : .file
+                return DataStorageMediaPolicy.shouldPreload(media: type, kind: kind, preferences: prefs, bytes: descriptor.sizeInBytes) ? descriptor : nil
+            }
+            dataStoragePreloader.enqueue(videos + voices + files, limitMB: prefs.preloadMegabytes(kind))
         }
 
         self.enqueueScrollWork(

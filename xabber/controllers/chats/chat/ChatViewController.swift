@@ -2854,6 +2854,7 @@ class ChatViewController: MessagesViewController {
 // attachments
     var chatAttachmentFlowCoordinator: ChatAttachmentFlowCoordinating? = nil
     internal var mediaAttachmentReceive: ((ChatEncryptedAttachmentDescriptor, @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask)?
+    internal var mediaPlainCacheReceive: ((ChatEncryptedAttachmentDescriptor, @escaping (Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask)?
     internal var mediaPresentationForTesting: ((ChatMediaOpeningKind, [URL], URL) -> Void)?
     internal var mediaOpenTasks: [ChatEncryptedAttachmentReceiveTask] = []
     internal var mediaOpenGeneration = UUID()

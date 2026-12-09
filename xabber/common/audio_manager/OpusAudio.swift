@@ -79,14 +79,23 @@ public class AudioMessageReceiver: NSObject {
         return AudioMessageReceiverSingleton.instance
     }
     
-    public func decode(url: URL) throws -> URL {
-        guard let filepath = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
-              let fullUrl = URL(string: "\(filepath.absoluteString)\(NanoID.new(10))") else {
-            throw DecodeError.fileNotFound
+    public func decode(url: URL, temporary: Bool = false) throws -> URL {
+        let filepath: URL
+        if temporary {
+            filepath = FileManager.default.temporaryDirectory.appendingPathComponent("xabber-transient-media", isDirectory: true)
+            try FileManager.default.createDirectory(at: filepath, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        } else {
+            guard let cached = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { throw DecodeError.fileNotFound }
+            filepath = cached
         }
+        let fullUrl = filepath.appendingPathComponent(NanoID.new(10))
         try OGGConverter.convertOpusOGGToM4aFile(src: url, dest: fullUrl)
-        let data = try Data(contentsOf: fullUrl)
-        AudioManager.shared.cache(fullUrl, data: data)
+        if temporary {
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: fullUrl.path)
+        } else {
+            let data = try Data(contentsOf: fullUrl)
+            AudioManager.shared.cache(fullUrl, data: data)
+        }
         return fullUrl
     }
     

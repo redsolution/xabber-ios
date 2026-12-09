@@ -466,6 +466,13 @@ struct ChatMessageReferenceSnapshot {
         Self.nonEmpty(name) ?? Self.nonEmpty(filename) ?? "file"
     }
 
+    var downloadDescriptor: ChatEncryptedAttachmentDescriptor {
+        let original = ChatEncryptedAttachmentDescriptor(metadata: metadata, url: downloadUrl, owner: owner, referenceIdentity: primary)
+        guard original.state == .plaintext, (metadata?["media-type"] as? String)?.isEmpty != false, !mimeType.isEmpty else { return original }
+        var enriched = metadata ?? [:]; enriched["media-type"] = mimeType
+        return ChatEncryptedAttachmentDescriptor(metadata: enriched, url: downloadUrl, owner: owner, referenceIdentity: primary)
+    }
+
     var encryptedAttachment: ChatEncryptedAttachmentDescriptor? {
         let descriptor = ChatEncryptedAttachmentDescriptor(
             metadata: metadata,
@@ -6609,11 +6616,12 @@ extension ChatViewController {
                     downloaded: item.isDownloaded,
                     isSensitive: item.isSensitive,
                     isSensitiveRevealed: revealedSensitiveMediaPrimaries.contains(item.primary),
-                    encryptedAttachment: item.encryptedAttachment
+                    encryptedAttachment: item.encryptedAttachment,
+                    downloadDescriptor: item.downloadDescriptor
                 ))
             case .unsupported:
                 if item.kindRaw == "voice" {
-                    audio.append(AudioAttachment(primary: item.primary, url: item.decodedUrl, size: 10, name: "name", duration: Double(item.duration ?? 0), downloaded: item.isDownloaded, pcm: item.meteringLevels, encryptedAttachment: item.encryptedAttachment))
+                    audio.append(AudioAttachment(primary: item.primary, url: item.decodedUrl, size: 10, name: "name", duration: Double(item.duration ?? 0), downloaded: item.isDownloaded, pcm: item.meteringLevels, encryptedAttachment: item.encryptedAttachment, downloadDescriptor: item.downloadDescriptor))
                 } else if item.kind == .media && item.kindRaw != "groupchat" {
                     files.append(FileAttachment(
                         primary: item.primary,
@@ -6622,7 +6630,8 @@ extension ChatViewController {
                         name: item.displayFileName,
                         mimeType: item.mimeType,
                         downloaded: item.isDownloaded,
-                        encryptedAttachment: item.encryptedAttachment
+                        encryptedAttachment: item.encryptedAttachment,
+                        downloadDescriptor: item.downloadDescriptor
                     ))
                 }
             }

@@ -188,6 +188,7 @@ final class VoiceMessagePlaybackCoordinator {
     private var activeDownloadTask: VoiceMessageDownloadTask?
     private var activeDownloadGeneration: UUID?
     private var currentPlaybackPrimary: String?
+    private var playbackFileLease: DataStorageFileLease?
     private var playbackPositions: [String: TimeInterval] = [:]
     private var visibleVoiceMessagesInPlaybackOrder: [VoiceMessageDescriptor] = []
     private var routes: [String: VoiceMessagePlaybackRoute] = [:]
@@ -365,6 +366,7 @@ final class VoiceMessagePlaybackCoordinator {
         playbackTimer?.invalidate()
         playbackTimer = nil
         player.stop()
+        playbackFileLease = nil
         playbackPositions[primary] = 0
         currentPlaybackPrimary = nil
         if let descriptor = descriptors[primary] {
@@ -537,7 +539,9 @@ final class VoiceMessagePlaybackCoordinator {
         stopPreviousPlaybackIfNeeded(except: descriptor.referencePrimary)
         do {
             let startTime = playbackPositions[descriptor.referencePrimary] ?? 0
+            let lease = url.isFileURL ? DataStorageFileLease(fileURL: url) : nil
             let duration = try player.start(url: url, referencePrimary: descriptor.referencePrimary, at: startTime)
+            playbackFileLease = lease
             currentPlaybackPrimary = descriptor.referencePrimary
             setState(.playing(currentTime: min(startTime, duration), duration: duration), for: descriptor)
             startPlaybackTimer()
@@ -583,6 +587,7 @@ final class VoiceMessagePlaybackCoordinator {
         let currentTime = player.currentTime
         let duration = player.duration
         player.stop()
+        playbackFileLease = nil
         playbackPositions[previousPrimary] = currentTime
         currentPlaybackPrimary = nil
         if let descriptor = descriptors[previousPrimary] {
@@ -608,6 +613,7 @@ final class VoiceMessagePlaybackCoordinator {
         playbackTimer = nil
         playbackPositions[primary] = 0
         player.stop()
+        playbackFileLease = nil
 
         if let nextDescriptor, nextDescriptor.isLocallyAvailable {
             currentPlaybackPrimary = nil
@@ -724,15 +730,17 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
     private final class ProtectedTask: VoiceMessageDownloadTask {
         private let lock = NSLock()
         private var cancelled = false
-        private var receiveTask: ChatEncryptedAttachmentReceiveTask?
+        private var cancelCurrent: (() -> Void)?
         var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
-        func bind(_ task: ChatEncryptedAttachmentReceiveTask) {
-            lock.lock(); receiveTask = task; let shouldCancel = cancelled; lock.unlock()
-            if shouldCancel { task.cancel() }
+        func bind(_ task: ChatEncryptedAttachmentReceiveTask) { bindCancellation { task.cancel() } }
+        func bindVoice(_ task: VoiceMessageDownloadTask) { bindCancellation { task.cancel() } }
+        private func bindCancellation(_ action: @escaping () -> Void) {
+            lock.lock(); cancelCurrent = action; let shouldCancel = cancelled; lock.unlock()
+            if shouldCancel { action() }
         }
         func cancel() {
-            lock.lock(); cancelled = true; let task = receiveTask; receiveTask = nil; lock.unlock()
-            task?.cancel()
+            lock.lock(); cancelled = true; let action = cancelCurrent; cancelCurrent = nil; lock.unlock()
+            action?()
         }
     }
     private let attachmentReceiver: ChatEncryptedAttachmentReceiver
@@ -789,6 +797,44 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
             })
             return task
         }
+        if let plain = plainDescriptorForReference(descriptor) {
+            let task = ProtectedTask()
+            task.bind(attachmentReceiver.receiveCachedPlainFile(plain) { [weak self, task] result in
+                guard let self, !task.isCancelled else { return }
+                switch result {
+                case .success(let file):
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        guard !task.isCancelled else { return }
+                        do {
+                            let decoded = try self.prepareAuthenticatedFile?(file.fileURL, descriptor) ?? self.prepareDownloadedVoice(location: file.fileURL, descriptor: descriptor, preserveSource: true, shouldContinue: { !task.isCancelled })
+                            DispatchQueue.main.async { guard !task.isCancelled else { return }; progress(1); completion(.success(decoded)) }
+                        } catch {
+                            DispatchQueue.main.async { guard !task.isCancelled else { return }; completion(.failure(error)) }
+                        }
+                    }
+                case .failure:
+                    let fallback = self.downloadUncached(descriptor, progress: progress, completion: completion)
+                    task.bindVoice(fallback)
+                }
+            })
+            return task
+        }
+        return downloadUncached(descriptor, progress: progress, completion: completion)
+    }
+
+    private func plainDescriptorForReference(_ descriptor: VoiceMessageDescriptor) -> ChatEncryptedAttachmentDescriptor? {
+        guard let realm = try? WRealm.safe(), !realm.isInWriteTransaction,
+              let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: descriptor.referencePrimary),
+              reference.owner == descriptor.owner, reference.downloadUrl == descriptor.remoteURL else { return nil }
+        let original = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+        guard original.state == .plaintext else { return nil }
+        guard (reference.metadata?["media-type"] as? String)?.isEmpty != false, !reference.mimeType.isEmpty else { return original.sizeInBytes != nil ? original : nil }
+        var enriched = reference.metadata ?? [:]; enriched["media-type"] = reference.mimeType
+        let value = ChatEncryptedAttachmentDescriptor(metadata: enriched, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+        return value.sizeInBytes != nil ? value : nil
+    }
+
+    private func downloadUncached(_ descriptor: VoiceMessageDescriptor, progress: @escaping (Double) -> Void, completion: @escaping (Result<VoiceMessageDownloadedFile, Error>) -> Void) -> VoiceMessageDownloadTask {
         guard let remoteURL = descriptor.remoteURL ?? remoteURLFromRealm(referencePrimary: descriptor.referencePrimary) else {
             completion(.failure(AudioMessageReceiverError.urlNotFound))
             return URLSessionVoiceDownloadTask(cancelHandler: {})
@@ -862,15 +908,21 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
                                         preserveSource: Bool = false,
                                         shouldContinue: () -> Bool = { true }) throws -> VoiceMessageDownloadedFile {
         guard shouldContinue() else { throw URLError(.cancelled) }
-        guard let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
-            throw AudioMessageReceiverError.urlNotFound
+        let persistent = DataStoragePreferences.shared.maximumBytes > 0
+        let cacheDirectory: URL
+        if persistent {
+            guard let path = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { throw AudioMessageReceiverError.urlNotFound }
+            cacheDirectory = path
+        } else {
+            cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("xabber-transient-media", isDirectory: true)
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         }
         let localOGG = cacheDirectory.appendingPathComponent("\(NanoID.new(10)).ogg")
         try? FileManager.default.removeItem(at: localOGG)
         if preserveSource { try FileManager.default.copyItem(at: location, to: localOGG) }
         else { try FileManager.default.moveItem(at: location, to: localOGG) }
         defer { try? FileManager.default.removeItem(at: localOGG) }
-        let decodedURL = try AudioMessageReceiver.shared.decode(url: localOGG)
+        let decodedURL = try AudioMessageReceiver.shared.decode(url: localOGG, temporary: !persistent)
         let pcm = try AudioMessageReceiver.shared.getPCM(decoded: decodedURL)
         let duration = TimeInterval(try AudioMessageReceiver.shared.getDuration(decoded: decodedURL))
         guard shouldContinue() else { throw URLError(.cancelled) }
@@ -878,22 +930,26 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
         do {
             let realm = try WRealm.safe()
             if let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: descriptor.referencePrimary) {
-                try realm.write {
-                    guard shouldContinue() else { throw URLError(.cancelled) }
-                    if let protected = descriptor.encryptedAttachment, protected.requiresAuthentication {
-                        let current = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata,
-                            url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
-                        guard current.state == .encrypted, current == protected else {
-                            throw ChatEncryptedAttachmentReceiveError.invalidMetadata
+                guard shouldContinue() else { throw URLError(.cancelled) }
+                if let protected = descriptor.encryptedAttachment, protected.requiresAuthentication {
+                    let current = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+                    guard current.state == .encrypted, current == protected else { throw ChatEncryptedAttachmentReceiveError.invalidMetadata }
+                }
+                if persistent {
+                    try realm.write {
+                        guard shouldContinue() else { throw URLError(.cancelled) }
+                        if let protected = descriptor.encryptedAttachment, protected.requiresAuthentication {
+                            let current = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+                            guard current.state == .encrypted, current == protected else { throw ChatEncryptedAttachmentReceiveError.invalidMetadata }
+                            var metadata = reference.metadata ?? [:]
+                            metadata["authenticated-media-cache-identity"] = protected.cacheIdentity
+                            reference.metadata = metadata
                         }
-                        var metadata = reference.metadata ?? [:]
-                        metadata["authenticated-media-cache-identity"] = protected.cacheIdentity
-                        reference.metadata = metadata
+                        reference.decodedUrl = decodedURL
+                        reference.meteringLevels = pcm
+                        reference.duration = Int(duration)
+                        reference.isDownloaded = true
                     }
-                    reference.decodedUrl = decodedURL
-                    reference.meteringLevels = pcm
-                    reference.duration = Int(duration)
-                    reference.isDownloaded = true
                 }
             } else if descriptor.encryptedAttachment?.requiresAuthentication == true {
                 throw ChatEncryptedAttachmentReceiveError.invalidMetadata

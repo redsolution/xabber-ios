@@ -89,6 +89,22 @@ struct ChatAuthenticatedAttachmentFile {
     let byteCount: Int
     let plaintextSHA256: String
     let cacheIdentity: String
+    fileprivate let lease: DataStorageFileLease?
+    init(fileURL: URL, byteCount: Int, plaintextSHA256: String, cacheIdentity: String, lease: DataStorageFileLease? = nil) {
+        self.fileURL = fileURL; self.byteCount = byteCount; self.plaintextSHA256 = plaintextSHA256; self.cacheIdentity = cacheIdentity; self.lease = lease
+    }
+    fileprivate func leased() -> Self {
+        Self(fileURL: fileURL, byteCount: byteCount, plaintextSHA256: plaintextSHA256, cacheIdentity: cacheIdentity, lease: DataStorageFileLease(fileURL: fileURL))
+    }
+}
+struct DataStoragePlainCachedFile {
+    let fileURL: URL
+    let byteCount: Int
+    fileprivate let lease: DataStorageFileLease?
+    init(fileURL: URL, byteCount: Int, lease: DataStorageFileLease? = nil) {
+        self.fileURL = fileURL; self.byteCount = byteCount; self.lease = lease
+    }
+    fileprivate func leased() -> Self { Self(fileURL: fileURL, byteCount: byteCount, lease: DataStorageFileLease(fileURL: fileURL)) }
 }
 protocol ChatEncryptedAttachmentReceiveTask: AnyObject { func cancel() }
 private final class ChatEncryptedAttachmentToken: ChatEncryptedAttachmentReceiveTask {
@@ -197,6 +213,28 @@ final class ChatEncryptedAttachmentReceiver {
         }
         var hasActiveSubscribers: Bool { subscribers.values.contains { !$0.token.isCancelled } }
     }
+    private struct PlainDelivery {
+        let token: ChatEncryptedAttachmentToken
+        let completion: (Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) -> Void
+    }
+    private final class PlainWork {
+        let descriptor: ChatEncryptedAttachmentDescriptor
+        let identity: WorkIdentity
+        var subscribers: [UUID: PlainDelivery]
+        var task: URLSessionDataTask?
+        var resolution: Task<Void, Never>?
+        init(descriptor: ChatEncryptedAttachmentDescriptor, identity: WorkIdentity, subscriber: UUID, delivery: PlainDelivery) {
+            self.descriptor = descriptor; self.identity = identity; self.subscribers = [subscriber: delivery]
+        }
+        var hasActiveSubscribers: Bool { subscribers.values.contains { !$0.token.isCancelled } }
+    }
+    private struct PlainCacheRecord: Codable {
+        let version: Int
+        let identity: String
+        let bytes: Int
+        let sha256: String
+        let mediaKind: DataStorageFileKind
+    }
     private struct WorkIdentity: Hashable {
         let cacheKey: String
         let route: Route
@@ -214,6 +252,8 @@ final class ChatEncryptedAttachmentReceiver {
     }
     private let session: URLSession
     private let cacheDirectory: URL
+    private let temporaryDirectory: URL
+    private let cachePreferences: DataStoragePreferences?
     private let maximumCiphertextBytes: Int
     private let resolveMediaURL: (URL, String) async throws -> URL
     private let resolveImageURL: (URL, String) async throws -> URL
@@ -221,6 +261,7 @@ final class ChatEncryptedAttachmentReceiver {
     private let resolveAutomaticFileURL: (URL, String) async throws -> URL
     private let queue = DispatchQueue(label: "com.xabber.authenticated-attachment-receiver", qos: .userInitiated)
     private var workByIdentity: [WorkIdentity: Work] = [:]
+    private var plainWorkByIdentity: [WorkIdentity: PlainWork] = [:]
     private var lastCachePrune = Date.distantPast
     private var managedCache: DataStorageFileCache { DataStorageFileCache(directory: cacheDirectory) }
 
@@ -248,11 +289,17 @@ final class ChatEncryptedAttachmentReceiver {
     private func pruneCache(force: Bool = false, excluding: String? = nil) {
         guard force || Date().timeIntervalSince(lastCachePrune) > 60 else { return }
         lastCachePrune = Date()
-        let prefs = DataStoragePreferences.shared
+        let prefs = cachePreferences ?? DataStoragePreferences.shared
         try? managedCache.prune(keepDays: prefs.keepDays, maximumBytes: prefs.maximumBytes, excluding: excluding)
     }
 
+    private var cacheEnabled: Bool {
+        if let cachePreferences { return cachePreferences.maximumBytes > 0 }
+        return self === Self.shared ? DataStoragePreferences.shared.maximumBytes > 0 : true
+    }
+
     init(session: URLSession? = nil, cacheDirectory: URL? = nil, maximumCiphertextBytes: Int = 512 * 1_024 * 1_024,
+         cachePreferences: DataStoragePreferences? = nil, temporaryDirectory: URL? = nil,
          resolveMediaURL: @escaping (URL, String) async throws -> URL = { url, owner in
              try await PrivacyProxyMediaRouter.shared.resolve(url, owner: owner)
          }, resolveImageURL: @escaping (URL, String) async throws -> URL = { url, owner in
@@ -273,6 +320,9 @@ final class ChatEncryptedAttachmentReceiver {
             self.session = URLSession(configuration: configuration)
         }
         self.cacheDirectory = cacheDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ChatAuthenticatedMedia-v1", isDirectory: true)
+        self.cachePreferences = cachePreferences
+        self.temporaryDirectory = temporaryDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("xabber-transient-media", isDirectory: true)
+        if cacheDirectory == nil && temporaryDirectory == nil { try? FileManager.default.removeItem(at: self.temporaryDirectory) }
         self.maximumCiphertextBytes = max(16, maximumCiphertextBytes)
     }
 
@@ -296,6 +346,135 @@ final class ChatEncryptedAttachmentReceiver {
         receive(descriptor, route: .cacheOnly, completion: completion)
     }
 
+    @discardableResult
+    func receiveAutomaticPlainFile(_ descriptor: ChatEncryptedAttachmentDescriptor, completion: @escaping (Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
+        receivePlain(descriptor, cacheOnly: false, completion: completion)
+    }
+
+    @discardableResult
+    func receiveCachedPlainFile(_ descriptor: ChatEncryptedAttachmentDescriptor, completion: @escaping (Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
+        receivePlain(descriptor, cacheOnly: true, completion: completion)
+    }
+
+    private func plainIdentity(_ descriptor: ChatEncryptedAttachmentDescriptor) -> String {
+        ChatEncryptedAttachmentDescriptor.sha256(ChatEncryptedAttachmentDescriptor.framed([
+            Data("xabber-plain-file-v1".utf8), Data(descriptor.owner.utf8), Data((descriptor.sourceURL?.absoluteString ?? "").utf8),
+            Data(descriptor.referenceIdentity.utf8), Data(String(descriptor.originalSize ?? -1).utf8)
+        ]))
+    }
+    private func plainPaths(_ descriptor: ChatEncryptedAttachmentDescriptor) -> (file: URL, record: URL) {
+        let id = plainIdentity(descriptor)
+        let suffix = descriptor.fileExtension == "json" ? ".payload.json" : "." + descriptor.fileExtension
+        return (cacheDirectory.appendingPathComponent(id + suffix), cacheDirectory.appendingPathComponent(id + ".json"))
+    }
+    private func receivePlain(_ descriptor: ChatEncryptedAttachmentDescriptor, cacheOnly: Bool, completion: @escaping (Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
+        let subscriber = UUID()
+        let identity = WorkIdentity(cacheKey: plainIdentity(descriptor), route: cacheOnly ? .cacheOnly : .automaticFile)
+        let token = ChatEncryptedAttachmentToken { [weak self] in
+            self?.queue.async { [weak self] in self?.cancelPlain(identity: identity, subscriber: subscriber) }
+        }
+        let delivery = PlainDelivery(token: token, completion: completion)
+        queue.async { [weak self] in
+            guard let self, !token.isCancelled else { return }
+            guard descriptor.state == .plaintext, let url = descriptor.sourceURL, let size = descriptor.originalSize,
+                  size >= 0, size <= self.maximumCiphertextBytes, !descriptor.owner.isEmpty,
+                  !descriptor.referenceIdentity.isEmpty else {
+                self.deliverPlain(.failure(.invalidMetadata), to: delivery); return
+            }
+            if let existing = self.plainWorkByIdentity[identity] { existing.subscribers[subscriber] = delivery; return }
+            let work = PlainWork(descriptor: descriptor, identity: identity, subscriber: subscriber, delivery: delivery)
+            self.plainWorkByIdentity[identity] = work
+            if self === Self.shared || self.cachePreferences != nil { self.pruneCache() }
+            guard self.cacheEnabled else { self.finishPlain(work, result: .failure(.downloadFailed)); return }
+            if let cached = self.readPlainCache(descriptor) { self.finishPlain(work, result: .success(cached)); return }
+            if cacheOnly { self.finishPlain(work, result: .failure(.downloadFailed)); return }
+            work.resolution = Task { [weak self, weak work] in
+                guard let self, let work else { return }
+                let resolved = try? await self.resolveAutomaticFileURL(url, descriptor.owner)
+                guard !Task.isCancelled else { return }
+                self.queue.async {
+                    guard self.plainWorkByIdentity[identity] === work, work.hasActiveSubscribers else { return }
+                    work.resolution = nil
+                    guard let resolved else { self.finishPlain(work, result: .failure(.downloadFailed)); return }
+                    self.transferPlain(work, url: resolved, maximumBytes: size)
+                }
+            }
+        }
+        return token
+    }
+    private func transferPlain(_ work: PlainWork, url: URL, maximumBytes: Int) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpShouldHandleCookies = false
+        let transfer = ChatBoundedAttachmentTransfer(maximumBytes: maximumBytes, restrictsRedirects: true) { [weak self, weak work] result in
+            guard let self, let work else { return }
+            self.queue.async {
+                guard self.plainWorkByIdentity[work.identity] === work, work.hasActiveSubscribers else { return }
+                switch result {
+                case .failure(let error): self.finishPlain(work, result: .failure(error))
+                case .success(let data):
+                    guard data.count == maximumBytes else { self.finishPlain(work, result: .failure(.plaintextSizeMismatch)); return }
+                    do {
+                        guard self.cacheEnabled else { self.finishPlain(work, result: .failure(.downloadFailed)); return }
+                        let file = try self.writePlainCache(data, descriptor: work.descriptor)
+                        if self === Self.shared { self.pruneCache(force: true, excluding: work.identity.cacheKey) }
+                        self.finishPlain(work, result: .success(file))
+                    } catch { self.finishPlain(work, result: .failure(.cacheFailure)) }
+                }
+            }
+        }
+        work.task = session.dataTask(with: request)
+        work.task?.delegate = transfer
+        work.task?.resume()
+    }
+    private func readPlainCache(_ descriptor: ChatEncryptedAttachmentDescriptor) -> DataStoragePlainCachedFile? {
+        let paths = plainPaths(descriptor), id = plainIdentity(descriptor)
+        do {
+            let record = try JSONDecoder().decode(PlainCacheRecord.self, from: Data(contentsOf: paths.record))
+            let attributes = try FileManager.default.attributesOfItem(atPath: paths.file.path)
+            guard record.version == 1, record.identity == id, record.bytes == descriptor.originalSize,
+                  (attributes[.size] as? NSNumber)?.intValue == record.bytes else { throw ChatEncryptedAttachmentReceiveError.cacheFailure }
+            let data = try Data(contentsOf: paths.file, options: .mappedIfSafe)
+            guard ChatEncryptedAttachmentDescriptor.sha256(data) == record.sha256 else { throw ChatEncryptedAttachmentReceiveError.cacheFailure }
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: paths.record.path)
+            return DataStoragePlainCachedFile(fileURL: paths.file, byteCount: record.bytes)
+        } catch {
+            try? FileManager.default.removeItem(at: paths.file)
+            try? FileManager.default.removeItem(at: paths.record)
+            return nil
+        }
+    }
+    private func writePlainCache(_ data: Data, descriptor: ChatEncryptedAttachmentDescriptor) throws -> DataStoragePlainCachedFile {
+        let paths = plainPaths(descriptor)
+        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var directory = cacheDirectory; var values = URLResourceValues(); values.isExcludedFromBackup = true; try directory.setResourceValues(values)
+        let record = PlainCacheRecord(version: 1, identity: plainIdentity(descriptor), bytes: data.count, sha256: ChatEncryptedAttachmentDescriptor.sha256(data), mediaKind: descriptor.mediaKind)
+        do {
+            try data.write(to: paths.file, options: .atomic)
+            try JSONEncoder().encode(record).write(to: paths.record, options: .atomic)
+            for url in [paths.file, paths.record] { try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path) }
+            return DataStoragePlainCachedFile(fileURL: paths.file, byteCount: data.count)
+        } catch {
+            try? FileManager.default.removeItem(at: paths.file); try? FileManager.default.removeItem(at: paths.record)
+            throw error
+        }
+    }
+    private func cancelPlain(identity: WorkIdentity, subscriber: UUID) {
+        guard let work = plainWorkByIdentity[identity] else { return }
+        work.subscribers.removeValue(forKey: subscriber)
+        if !work.hasActiveSubscribers { work.resolution?.cancel(); work.task?.cancel(); plainWorkByIdentity.removeValue(forKey: identity) }
+    }
+    private func deliverPlain(_ result: Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>, to delivery: PlainDelivery) {
+        DispatchQueue.main.async { guard !delivery.token.isCancelled else { return }; delivery.completion(result) }
+    }
+    private func finishPlain(_ work: PlainWork, result: Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) {
+        guard plainWorkByIdentity[work.identity] === work else { return }
+        plainWorkByIdentity.removeValue(forKey: work.identity)
+        let delivered: Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>
+        if work.identity.route == .cacheOnly, case .success(let file) = result { delivered = .success(file.leased()) }
+        else { delivered = result }
+        work.subscribers.values.forEach { deliverPlain(delivered, to: $0) }
+    }
+
     private func receive(_ descriptor: ChatEncryptedAttachmentDescriptor, route: Route, completion: @escaping (Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) -> Void) -> ChatEncryptedAttachmentReceiveTask {
         let subscriber = UUID()
         let identity = WorkIdentity(cacheKey: descriptor.cacheIdentity, route: route)
@@ -308,8 +487,9 @@ final class ChatEncryptedAttachmentReceiver {
             if let existing = self.workByIdentity[identity] { existing.subscribers[subscriber] = delivery; return }
             let work = Work(descriptor: descriptor, identity: identity, subscriber: subscriber, delivery: delivery)
             self.workByIdentity[identity] = work
-            if self === Self.shared { self.pruneCache() }
-            if let file = self.readCache(descriptor) { self.finish(work, result: .success(file)); return }
+            if self === Self.shared || self.cachePreferences != nil { self.pruneCache() }
+            if self.cacheEnabled, let file = self.readCache(descriptor) { self.finish(work, result: .success(file)); return }
+            if !self.cacheEnabled && route == .automaticFile { self.finish(work, result: .failure(.downloadFailed)); return }
             if route == .cacheOnly { self.finish(work, result: .failure(.downloadFailed)); return }
             work.resolution = Task { [weak self, weak work] in
                 guard let self, let work else { return }
@@ -355,9 +535,13 @@ final class ChatEncryptedAttachmentReceiver {
                 do {
                     let plaintext = try self.authenticate(data, descriptor: descriptor)
                     guard work.hasActiveSubscribers else { self.workByIdentity.removeValue(forKey: work.identity); return }
-                    let file = try self.writeCache(plaintext, descriptor: descriptor)
-                    if self === Self.shared { self.pruneCache(force: true, excluding: descriptor.cacheIdentity) }
-                    guard work.hasActiveSubscribers else { self.removeCache(descriptor); self.workByIdentity.removeValue(forKey: work.identity); return }
+                    let persistent = self.cacheEnabled
+                    let file = try persistent ? self.writeCache(plaintext, descriptor: descriptor) : self.writeTransient(plaintext, descriptor: descriptor)
+                    if persistent && (self === Self.shared || self.cachePreferences != nil) { self.pruneCache(force: true, excluding: descriptor.cacheIdentity) }
+                    guard work.hasActiveSubscribers else {
+                        if persistent { self.removeCache(descriptor) } else { try? FileManager.default.removeItem(at: file.fileURL) }
+                        self.workByIdentity.removeValue(forKey: work.identity); return
+                    }
                     self.finish(work, result: .success(file))
                 } catch let error as ChatEncryptedAttachmentReceiveError { self.finish(work, result: .failure(error)) }
                 catch { self.finish(work, result: .failure(.cacheFailure)) }
@@ -394,7 +578,10 @@ final class ChatEncryptedAttachmentReceiver {
     private func finish(_ work: Work, result: Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>) {
         guard workByIdentity[work.identity] === work else { return }
         workByIdentity.removeValue(forKey: work.identity)
-        work.subscribers.values.forEach { deliver(result, to: $0) }
+        let delivered: Result<ChatAuthenticatedAttachmentFile, ChatEncryptedAttachmentReceiveError>
+        if work.identity.route != .automaticFile, case .success(let file) = result { delivered = .success(file.leased()) }
+        else { delivered = result }
+        work.subscribers.values.forEach { deliver(delivered, to: $0) }
     }
     private func paths(_ descriptor: ChatEncryptedAttachmentDescriptor) -> (file: URL, record: URL) {
         let suffix = descriptor.fileExtension == "json" ? ".payload.json" : "." + descriptor.fileExtension
@@ -418,6 +605,13 @@ final class ChatEncryptedAttachmentReceiver {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.record.path)
             return ChatAuthenticatedAttachmentFile(fileURL: path.file, byteCount: record.bytes, plaintextSHA256: digest, cacheIdentity: descriptor.cacheIdentity)
         } catch { removeCache(descriptor); return nil }
+    }
+    private func writeTransient(_ plaintext: Data, descriptor: ChatEncryptedAttachmentDescriptor) throws -> ChatAuthenticatedAttachmentFile {
+        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var directory = temporaryDirectory; var values = URLResourceValues(); values.isExcludedFromBackup = true; try directory.setResourceValues(values)
+        let file = temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(descriptor.fileExtension)
+        try plaintext.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return ChatAuthenticatedAttachmentFile(fileURL: file, byteCount: plaintext.count, plaintextSHA256: ChatEncryptedAttachmentDescriptor.sha256(plaintext), cacheIdentity: descriptor.cacheIdentity)
     }
     private func writeCache(_ plaintext: Data, descriptor: ChatEncryptedAttachmentDescriptor) throws -> ChatAuthenticatedAttachmentFile {
         let path = paths(descriptor)

@@ -59,18 +59,118 @@ final class ChatEncryptedAttachmentReceiverTests: XCTestCase {
         }
         return file
     }
+    func testDisabledCacheReturnsTemporaryFilesButNeverKeepsManagedCopies() throws {
+        let suite = "DisabledMediaCacheTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = DataStoragePreferences(defaults: defaults)
+        prefs.maximumBytes = 0
+        let temporary = directory.appendingPathComponent("temporary", isDirectory: true)
+        receiver = ChatEncryptedAttachmentReceiver(session: session, cacheDirectory: directory, cachePreferences: prefs, temporaryDirectory: temporary)
+        let first = try XCTUnwrap(validFile(descriptor()))
+        XCTAssertEqual(try Data(contentsOf: first.fileURL), plaintext)
+        XCTAssertTrue(first.fileURL.path.hasPrefix(temporary.path + "/"))
+        XCTAssertEqual(try DataStorageFileCache(directory: directory).inventory().totalBytes, 0)
+        _ = try XCTUnwrap(validFile(descriptor()))
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 2)
+    }
+
+    func testAutomaticPlainFileIsCachedAndReusedWithoutAnotherRequest() throws {
+        let payload = Data("plain media contents".utf8)
+        EncryptedAttachmentURLProtocol.reset(data: payload)
+        receiver = ChatEncryptedAttachmentReceiver(session: session, cacheDirectory: directory, resolveAutomaticFileURL: { url, _ in url })
+        let url = try XCTUnwrap(URL(string: "https://encrypted.example.test/music.mp3"))
+        let descriptor = ChatEncryptedAttachmentDescriptor(metadata: ["name": "music.mp3", "media-type": "audio/mpeg", "size": payload.count], url: url, owner: "owner@example.test", referenceIdentity: "plain-1")
+        XCTAssertEqual(descriptor.state, .plaintext)
+        let preload = expectation(description: "Preload")
+        var original: URL?
+        tasks.append(receiver.receiveAutomaticPlainFile(descriptor) { result in
+            original = try? result.get().fileURL
+            preload.fulfill()
+        })
+        wait(for: [preload], timeout: 3)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(original)), payload)
+        let cached = expectation(description: "Read cache")
+        tasks.append(receiver.receiveCachedPlainFile(descriptor) { result in
+            XCTAssertEqual(try? Data(contentsOf: result.get().fileURL), payload)
+            cached.fulfill()
+        })
+        wait(for: [cached], timeout: 3)
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 1)
+        XCTAssertEqual(try DataStorageFileCache(directory: directory).inventory().bytes[.audio], Int64(payload.count))
+    }
+
+    func testPlainVoicePlaybackReusesAutomaticallyDownloadedFile() throws {
+        let payload = Data("voice bytes".utf8)
+        EncryptedAttachmentURLProtocol.reset(data: payload)
+        receiver = ChatEncryptedAttachmentReceiver(session: session, cacheDirectory: directory, resolveAutomaticFileURL: { url, _ in url })
+        let url = try XCTUnwrap(URL(string: "https://encrypted.example.test/voice.ogg"))
+        let reference = MessageReferenceStorageItem()
+        reference.primary = "voice-preloaded"
+        reference.owner = "owner@example.test"
+        reference.jid = "peer@example.test"
+        reference.kind = .voice
+        reference.url = url.absoluteString
+        reference.metadata = ["name": "voice.ogg", "media-type": "audio/ogg", "size": payload.count]
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(reference, update: .modified) }
+        let plain = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: url, owner: reference.owner, referenceIdentity: reference.primary)
+        let preloaded = expectation(description: "Preloaded voice")
+        tasks.append(receiver.receiveAutomaticPlainFile(plain) { result in
+            if case .failure = result { XCTFail("Expected downloaded voice") }
+            preloaded.fulfill()
+        })
+        wait(for: [preloaded], timeout: 3)
+        let downloader = URLSessionVoiceMessageDownloader(attachmentReceiver: receiver) { cached, _ in
+            XCTAssertEqual(try Data(contentsOf: cached), payload)
+            return VoiceMessageDownloadedFile(decodedURL: cached, duration: 1, pcm: [])
+        }
+        let voice = VoiceMessageDescriptor(referencePrimary: reference.primary, containerMessagePrimary: "message", remoteURL: url, decodedURL: nil, duration: 0, downloaded: false, pcm: [], sentDate: Date(), owner: reference.owner)
+        let done = expectation(description: "Voice playback uses cache")
+        let task = downloader.download(voice, progress: { _ in }) { result in
+            if case .failure = result { XCTFail("Expected cached voice") }
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 3)
+        withExtendedLifetime(task) {}
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 1)
+    }
+
+    func testCorruptPlainCacheIsNeverReturnedAndDoesNotTriggerNetwork() throws {
+        let payload = Data("original".utf8)
+        EncryptedAttachmentURLProtocol.reset(data: payload)
+        receiver = ChatEncryptedAttachmentReceiver(session: session, cacheDirectory: directory, resolveAutomaticFileURL: { url, _ in url })
+        let descriptor = ChatEncryptedAttachmentDescriptor(metadata: ["name": "movie.mp4", "size": payload.count], url: URL(string: "https://encrypted.example.test/movie")!, owner: "owner@example.test", referenceIdentity: "plain-2")
+        let preload = expectation(description: "Preload")
+        var cachedURL: URL?
+        tasks.append(receiver.receiveAutomaticPlainFile(descriptor) { result in cachedURL = try? result.get().fileURL; preload.fulfill() })
+        wait(for: [preload], timeout: 3)
+        try Data("modified".utf8).write(to: XCTUnwrap(cachedURL))
+        let check = expectation(description: "Reject damaged cache")
+        tasks.append(receiver.receiveCachedPlainFile(descriptor) { result in
+            guard case .failure = result else { XCTFail("Damaged file was returned"); check.fulfill(); return }
+            check.fulfill()
+        })
+        wait(for: [check], timeout: 3)
+        XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 1)
+    }
+
     func testJSONAttachmentDoesNotOverwriteItsCacheAuthenticationRecord() throws {
         let value = descriptor(["name": "data.json", "media-type": "application/json"])
-        let first = try XCTUnwrap(validFile(value))
-        XCTAssertEqual(first.fileURL.pathExtension, "json")
-        XCTAssertEqual(try Data(contentsOf: first.fileURL), plaintext)
-        let second = try XCTUnwrap(validFile(value))
-        XCTAssertEqual(try Data(contentsOf: second.fileURL), plaintext)
+        var first: ChatAuthenticatedAttachmentFile? = try XCTUnwrap(validFile(value))
+        let fileURL = try XCTUnwrap(first?.fileURL)
+        XCTAssertEqual(fileURL.pathExtension, "json")
+        XCTAssertEqual(try Data(contentsOf: fileURL), plaintext)
+        var second: ChatAuthenticatedAttachmentFile? = try XCTUnwrap(validFile(value))
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(second?.fileURL)), plaintext)
         XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 1)
         let cache = DataStorageFileCache(directory: directory)
         XCTAssertEqual(try cache.inventory().bytes[.document], Int64(plaintext.count))
         try cache.clear(.document)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: first.fileURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        first = nil
+        second = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
     func testIndependentAES128GCMVectorReturnsVerifiedOriginalBytesAndHash() throws {

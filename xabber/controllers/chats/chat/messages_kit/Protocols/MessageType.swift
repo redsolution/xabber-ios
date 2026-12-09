@@ -166,8 +166,9 @@ class VideoAttachment {
     var isSensitive: Bool
     var isSensitiveRevealed: Bool
     var encryptedAttachment: ChatEncryptedAttachmentDescriptor?
+    var downloadDescriptor: ChatEncryptedAttachmentDescriptor?
     
-    init(primary: String, url: URL?, size: CGSize, previewUrl: URL? = nil, duration: Double, downloaded: Bool, isSensitive: Bool = false, isSensitiveRevealed: Bool = false, encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil) {
+    init(primary: String, url: URL?, size: CGSize, previewUrl: URL? = nil, duration: Double, downloaded: Bool, isSensitive: Bool = false, isSensitiveRevealed: Bool = false, encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil, downloadDescriptor: ChatEncryptedAttachmentDescriptor? = nil) {
         self.primary = primary
         self.url = url
         self.size = size
@@ -177,6 +178,7 @@ class VideoAttachment {
         self.isSensitive = isSensitive
         self.isSensitiveRevealed = isSensitiveRevealed
         self.encryptedAttachment = encryptedAttachment
+        self.downloadDescriptor = downloadDescriptor ?? encryptedAttachment
     }
 }
 
@@ -279,6 +281,7 @@ final class FileAttachment {
     let downloaded: Bool
     let presentation: ChatFileAttachmentPresentation
     let encryptedAttachment: ChatEncryptedAttachmentDescriptor?
+    let downloadDescriptor: ChatEncryptedAttachmentDescriptor?
 
     init(
         primary: String,
@@ -287,7 +290,8 @@ final class FileAttachment {
         name: String,
         mimeType: String? = nil,
         downloaded: Bool,
-        encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil
+        encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil,
+        downloadDescriptor: ChatEncryptedAttachmentDescriptor? = nil
     ) {
         self.primary = primary
         self.url = url
@@ -295,6 +299,7 @@ final class FileAttachment {
         self.name = name
         self.downloaded = downloaded
         self.encryptedAttachment = encryptedAttachment
+        self.downloadDescriptor = downloadDescriptor ?? encryptedAttachment
         self.presentation = ChatFileAttachmentPresentation(
             name: name,
             size: size,
@@ -330,9 +335,10 @@ class AudioAttachment {
     var downloaded: Bool
     var pcm: [Float]
     var encryptedAttachment: ChatEncryptedAttachmentDescriptor?
+    var downloadDescriptor: ChatEncryptedAttachmentDescriptor?
     
     
-    init(primary: String, url: URL?, size: Double, name: String, duration: Double, downloaded: Bool, pcm: [Float], encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil) {
+    init(primary: String, url: URL?, size: Double, name: String, duration: Double, downloaded: Bool, pcm: [Float], encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil, downloadDescriptor: ChatEncryptedAttachmentDescriptor? = nil) {
         self.primary = primary
         self.url = url
         self.size = size
@@ -341,6 +347,7 @@ class AudioAttachment {
         self.downloaded = downloaded
         self.pcm = pcm
         self.encryptedAttachment = encryptedAttachment
+        self.downloadDescriptor = downloadDescriptor ?? encryptedAttachment
     }
     
     var prettySize: String {

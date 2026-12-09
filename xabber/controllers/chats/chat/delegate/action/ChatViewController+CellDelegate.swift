@@ -28,6 +28,7 @@ import AVFoundation
 import Alamofire
 import MapKit
 import QuickLook
+import ObjectiveC
 import XMPPFramework
 import ObjectiveC
 
@@ -102,6 +103,14 @@ enum BotKeyboardInlineSelection {
     }
 }
 
+enum DataStorageViewerLeases {
+    private static var associationKey: UInt8 = 0
+    static func attach(to controller: UIViewController, urls: [URL]) {
+        let leases = urls.filter(\.isFileURL).map { DataStorageFileLease(fileURL: $0) }
+        objc_setAssociatedObject(controller, &associationKey, leases, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+}
+
 private struct ChatBoundMediaReference {
     let primary: String
     let descriptor: ChatEncryptedAttachmentDescriptor
@@ -149,8 +158,13 @@ extension ChatViewController {
                     (reference.downloadUrl == url || reference.localFileUrl == url || reference.decodedUrl == url)
             }
             guard matches.count == 1, let reference = matches.first else { return nil }
-            let descriptor = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
-            return ChatBoundMediaReference(primary: reference.primary, descriptor: descriptor)
+            let original = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+            if original.state == .plaintext, (reference.metadata?["media-type"] as? String)?.isEmpty != false, !reference.mimeType.isEmpty {
+                var enriched = reference.metadata ?? [:]; enriched["media-type"] = reference.mimeType
+                let descriptor = ChatEncryptedAttachmentDescriptor(metadata: enriched, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+                return ChatBoundMediaReference(primary: reference.primary, descriptor: descriptor)
+            }
+            return ChatBoundMediaReference(primary: reference.primary, descriptor: original)
         } catch { return nil }
     }
 
@@ -172,24 +186,40 @@ extension ChatViewController {
             }
         }
         var resolved: [URL?] = requested.map { $0 }
+        var resolvedLeases: [DataStorageFileLease] = []
         var remaining = bindings.filter { $0.descriptor.requiresAuthentication }.count
         guard remaining > 0 else {
-            if kind == .video, !url.isFileURL, PrivacyProxyMediaRouter.shared.restrictsRedirects(owner: capturedOwner) {
-                mediaDownloadTask = Task { [weak self] in
-                    do {
-                        let local = try await PrivacyProxyMediaRouter.shared.download(url, owner: capturedOwner)
-                        guard let self, !Task.isCancelled, current(self) else { return }
-                        self.mediaDownloadTask = nil
-                        self.presentBoundMedia(kind: kind, urls: [local], url: local, referencePrimary: bindings[selectedIndex].primary)
-                    } catch {
-                        guard let self, !Task.isCancelled, current(self) else { return }
-                        self.mediaDownloadTask = nil
-                        self.view.makeToast(L10n.text("chat_attachment_status_file_transfer_unavailable_title", fallback: "File transfer unavailable"))
+            let openNormally: () -> Void = { [weak self] in
+                guard let self, current(self) else { return }
+                if kind == .video, !url.isFileURL, PrivacyProxyMediaRouter.shared.restrictsRedirects(owner: capturedOwner) {
+                    self.mediaDownloadTask = Task { [weak self] in
+                        do {
+                            let local = try await PrivacyProxyMediaRouter.shared.download(url, owner: capturedOwner)
+                            guard let self, !Task.isCancelled, current(self) else { return }
+                            self.mediaDownloadTask = nil
+                            self.presentBoundMedia(kind: kind, urls: [local], url: local, referencePrimary: bindings[selectedIndex].primary)
+                        } catch {
+                            guard let self, !Task.isCancelled, current(self) else { return }
+                            self.mediaDownloadTask = nil
+                            self.view.makeToast(L10n.text("chat_attachment_status_file_transfer_unavailable_title", fallback: "File transfer unavailable"))
+                        }
                     }
+                } else {
+                    self.presentBoundMedia(kind: kind, urls: requested, url: url, referencePrimary: bindings[selectedIndex].primary)
                 }
-            } else {
-                presentBoundMedia(kind: kind, urls: requested, url: url, referencePrimary: bindings[selectedIndex].primary)
             }
+            let selected = bindings[selectedIndex]
+            guard kind != .photo, !url.isFileURL, selected.descriptor.state == .plaintext,
+                  selected.descriptor.sizeInBytes != nil else { openNormally(); return }
+            let completion: (Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) -> Void = { [weak self] result in
+                guard let self, current(self) else { return }
+                self.mediaOpenTasks.removeAll()
+                if case .success(let cached) = result {
+                    self.presentBoundMedia(kind: kind, urls: [cached.fileURL], url: cached.fileURL, referencePrimary: selected.primary)
+                } else { openNormally() }
+            }
+            let task = mediaPlainCacheReceive?(selected.descriptor, completion) ?? ChatEncryptedAttachmentReceiver.shared.receiveCachedPlainFile(selected.descriptor, completion: completion)
+            if mediaOpenGeneration == generation { mediaOpenTasks.append(task) } else { task.cancel() }
             return
         }
         for (index, binding) in bindings.enumerated() where binding.descriptor.requiresAuthentication {
@@ -200,6 +230,7 @@ extension ChatViewController {
                 switch result {
                 case .success(let file) where file.fileURL.isFileURL && file.cacheIdentity == binding.descriptor.cacheIdentity:
                     resolved[index] = file.fileURL
+                    resolvedLeases.append(DataStorageFileLease(fileURL: file.fileURL))
                 case .failure(.downloadFailed) where kind == .photo && index != selectedIndex:
                     // A neighboring photo may be unavailable without a proxy or consent.
                     resolved[index] = nil
@@ -224,7 +255,9 @@ extension ChatViewController {
                 guard remaining == 0, let selectedURL = resolved[selectedIndex] else { return }
                 self.mediaOpenTasks.removeAll()
                 self.mediaOpenGeneration = UUID()
-                self.presentBoundMedia(kind: kind, urls: resolved.compactMap { $0 }, url: selectedURL, referencePrimary: bindings[selectedIndex].primary)
+                withExtendedLifetime(resolvedLeases) {
+                    self.presentBoundMedia(kind: kind, urls: resolved.compactMap { $0 }, url: selectedURL, referencePrimary: bindings[selectedIndex].primary)
+                }
             }
             let task: ChatEncryptedAttachmentReceiveTask
             if let mediaAttachmentReceive {
@@ -255,6 +288,7 @@ extension ChatViewController {
                 let preview = QLPreviewController()
                 preview.view.accessibilityIdentifier = "chat.media.file.viewer.\(referencePrimary.map { Data($0.utf8).base64EncodedString() } ?? "unbound")"
                 preview.dataSource = self
+                DataStorageViewerLeases.attach(to: preview, urls: [url])
                 present(preview, animated: true)
             } else { openUnencryptedFile(url, referencePrimary: referencePrimary) }
         }
@@ -1121,6 +1155,7 @@ extension ChatViewController: MessageCellDelegate {
         let controller = AVPlayerViewController()
         controller.view.accessibilityIdentifier = "chat.media.video.viewer.\(referencePrimary.map { Data($0.utf8).base64EncodedString() } ?? "unbound")"
         controller.player = player
+        DataStorageViewerLeases.attach(to: controller, urls: [url])
         
         present(controller, animated: true) {
             player.play()
@@ -1134,6 +1169,7 @@ extension ChatViewController: MessageCellDelegate {
         gallery.chatVCDelegate = self
         
         let nvc = UINavigationController(rootViewController: gallery)
+        DataStorageViewerLeases.attach(to: nvc, urls: urls)
         nvc.modalPresentationStyle = .fullScreen
 
         gallery.initialPage = urls.firstIndex(of: url) ?? 0

@@ -54,6 +54,7 @@
 		A32010200000000000000025 /* ChatEncryptedMediaPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32010200000000000000026 /* ChatEncryptedMediaPresentationTests.swift */; };
 		A32010200000000000000023 /* ChatEncryptedAttachmentReceiverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32010200000000000000024 /* ChatEncryptedAttachmentReceiverTests.swift */; };
 		ABCDEF123400000000000001 /* DataStorageSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF123400000000000002 /* DataStorageSettingsTests.swift */; };
+		ABCD20261209000000000001 /* DataStorageControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCD20261209000000000002 /* DataStorageControlsTests.swift */; };
 		ABCDEF123400000000000009 /* DataStorageSettingsViewControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF12340000000000000A /* DataStorageSettingsViewControllerTests.swift */; };
 		ABCDEF123400000000000007 /* DataStorageMediaPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCDEF123400000000000008 /* DataStorageMediaPolicyTests.swift */; };
 		A32010200000000000000021 /* ChatEncryptedAttachmentReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32010200000000000000022 /* ChatEncryptedAttachmentReceiver.swift */; };
@@ -1446,6 +1447,7 @@
 		A32010200000000000000026 /* ChatEncryptedMediaPresentationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatEncryptedMediaPresentationTests.swift"; sourceTree = "<group>"; };
 		A32010200000000000000024 /* ChatEncryptedAttachmentReceiverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatEncryptedAttachmentReceiverTests.swift"; sourceTree = "<group>"; };
 		ABCDEF123400000000000002 /* DataStorageSettingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DataStorageSettingsTests.swift"; sourceTree = "<group>"; };
+		ABCD20261209000000000002 /* DataStorageControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DataStorageControlsTests.swift"; sourceTree = "<group>"; };
 		ABCDEF12340000000000000A /* DataStorageSettingsViewControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DataStorageSettingsViewControllerTests.swift"; sourceTree = "<group>"; };
 		ABCDEF123400000000000008 /* DataStorageMediaPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DataStorageMediaPolicyTests.swift"; sourceTree = "<group>"; };
 		A32010200000000000000022 /* ChatEncryptedAttachmentReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "media/ChatEncryptedAttachmentReceiver.swift"; sourceTree = "<group>"; };
@@ -4821,6 +4823,7 @@
 				A32010200000000000000026 /* ChatEncryptedMediaPresentationTests.swift */,
 				A32010200000000000000024 /* ChatEncryptedAttachmentReceiverTests.swift */,
 				ABCDEF123400000000000002 /* DataStorageSettingsTests.swift */,
+				ABCD20261209000000000002 /* DataStorageControlsTests.swift */,
 				ABCDEF12340000000000000A /* DataStorageSettingsViewControllerTests.swift */,
 				ABCDEF123400000000000008 /* DataStorageMediaPolicyTests.swift */,
 				A32010200000000000000012 /* ReceivedMessageDateAdmissionTests.swift */,
@@ -7403,6 +7406,7 @@
 				A32010200000000000000025 /* ChatEncryptedMediaPresentationTests.swift in Sources */,
 				A32010200000000000000023 /* ChatEncryptedAttachmentReceiverTests.swift in Sources */,
 				ABCDEF123400000000000001 /* DataStorageSettingsTests.swift in Sources */,
+				ABCD20261209000000000001 /* DataStorageControlsTests.swift in Sources */,
 				ABCDEF123400000000000009 /* DataStorageSettingsViewControllerTests.swift in Sources */,
 				ABCDEF123400000000000007 /* DataStorageMediaPolicyTests.swift in Sources */,
 				A32010200000000000000011 /* ReceivedMessageDateAdmissionTests.swift in Sources */,

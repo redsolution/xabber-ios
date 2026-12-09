@@ -381,6 +381,7 @@ class VideoGalleryForChatViewController: BaseMediaGalleryForChatViewController {
         let player = AVPlayer(url: url)
         let controller = AVPlayerViewController()
         controller.player = player
+        DataStorageViewerLeases.attach(to: controller, urls: [url])
         present(controller, animated: true) {
             player.play()
         }

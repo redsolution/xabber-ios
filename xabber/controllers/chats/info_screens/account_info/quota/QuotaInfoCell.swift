@@ -51,7 +51,7 @@ enum QuotaInfoCellPresentation {
     }
 }
 
-private final class CloudStorageQuotaBarView: UIView {
+final class CloudStorageQuotaBarView: UIView {
     private var usage: [CloudStorageOverviewCategory: Int] = [:]
     private var quotaBytes = 0
 

@@ -632,7 +632,9 @@ final class KingfisherChatThumbnailLoader: ChatThumbnailLoading {
                         .provider(Kingfisher.LocalFileImageDataProvider(fileURL: file.fileURL, cacheKey: request.cacheKey)),
                         request: request,
                         token: token,
-                        completion: completion
+                        completion: { result in
+                            withExtendedLifetime(file) { completion(result) }
+                        }
                     )
                 case .failure(.downloadFailed):
                     completion(.failure(.loadFailed))
@@ -689,6 +691,7 @@ final class KingfisherChatThumbnailLoader: ChatThumbnailLoading {
             .scaleFactor(CGFloat(request.scale)),
             .waitForCache
         ]
+        if DataStoragePreferences.shared.maximumBytes == 0 { options.append(.cacheMemoryOnly) }
         if case .network = source {
             if request.cacheOnly { options.append(.onlyFromCache) }
             let modifier = PrivacyProxyImageRequestModifier(

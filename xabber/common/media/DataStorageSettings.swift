@@ -14,6 +14,10 @@ enum DataStorageChatKind: String, CaseIterable {
     }
 }
 
+enum DataStorageDownloadKind: String, CaseIterable {
+    case voice, audio, video, file
+}
+
 final class DataStoragePreferences {
     static let shared = DataStoragePreferences(defaults: .standard)
     static let anySizeMegabytes = 1_048_576
@@ -29,13 +33,27 @@ final class DataStoragePreferences {
         get { number("keep", default: 30, choices: [0, 7, 30]) }
         set { if [0, 7, 30].contains(newValue) { defaults.set(newValue, forKey: prefix + "keep") } }
     }
+    static let cacheStepBytes: Int64 = 500_000_000
+    static let maximumCacheSteps = 20
     var maximumBytes: Int64 {
-        get { Int64(number("maximumMB", default: 5120, choices: [0, 1024, 5120, 20480])) * 1_048_576 }
-        set {
-            let mb = newValue / 1_048_576
-            if newValue >= 0, newValue % 1_048_576 == 0, [0, 1024, 5120, 20480].contains(mb) {
-                defaults.set(Int(mb), forKey: prefix + "maximumMB")
+        get {
+            let key = prefix + "maximumBytes.v2"
+            if let stored = defaults.object(forKey: key) as? NSNumber {
+                let value = stored.int64Value
+                if value >= 0, value <= Self.cacheStepBytes * Int64(Self.maximumCacheSteps), value % Self.cacheStepBytes == 0 { return value }
             }
+            // Legacy zero meant unlimited, not disabled. Keep it enabled on migration.
+            if let legacy = defaults.object(forKey: prefix + "maximumMB") as? Int {
+                if legacy == 0 { return Self.cacheStepBytes * Int64(Self.maximumCacheSteps) }
+                let steps = min(Self.maximumCacheSteps, max(1, Int((Double(legacy) / 512).rounded())))
+                return Int64(steps) * Self.cacheStepBytes
+            }
+            return 5_000_000_000
+        }
+        set {
+            guard newValue >= 0, newValue <= Self.cacheStepBytes * Int64(Self.maximumCacheSteps), newValue % Self.cacheStepBytes == 0 else { return }
+            defaults.set(newValue, forKey: prefix + "maximumBytes.v2")
+            notifyDownloadPolicyChanged()
         }
     }
     func photos(_ kind: DataStorageChatKind) -> Bool {
@@ -44,6 +62,15 @@ final class DataStoragePreferences {
     }
     func setPhotos(_ value: Bool, for kind: DataStorageChatKind) {
         defaults.set(value, forKey: prefix + "photos." + kind.rawValue)
+        notifyDownloadPolicyChanged()
+    }
+    func enabled(_ media: DataStorageDownloadKind, for kind: DataStorageChatKind) -> Bool {
+        let key = prefix + "enabled." + kind.rawValue + "." + media.rawValue
+        guard defaults.object(forKey: key) != nil else { return media == .video || media == .file }
+        return defaults.bool(forKey: key)
+    }
+    func setEnabled(_ enabled: Bool, _ media: DataStorageDownloadKind, for kind: DataStorageChatKind) {
+        defaults.set(enabled, forKey: prefix + "enabled." + kind.rawValue + "." + media.rawValue)
         notifyDownloadPolicyChanged()
     }
     func preloadMegabytes(_ kind: DataStorageChatKind) -> Int {
@@ -83,6 +110,40 @@ enum DataStorageFileKind: String, CaseIterable, Codable {
 struct DataStorageCacheInventory {
     var bytes: [DataStorageFileKind: Int64] = [:]
     var totalBytes: Int64 { bytes.values.reduce(0, +) }
+}
+
+/// Keeps a file available while a viewer or player holds it. Cache deletion is
+/// deferred until the final lease ends, so disabling the cache cannot break an open file.
+final class DataStorageFileLease {
+    private static let lock = NSLock()
+    private static var counts: [URL: Int] = [:]
+    private static var pending: [URL: URL] = [:]
+    private let fileURL: URL
+    init(fileURL: URL) {
+        self.fileURL = fileURL.standardizedFileURL
+        Self.lock.lock(); Self.counts[self.fileURL, default: 0] += 1; Self.lock.unlock()
+    }
+    static func deferRemoval(file: URL, record: URL) -> Bool {
+        let file = file.standardizedFileURL
+        lock.lock(); defer { lock.unlock() }
+        guard (counts[file] ?? 0) > 0 else { return false }
+        pending[file] = record
+        return true
+    }
+    deinit {
+        Self.lock.lock()
+        let count = (Self.counts[fileURL] ?? 1) - 1
+        var record: URL?
+        if count <= 0 {
+            Self.counts.removeValue(forKey: fileURL)
+            record = Self.pending.removeValue(forKey: fileURL)
+        } else { Self.counts[fileURL] = count }
+        Self.lock.unlock()
+        if let record {
+            try? FileManager.default.removeItem(at: fileURL)
+            try? FileManager.default.removeItem(at: record)
+        }
+    }
 }
 
 /// Must be used on the receiver's serial queue. Only paired, regular files
@@ -137,6 +198,10 @@ struct DataStorageFileCache {
     }
     func prune(keepDays: Int, maximumBytes: Int64, excluding identity: String? = nil, now: Date = Date()) throws {
         var remaining = try entries().sorted { $0.lastUse < $1.lastUse }
+        if maximumBytes == 0 {
+            for entry in remaining { try remove(entry) }
+            return
+        }
         if keepDays > 0 {
             let cutoff = now.addingTimeInterval(-Double(keepDays) * 86400)
             for entry in remaining where entry.identity != identity && entry.lastUse < cutoff { try remove(entry) }
@@ -151,6 +216,7 @@ struct DataStorageFileCache {
         }
     }
     private func remove(_ entry: Entry) throws {
+        if DataStorageFileLease.deferRemoval(file: entry.file, record: entry.record) { return }
         try manager.removeItem(at: entry.file)
         try manager.removeItem(at: entry.record)
     }
@@ -159,6 +225,12 @@ struct DataStorageFileCache {
 enum DataStorageMediaPolicy {
     static func automaticallyLoadPhotos(enabled: Bool, outgoing: Bool, local: Bool) -> Bool {
         enabled || outgoing || local
+    }
+    static func shouldPreload(media: DataStorageDownloadKind, kind: DataStorageChatKind, preferences: DataStoragePreferences, bytes: Int?) -> Bool {
+        guard preferences.enabled(media, for: kind), let bytes, bytes >= 0 else { return false }
+        let limitMB = preferences.preloadMegabytes(kind)
+        guard limitMB > 0 else { return false }
+        return limitMB == DataStoragePreferences.anySizeMegabytes || Int64(bytes) <= Int64(limitMB) * 1_048_576
     }
     static func shouldPreload(encrypted: Bool, bytes: Int?, limitMB: Int) -> Bool {
         guard encrypted, let bytes, bytes >= 0, limitMB > 0 else { return false }
@@ -174,10 +246,13 @@ final class DataStorageFilePreloader {
     private var finished: Set<String> = []
     private let receiver: ChatEncryptedAttachmentReceiver
     init(receiver: ChatEncryptedAttachmentReceiver = .shared) { self.receiver = receiver }
+    private func key(_ descriptor: ChatEncryptedAttachmentDescriptor) -> String {
+        "\(descriptor.state):\(descriptor.owner):\(descriptor.referenceIdentity):\(descriptor.cacheIdentity)"
+    }
     func enqueue(_ descriptors: [ChatEncryptedAttachmentDescriptor], limitMB: Int) {
-        for descriptor in descriptors where DataStorageMediaPolicy.shouldPreload(encrypted: descriptor.state == .encrypted, bytes: descriptor.sizeInBytes, limitMB: limitMB) {
-            let id = descriptor.cacheIdentity
-            guard !finished.contains(id), active[id] == nil, !queued.contains(where: { $0.cacheIdentity == id }), queued.count < 32 else { continue }
+        for descriptor in descriptors where descriptor.state != .invalid && DataStorageMediaPolicy.shouldPreload(encrypted: true, bytes: descriptor.sizeInBytes, limitMB: limitMB) {
+            let id = key(descriptor)
+            guard !finished.contains(id), active[id] == nil, !queued.contains(where: { key($0) == id }), queued.count < 32 else { continue }
             queued.append(descriptor)
         }
         drain()
@@ -191,14 +266,24 @@ final class DataStorageFilePreloader {
     private func drain() {
         while active.count < 2, !queued.isEmpty {
             let descriptor = queued.removeFirst()
-            let id = descriptor.cacheIdentity
-            let task = receiver.receiveAutomaticFile(descriptor) { [weak self] result in
+            let id = key(descriptor)
+            let finish: (Bool) -> Void = { [weak self] success in
                 guard let self, self.active.removeValue(forKey: id) != nil else { return }
-                if case .success = result {
+                if success {
                     if self.finished.count >= 512 { self.finished.removeAll() }
                     self.finished.insert(id)
                 }
                 self.drain()
+            }
+            let task: ChatEncryptedAttachmentReceiveTask
+            if descriptor.state == .encrypted {
+                task = receiver.receiveAutomaticFile(descriptor) { result in
+                    if case .success = result { finish(true) } else { finish(false) }
+                }
+            } else {
+                task = receiver.receiveAutomaticPlainFile(descriptor) { result in
+                    if case .success = result { finish(true) } else { finish(false) }
+                }
             }
             active[id] = task
         }

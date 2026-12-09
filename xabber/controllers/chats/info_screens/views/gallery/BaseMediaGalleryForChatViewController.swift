@@ -218,6 +218,7 @@ class BaseMediaGalleryForChatViewController: SimpleBaseViewController {
         var remaining = descriptors.filter(\.requiresAuthentication).count
         guard remaining > 0 else { completion(resolved.compactMap { $0 }, selectedURL); return }
         var completed = Set<Int>()
+        var resolvedLeases: [DataStorageFileLease] = []
         for (index, descriptor) in descriptors.enumerated() where descriptor.requiresAuthentication {
             guard galleryMediaGeneration == generation else { break }
             let isImage = items[index].kind == .image
@@ -229,6 +230,7 @@ class BaseMediaGalleryForChatViewController: SimpleBaseViewController {
                     guard file.fileURL.isFileURL, FileManager.default.fileExists(atPath: file.fileURL.path),
                           file.cacheIdentity == descriptor.cacheIdentity else { self.cancelGalleryMediaOpening(); return }
                     resolved[index] = file.fileURL
+                    resolvedLeases.append(DataStorageFileLease(fileURL: file.fileURL))
                 case .failure(.downloadFailed) where isImage && index != selected:
                     resolved[index] = nil
                 case .failure(.downloadFailed) where isImage:
@@ -246,7 +248,7 @@ class BaseMediaGalleryForChatViewController: SimpleBaseViewController {
                 guard remaining == 0, let selectedURL = resolved[selected] else { return }
                 self.galleryMediaTasks.removeAll()
                 self.galleryMediaGeneration = UUID()
-                completion(resolved.compactMap { $0 }, selectedURL)
+                withExtendedLifetime(resolvedLeases) { completion(resolved.compactMap { $0 }, selectedURL) }
             }
             let task: ChatEncryptedAttachmentReceiveTask
             if let galleryAttachmentReceive {

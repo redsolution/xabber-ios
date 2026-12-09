@@ -8,7 +8,7 @@ final class DataStorageSettingsTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = DataStoragePreferences(defaults: defaults)
         XCTAssertEqual(settings.keepDays, 30)
-        XCTAssertEqual(settings.maximumBytes, 5 * 1024 * 1024 * 1024)
+        XCTAssertEqual(settings.maximumBytes, 5_000_000_000)
         XCTAssertTrue(settings.photos(.privateChat))
         XCTAssertEqual(settings.preloadMegabytes(.privateChat), 10)
         XCTAssertEqual(settings.preloadMegabytes(.group), 0)
@@ -19,6 +19,53 @@ final class DataStorageSettingsTests: XCTestCase {
         XCTAssertFalse(reloaded.photos(.group))
         XCTAssertTrue(reloaded.photos(.privateChat))
         XCTAssertEqual(reloaded.preloadMegabytes(.group), 100)
+    }
+
+    func testCacheLimitUsesHalfGigabyteStepsAndMigratesLegacyUnlimitedSafely() throws {
+        let suite = "DataStorageLimitsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(0, forKey: "data-storage.v1.maximumMB")
+        let settings = DataStoragePreferences(defaults: defaults)
+        XCTAssertEqual(settings.maximumBytes, 10_000_000_000)
+        settings.maximumBytes = 500_000_000
+        XCTAssertEqual(DataStoragePreferences(defaults: defaults).maximumBytes, 500_000_000)
+        settings.maximumBytes = 750_000_000
+        XCTAssertEqual(settings.maximumBytes, 500_000_000)
+        settings.maximumBytes = 0
+        XCTAssertEqual(DataStoragePreferences(defaults: defaults).maximumBytes, 0)
+        settings.maximumBytes = 10_500_000_000
+        XCTAssertEqual(settings.maximumBytes, 0)
+    }
+
+    func testDisabledCachePrunesAllManagedFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = String(repeating: "a", count: 64)
+        try Data("file".utf8).write(to: root.appendingPathComponent(identity + ".jpg"))
+        try Data("{}".utf8).write(to: root.appendingPathComponent(identity + ".json"))
+        let cache = DataStorageFileCache(directory: root)
+        try cache.prune(keepDays: 0, maximumBytes: 0)
+        XCTAssertEqual(try cache.inventory().totalBytes, 0)
+    }
+
+    func testDisablingCacheDefersDeletingAnOpenFileUntilItCloses() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = String(repeating: "d", count: 64)
+        let file = root.appendingPathComponent(id + ".mp4")
+        let record = root.appendingPathComponent(id + ".json")
+        try Data("video".utf8).write(to: file)
+        try Data("{}".utf8).write(to: record)
+        var lease: DataStorageFileLease? = DataStorageFileLease(fileURL: file)
+        XCTAssertNotNil(lease)
+        try DataStorageFileCache(directory: root).prune(keepDays: 0, maximumBytes: 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        lease = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
     }
 
     func testMediaTypeTakesPriorityOverFilenameExtension() {

@@ -128308,6 +128308,170 @@
           }
         }
       }
+    },
+    "settings__data_storage__audio_files": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الملفات الصوتية"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio files"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivos de audio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fichiers audio"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аудиофайлы"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频文件"
+          }
+        }
+      }
+    },
+    "settings__data_storage__maximum_file_size": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الحد الأقصى لحجم الملف"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Maximum file size"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tamaño máximo del archivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Taille maximale des fichiers"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Максимальный размер файла"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件大小上限"
+          }
+        }
+      }
+    },
+    "settings__data_storage__cache_explanation_v2": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نسخ الملفات على هذا الجهاز. لا تُحذف الرسائل والمفاتيح والملفات على الخادم. لا تُحتسب الصور المصغرة وذاكرات النظام المؤقتة الأخرى."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copias de archivos en este dispositivo. No se eliminan mensajes, claves ni archivos del servidor. No se incluyen miniaturas ni otras cachés del sistema."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copies de fichiers sur cet appareil. Les messages, clés et fichiers sur le serveur ne sont pas supprimés. Les miniatures et autres caches système ne sont pas inclus."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копии файлов на этом устройстве. Сообщения, ключи и файлы на сервере не удаляются. Миниатюры изображений и другие системные кэши не учитываются."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备上的文件副本。不会删除服务器上的消息、密钥和文件。不包括图片缩略图和其他系统缓存。"
+          }
+        }
+      }
+    },
+    "settings__data_storage__preload_limit_note_v2": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تُنزل الملفات ذات الحجم غير المعروف عند فتحها. يقتصر التنزيل التلقائي على 512 ميغابايت."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files with unknown size are downloaded when opened. Automatic downloads are limited to 512 MB."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los archivos de tamaño desconocido se descargan al abrirlos. La descarga automática está limitada a 512 MB."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les fichiers de taille inconnue sont téléchargés à leur ouverture. Les téléchargements automatiques sont limités à 512 Mo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы неизвестного размера загружаются при открытии. Ограничение для автозагрузки — 512 МБ."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大小未知的文件将在打开时下载。自动下载上限为 512 MB。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
