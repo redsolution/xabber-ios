@@ -640,7 +640,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
     }
 
-    func testCompactChatReturnClearsSelectedChatRow() throws {
+    func testAppearingChatListClearsSelectedChatRow() throws {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
         let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
@@ -655,7 +655,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
         XCTAssertTrue(controller.isSelectedChat(item))
 
-        controller.clearSelectedChatSelectionOnReturnIfNeeded(route: .currentNavigationPush, animated: false)
+        controller.viewWillAppear(false)
 
         XCTAssertNil(controller.tableView.indexPathForSelectedRow)
         XCTAssertFalse(controller.isSelectedChat(item))
@@ -700,7 +700,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(firstCell.backgroundColor, .systemBackground)
     }
 
-    func testSplitDetailChatReturnKeepsSelectedChatRow() {
+    func testDisappearingChatListClearsSelectedChatRow() throws {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
         let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
@@ -711,11 +711,14 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         controller.tableView.reloadData()
         controller.view.layoutIfNeeded()
         controller.setSelectedChat(jid: item.jid, owner: item.owner, conversationType: item.conversationType, animated: false)
+        let cell = try XCTUnwrap(controller.tableView.cellForRow(at: indexPath) as? ChatListTableViewCell)
+        XCTAssertNotEqual(cell.backgroundColor, .systemBackground)
 
-        controller.clearSelectedChatSelectionOnReturnIfNeeded(route: .splitDetailReplacement, animated: false)
+        controller.viewWillDisappear(false)
 
-        XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
-        XCTAssertTrue(controller.isSelectedChat(item))
+        XCTAssertNil(controller.tableView.indexPathForSelectedRow)
+        XCTAssertFalse(controller.isSelectedChat(item))
+        XCTAssertEqual(cell.backgroundColor, .systemBackground)
     }
 
     func testApplyReplacementUpdatesExecutesImmediately() {

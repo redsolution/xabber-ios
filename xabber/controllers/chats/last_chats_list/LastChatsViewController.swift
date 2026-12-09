@@ -263,12 +263,6 @@ enum LastChatsTableStylePolicy {
     }
 }
 
-enum LastChatsSelectionReturnPolicy {
-    static func shouldClearSelectedChat(route: StackedNavigationRoute) -> Bool {
-        route == .currentNavigationPush
-    }
-}
-
 struct LastChatsNavigationSingleFlightCoordinator {
     /// Give the destination time to report a committed frame or cancel its own
     /// preparation before the source retires the navigation token.
@@ -3622,16 +3616,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         reconfigureVisibleRow(at: selectedIndexPath)
     }
 
-    internal final func clearSelectedChatSelectionOnReturnIfNeeded(
-        route: StackedNavigationRoute,
-        animated: Bool
-    ) {
-        guard LastChatsSelectionReturnPolicy.shouldClearSelectedChat(route: route) else {
-            return
-        }
-        clearSelectedChatSelection(animated: animated)
-    }
-
     internal final func clearSelectedChatSelection(animated: Bool) {
         let selectedIndexPath = selectedChatIdentity.flatMap {
             Self.indexPathForChat($0, in: datasourceSections)
@@ -6573,6 +6557,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        clearSelectedChatSelection(animated: false)
         prepareStartupRecentsFirstFrame()
         ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
         configureChatBackground()
@@ -6614,13 +6599,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             )
         cancelPendingBottomSearchDismissalAfterCancelledRoute()
         updateTitle(filter.value)
-        UIView.performWithoutAnimation {
-            syncSelectedChatSelection()
-        }
-        clearSelectedChatSelectionOnReturnIfNeeded(
-            route: stackedNavigationRoute(for: self),
-            animated: true
-        )
         NotifyManager.shared.setLastChats(displayed: true)
         if !chatNavigationReconciliationOwnsLifecycleRetry {
             retryPendingMessageNotificationRouteOnLifecycleStability()
@@ -6662,6 +6640,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        clearSelectedChatSelection(animated: false)
         botMiniAppScopeLease.invalidate()
         botMiniAppLaunchTracker.cancelAll()
         markChatNavigationPresenterWillDisappear()
