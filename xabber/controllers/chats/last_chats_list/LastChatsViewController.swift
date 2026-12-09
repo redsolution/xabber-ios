@@ -3601,6 +3601,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         animated: Bool = false,
         scrollPosition: UITableView.ScrollPosition = .none
     ) {
+        guard !isShowingSearchResults else { return }
+
         let selectedIndexPath = selectedChatIdentity.flatMap {
             Self.indexPathForChat($0, in: datasourceSections)
         }
@@ -3986,7 +3988,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let shouldShow = Self.shouldShowEmptyState(
             filter: filter.value,
             isLoading: showSkeleton.value,
-            isSearchActive: isSearchActive ?? searchController.isActive,
+            isSearchActive: isSearchActive ?? (bottomSearchHostView.isExpanded || searchController.isActive),
             datasourceIsEmpty: datasource.isEmpty
         )
 
@@ -5432,7 +5434,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             effectiveReconfigures = reconfigures
         }
 
-        guard reloads.isNotEmpty || effectiveReconfigures.isNotEmpty else { return }
+        guard reloads.isNotEmpty || effectiveReconfigures.isNotEmpty,
+              !isShowingSearchResults,
+              tableMatchesSectionCounts(newSections) else { return }
 
         UIView.performWithoutAnimation {
             if reloads.isNotEmpty {
@@ -5444,6 +5448,13 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
     }
 
+    private func tableMatchesSectionCounts(_ sections: [DatasourceSection]) -> Bool {
+        tableView.numberOfSections == sections.count
+            && sections.enumerated().allSatisfy { index, section in
+                tableView.numberOfRows(inSection: index) == section.rows.count
+            }
+    }
+
     internal final func apply(
         changes: ChangesWithIndexPath,
         oldSections: [DatasourceSection],
@@ -5453,6 +5464,12 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         prepare: @escaping (() -> Void)
     ) {
         if self.deferDatasetMutationForNavigationTransitionIfNeeded() {
+            return
+        }
+        if self.isShowingSearchResults {
+            // Clearing search reloads the table from the latest chat list snapshot.
+            prepare()
+            self.finishDatasetUpdateCycle()
             return
         }
         if oldShowsSkeleton && !newShowsSkeleton {
@@ -5491,6 +5508,16 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             return
         }
 
+        if !self.tableMatchesSectionCounts(oldSections) || Self.shouldReloadStructuralTableChanges(
+            changes,
+            isQuietModeActive: isLeftMenuFirstPresentationQuietModeActive
+        ) {
+            prepare()
+            self.tableView.reloadData()
+            self.finishDatasetUpdateCycle()
+            return
+        }
+
         guard Self.hasStructuralTableChanges(changes) else {
             let replacementPlan = self.replacementUpdatePlan(
                 changes: changes,
@@ -5507,16 +5534,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 reloads: replacementPlan.reloads,
                 reconfigures: replacementPlan.reconfigures
             )
-            self.finishDatasetUpdateCycle()
-            return
-        }
-
-        if Self.shouldReloadStructuralTableChanges(
-            changes,
-            isQuietModeActive: isLeftMenuFirstPresentationQuietModeActive
-        ) {
-            prepare()
-            self.tableView.reloadData()
             self.finishDatasetUpdateCycle()
             return
         }
