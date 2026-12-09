@@ -580,6 +580,56 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(chat.unread, 0)
     }
 
+    func testSyncPersistsGroupMessageAddressedToGroup() throws {
+        let jid = "group-sync@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='group-address-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            <conversation jid='\(jid)' type='https://xabber.com/protocol/groups' stamp='1776840442469439' status='active'>
+              <metadata node='https://xabber.com/protocol/synchronization'>
+                <unread count='0'/><last-message>
+                  <message xmlns='jabber:client' from='\(jid)/member' to='\(jid)' id='group-message'>
+                    <stanza-id xmlns='urn:xmpp:sid:0' by='\(jid)' id='group-archive'/>
+                    <body>Group message from sync</body>
+                  </message>
+                </last-message>
+              </metadata>
+            </conversation>
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group)))
+        XCTAssertEqual(chat.lastMessage?.messageId, "group-message")
+        XCTAssertEqual(chat.lastMessage?.body, "Group message from sync")
+    }
+
+    func testSyncRejectsGroupMessageFromAnotherGroup() throws {
+        let jid = "group-sync@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='foreign-group-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            <conversation jid='\(jid)' type='https://xabber.com/protocol/groups' stamp='1776840442469439' status='active'>
+              <metadata node='https://xabber.com/protocol/synchronization'><unread count='0'/><last-message>
+                <message xmlns='jabber:client' from='other-group@example.com/member' to='\(jid)' id='foreign-message'>
+                  <body>Wrong group</body>
+                </message>
+              </last-message></metadata>
+            </conversation>
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group)))
+        XCTAssertNil(chat.lastMessage)
+    }
+
     @MainActor
     func testRecentChatsDisplaysPersistedSyncMessageWithoutPreviewCache() throws {
         let jid = "sync-visible@example.com"
@@ -797,6 +847,41 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
     }
 
+    func testPreviouslyCompletedMigrationRecoversMissingGroupMessage() throws {
+        prepareCompletedSyncBaseline()
+        SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization,
+            key: "last_message_migration_completed_v1", value: true)
+        SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization,
+            key: "last_message_migration_completed_v2", value: true)
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = "legacy-group@example.com"
+        chat.conversationType = .group
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "legacy-group-message"
+        try realm.write { realm.add(chat) }
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        XCTAssertNil(try XCTUnwrap(requests.last).stamp)
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), "1700000000000000")
+    }
+
+    func testMissingEncryptedContentAloneDoesNotForceFullSync() throws {
+        prepareCompletedSyncBaseline()
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = "encrypted-missing@example.com"
+        chat.conversationType = .omemo
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "encrypted-message"
+        try realm.write { realm.add(chat) }
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        XCTAssertEqual(try XCTUnwrap(requests.last).stamp, "1700000000000000")
+    }
+
     func testCompletedLegacySnapshotRestoresMessageAndDoesNotRepeat() throws {
         prepareCompletedSyncBaseline()
         let jid = "legacy-recovered@example.com"
@@ -816,7 +901,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             conversations: [conversationXML(jid: jid, messageId: "legacy-message", archiveId: "legacy-stanza", body: "Recovered")],
             rsmFirst: "legacy-first", rsmFirstIndex: 0, rsmLast: "legacy-last", rsmCount: 1)))
         try waitUntil("legacy full snapshot completed") {
-            self.storedClientSyncBool("last_message_migration_completed_v1")
+            self.storedClientSyncBool("last_message_migration_completed_v3")
         }
         realm.refresh()
         XCTAssertEqual(chat.lastMessage?.body, "Recovered")
@@ -844,7 +929,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             conversations: [conversationXML(jid: jid, messageId: "legacy-message", archiveId: "legacy-stanza", stamp: oldStamp)],
             rsmFirst: "legacy-first", rsmFirstIndex: 0, rsmLast: "legacy-last", rsmCount: 1)))
         try waitUntil("older snapshot completed") {
-            self.storedClientSyncBool("last_message_migration_completed_v1")
+            self.storedClientSyncBool("last_message_migration_completed_v3")
         }
         XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
         XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), "1700000000000000")

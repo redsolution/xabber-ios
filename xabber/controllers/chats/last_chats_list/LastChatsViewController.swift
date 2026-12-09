@@ -1288,6 +1288,7 @@ enum LastChatMessagePreviewPolicy {
     ) -> Bool {
         chat.conversationType.isEncrypted &&
             chat.isFreshNotEmptyEncryptedChat &&
+            chat.lastMessageId.isEmpty &&
             message == nil && synchronizedProjection == nil
     }
 
@@ -4776,6 +4777,10 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         owner: item.owner,
                         enabledAccountCount: enabledAccountCount
                     )
+                } else if item.conversationType.isEncrypted && item.lastMessageId.isNotEmpty {
+                    message = L10n.text("chat_list__preview__encrypted_message", fallback: "Encrypted message")
+                } else if item.lastMessageId.isNotEmpty {
+                    message = L10n.text("chat_list__preview__message", fallback: "Message")
                 } else {
                     message = blankMessageText
                 }

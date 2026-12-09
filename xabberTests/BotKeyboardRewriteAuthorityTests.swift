@@ -384,7 +384,7 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         XCTAssertEqual(realm.objects(BotCorrectionCheckpoint.self).filter("owner == %@", owner).count, 1)
     }
 
-    func testGroupArchiveRetractionDoesNotMutatePersonalArchive() throws {
+    func testGroupArchiveRetractionDoesNotClearLocalArchives() throws {
         let realm = try WRealm.safe()
         let groupJID = "group@rooms.example.test"
         let group = GroupSnapshotStorageItem()
@@ -406,7 +406,7 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
         """)
         let manager = MessageDeleteManager(withOwner: owner)
         XCTAssertTrue(manager.read(headline: headline))
-        XCTAssertTrue(groupRow.isInvalidated)
+        XCTAssertFalse(groupRow.isInvalidated)
         XCTAssertFalse(directRow.isInvalidated)
         XCTAssertEqual(manager.version, "")
         let groupCheckpoint = realm.objects(BotCorrectionCheckpoint.self)
@@ -433,8 +433,109 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
             .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").count, 2)
     }
 
-    func testSeedAloneCannotPurgeAnExistingArchive() throws {
+    func testMissingReplacementDoesNotInvalidateArchiveWithoutInvalidateEvent() throws {
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.isSynced = true
+        chat.isInitialArchiveLoaded = true
+        try realm.write { realm.add(chat) }
+        let manager = MessageDeleteManager(withOwner: owner)
+        XCTAssertTrue(manager.readRewriteNotify(try notification(from: owner)))
+        XCTAssertEqual(manager.version, "new-version")
+        XCTAssertTrue(chat.isSynced)
+        XCTAssertTrue(chat.isInitialArchiveLoaded)
+        XCTAssertTrue(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").isEmpty)
+    }
+
+    func testRetractAllDeletesItsTargetsAndResetsArchiveCoverage() throws {
+        let row = try message(type: .regular, id: "retracted")
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = row.messageId
+        chat.lastMessage = row
+        chat.isSynced = true
+        chat.isInitialArchiveLoaded = true
+        try realm.write { realm.add(chat) }
+        XCTAssertTrue(MessageDeleteManager(withOwner: owner).readRetractAllNotify(try retractAll()))
+        XCTAssertTrue(row.isInvalidated)
+        XCTAssertFalse(chat.isSynced)
+        XCTAssertFalse(chat.isInitialArchiveLoaded)
+        XCTAssertEqual(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").count, 1)
+    }
+
+    func testRetractArchiveDoesNotClearOrResetLocalArchive() throws {
+        let row = try message(type: .regular, id: "archive-deleted")
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = row.messageId
+        chat.lastMessage = row
+        chat.isSynced = true
+        chat.isInitialArchiveLoaded = true
+        try realm.write { realm.add(chat) }
+        let document = try DDXMLDocument(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
+          <retract-archive xmlns='https://xabber.com/protocol/rewrite' version='v2'/>
+        </message>
+        """, options: 0)
+        documents.append(document)
+        let manager = MessageDeleteManager(withOwner: owner)
+        XCTAssertTrue(manager.read(headline: XMPPMessage(from: try XCTUnwrap(document.rootElement()))))
+        XCTAssertFalse(row.isInvalidated)
+        XCTAssertEqual(chat.lastMessage?.messageId, "archive-deleted")
+        XCTAssertEqual(manager.version, "v2")
+        XCTAssertTrue(chat.isSynced)
+        XCTAssertTrue(chat.isInitialArchiveLoaded)
+        XCTAssertTrue(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").isEmpty)
+    }
+
+    func testMissingRetractionRecordsTombstoneWithoutResettingArchive() throws {
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.isSynced = true
+        chat.isInitialArchiveLoaded = true
+        try realm.write { realm.add(chat) }
+        let document = try DDXMLDocument(xmlString: """
+        <message xmlns='jabber:client' type='headline' from='\(owner)' to='\(owner)'>
+          <retract-message xmlns='https://xabber.com/protocol/rewrite' conversation='\(peer)' version='v2'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='missing-sid'/>
+          </retract-message>
+        </message>
+        """, options: 0)
+        documents.append(document)
+        let manager = MessageDeleteManager(withOwner: owner)
+        XCTAssertTrue(manager.readRetractMessageNotify(XMPPMessage(from: try XCTUnwrap(document.rootElement()))))
+        XCTAssertEqual(manager.version, "v2")
+        XCTAssertTrue(chat.isSynced)
+        XCTAssertTrue(chat.isInitialArchiveLoaded)
+        XCTAssertTrue(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").isEmpty)
+        let archived = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(peer)' to='\(owner)' id='local'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='missing-sid'/>
+        </message>
+        """)
+        XCTAssertTrue(MessageDeleteManager.isHiddenByCorrection(owner: owner, conversation: peer,
+                                                                 message: archived, archive: owner, in: realm))
+    }
+
+    func testSeedConfirmationDoesNotInvalidateExistingArchive() throws {
         let row = try message(type: .regular, id: "historical")
+        let realm = try WRealm.safe()
         let stream = ReplayStream()
         stream.myJID = XMPPJID(string: owner + "/test")
         let manager = MessageDeleteManager(withOwner: owner)
@@ -451,8 +552,52 @@ final class BotKeyboardRewriteAuthorityTests: XCTestCase {
 
         let barrier = XMPPIQ(iqType: .result, to: nil, elementID: confirmation.elementID, child: nil)
         XCTAssertTrue(manager.read(withIQ: barrier, sourceStream: stream))
-        XCTAssertTrue(row.isInvalidated)
+        XCTAssertFalse(row.isInvalidated)
+        XCTAssertTrue(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").isEmpty)
         XCTAssertEqual(manager.version, "seed")
+    }
+
+    func testUnknownRewriteVersionKeepsMessagesAndRecentPreview() throws {
+        let realm = try WRealm.safe()
+        let manager = MessageDeleteManager(withOwner: owner)
+        defer { manager.clearSession() }
+        let stream = ReplayStream()
+        stream.myJID = XMPPJID(string: owner + "/test")
+        manager.enable(stream)
+        let initial = try XCTUnwrap(stream.sent.last?.elementID)
+        XCTAssertTrue(manager.read(withIQ: XMPPIQ(iqType: .result, to: nil, elementID: initial,
+            child: RewriteV3.query(version: "old-version", max: nil)), sourceStream: stream))
+
+        let row = try message(type: .regular, id: "local-message")
+        let chat = LastChatsStorageItem()
+        chat.jid = peer
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = row.messageId
+        chat.lastMessage = row
+        chat.isSynced = true
+        chat.isInitialArchiveLoaded = true
+        try realm.write { realm.add(chat) }
+        let store = LastChatListSyncPreviewStore.shared
+        defer { store.removeAll(for: owner) }
+        store.apply([.upsert(.init(owner: owner, conversationPrimary: chat.primary,
+                                   lastMessageID: row.messageId, text: "current"))], for: owner)
+        manager.clearSession()
+        manager.enable(stream)
+        let request = try XCTUnwrap(stream.sent.last)
+        XCTAssertTrue(manager.read(withIQ: XMPPIQ(iqType: .result, to: nil, elementID: request.elementID,
+            child: RewriteV3.query(version: "new-version", max: nil)), sourceStream: stream))
+
+        XCTAssertFalse(row.isInvalidated)
+        XCTAssertEqual(chat.lastMessage?.messageId, "local-message")
+        XCTAssertEqual(store.projection(owner: owner, conversationPrimary: chat.primary,
+                                        expectedLastMessageID: "local-message")?.text, "current")
+        XCTAssertTrue(chat.isSynced)
+        XCTAssertTrue(chat.isInitialArchiveLoaded)
+        XCTAssertTrue(realm.objects(BotCorrectionEvent.self)
+            .filter("owner == %@ AND checkpoint == %@", owner, "rewrite-v3-refill").isEmpty)
+        XCTAssertEqual(manager.version, "new-version")
     }
 
     func testRepeatedVersionStillAppliesInvalidationsForTwoPeers() throws {

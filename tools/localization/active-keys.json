@@ -15167,7 +15167,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 4876,
+          "line": 4881,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -18377,7 +18377,7 @@
           "argumentCount": 0,
           "fallback": "Back",
           "formatSignature": [],
-          "line": 2724,
+          "line": 2725,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -23361,6 +23361,20 @@
           "argumentCount": 0,
           "fallback": "Encrypted message",
           "formatSignature": [],
+          "line": 4781,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "mapDataset",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Encrypted message",
+          "formatSignature": [],
           "line": 529,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0CCC/LastChatListSyncPreviewStore.swift",
@@ -23406,6 +23420,20 @@
         "text"
       ],
       "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Message",
+          "formatSignature": [],
+          "line": 4783,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "mapDataset",
+          "typeSafety": "typed"
+        },
         {
           "api": "text",
           "argumentCount": 0,
@@ -23911,7 +23939,7 @@
           "argumentCount": 0,
           "fallback": "Forwarded message",
           "formatSignature": [],
-          "line": 4845,
+          "line": 4850,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -24650,7 +24678,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 4714,
+          "line": 4715,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -57751,7 +57779,7 @@
           "argumentCount": 0,
           "fallback": "Unread chats filter",
           "formatSignature": [],
-          "line": 1920,
+          "line": 1921,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -58547,7 +58575,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 1822,
+          "line": 1823,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -58561,7 +58589,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 1917,
+          "line": 1918,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -58575,7 +58603,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 6456,
+          "line": 6461,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -59934,7 +59962,7 @@
           "argumentCount": 0,
           "fallback": "Remote server timeout",
           "formatSignature": [],
-          "line": 692,
+          "line": 693,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -60258,7 +60286,7 @@
           "argumentCount": 0,
           "fallback": "message not found",
           "formatSignature": [],
-          "line": 690,
+          "line": 691,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -60294,7 +60322,7 @@
           "argumentCount": 0,
           "fallback": "Message was encrypted by OMEMO",
           "formatSignature": [],
-          "line": 1177,
+          "line": 1178,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -62755,7 +62783,7 @@
           "argumentCount": 0,
           "fallback": "not acceptable",
           "formatSignature": [],
-          "line": 688,
+          "line": 689,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -62791,7 +62819,7 @@
           "argumentCount": 0,
           "fallback": "not allowed",
           "formatSignature": [],
-          "line": 686,
+          "line": 687,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -70234,7 +70262,7 @@
               "width": null
             }
           ],
-          "line": 1367,
+          "line": 1368,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -85365,7 +85393,7 @@
           "argumentCount": 0,
           "fallback": "Chats",
           "formatSignature": [],
-          "line": 3336,
+          "line": 3337,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -86292,7 +86320,7 @@
           "argumentCount": 0,
           "fallback": "unexpected error",
           "formatSignature": [],
-          "line": 673,
+          "line": 674,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [

@@ -1059,6 +1059,55 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(row.unread, 94)
     }
 
+    func testKnownEncryptedLastMessageWithoutLocalContentIsNotAnEmptyChat() throws {
+        let fixture = try makeStaleFreshEncryptedPreviewFixture(linkMessage: false)
+        let store = LastChatListSyncPreviewStore.shared
+        store.removeAll(for: fixture.chat.owner)
+        defer { store.removeAll(for: fixture.chat.owner) }
+        let realm = try WRealm.safe()
+        try realm.write { realm.delete(fixture.message) }
+        let controller = LastChatsViewController()
+        controller.enabledAccounts.accept([fixture.chat.owner])
+        controller.showSkeleton.accept(false)
+        controller.runDatasetUpdateTask()
+
+        XCTAssertTrue(waitForLastChatsDataset(controller, containing: fixture.chat.jid))
+        let row = try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid })
+        XCTAssertEqual(row.message, L10n.text("chat_list__preview__encrypted_message", fallback: "Encrypted message"))
+    }
+
+    func testKnownLastMessageDoesNotShowEmptyChatWhilePreviewLoads() throws {
+        let owner = "known-preview-owner@example.com"
+        let jid = "known-preview-peer@example.com"
+        let store = LastChatListSyncPreviewStore.shared
+        store.removeAll(for: owner)
+        defer { store.removeAll(for: owner) }
+        let chat = LastChatsStorageItem()
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "known-message"
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(chat) }
+        let controller = LastChatsViewController()
+        controller.enabledAccounts.accept([owner])
+        controller.showSkeleton.accept(false)
+        controller.runDatasetUpdateTask()
+        XCTAssertTrue(waitForLastChatsDataset(controller, containing: jid))
+        XCTAssertEqual(controller.datasource.first { $0.jid == jid }?.message,
+                       L10n.text("chat_list__preview__message", fallback: "Message"))
+
+        store.apply([.upsert(.init(owner: owner, conversationPrimary: chat.primary,
+                                   lastMessageID: "known-message", text: "Actual last message"))], for: owner)
+        controller.runDatasetUpdateTask()
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline,
+              controller.datasource.first(where: { $0.jid == jid })?.message != "Actual last message" {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(controller.datasource.first { $0.jid == jid }?.message, "Actual last message")
+    }
+
     private func makeStaleFreshEncryptedPreviewFixture(
         linkMessage: Bool
     ) throws -> (chat: LastChatsStorageItem, message: MessageStorageItem) {

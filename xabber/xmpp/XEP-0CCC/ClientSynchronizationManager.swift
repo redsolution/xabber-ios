@@ -738,7 +738,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     static public let primaryNamespace = "https://xabber.com/protocol/synchronization"
     private static let lastRecognizedEventStampKey = "last_recognized_event_stamp"
     private static let lastCompletedSnapshotStampKey = "last_completed_snapshot_stamp"
-    private static let lastMessageMigrationCompletedKey = "last_message_migration_completed_v1"
+    private static let lastMessageMigrationCompletedKey = "last_message_migration_completed_v3"
     private static let snapshotBootstrapInProgressKey = "snapshot_bootstrap_in_progress"
     private static let snapshotBootstrapRequestedStampKey = "snapshot_bootstrap_requested_stamp"
     private static let snapshotBootstrapLastAfterKey = "snapshot_bootstrap_last_after"
@@ -932,8 +932,8 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                   key: Self.lastMessageMigrationCompletedKey) != true,
               let realm = try? WRealm.safe() else { return false }
         return !realm.objects(LastChatsStorageItem.self).filter(
-            "owner == %@ AND lastMessage == nil AND lastMessageId != '' AND conversationType_ != %@",
-            owner, ConversationType.notifications.rawValue).isEmpty
+            "owner == %@ AND isArchived == false AND lastMessage == nil AND lastMessageId != '' AND NOT (conversationType_ IN %@)",
+            owner, [ConversationType.notifications, .omemo, .omemo1, .axolotl].map(\.rawValue)).isEmpty
     }
 
     private func canStartSync(after: String?) -> Bool {
@@ -2174,7 +2174,8 @@ class ClientSynchronizationManager: AbstractXMPPManager {
 
         let message = XMPPMessage(from: element)
         guard let from = message.from?.bare, let to = message.to?.bare,
-              (from == owner && to == jid) || (from == jid && to == owner),
+              (from == owner && to == jid) || (from == jid && to == owner) ||
+                (type == .group && from == jid && to == jid),
               !isVoIPMessage(message),
               !(prepared.lastMessageEncryption.isEncrypted && !prepared.lastMessageEncryption.isAuthenticated),
               !(SCEReceivePolicy.hasOMEMO2(message) && !prepared.lastMessageEncryption.isAuthenticated) else { return }
