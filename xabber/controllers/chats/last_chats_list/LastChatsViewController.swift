@@ -3654,12 +3654,13 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     private final func reconfigureVisibleSelectionRow(at indexPath: IndexPath, animated: Bool) {
         guard !showSkeleton.value,
               let item = item(at: indexPath),
+              item.specialMessageKind == .none,
               let cell = tableView.cellForRow(at: indexPath) as? ChatListTableViewCell else {
             return
         }
 
         let update = {
-            self.configureChatCell(cell, with: item)
+            self.applyChatSelectionAppearance(cell, with: item)
         }
 
         guard animated else {
@@ -3697,7 +3698,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
 
         Set([previousIndexPath, currentIndexPath].compactMap { $0 })
-            .forEach { reconfigureVisibleRow(at: $0) }
+            .forEach { reconfigureVisibleSelectionRow(at: $0, animated: false) }
     }
 
     internal func item(at indexPath: IndexPath) -> Datasource? {

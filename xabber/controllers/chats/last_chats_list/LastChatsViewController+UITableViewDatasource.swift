@@ -129,6 +129,10 @@ extension LastChatsViewController: UITableViewDataSource {
         cell.accessibilityIdentifier =
             performanceChatRowAccessibilityIdentifierProvider?(item)
         #endif
+        applyChatSelectionAppearance(cell, with: item)
+    }
+
+    internal func applyChatSelectionAppearance(_ cell: ChatListTableViewCell, with item: Datasource) {
         let isSelected = isSelectedChat(item)
         cell.applyPlainGroupedSystemBackground(
             selectedColor: isSelected

@@ -663,6 +663,43 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(cell.backgroundColor, .systemBackground)
     }
 
+    func testSwitchingChatsUpdatesBothHighlightsWhileResponsivenessGateIsActive() throws {
+        let controller = LastChatsViewController()
+        let first = makeDatasource(jid: "first@example.com")
+        let second = makeDatasource(jid: "second@example.com")
+        let items = [first, second]
+        let sections = LastChatsViewController.makeDatasourceSections(from: items, showsSkeleton: false)
+        let firstIndex = IndexPath(row: 0, section: 0)
+        let secondIndex = IndexPath(row: 1, section: 0)
+        controller.loadViewIfNeeded()
+        controller.showSkeleton.accept(false)
+        controller.setDatasource(items, sections: sections, showsSkeleton: false)
+        controller.tableView.reloadData()
+        controller.view.layoutIfNeeded()
+        let firstCell = try XCTUnwrap(controller.tableView.cellForRow(at: firstIndex) as? ChatListTableViewCell)
+        let secondCell = try XCTUnwrap(controller.tableView.cellForRow(at: secondIndex) as? ChatListTableViewCell)
+        controller.setSelectedChat(jid: first.jid, owner: first.owner, conversationType: first.conversationType, animated: false)
+        XCTAssertNotEqual(firstCell.backgroundColor, .systemBackground)
+        XCTAssertEqual(secondCell.backgroundColor, .systemBackground)
+
+        ChatUIResponsivenessGate.shared.activate(reason: .chatOpen, duration: 10)
+        controller.setSelectedChat(jid: second.jid, owner: second.owner, conversationType: second.conversationType, animated: false)
+
+        XCTAssertEqual(controller.tableView.indexPathForSelectedRow, secondIndex)
+        XCTAssertFalse(controller.isSelectedChat(first))
+        XCTAssertTrue(controller.isSelectedChat(second))
+        XCTAssertEqual(firstCell.backgroundColor, .systemBackground)
+        XCTAssertNotEqual(secondCell.backgroundColor, .systemBackground)
+
+        controller.setSelectedChat(jid: first.jid, owner: first.owner, conversationType: first.conversationType, animated: false)
+        XCTAssertNotEqual(firstCell.backgroundColor, .systemBackground)
+        XCTAssertEqual(secondCell.backgroundColor, .systemBackground)
+
+        controller.clearSelectedChatSelection(animated: false)
+        XCTAssertNil(controller.tableView.indexPathForSelectedRow)
+        XCTAssertEqual(firstCell.backgroundColor, .systemBackground)
+    }
+
     func testSplitDetailChatReturnKeepsSelectedChatRow() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
