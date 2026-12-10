@@ -40,7 +40,7 @@ final class DataStorageSettingsViewController: UITableViewController {
             case .success(let value): self.inventory = value
             case .failure: self.inventory = nil
             }
-            self.tableView.reloadData()
+            self.tableView.reloadSections(IndexSet(integer: 0), with: .none)
         }
     }
     override func numberOfSections(in tableView: UITableView) -> Int { 3 }
@@ -81,6 +81,11 @@ final class DataStorageSettingsViewController: UITableViewController {
             cell.configure(inventory: inventory, maximumBytes: preferences.maximumBytes)
             return cell
         }
+        if indexPath.section == 1 && indexPath.row == 1 {
+            return DataStorageCacheSizeCell(preferences: preferences) { [weak self] in
+                self?.receiver.applyCachePolicy { [weak self] in self?.refresh() }
+            }
+        }
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         cell.textLabel?.numberOfLines = 0
         cell.detailTextLabel?.numberOfLines = 0
@@ -104,17 +109,18 @@ final class DataStorageSettingsViewController: UITableViewController {
                 cell.imageView?.tintColor = color
                 cell.detailTextLabel?.text = inventory.map { size($0.bytes[kind] ?? 0) } ?? "—"
                 let button = UIButton(type: .system)
-                button.setTitle(L10n.text("settings__data_storage__clear", fallback: "Clear"), for: .normal)
-                button.setImage(UIImage(systemName: "trash"), for: .normal)
+                let trash = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))
+                button.setImage(trash, for: .normal)
+                button.setImage(trash, for: .disabled)
                 button.tintColor = .systemRed
-                button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-                button.titleLabel?.adjustsFontForContentSizeCategory = true
+                button.tintAdjustmentMode = .normal
+                button.adjustsImageWhenDisabled = false
                 button.accessibilityLabel = "\(L10n.text("settings__data_storage__clear", fallback: "Clear")) \(kindTitle(kind))"
                 button.accessibilityIdentifier = "dataStorage.cache.clear.\(indexPath.row)"
                 button.tag = indexPath.row
                 button.isEnabled = !working && (inventory?.bytes[kind] ?? 0) > 0
                 button.addTarget(self, action: #selector(clearCategory(_:)), for: .touchUpInside)
-                button.sizeToFit()
+                button.frame.size = CGSize(width: 44, height: 44)
                 cell.accessoryView = button
                 cell.selectionStyle = .none
                 cell.accessibilityIdentifier = "dataStorage.cache.\(indexPath.row)"
@@ -125,23 +131,12 @@ final class DataStorageSettingsViewController: UITableViewController {
             }
         } else if indexPath.section == 1 {
             cell.accessoryType = .disclosureIndicator
-            if indexPath.row == 0 {
-                cell.textLabel?.text = L10n.text("settings__data_storage__keep_media", fallback: "Keep media")
-                cell.detailTextLabel?.text = keepTitle(preferences.keepDays)
-                cell.accessibilityIdentifier = "dataStorage.keep"
-            } else {
-                cell.textLabel?.text = L10n.text("settings__data_storage__maximum_cache", fallback: "Maximum cache size")
-                cell.detailTextLabel?.text = preferences.maximumBytes == 0 ? L10n.text("settings__data_storage__off", fallback: "Off") : ByteCountFormatter.string(fromByteCount: preferences.maximumBytes, countStyle: .decimal)
-                cell.accessibilityIdentifier = "dataStorage.maximum"
-            }
+            cell.textLabel?.text = L10n.text("settings__data_storage__keep_media", fallback: "Keep media")
+            cell.detailTextLabel?.text = keepTitle(preferences.keepDays)
+            cell.accessibilityIdentifier = "dataStorage.keep"
         } else {
             let chat = chats[indexPath.row]
             cell.textLabel?.text = chatTitle(chat)
-            var enabled = preferences.photos(chat) ? [kindTitle(.photo)] : []
-            if preferences.preloadMegabytes(chat) > 0 {
-                enabled += DataStorageDownloadKind.allCases.filter { preferences.enabled($0, for: chat) }.map(\.title)
-            }
-            cell.detailTextLabel?.text = enabled.isEmpty ? L10n.text("settings__data_storage__off", fallback: "Off") : enabled.joined(separator: ", ")
             cell.accessoryType = .disclosureIndicator
             cell.accessibilityIdentifier = "dataStorage.chat.\(chat.rawValue)"
         }
@@ -158,22 +153,14 @@ final class DataStorageSettingsViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0, indexPath.row == 5 {
             confirmClear(nil)
-        } else if indexPath.section == 1 {
-            if indexPath.row == 0 {
-                let values = [7, 30, 0]
-                let vc = DataStorageChoiceViewController(title: L10n.text("settings__data_storage__keep_media", fallback: "Keep media"), labels: values.map(keepTitle), selected: values.firstIndex(of: preferences.keepDays) ?? 0) { [weak self] index in
-                    guard let self else { return }
-                    self.preferences.keepDays = values[index]
-                    self.receiver.applyCachePolicy { [weak self] in self?.refresh() }
-                }
-                navigationController?.pushViewController(vc, animated: true)
-            } else {
-                let vc = DataStorageCacheSizeViewController(preferences: preferences) { [weak self] in
-                    guard let self else { return }
-                    self.receiver.applyCachePolicy { [weak self] in self?.refresh() }
-                }
-                navigationController?.pushViewController(vc, animated: true)
+        } else if indexPath.section == 1 && indexPath.row == 0 {
+            let values = [7, 30, 0]
+            let vc = DataStorageChoiceViewController(title: L10n.text("settings__data_storage__keep_media", fallback: "Keep media"), labels: values.map(keepTitle), selected: values.firstIndex(of: preferences.keepDays) ?? 0) { [weak self] index in
+                guard let self else { return }
+                self.preferences.keepDays = values[index]
+                self.receiver.applyCachePolicy { [weak self] in self?.refresh() }
             }
+            navigationController?.pushViewController(vc, animated: true)
         } else if indexPath.section == 2 {
             let kind = chats[indexPath.row]
             navigationController?.pushViewController(DataStorageAutomaticDownloadViewController(title: chatTitle(kind), kind: kind, preferences: preferences), animated: true)
@@ -326,23 +313,27 @@ private final class DataStorageCacheSlider: UISlider {
     }
 }
 
-private final class DataStorageCacheSizeViewController: UIViewController {
+private final class DataStorageCacheSizeCell: UITableViewCell {
     private let preferences: DataStoragePreferences
     private let onCommit: () -> Void
     private let slider = DataStorageCacheSlider()
     private let valueLabel = UILabel()
     init(preferences: DataStoragePreferences, onCommit: @escaping () -> Void) {
         self.preferences = preferences; self.onCommit = onCommit
-        super.init(nibName: nil, bundle: nil)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = L10n.text("settings__data_storage__maximum_cache", fallback: "Maximum cache size")
-        view.backgroundColor = .systemGroupedBackground
-        valueLabel.font = .preferredFont(forTextStyle: .headline)
+        super.init(style: .default, reuseIdentifier: nil)
+        selectionStyle = .none
+        isAccessibilityElement = false
+        accessibilityIdentifier = "dataStorage.maximum"
+        let title = L10n.text("settings__data_storage__maximum_cache", fallback: "Maximum cache size")
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .preferredFont(forTextStyle: .body)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.numberOfLines = 0
+        valueLabel.font = .preferredFont(forTextStyle: .body)
         valueLabel.adjustsFontForContentSizeCategory = true
-        valueLabel.textAlignment = .center
+        valueLabel.textColor = .secondaryLabel
+        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
         slider.minimumValue = 0
         slider.maximumValue = Float(DataStoragePreferences.maximumCacheSteps)
         slider.value = Float(preferences.maximumBytes / DataStoragePreferences.cacheStepBytes)
@@ -352,21 +343,19 @@ private final class DataStorageCacheSizeViewController: UIViewController {
         slider.addTarget(self, action: #selector(sliderChanged), for: .valueChanged)
         slider.addTarget(self, action: #selector(commitSlider), for: [.touchUpInside, .touchUpOutside])
         slider.addTarget(self, action: #selector(cancelSlider), for: .touchCancel)
-        let low = UILabel(); low.text = L10n.text("settings__data_storage__off", fallback: "Off")
-        let high = UILabel(); high.text = ByteCountFormatter.string(fromByteCount: DataStoragePreferences.cacheStepBytes * Int64(DataStoragePreferences.maximumCacheSteps), countStyle: .decimal)
-        [low, high].forEach { $0.font = .preferredFont(forTextStyle: .footnote); $0.adjustsFontForContentSizeCategory = true; $0.textColor = .secondaryLabel }
-        let row = UIStackView(arrangedSubviews: [low, slider, high]); row.axis = .horizontal; row.alignment = .center; row.spacing = 12
-        let content = UIStackView(arrangedSubviews: [valueLabel, row]); content.axis = .vertical; content.spacing = 16
-        content.isLayoutMarginsRelativeArrangement = true; content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)
-        content.backgroundColor = .secondarySystemGroupedBackground; content.layer.cornerRadius = 12; content.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(content)
+        let row = UIStackView(arrangedSubviews: [titleLabel, valueLabel]); row.axis = .horizontal; row.alignment = .firstBaseline; row.spacing = 12
+        let content = UIStackView(arrangedSubviews: [row, slider]); content.axis = .vertical; content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(content)
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
-            content.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20)
+            content.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            content.topAnchor.constraint(equalTo: contentView.layoutMarginsGuide.topAnchor),
+            content.bottomAnchor.constraint(equalTo: contentView.layoutMarginsGuide.bottomAnchor)
         ])
         sliderChanged()
     }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func sliderChanged() {
         let steps = min(DataStoragePreferences.maximumCacheSteps, max(0, Int(slider.value.rounded())))
         slider.setValue(Float(steps), animated: false)

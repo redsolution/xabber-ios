@@ -45,7 +45,10 @@ final class DataStorageControlsTests: XCTestCase {
             XCTAssertEqual(cell.accessoryType, .none)
             let button = try XCTUnwrap(cell.accessoryView as? UIButton)
             XCTAssertNotNil(button.image(for: .normal))
+            XCTAssertNil(button.title(for: .normal))
             XCTAssertEqual(button.tintColor, .systemRed)
+            let expected = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))
+            XCTAssertEqual(button.image(for: .normal)?.size, expected?.size)
             XCTAssertEqual(button.accessibilityIdentifier, "dataStorage.cache.clear.\(row)")
         }
     }
@@ -59,10 +62,11 @@ final class DataStorageControlsTests: XCTestCase {
         let controller = DataStorageSettingsViewController(preferences: prefs)
         let navigation = UINavigationController(rootViewController: controller)
         controller.loadViewIfNeeded()
-        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 1, section: 1))
-        let screen = try XCTUnwrap(navigation.topViewController)
-        screen.loadViewIfNeeded()
-        let slider = try XCTUnwrap(find(in: screen.view, identifier: "dataStorage.maximum.slider") as? UISlider)
+        let indexPath = IndexPath(row: 1, section: 1)
+        let cell = controller.tableView(controller.tableView, cellForRowAt: indexPath)
+        let slider = try XCTUnwrap(find(in: cell, identifier: "dataStorage.maximum.slider") as? UISlider)
+        controller.tableView(controller.tableView, didSelectRowAt: indexPath)
+        XCTAssertTrue(navigation.topViewController === controller)
         XCTAssertEqual(slider.minimumValue, 0)
         XCTAssertEqual(slider.maximumValue, 20)
         slider.setValue(3.2, animated: false)
@@ -73,6 +77,20 @@ final class DataStorageControlsTests: XCTestCase {
         slider.sendActions(for: .valueChanged)
         slider.sendActions(for: .touchUpInside)
         XCTAssertEqual(prefs.maximumBytes, 0)
+    }
+
+    @MainActor
+    func testAutomaticDownloadRowsHaveNoSummaryAndStillNavigate() {
+        let controller = DataStorageSettingsViewController()
+        let navigation = UINavigationController(rootViewController: controller)
+        controller.loadViewIfNeeded()
+        for row in 0..<3 {
+            let cell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: row, section: 2))
+            XCTAssertNil(cell.detailTextLabel?.text)
+            XCTAssertEqual(cell.accessoryType, .disclosureIndicator)
+        }
+        controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: 0, section: 2))
+        XCTAssertFalse(navigation.topViewController === controller)
     }
 
     @MainActor
