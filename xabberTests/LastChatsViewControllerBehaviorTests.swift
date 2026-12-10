@@ -611,7 +611,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testReconfigureVisibleRowAppliesImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com", message: "old")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
         controller.setDatasource([item], sections: sections, showsSkeleton: false)
@@ -627,7 +627,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testReloadTableViewOrDeferReloadsImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -640,33 +640,25 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
     }
 
-    func testSkeletonAndSpecialMessageRowsUseSystemBackground() throws {
+    func testSkeletonRowsUseSystemBackground() {
         let controller = LastChatsViewController()
         controller.loadViewIfNeeded()
         controller.skeletonItemsCount = 1
         controller.showSkeleton.accept(true)
         let rows = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
-        let sections = LastChatsViewController.makeDatasourceSections(from: rows, showsSkeleton: true)
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
         controller.setDatasource(rows, sections: sections, showsSkeleton: true)
         controller.tableView.reloadData()
 
         let skeleton = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
         XCTAssertEqual(skeleton.backgroundColor, .systemBackground)
         XCTAssertNil(skeleton.backgroundConfiguration?.visualEffect)
-
-        for kind in [LastChatsViewController.SpecialMessageKind.contact, .invite] {
-            let item = makeDatasource(jid: "banner@example.com", specialMessageKind: kind)
-            let cell = SpecialMessageTableViewCell(style: .default, reuseIdentifier: nil)
-            controller.configureSpecialMessageCell(cell, with: item)
-            XCTAssertEqual(cell.backgroundColor, .systemBackground)
-            XCTAssertNil(cell.backgroundConfiguration?.visualEffect)
-        }
     }
 
     func testAppearingChatListClearsSelectedChatRow() throws {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -691,7 +683,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         let first = makeDatasource(jid: "first@example.com")
         let second = makeDatasource(jid: "second@example.com")
         let items = [first, second]
-        let sections = LastChatsViewController.makeDatasourceSections(from: items, showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: items)
         let firstIndex = IndexPath(row: 0, section: 0)
         let secondIndex = IndexPath(row: 1, section: 0)
         controller.loadViewIfNeeded()
@@ -726,7 +718,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testDisappearingChatListClearsSelectedChatRow() throws {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -747,7 +739,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testApplyReplacementUpdatesExecutesImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -774,7 +766,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testApplyStructuralUpdatesRunImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item])
         let newSections: [LastChatsViewController.DatasourceSection] = []
         let done = expectation(description: "apply structural updates applied")
         controller.loadViewIfNeeded()
@@ -845,9 +837,9 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         let controller = LastChatsViewController()
         let oldItem = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
         let newItem = makeDatasource(jid: "juliet@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [oldItem], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [oldItem, newItem], showsSkeleton: false)
-        let staleVisibleSections = LastChatsViewController.makeDatasourceSections(from: [], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [oldItem])
+        let newSections = LastChatsViewController.makeDatasourceSections(from: [oldItem, newItem])
+        let staleVisibleSections = LastChatsViewController.makeDatasourceSections(from: [])
         let done = expectation(description: "quiet mode structural reload applied")
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -880,8 +872,8 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testApplyWithDisconnectedTableViewUpdatesDatasourceWithoutBatching() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [])
+        let newSections = LastChatsViewController.makeDatasourceSections(from: [item])
         let done = expectation(description: "disconnected table update applied")
         XCTAssertNil(controller.tableView.dataSource)
 
@@ -2566,8 +2558,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         jid: String,
         owner: String = "owner@example.com",
         message: String = "Hello",
-        conversationType: ClientSynchronizationManager.ConversationType = .regular,
-        specialMessageKind: LastChatsViewController.SpecialMessageKind = .none
+        conversationType: ClientSynchronizationManager.ConversationType = .regular
     ) -> LastChatsViewController.Datasource {
         LastChatsViewController.Datasource(
             jid: jid,
@@ -2597,7 +2588,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
             hasErrorInChat: false,
             updateTS: 0,
             isVerificationActionRequired: false,
-            specialMessageKind: specialMessageKind,
+            specialMessageKind: .none,
             avatars: []
         )
     }

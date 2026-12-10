@@ -90,6 +90,7 @@ extension LastChatsViewController {
     }
 
     internal func bottomSearchPresentationStateDidChange() {
+        updatePinnedNotificationBanners()
         refreshEmptyStateVisibility(isSearchActive: bottomSearchHostView.isExpanded)
         updateFloatingToolbarFilterButtonState()
         updateTableInsetsForFloatingToolbar()

@@ -795,7 +795,7 @@ protocol AudioPlayerBarViewDelegate: AnyObject {
     func audioPlayerBarViewDidTapTitle(_ view: AudioPlayerBarView)
 }
 
-enum LastChatsPinnedVoicePlayerInsetPolicy {
+enum LastChatsPinnedBannerInsetPolicy {
     static func adjustedContentOffsetY(
         currentY: CGFloat,
         insetDelta: CGFloat,
@@ -808,25 +808,25 @@ enum LastChatsPinnedVoicePlayerInsetPolicy {
 }
 
 final class AudioPlayerBarView: UIView {
+    enum Appearance {
+        case glass
+        case listBanner
+    }
+
     enum Metrics {
         static let height: CGFloat = 44
-        static let horizontalInset: CGFloat = 12
-        static let topOffset: CGFloat = 4
-        static let bottomGap: CGFloat = 8
-        static let reservedTopInset: CGFloat = height + topOffset + bottomGap
         static let buttonSize: CGFloat = AudioPlayerBarIconButtonStyle.buttonSize
         static let contentInset: CGFloat = AudioPlayerBarIconButtonStyle.contentInset
     }
 
-    let effectView: UIVisualEffectView = {
-        let view = UIVisualEffectView(effect: AudioPlayerBarEffectFactory.makeEffect())
+    private let appearance: Appearance
+
+    private(set) lazy var effectView: UIVisualEffectView = {
+        let view = UIVisualEffectView()
         view.translatesAutoresizingMaskIntoConstraints = false
-        XabberGlassStyle.applySurface(
-            to: view,
-            role: .audioPlayer,
-            cornerStyle: .capsule,
-            interactive: true
-        )
+        if appearance == .glass {
+            XabberGlassStyle.applySurface(to: view, role: .audioPlayer, cornerStyle: .capsule, interactive: true)
+        }
         return view
     }()
 
@@ -837,6 +837,7 @@ final class AudioPlayerBarView: UIView {
     let titleControl: UIControl = {
         let control = UIControl(frame: .zero)
         control.translatesAutoresizingMaskIntoConstraints = false
+        control.isAccessibilityElement = true
         control.accessibilityTraits.insert(.button)
         return control
     }()
@@ -895,10 +896,15 @@ final class AudioPlayerBarView: UIView {
     }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: Metrics.height)
+        CGSize(width: UIView.noIntrinsicMetric, height: appearance == .listBanner ? LastChatsBannerStyle.height : Metrics.height)
     }
 
-    override init(frame: CGRect) {
+    override convenience init(frame: CGRect) {
+        self.init(frame: frame, appearance: .glass)
+    }
+
+    init(frame: CGRect, appearance: Appearance) {
+        self.appearance = appearance
         super.init(frame: frame)
         setup()
         render(snapshot: nil)
@@ -910,7 +916,7 @@ final class AudioPlayerBarView: UIView {
 
     func render(snapshot: VoiceMessagePlaybackSnapshot?) {
         guard let snapshot else {
-            isHidden = true
+            if !isHidden { isHidden = true }
             titleLabel.text = nil
             subtitleLabel.text = nil
             timeLabel.text = "0:00 / 0:00"
@@ -918,7 +924,7 @@ final class AudioPlayerBarView: UIView {
             return
         }
 
-        isHidden = false
+        if isHidden { isHidden = false }
         titleLabel.text = snapshot.title ?? L10n.text("chat_list__attachment_preview__voice_message", fallback: "Voice message")
         subtitleLabel.text = snapshot.subtitle ?? L10n.text("chat_list__attachment_preview__voice_message", fallback: "Voice message")
         titleControl.accessibilityLabel = [titleLabel.text, subtitleLabel.text]
@@ -960,8 +966,16 @@ final class AudioPlayerBarView: UIView {
     }
 
     func refreshAppearance() {
+        guard appearance == .glass else { return }
         effectView.effect = AudioPlayerBarEffectFactory.makeEffect()
         effectView.layer.borderColor = UIColor.separator.withAlphaComponent(0.32).cgColor
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if appearance == .listBanner {
+            LastChatsBannerStyle.updateShadowPath(for: self)
+        }
     }
 
     func swapState(to newState: PlayState? = nil) {
@@ -982,6 +996,9 @@ final class AudioPlayerBarView: UIView {
         translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = .clear
         isOpaque = false
+        if appearance == .listBanner {
+            LastChatsBannerStyle.apply(to: self)
+        }
 
         addSubview(effectView)
         let contentView = effectView.contentView
@@ -1028,7 +1045,11 @@ final class AudioPlayerBarView: UIView {
         ])
 
         setPlayPauseIcon(named: "play.fill")
-        AudioPlayerBarIconButtonStyle.setSystemIcon(named: "xmark", on: closeButton)
+        if appearance == .listBanner {
+            LastChatsBannerStyle.configureCloseButton(closeButton)
+        } else {
+            AudioPlayerBarIconButtonStyle.setSystemIcon(named: "xmark", on: closeButton)
+        }
     }
 
     private func setPlayPauseIcon(named iconName: String) {
@@ -1112,22 +1133,7 @@ enum LastChatsRowUpdatePolicy {
         guard oldItem.specialMessageKind == newItem.specialMessageKind else {
             return .structuralReload
         }
-        guard rowHeight(for: oldItem, showsSkeleton: oldShowsSkeleton) == rowHeight(for: newItem, showsSkeleton: newShowsSkeleton) else {
-            return .structuralReload
-        }
         return .contentOnly
-    }
-
-    static func rowHeight(for item: LastChatsViewController.Datasource, showsSkeleton: Bool = false) -> CGFloat {
-        if showsSkeleton {
-            return 84
-        }
-        switch item.specialMessageKind {
-        case .none:
-            return 84
-        case .contact, .invite:
-            return 48
-        }
     }
 }
 
@@ -1641,7 +1647,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     }
 
     enum DatasourceSectionKind: Equatable {
-        case specialMessages
         case chats
     }
 
@@ -1781,7 +1786,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         view.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
         view.register(ArchivedCell.self, forCellReuseIdentifier: ArchivedCell.cellName)
         view.register(SkeletonCell.self, forCellReuseIdentifier: SkeletonCell.cellName)
-        view.register(SpecialMessageTableViewCell.self, forCellReuseIdentifier: SpecialMessageTableViewCell.cellName)
         view.contentInsetAdjustmentBehavior = .scrollableAxes
         
         view.backgroundColor = .clear
@@ -2159,9 +2163,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     }
     internal var selectedChatIdentity: SelectedChatIdentity? = nil
     internal var voiceMessageStateObserverToken: UUID? = nil
-    internal var pinnedVoicePlayerHeightConstraint: NSLayoutConstraint? = nil
-    
-    
     let playerViewToolbar: AudioPlayerBarView = {
         let view = AudioPlayerBarView(frame: .zero)
         
@@ -2170,12 +2171,16 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         return view
     }()
 
-    let pinnedVoicePlayerView: AudioPlayerBarView = {
-        let view = AudioPlayerBarView(frame: .zero)
-
-        view.isHidden = true
-
-        return view
+    let pinnedVoicePlayerView = AudioPlayerBarView(frame: .zero, appearance: .listBanner)
+    let contactRequestBanner = LastChatsNotificationBannerView(identifier: "last-chats.contact-request")
+    let groupInviteBanner = LastChatsNotificationBannerView(identifier: "last-chats.group-invite")
+    private(set) var notificationBannerItems: [Datasource] = []
+    lazy var pinnedBannerStack: UIStackView = {
+        let stack = UIStackView(arrangedSubviews: [pinnedVoicePlayerView, contactRequestBanner, groupInviteBanner])
+        stack.axis = .vertical
+        stack.spacing = LastChatsBannerStyle.spacing
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
     }()
 
     internal func beginNavigationTransitionDeferralIfNeeded() {
@@ -3187,7 +3192,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     }
     
     internal func configurePlayerView() {
-        self.setupPinnedVoicePlayerIfNeeded()
+        self.installPinnedBannersIfNeeded()
         self.renderPinnedVoicePlayer(snapshot: VoiceMessagePlaybackCoordinator.shared.currentPlaybackSnapshot)
     }
     
@@ -3214,72 +3219,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         self.renderPinnedVoicePlayer(snapshot: VoiceMessagePlaybackCoordinator.shared.currentPlaybackSnapshot)
     }
 
-    private func setupPinnedVoicePlayerIfNeeded() {
-        guard self.pinnedVoicePlayerView.superview == nil else {
-            self.view.bringSubviewToFront(self.pinnedVoicePlayerView)
-            self.updateTableInsetsForPinnedVoicePlayer()
-            return
-        }
-
-        self.pinnedVoicePlayerView.delegate = self
-        self.view.addSubview(self.pinnedVoicePlayerView)
-        let heightConstraint = self.pinnedVoicePlayerView.heightAnchor.constraint(equalToConstant: AudioPlayerBarView.Metrics.height)
-        self.pinnedVoicePlayerHeightConstraint = heightConstraint
-
-        NSLayoutConstraint.activate([
-            self.pinnedVoicePlayerView.topAnchor.constraint(
-                equalTo: self.view.safeAreaLayoutGuide.topAnchor,
-                constant: AudioPlayerBarView.Metrics.topOffset
-            ),
-            self.pinnedVoicePlayerView.leadingAnchor.constraint(
-                equalTo: self.view.safeAreaLayoutGuide.leadingAnchor,
-                constant: AudioPlayerBarView.Metrics.horizontalInset
-            ),
-            self.pinnedVoicePlayerView.trailingAnchor.constraint(
-                equalTo: self.view.safeAreaLayoutGuide.trailingAnchor,
-                constant: -AudioPlayerBarView.Metrics.horizontalInset
-            ),
-            heightConstraint
-        ])
-
-        self.view.bringSubviewToFront(self.pinnedVoicePlayerView)
-        self.updateTableInsetsForPinnedVoicePlayer()
-    }
-
     private func renderPinnedVoicePlayer(snapshot: VoiceMessagePlaybackSnapshot?) {
-        self.setupPinnedVoicePlayerIfNeeded()
         self.pinnedVoicePlayerView.render(snapshot: snapshot)
-        if snapshot != nil {
-            self.view.bringSubviewToFront(self.pinnedVoicePlayerView)
-        }
-        self.updateTableInsetsForPinnedVoicePlayer()
-    }
-
-    internal func updateTableInsetsForPinnedVoicePlayer() {
-        let topInset = self.pinnedVoicePlayerView.superview != nil && !self.pinnedVoicePlayerView.isHidden
-            ? AudioPlayerBarView.Metrics.reservedTopInset
-            : 0
-        let previousTopInset = self.tableView.contentInset.top
-        let insetDelta = topInset - previousTopInset
-        let previousContentOffsetY = self.tableView.contentOffset.y
-
-        if abs(insetDelta) > 0.5 {
-            self.tableView.contentInset.top = topInset
-            let minimumY = -self.tableView.adjustedContentInset.top
-            let maximumY = max(
-                minimumY,
-                self.tableView.contentSize.height + self.tableView.adjustedContentInset.bottom - self.tableView.bounds.height
-            )
-            self.tableView.contentOffset.y = LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
-                currentY: previousContentOffsetY,
-                insetDelta: insetDelta,
-                minimumY: minimumY,
-                maximumY: maximumY
-            )
-        }
-        if self.tableView.verticalScrollIndicatorInsets.top != topInset {
-            self.tableView.verticalScrollIndicatorInsets.top = topInset
-        }
     }
 
     private func openActiveVoiceMessageRoute() {
@@ -3504,21 +3445,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         [jid, owner].prp()
     }
     
-    internal static func makeDatasourceSections(
-        from datasource: [Datasource],
-        showsSkeleton: Bool
-    ) -> [DatasourceSection] {
-        let specialRows = showsSkeleton
-            ? []
-            : datasource.filter { $0.specialMessageKind != .none }
-        let chatRows = datasource.filter { $0.specialMessageKind == .none }
-
-        var sections: [DatasourceSection] = []
-        if specialRows.isNotEmpty {
-            sections.append(DatasourceSection(kind: .specialMessages, rows: specialRows))
-        }
-        sections.append(DatasourceSection(kind: .chats, rows: chatRows))
-        return sections
+    internal static func makeDatasourceSections(from datasource: [Datasource]) -> [DatasourceSection] {
+        [DatasourceSection(kind: .chats, rows: datasource.filter { $0.specialMessageKind == .none })]
     }
 
     internal static func item(at indexPath: IndexPath, in sections: [DatasourceSection]) -> Datasource? {
@@ -3689,9 +3617,14 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         Self.item(at: indexPath, in: datasourceSections)
     }
 
-    internal func sectionKind(at section: Int) -> DatasourceSectionKind? {
-        guard datasourceSections.indices.contains(section) else { return nil }
-        return datasourceSections[section].kind
+    internal func publishPinnedBannerDismissal(_ kind: SpecialMessageKind) {
+        // A projection started before the close action still contains the banner.
+        navigationDatasetMutationGeneration &+= 1
+        setDatasource(
+            datasource.filter { $0.specialMessageKind != kind },
+            sections: datasourceSections,
+            showsSkeleton: datasourceShowsSkeleton
+        )
     }
 
     internal func publishLocalRecentsRemoval(owner: String, jid: String,
@@ -3704,7 +3637,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         guard remaining.count != datasource.count else { return }
         // Any in-flight map was calculated against the prior row offsets.
         navigationDatasetMutationGeneration &+= 1
-        let sections = Self.makeDatasourceSections(from: remaining, showsSkeleton: datasourceShowsSkeleton)
+        let sections = Self.makeDatasourceSections(from: remaining)
         UIView.performWithoutAnimation {
             setDatasource(remaining, sections: sections, showsSkeleton: datasourceShowsSkeleton)
             tableView.reloadData()
@@ -3719,9 +3652,11 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         self.datasource = newDatasource
         self.datasourceSections = newSections
         self.datasourceShowsSkeleton = showsSkeleton
+        self.notificationBannerItems = newDatasource.filter { $0.specialMessageKind != .none }
         self.datasourceIndexByKey = Dictionary(
-            newDatasource.enumerated().map { (index, item) in
-                (self.datasourceKey(jid: item.jid, owner: item.owner), index)
+            newDatasource.enumerated().compactMap { (index, item) in
+                guard item.specialMessageKind == .none else { return nil }
+                return (self.datasourceKey(jid: item.jid, owner: item.owner), index)
             },
             uniquingKeysWith: { _, new in new }
         )
@@ -3736,6 +3671,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             },
             uniquingKeysWith: { _, new in new }
         )
+        self.updatePinnedNotificationBanners()
         self.refreshEmptyStateVisibility()
         self.updateUnreadChatsCounter()
     }
@@ -3841,7 +3777,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
     private func installStartupRecentsRows(_ rows: [Datasource], showsSkeleton: Bool) {
         UIView.performWithoutAnimation {
-            setDatasource(rows, sections: Self.makeDatasourceSections(from: rows, showsSkeleton: showsSkeleton),
+            setDatasource(rows, sections: Self.makeDatasourceSections(from: rows),
                           showsSkeleton: showsSkeleton)
             tableView.reloadData()
         }
@@ -3921,7 +3857,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
         guard !self.showSkeleton.value,
               let item = self.item(at: indexPath),
-              let cell = self.tableView.cellForRow(at: indexPath) else {
+              let cell = self.tableView.cellForRow(at: indexPath) as? ChatListTableViewCell else {
             return false
         }
 
@@ -3930,14 +3866,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let wereAnimationsEnabled = UIView.areAnimationsEnabled
         UIView.setAnimationsEnabled(false)
         UIView.performWithoutAnimation {
-            switch item.specialMessageKind {
-            case .none:
-                guard let chatCell = cell as? ChatListTableViewCell else { return }
-                self.configureChatCell(chatCell, with: item)
-            case .contact, .invite:
-                guard let specialCell = cell as? SpecialMessageTableViewCell else { return }
-                self.configureSpecialMessageCell(specialCell, with: item)
-            }
+            self.configureChatCell(cell, with: item)
             cell.setNeedsLayout()
             cell.layoutIfNeeded()
             cell.layer.removeAllAnimations()
@@ -5195,11 +5124,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let oldSections = self.datasourceSections
         let oldShowsSkeleton = self.datasourceShowsSkeleton
         let newShowsSkeleton = self.showSkeleton.value
-        let showsSpecialMessageBanners =
-            LastChatsSpecialMessageVisibilityPolicy.shouldShowSpecialMessageBanners(
-                filter: filter.value,
-                isSearchActive: bottomSearchHostView.isExpanded
-            )
+        let showsSpecialMessageBanners = allowsPinnedNotificationBanners
         let dismissedInvitePrimaries = dismissedCanonicalInviteBannerPrimaries
         let pressureActive = self.hasVisibleDatasetUpdatePressureInProgress
         let requestedAnimate = LeftMenuFirstPresentationPolicy.shouldAnimate(
@@ -5252,10 +5177,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 }
                 return
             }
-            let newSections = Self.makeDatasourceSections(
-                from: newDataset,
-                showsSkeleton: newShowsSkeleton
-            )
+            let newSections = Self.makeDatasourceSections(from: newDataset)
             let indexPaths = Self.sectionedChanges(
                 oldSections: oldSections,
                 newSections: newSections
@@ -6404,6 +6326,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     }
 
     internal func configureBarsAfterFilterChange() {
+        updatePinnedNotificationBanners()
         UIView.performWithoutAnimation {
             configureBars(updateNavigationItems: true)
         }
@@ -6509,9 +6432,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func shouldChangeFrame() {
         super.shouldChangeFrame()
-        self.updateTableInsetsForPinnedVoicePlayer()
         self.updateTableInsetsForFloatingToolbar()
-        self.view.bringSubviewToFront(self.pinnedVoicePlayerView)
+        self.view.bringSubviewToFront(self.pinnedBannerStack)
         self.view.bringSubviewToFront(self.floatingBottomBarView)
         self.view.bringSubviewToFront(self.bottomSearchHostView)
     }
@@ -6519,6 +6441,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         configureChatBackground()
+        updateTableInsetsForPinnedBanners()
         if !isNavigationTransitionActive {
             NavigationTitlePillStyle.matchContentAppearance(of: navigationTitleView, in: self)
             let center = floatingBottomBarView.centerEffectView

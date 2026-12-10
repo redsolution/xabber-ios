@@ -36,7 +36,7 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
                 let oldSections = install(skeleton, showsSkeleton: true, in: controller)
                 XCTAssertTrue(table.visibleCells.contains { $0 is LastChatsViewController.SkeletonCell })
                 let chats = try makeChatRows(count: 1, controller: controller)
-                let newSections = LastChatsViewController.makeDatasourceSections(from: chats, showsSkeleton: false)
+                let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
                 var animationsDuringPrepare: Bool?
                 table.resetObservations()
 
@@ -69,7 +69,7 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
             let skeleton = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
             let oldSections = install(skeleton, showsSkeleton: true, in: controller)
             let chats = try makeChatRows(count: 0, controller: controller)
-            let newSections = LastChatsViewController.makeDatasourceSections(from: chats, showsSkeleton: false)
+            let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
             var animationsDuringPrepare: Bool?
             table.resetObservations()
 
@@ -98,7 +98,7 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
             let initialChats = try makeChatRows(count: 1, controller: controller)
             let oldSections = install(initialChats, showsSkeleton: false, in: controller)
             let updatedChats = try makeChatRows(count: 2, controller: controller)
-            let newSections = LastChatsViewController.makeDatasourceSections(from: updatedChats, showsSkeleton: false)
+            let newSections = LastChatsViewController.makeDatasourceSections(from: updatedChats)
             var animationsDuringPrepare: Bool?
             table.resetObservations()
 
@@ -125,7 +125,7 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
             let chats = try makeChatRows(count: 2, controller: controller)
             let initialChat = try XCTUnwrap(chats.first)
             let oldSections = install([initialChat], showsSkeleton: false, in: controller)
-            let newSections = LastChatsViewController.makeDatasourceSections(from: chats, showsSkeleton: false)
+            let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
             controller.setSelectedChat(
                 jid: initialChat.jid, owner: initialChat.owner,
                 conversationType: initialChat.conversationType, animated: false
@@ -161,7 +161,7 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
             let chats = try makeChatRows(count: 1, controller: controller)
             install(chats, showsSkeleton: false, in: controller)
             showSearchResult(in: controller)
-            let emptySections = LastChatsViewController.makeDatasourceSections(from: [], showsSkeleton: false)
+            let emptySections = LastChatsViewController.makeDatasourceSections(from: [])
 
             controller.setDatasource([], sections: emptySections, showsSkeleton: false)
 
@@ -174,8 +174,8 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         try withAttachedTable { controller, table in
             let chats = try makeChatRows(count: 3, controller: controller)
             install(Array(chats.prefix(1)), showsSkeleton: false, in: controller)
-            let oldSections = LastChatsViewController.makeDatasourceSections(from: Array(chats.prefix(2)), showsSkeleton: false)
-            let newSections = LastChatsViewController.makeDatasourceSections(from: chats, showsSkeleton: false)
+            let oldSections = LastChatsViewController.makeDatasourceSections(from: Array(chats.prefix(2)))
+            let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
             XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
             table.resetObservations()
 
@@ -235,7 +235,7 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         _ rows: [LastChatsViewController.Datasource], showsSkeleton: Bool,
         in controller: LastChatsViewController
     ) -> [LastChatsViewController.DatasourceSection] {
-        let sections = LastChatsViewController.makeDatasourceSections(from: rows, showsSkeleton: showsSkeleton)
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
         controller.setDatasource(rows, sections: sections, showsSkeleton: showsSkeleton)
         controller.tableView.reloadData()
         controller.tableView.layoutIfNeeded()

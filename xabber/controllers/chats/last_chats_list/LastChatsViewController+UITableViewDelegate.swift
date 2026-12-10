@@ -285,11 +285,7 @@ extension LastChatsViewController: UITableViewDelegate {
         if isShowingSearchResults {
             return 84
         }
-        guard let item = self.item(at: indexPath) else { return 0 }
-        switch item.specialMessageKind {
-            case .none: return 84
-            default: return 48
-        }
+        return item(at: indexPath) == nil ? 0 : 84
     }
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -304,25 +300,14 @@ extension LastChatsViewController: UITableViewDelegate {
         guard let item = self.item(at: indexPath) else {
             return
         }
-        switch item.specialMessageKind {
-            case .contact:
-                self.leftMenuSelectRootCategoryDelegate?.selectRootScreenAndCategory(screen: "contacts", category: "show_all_contacts")
-            case .invite:
-                self.leftMenuSelectRootCategoryDelegate?.selectRootScreenAndCategory(screen: "groups", category: "show_all_invites")
-            case .none:
 #if DEBUG || CHAT_PERFORMANCE_LAB
-                self.performanceChatRowSelectionObserver?(
-                    item,
-                    indexPath,
-                    nil
-                )
+        self.performanceChatRowSelectionObserver?(item, indexPath, nil)
 #endif
-                self.stackNewChat(
-                    owner: item.owner,
-                    jid: item.jid,
-                    conversationType: item.conversationType
-                )
-        }
+        self.stackNewChat(
+            owner: item.owner,
+            jid: item.jid,
+            conversationType: item.conversationType
+        )
     }
     
     private func chatNavigationDestination(

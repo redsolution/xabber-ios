@@ -44,8 +44,7 @@ extension LastChatsViewController: UITableViewDataSource {
             return cell
         }
 
-        guard let item = item(at: indexPath),
-              let sectionKind = sectionKind(at: indexPath.section) else {
+        guard let item = item(at: indexPath) else {
             fatalError()
         }
 
@@ -57,27 +56,13 @@ extension LastChatsViewController: UITableViewDataSource {
             return cell
         }
 
-        switch sectionKind {
-            case .chats:
-                guard item.specialMessageKind == .none else {
-                    fatalError()
-                }
-                guard let cell = tableView.dequeueReusableCell(withIdentifier: ChatListTableViewCell.cellName,
-                                                               for: indexPath) as? ChatListTableViewCell else {
-                    fatalError()
-                }
-                configureChatCell(cell, with: item)
-                return cell
-            case .specialMessages:
-                guard item.specialMessageKind != .none else {
-                    fatalError()
-                }
-                guard let cell = tableView.dequeueReusableCell(withIdentifier: SpecialMessageTableViewCell.cellName, for: indexPath) as? SpecialMessageTableViewCell else {
-                    fatalError()
-                }
-                configureSpecialMessageCell(cell, with: item)
-                return cell
+        guard let cell = tableView.dequeueReusableCell(
+            withIdentifier: ChatListTableViewCell.cellName, for: indexPath
+        ) as? ChatListTableViewCell else {
+            fatalError()
         }
+        configureChatCell(cell, with: item)
+        return cell
     }
 
     internal func configureChatCell(_ cell: ChatListTableViewCell, with item: Datasource) {
@@ -147,37 +132,31 @@ extension LastChatsViewController: UITableViewDataSource {
         )
     }
 
-    internal func configureSpecialMessageCell(_ cell: SpecialMessageTableViewCell, with item: Datasource) {
+    internal func configureNotificationBanner(_ banner: LastChatsNotificationBannerView, with item: Datasource) {
         switch item.specialMessageKind {
         case .contact:
-            cell.configure(
+            banner.configure(
                 title: L10n.text("last_chats__notification__new_contact_request", fallback: "New contact request"),
                 subtitle: item.unread > 1 ? L10n.format("last_chats__subtitle__new_contact_requests_from_value_and_others", fallback: "New contact requests from: %@ and others", arguments: [String(describing: item.username)]) : L10n.format("last_chats__subtitle__new_contact_request_from_value", fallback: "New contact request from %@", arguments: [String(describing: item.username)]),
-                avatars: item.avatars,
-                owner: item.owner,
-                key: "contact"
+                avatars: item.avatars
             )
         case .invite:
-            cell.configure(
+            banner.configure(
                 title: L10n.text("last_chats__notification__new_invitations", fallback: "New invitations"),
                 subtitle: item.unread > 1 ? L10n.format("last_chats__subtitle__join_new_groups_value_and_more", fallback: "Join new groups: %@ and more", arguments: [String(describing: item.username)]) : L10n.format("last_chats__subtitle__join_value", fallback: "Join %@", arguments: [String(describing: item.username)]),
-                avatars: item.avatars,
-                owner: item.owner,
-                key: "invite"
+                avatars: item.avatars
             )
         case .none:
             return
         }
-        cell.closeCallback = onCloseNotificationCallback
-        cell.applyPlainGroupedSystemBackground()
     }
     
-    public func onCloseNotificationCallback(_ key: String) {
+    internal func dismissPinnedNotification(_ kind: SpecialMessageKind) {
         do {
             let realm = try WRealm.safe()
             let jids = realm.objects(AccountStorageItem.self).filter("enabled == true").toArray().compactMap { $0.jid }
-            switch key {
-                case "contact":
+            switch kind {
+                case .contact:
                     let requests = realm
                         .objects(UINotificationStorageItem.self)
                         .filter("owner IN %@ AND isRead == %@ AND kind_ == %@", jids, false, UINotificationStorageItem.Kind.contactRequest.rawValue)
@@ -187,7 +166,7 @@ extension LastChatsViewController: UITableViewDataSource {
                             $0.readAt = Date()
                         }
                     }
-                case "invite":
+                case .invite:
                     let uiInvites = realm
                         .objects(UINotificationStorageItem.self)
                         .filter("owner IN %@ AND isRead == %@ AND kind_ == %@", jids, false, UINotificationStorageItem.Kind.invite.rawValue)
@@ -201,9 +180,10 @@ extension LastChatsViewController: UITableViewDataSource {
                         }
                     }
                     dismissedCanonicalInviteBannerPrimaries.formUnion(invitePrimaries)
-                default:
-                    break
+                case .none:
+                    return
             }
+            self.publishPinnedBannerDismissal(kind)
             self.canUpdateDataset = true
             self.runDatasetUpdateTask()
         } catch {
@@ -239,23 +219,9 @@ extension LastChatsViewController: UITableViewDataSource {
     }
     
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-//        if scrollView.contentOffset.y < -132 && scrollView.contentOffset.y > -232 {
-//            if archivedChats?.isEmpty ?? true { return }
-//            if filter.value != .chats { return }
-//            let alpha = (abs(scrollView.contentOffset.y) - 132.0) / 100
-//            if showArchivedSection.value {
-//                if self.pullDownTableHeaderView.alpha > alpha {
-//                    UIView.performWithoutAnimation {
-//                        self.pullDownTableHeaderView.alpha = alpha
-//                    }
-//                }
-//            } else {
-//                UIView.performWithoutAnimation {
-//                    self.pullDownTableHeaderView.alpha = alpha
-//                }
-//            }
-//            
-//        }
+        if scrollView === tableView {
+            updatePinnedBannerPosition()
+        }
     }
     
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {

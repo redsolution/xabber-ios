@@ -29253,121 +29253,34 @@ final class LastChatsSectionModelTests: XCTestCase {
         let secondChat = makeDatasource(jid: "b@example.com")
 
         let sections = LastChatsViewController.makeDatasourceSections(
-            from: [firstChat, secondChat],
-            showsSkeleton: false
+            from: [firstChat, secondChat]
         )
 
         XCTAssertEqual(sections.map(\.kind), [.chats])
         XCTAssertEqual(sections.first?.rows.map(\.jid), ["a@example.com", "b@example.com"])
     }
 
-    func testSpecialRowsProduceFirstSectionBeforeChats() {
+    func testChangingNotificationBannersLeavesTheChatTableUnchanged() {
+        let chat = makeDatasource(jid: "chat@example.com")
         let contact = makeDatasource(jid: "contact@example.com", specialMessageKind: .contact)
         let invite = makeDatasource(jid: "invite@example.com", specialMessageKind: .invite)
-        let firstChat = makeDatasource(jid: "a@example.com")
-        let secondChat = makeDatasource(jid: "b@example.com")
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [chat])
+        let newSections = LastChatsViewController.makeDatasourceSections(from: [contact, invite, chat])
 
-        let sections = LastChatsViewController.makeDatasourceSections(
-            from: [contact, invite, firstChat, secondChat],
-            showsSkeleton: false
-        )
+        let changes = LastChatsViewController.sectionedChanges(oldSections: oldSections, newSections: newSections)
 
-        XCTAssertEqual(sections.map(\.kind), [.specialMessages, .chats])
-        XCTAssertEqual(sections[0].rows.map(\.specialMessageKind), [.contact, .invite])
-        XCTAssertEqual(sections[1].rows.map(\.jid), ["a@example.com", "b@example.com"])
-        XCTAssertTrue(sections[0].rows.allSatisfy { $0.specialMessageKind != .none })
-        XCTAssertTrue(sections[1].rows.allSatisfy { $0.specialMessageKind == .none })
-    }
-
-    func testContactOnlyAndInviteOnlySpecialSectionsAreVisible() {
-        let contactSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .contact)],
-            showsSkeleton: false
-        )
-        let inviteSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .invite)],
-            showsSkeleton: false
-        )
-
-        XCTAssertEqual(contactSections.map(\.kind), [.specialMessages, .chats])
-        XCTAssertEqual(contactSections[0].rows.map(\.specialMessageKind), [.contact])
-        XCTAssertEqual(inviteSections.map(\.kind), [.specialMessages, .chats])
-        XCTAssertEqual(inviteSections[0].rows.map(\.specialMessageKind), [.invite])
-    }
-
-    func testSkeletonStateSuppressesSpecialSection() {
-        let sections = LastChatsViewController.makeDatasourceSections(
-            from: [
-                makeDatasource(specialMessageKind: .contact),
-                makeDatasource(jid: "a@example.com")
-            ],
-            showsSkeleton: true
-        )
-
-        XCTAssertEqual(sections.map(\.kind), [.chats])
-        XCTAssertEqual(sections.first?.rows.map(\.specialMessageKind), [.none])
-    }
-
-    func testFirstSpecialRowAppearanceInsertsSpecialSection() {
-        let chat = makeDatasource(jid: "a@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [chat], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .contact), chat],
-            showsSkeleton: false
-        )
-
-        let changes = LastChatsViewController.sectionedChanges(
-            oldSections: oldSections,
-            newSections: newSections
-        )
-
-        XCTAssertEqual(changes.insertedSections, IndexSet(integer: 0))
-        XCTAssertTrue(changes.deletedSections.isEmpty)
-        XCTAssertTrue(LastChatsViewController.hasStructuralTableChanges(changes))
-    }
-
-    func testLastSpecialRowRemovalDeletesSpecialSection() {
-        let chat = makeDatasource(jid: "a@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .contact), chat],
-            showsSkeleton: false
-        )
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [chat], showsSkeleton: false)
-
-        let changes = LastChatsViewController.sectionedChanges(
-            oldSections: oldSections,
-            newSections: newSections
-        )
-
-        XCTAssertEqual(changes.deletedSections, IndexSet(integer: 0))
-        XCTAssertTrue(changes.insertedSections.isEmpty)
-        XCTAssertTrue(LastChatsViewController.hasStructuralTableChanges(changes))
-    }
-
-    func testSecondSpecialRowAppearanceInsertsRowInsideSpecialSection() {
-        let contact = makeDatasource(jid: "contact@example.com", specialMessageKind: .contact)
-        let invite = makeDatasource(jid: "invite@example.com", specialMessageKind: .invite)
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [contact], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [contact, invite], showsSkeleton: false)
-
-        let changes = LastChatsViewController.sectionedChanges(
-            oldSections: oldSections,
-            newSections: newSections
-        )
-
-        XCTAssertTrue(changes.insertedSections.isEmpty)
-        XCTAssertEqual(changes.inserts, [IndexPath(row: 1, section: 0)])
-        XCTAssertTrue(LastChatsViewController.hasStructuralTableChanges(changes))
+        XCTAssertEqual(newSections.map(\.kind), [.chats])
+        XCTAssertEqual(newSections.first?.rows.map(\.jid), [chat.jid])
+        XCTAssertFalse(LastChatsViewController.hasStructuralTableChanges(changes))
+        XCTAssertTrue(changes.replaces.isEmpty)
     }
 
     func testChatContentUpdateIsReplacementOnly() {
         let oldSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(jid: "a@example.com", message: "Old")],
-            showsSkeleton: false
+            from: [makeDatasource(jid: "a@example.com", message: "Old")]
         )
         let newSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(jid: "a@example.com", message: "New")],
-            showsSkeleton: false
+            from: [makeDatasource(jid: "a@example.com", message: "New")]
         )
 
         let changes = LastChatsViewController.sectionedChanges(
@@ -31045,59 +30958,6 @@ final class LastChatsSeparatorAppearanceTests: XCTestCase {
                 shouldIndentWhileEditingRowAt: IndexPath(row: 0, section: 0)
             )
         )
-    }
-
-    func testSpecialMessageCellDoesNotInstallTopHairlineAcrossReuse() {
-        let cell = SpecialMessageTableViewCell(
-            style: .default,
-            reuseIdentifier: SpecialMessageTableViewCell.cellName
-        )
-        cell.frame = CGRect(x: 0, y: 0, width: 320, height: 48)
-        cell.contentView.frame = cell.bounds
-
-        cell.configure(
-            title: "New contact request",
-            subtitle: "New contact request from Romeo",
-            avatars: [],
-            owner: "owner@example.com",
-            key: "contact"
-        )
-        assertNoVisibleTopHairline(in: cell)
-
-        cell.prepareForReuse()
-        assertNoVisibleTopHairline(in: cell)
-
-        cell.configure(
-            title: "New invitations",
-            subtitle: "Join Capulet Hall",
-            avatars: [],
-            owner: "owner@example.com",
-            key: "invite"
-        )
-        assertNoVisibleTopHairline(in: cell)
-    }
-
-    private func assertNoVisibleTopHairline(
-        in cell: SpecialMessageTableViewCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let maxHairlineHeight = (1.0 / UIScreen.main.scale) + 0.5
-        let visibleTopHairlines = cell.contentView.subviews.filter { view in
-            guard view !== cell.contentStack,
-                  view !== cell.avatarStackContainer,
-                  !view.isHidden,
-                  view.alpha > 0,
-                  view.backgroundColor != nil else {
-                return false
-            }
-
-            return abs(view.frame.minY) <= 0.5
-                && view.frame.height > 0
-                && view.frame.height <= maxHairlineHeight
-        }
-
-        XCTAssertTrue(visibleTopHairlines.isEmpty, file: file, line: line)
     }
 
     private func assertNoSelectionOutline(
@@ -46328,15 +46188,15 @@ final class AudioPlayerBarViewTests: XCTestCase {
     }
 }
 
-final class LastChatsPinnedPlayerInsetPolicyTests: XCTestCase {
+final class LastChatsPinnedBannerInsetPolicyTests: XCTestCase {
     func testInsetPolicyPreservesVisibleContentWhenPlayerShowsAndHides() {
-        let shownOffset = LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+        let shownOffset = LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
             currentY: 120,
             insetDelta: 56,
             minimumY: -56,
             maximumY: 400
         )
-        let hiddenOffset = LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+        let hiddenOffset = LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
             currentY: shownOffset,
             insetDelta: -56,
             minimumY: 0,
@@ -46349,7 +46209,7 @@ final class LastChatsPinnedPlayerInsetPolicyTests: XCTestCase {
 
     func testInsetPolicyClampsToValidScrollRange() {
         XCTAssertEqual(
-            LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+            LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
                 currentY: -40,
                 insetDelta: 56,
                 minimumY: -56,
@@ -46359,7 +46219,7 @@ final class LastChatsPinnedPlayerInsetPolicyTests: XCTestCase {
             accuracy: 0.001
         )
         XCTAssertEqual(
-            LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+            LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
                 currentY: 190,
                 insetDelta: -56,
                 minimumY: -56,
