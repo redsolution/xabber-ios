@@ -1772,6 +1772,38 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
     }
 
     @MainActor
+    func testForwardingKeepsExpandedSplitNavigationUsable() throws {
+        let originalInterface = CommonConfigManager.shared.config.interface_type
+        CommonConfigManager.shared.config.interface_type = CommonConfigManager.InterfaceType.split.rawValue
+        defer { CommonConfigManager.shared.config.interface_type = originalInterface }
+        let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
+        defer { releaseForegroundExpandedSplitHost(host) }
+        let presentation = ExpandedSplitChatPresentationProbe()
+        host.controller.expandedSplitChatPresentationHandler = presentation.present
+        host.controller.expandedSplitPreparedChatPresentationHandler = presentation.present
+
+        _ = host.controller.stackNewChat(owner: mercutio.owner, jid: mercutio.jid, conversationType: mercutio.conversationType)
+        XCTAssertTrue(presentation.commitAttempt(at: 0, in: host.splitViewController))
+        let source = presentation.attempts[0].destination
+        XCTAssertTrue(host.controller.currentChatVC === source)
+
+        source.open(owner: tybalt.owner, jid: tybalt.jid, conversationType: tybalt.conversationType, forwarded: ["message-1"])
+
+        XCTAssertEqual(presentation.attempts.count, 2, "forwarding must use the list navigation coordinator")
+        guard presentation.attempts.count == 2 else { return }
+        let forwarded = presentation.attempts[1].destination
+        XCTAssertEqual(forwarded.attachedMessagesIds.value, ["message-1"])
+        XCTAssertTrue(forwarded.lastChatsDisplayDelegate === host.controller)
+        XCTAssertTrue(presentation.commitAttempt(at: 1, in: host.splitViewController))
+        XCTAssertTrue(host.controller.currentChatVC === forwarded)
+
+        _ = host.controller.stackNewChat(owner: romeo.owner, jid: romeo.jid, conversationType: romeo.conversationType)
+        XCTAssertEqual(presentation.attempts.count, 3, "chat selection must remain available after forwarding")
+        guard presentation.attempts.count == 3 else { return }
+        XCTAssertTrue(presentation.commitAttempt(at: 2, in: host.splitViewController))
+    }
+
+    @MainActor
     func testExpandedSplitStableMatchingDetailAcknowledgesExactPushWithoutReplacement() throws {
         let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
         defer { releaseForegroundExpandedSplitHost(host) }

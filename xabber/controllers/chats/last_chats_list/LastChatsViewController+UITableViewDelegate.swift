@@ -1783,9 +1783,24 @@ extension LastChatsViewController: UITableViewDelegate {
 protocol LastChatsDisplayDelegate: AnyObject {
     func shouldMakeDialogSelected(jid: String, owner: String, conversationType: ClientSynchronizationManager.ConversationType)
     func didCloseSplitChat(_ chat: ChatViewController)
+    func openForwardedChat(from chat: ChatViewController, owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType, messages: [String]) -> Bool
 }
 
 extension LastChatsViewController: LastChatsDisplayDelegate {
+    func openForwardedChat(from chat: ChatViewController, owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType, messages: [String]) -> Bool {
+        guard let split = chat.splitViewController, !split.isCollapsed,
+              split === splitViewController,
+              chatNavigationRouteResolver(self) == .splitDetailReplacement,
+              let navigation = chat.navigationController,
+              split.viewController(for: .secondary) === navigation,
+              navigation.topViewController === chat else { return false }
+
+        stackNewChat(owner: owner, jid: jid, conversationType: conversationType) { destination in
+            destination?.setComposerForwardSelection(messages, intent: .forward)
+        }
+        return true
+    }
+
     func didCloseSplitChat(_ chat: ChatViewController) {
         guard let split = chat.splitViewController, !split.isCollapsed,
               let navigation = chat.navigationController else { return }
