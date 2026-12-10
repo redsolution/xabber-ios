@@ -1472,7 +1472,7 @@ extension LastChatsViewController: UITableViewDelegate {
                         )
                         if acknowledgement {
                             clearChatOpenIntentOwnership(destination: destination)
-                        } else if navigationSource == .notification {
+                        } else if navigationSource == .notification && hasActiveTransition {
                             let transitionOwner: UIViewController? =
                                 destination.transitionCoordinator != nil
                                     ? destination

@@ -1476,6 +1476,57 @@ final class PushNotificationRoutingTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactSplitNotificationOpensOneChatAndConsumesThePendingRoute() throws {
+        let conversation = ProductionPushConversationSeed(
+            owner: "compact-owner-\(UUID().uuidString)@example.com",
+            jid: "compact-peer@example.com",
+            conversationType: .regular,
+            primaryPrefix: "compact-push",
+            archiveBase: 1_731_100_000_000_000,
+            messageCount: 12,
+            targetIndex: 7,
+            targetIsUnread: true
+        )
+        let harness = try ProductionPushRouteHarness(
+            conversations: [conversation],
+            interfaceType: .split
+        )
+        defer { harness.tearDown() }
+        let destination = ProductionHeldChatViewController()
+        destination.readVisiblePresentationSnapshotProvider = {
+            .blockedForProductionPushTest
+        }
+        harness.track(destination)
+        var destinationCount = 0
+        harness.lastChats.compactChatDestinationFactory = {
+            destinationCount += 1
+            return destination
+        }
+
+        XCTAssertTrue(NotifyManager.shared.onTouchNotificationRequest(
+            conversation.notificationRequest(identifier: "compact-push-tap"),
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            atStart: false,
+            handler: nil
+        ))
+        XCTAssertTrue(productionPushWaitUntil(timeout: 5) {
+            destination.hasPreparedProductionFirstFrame
+        })
+        XCTAssertEqual(destination.productionOwnedOpenMessageRequest, conversation.expectedOpenRequest)
+        XCTAssertNotNil(NotifyManager.shared.performancePendingMessageNotificationChatRoute)
+        destination.releaseProductionFirstFrame()
+
+        XCTAssertTrue(productionPushWaitUntil(timeout: 5) {
+            harness.navigationController.topViewController === destination &&
+                destination.hasStableChatOpenAcknowledgement(for: conversation.expectedOpenRequest) &&
+                NotifyManager.shared.performancePendingMessageNotificationChatRoute == nil
+        }, "a compact split push must remain on the same chat and acknowledge its stable frame")
+        XCTAssertEqual(destinationCount, 1)
+        XCTAssertEqual(harness.navigationController.viewControllers.count, 2)
+        XCTAssertTrue(harness.navigationController.topViewController === destination)
+    }
+
+    @MainActor
     func testDuplicateTapProducesOneNavigationAnchorAndReadVisibleEffect() throws {
         let conversation = ProductionPushConversationSeed(
             owner: "duplicate-owner-\(UUID().uuidString)@example.com",
@@ -3015,7 +3066,10 @@ private final class ProductionPushRouteHarness {
     private var fixtureArchiveEngines: [AccountArchiveEngine] = []
     private var didTearDown = false
 
-    init(conversations: [ProductionPushConversationSeed]) throws {
+    init(
+        conversations: [ProductionPushConversationSeed],
+        interfaceType: CommonConfigManager.InterfaceType = .tabs
+    ) throws {
         let savedRealmConfiguration = Realm.Configuration.defaultConfiguration
         let savedActiveCoordinator = AppRootCoordinator.active
         let savedInterfaceType =
@@ -3077,7 +3131,7 @@ private final class ProductionPushRouteHarness {
         AccountManager.shared.authenticatedUsers.accept(Set<String>())
         AccountManager.shared.connectingUsers.accept(Set<String>())
         CommonConfigManager.shared.config.interface_type =
-            CommonConfigManager.InterfaceType.tabs.rawValue
+            interfaceType.rawValue
 
         let realm = try WRealm.safe()
         try realm.write {
@@ -3122,19 +3176,30 @@ private final class ProductionPushRouteHarness {
         window.frame = windowScene.coordinateSpace.bounds
         coordinator = AppRootCoordinator(window: window, appDelegate: nil)
         coordinator.rebuildRoot(userInfo: nil)
-        let tabController = try XCTUnwrap(
-            coordinator.tabController as? XabberTabBarViewController
-        )
-        navigationController = try XCTUnwrap(
-            tabController.viewControllers?.first as? UINavigationController
-        )
-        lastChats = try XCTUnwrap(
-            navigationController.viewControllers.first
-                as? LastChatsViewController
-        )
         window.makeKeyAndVisible()
-        tabController.selectedIndex = 0
-        tabController.loadViewIfNeeded()
+        switch interfaceType {
+        case .tabs:
+            let tabController = try XCTUnwrap(
+                coordinator.tabController as? XabberTabBarViewController
+            )
+            navigationController = try XCTUnwrap(
+                tabController.viewControllers?.first as? UINavigationController
+            )
+            lastChats = try XCTUnwrap(
+                navigationController.viewControllers.first as? LastChatsViewController
+            )
+            tabController.selectedIndex = 0
+            tabController.loadViewIfNeeded()
+        case .split:
+            let splitController = try XCTUnwrap(coordinator.splitController)
+            let leftMenu = try XCTUnwrap(
+                NotifyManager.shared.leftMenuDelegate as? LeftMenuViewController
+            )
+            splitController.loadViewIfNeeded()
+            XCTAssertTrue(leftMenu.selectRootScreenAndCategory(screen: "chat", category: nil))
+            lastChats = try XCTUnwrap(leftMenu.chatsVc)
+            navigationController = try XCTUnwrap(lastChats.navigationController)
+        }
         navigationController.loadViewIfNeeded()
         lastChats.loadViewIfNeeded()
         window.layoutIfNeeded()
