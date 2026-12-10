@@ -33,7 +33,6 @@ enum LastChatsBannerStyle {
     static let height: CGFloat = 54
     static let horizontalInset: CGFloat = 16
     static let topGap: CGFloat = 4
-    static let bottomGap: CGFloat = 8
     static let spacing: CGFloat = 6
     static var cornerRadius: CGFloat {
         if #available(iOS 26.0, *) { return 26 }
@@ -278,7 +277,13 @@ extension LastChatsViewController {
     func updateTableInsetsForPinnedBanners() {
         guard pinnedBannerStack.superview != nil else { return }
         let height = pinnedBannerStack.bounds.height
-        let topInset = height > 0 ? LastChatsBannerStyle.topGap + height + LastChatsBannerStyle.bottomGap : 0
+        let firstSection = (0..<tableView.numberOfSections).first { tableView.numberOfRows(inSection: $0) > 0 }
+        let firstRowTop = firstSection.map {
+            tableView.rectForRow(at: IndexPath(row: 0, section: $0)).minY
+        } ?? 0
+        let topInset = height > 0
+            ? max(0, LastChatsBannerStyle.topGap + height + LastChatsBannerStyle.spacing - firstRowTop)
+            : 0
         let insetDelta = topInset - tableView.contentInset.top
         if abs(insetDelta) > 0.5 {
             let previousY = tableView.contentOffset.y

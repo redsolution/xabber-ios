@@ -29133,7 +29133,7 @@
           "argumentCount": 0,
           "fallback": "Close",
           "formatSignature": [],
-          "line": 106,
+          "line": 105,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController+PinnedBanners.swift",
           "surfaces": [

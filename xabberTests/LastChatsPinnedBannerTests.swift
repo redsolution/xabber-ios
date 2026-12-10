@@ -68,7 +68,11 @@ final class LastChatsPinnedBannerTests: XCTestCase {
         let initialInviteFrame = frame(of: invite, in: controller)
         let firstChat = table.convert(table.rectForRow(at: IndexPath(row: 0, section: 0)), to: controller.view)
         XCTAssertLessThan(initialContactFrame.maxY, initialInviteFrame.minY)
-        XCTAssertLessThan(initialInviteFrame.maxY, firstChat.minY)
+        XCTAssertEqual(
+            firstChat.minY - initialInviteFrame.maxY,
+            initialInviteFrame.minY - initialContactFrame.maxY,
+            accuracy: 1
+        )
         XCTAssertGreaterThan(initialContactFrame.minX, controller.view.safeAreaLayoutGuide.layoutFrame.minX)
         XCTAssertEqual(contact.backgroundColor, .systemBackground)
         XCTAssertEqual(invite.backgroundColor, .systemBackground)
@@ -138,6 +142,9 @@ final class LastChatsPinnedBannerTests: XCTestCase {
         XCTAssertEqual(playerFrame.minX, initialContactFrame.minX, accuracy: 1)
         XCTAssertEqual(playerFrame.width, initialContactFrame.width, accuracy: 1)
         XCTAssertLessThan(playerFrame.maxY, frame(of: contact, in: controller).minY)
+        let inviteFrame = frame(of: try banner("group-invite", in: controller), in: controller)
+        let firstChat = table.convert(table.rectForRow(at: IndexPath(row: 0, section: 0)), to: controller.view)
+        XCTAssertEqual(firstChat.minY - inviteFrame.maxY, frame(of: contact, in: controller).minY - playerFrame.maxY, accuracy: 1)
         XCTAssertGreaterThan(table.contentInset.top, initialTopInset)
         XCTAssertEqual(player.backgroundColor, .systemBackground)
         XCTAssertEqual(player.layer.cornerRadius, contact.layer.cornerRadius)
