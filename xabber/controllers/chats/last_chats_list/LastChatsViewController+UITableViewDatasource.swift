@@ -225,6 +225,7 @@ extension LastChatsViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        updatePinnedBannerGeometry(using: cell)
         if self.datasourceShowsSkeleton {
             (cell as? SkeletonCell)?.animate()
             return

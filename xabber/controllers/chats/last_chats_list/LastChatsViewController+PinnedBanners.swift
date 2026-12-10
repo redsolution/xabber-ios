@@ -31,11 +31,14 @@ enum LastChatsSpecialMessageVisibilityPolicy {
 
 enum LastChatsBannerStyle {
     static let height: CGFloat = 54
-    static let horizontalInset: CGFloat = 12
+    static let horizontalInset: CGFloat = 16
     static let topGap: CGFloat = 4
     static let bottomGap: CGFloat = 8
     static let spacing: CGFloat = 6
-    private static let cornerRadius: CGFloat = 16
+    static var cornerRadius: CGFloat {
+        if #available(iOS 26.0, *) { return 26 }
+        return 10
+    }
 
     static func apply(to view: UIView) {
         view.backgroundColor = .systemBackground
@@ -49,7 +52,7 @@ enum LastChatsBannerStyle {
     }
 
     static func updateShadowPath(for view: UIView) {
-        view.layer.shadowPath = UIBezierPath(roundedRect: view.bounds, cornerRadius: cornerRadius).cgPath
+        view.layer.shadowPath = UIBezierPath(roundedRect: view.bounds, cornerRadius: view.layer.cornerRadius).cgPath
     }
 
     static func configureCloseButton(_ button: UIButton) {
@@ -66,7 +69,7 @@ final class LastChatsNotificationBannerView: UIView {
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let avatarStrip = UIView()
-    private lazy var avatarStripWidth = avatarStrip.widthAnchor.constraint(equalToConstant: 0)
+    private let avatarStripWidth: CGFloat = 56
     private var displayedAvatars: [AvatarStructItem] = []
     private var displayedMask: String?
 
@@ -127,7 +130,6 @@ final class LastChatsNotificationBannerView: UIView {
         let labels = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
         labels.axis = .vertical
         labels.spacing = 1
-        avatarStrip.isHidden = true
         let content = UIStackView(arrangedSubviews: [avatarStrip, labels])
         content.translatesAutoresizingMaskIntoConstraints = false
         content.alignment = .center
@@ -157,7 +159,7 @@ final class LastChatsNotificationBannerView: UIView {
             content.centerYAnchor.constraint(equalTo: openButton.centerYAnchor),
             topPadding,
             bottomPadding,
-            avatarStripWidth,
+            avatarStrip.widthAnchor.constraint(equalToConstant: avatarStripWidth),
             avatarStrip.heightAnchor.constraint(equalToConstant: 32)
         ])
     }
@@ -168,14 +170,13 @@ final class LastChatsNotificationBannerView: UIView {
         displayedAvatars = avatars
         displayedMask = maskName
         avatarStrip.subviews.forEach { $0.removeFromSuperview() }
-        avatarStrip.isHidden = avatars.isEmpty
-        avatarStripWidth.constant = avatars.isEmpty ? 0 : 32 + CGFloat(avatars.count - 1) * 12
-
+        let visibleWidth = avatars.isEmpty ? 0 : 32 + CGFloat(avatars.count - 1) * 12
+        let leadingOffset = (avatarStripWidth - visibleWidth) / 2
         let mask = maskName == "square" ? nil : UIImage(named: AccountMasksManager.shared.mask32pt)
         let outerMask = mask?.resize(targetSize: CGSize(square: 32))
         let innerMask = mask?.resize(targetSize: CGSize(square: 30))
         for (index, avatar) in avatars.enumerated().reversed() {
-            let container = UIView(frame: CGRect(x: CGFloat(index) * 12, y: 0, width: 32, height: 32))
+            let container = UIView(frame: CGRect(x: leadingOffset + CGFloat(index) * 12, y: 0, width: 32, height: 32))
             container.backgroundColor = .systemBackground
             if let outerMask { container.mask = UIImageView(image: outerMask) }
             let imageView = UIImageView(frame: container.bounds.insetBy(dx: 1, dy: 1))
@@ -232,12 +233,31 @@ extension LastChatsViewController {
 
         view.addSubview(pinnedBannerStack)
         let safeArea = view.safeAreaLayoutGuide
+        let leading = pinnedBannerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: LastChatsBannerStyle.horizontalInset)
+        let trailing = pinnedBannerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -LastChatsBannerStyle.horizontalInset)
+        pinnedBannerLeadingConstraint = leading
+        pinnedBannerTrailingConstraint = trailing
         NSLayoutConstraint.activate([
             pinnedBannerStack.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: LastChatsBannerStyle.topGap),
-            pinnedBannerStack.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: LastChatsBannerStyle.horizontalInset),
-            pinnedBannerStack.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -LastChatsBannerStyle.horizontalInset)
+            leading,
+            trailing
         ])
         updatePinnedNotificationBanners()
+    }
+
+    func updatePinnedBannerGeometry(using cell: UITableViewCell? = nil) {
+        guard pinnedBannerStack.superview != nil,
+              let cell = cell ?? tableView.visibleCells.first,
+              cell.bounds.width > 0 else { return }
+        let frame = cell.convert(cell.bounds, to: view)
+        pinnedBannerLeadingConstraint?.constant = frame.minX
+        pinnedBannerTrailingConstraint?.constant = frame.maxX - view.bounds.maxX
+        if cell.layer.cornerRadius > 0 {
+            for banner in pinnedBannerStack.arrangedSubviews where banner.layer.cornerRadius != cell.layer.cornerRadius {
+                banner.layer.cornerRadius = cell.layer.cornerRadius
+                banner.setNeedsLayout()
+            }
+        }
     }
 
     func updatePinnedNotificationBanners() {

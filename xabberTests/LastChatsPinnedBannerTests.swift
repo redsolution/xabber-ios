@@ -83,6 +83,40 @@ final class LastChatsPinnedBannerTests: XCTestCase {
         XCTAssertEqual(frame(of: invite, in: controller).minY, initialInviteFrame.minY + 28, accuracy: 1)
     }
 
+    func testBannerAlignsWithVisibleChatCell() throws {
+        let controller = makeList()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 414, height: 900)
+        controller.view.layoutIfNeeded()
+        controller.tableView.layoutIfNeeded()
+        let cell = try XCTUnwrap(controller.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let banner = try banner("contact-request", in: controller)
+        let cellFrame = cell.convert(cell.bounds, to: controller.view)
+        let bannerFrame = frame(of: banner, in: controller)
+        XCTAssertEqual(bannerFrame.minX, cellFrame.minX, accuracy: 0.5)
+        XCTAssertEqual(bannerFrame.maxX, cellFrame.maxX, accuracy: 0.5)
+        XCTAssertEqual(banner.layer.cornerRadius, cell.layer.cornerRadius, accuracy: 0.5)
+    }
+
+    func testNotificationTextPositionDoesNotDependOnAvatarCount() throws {
+        let avatars = (0..<3).map {
+            AvatarStructItem(jid: "avatar-\($0)@example.test", owner: owner, name: "Avatar", url: nil, isGroup: false, uuid: "")
+        }
+        var positions: [CGFloat] = []
+        for count in 0...3 {
+            let banner = LastChatsNotificationBannerView(identifier: "alignment-test")
+            banner.frame = CGRect(x: 0, y: 0, width: 380, height: 54)
+            banner.configure(title: "Title", subtitle: "Subtitle", avatars: Array(avatars.prefix(count)))
+            banner.layoutIfNeeded()
+            let label = try XCTUnwrap(allSubviews(in: banner).compactMap { $0 as? UILabel }.first { $0.text == "Title" })
+            positions.append(label.convert(label.bounds, to: banner).minX)
+        }
+        positions.forEach { XCTAssertEqual($0, positions[0], accuracy: 0.5) }
+    }
+
+    private func allSubviews(in view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap { allSubviews(in: $0) }
+    }
+
     func testPlayerSharesTheStackAndReleasesItsSpaceWhenHidden() throws {
         let controller = makeList()
         let table = controller.tableView
