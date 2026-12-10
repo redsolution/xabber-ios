@@ -9095,12 +9095,22 @@ class ChatViewController: MessagesViewController {
         super.viewDidLoad()
         self.configure()
         NotificationCenter.default.addObserver(self, selector: #selector(dataStorageDownloadPolicyChanged), name: .dataStorageDownloadPolicyDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(dataStorageCacheAvailabilityChanged), name: .dataStorageCacheAvailabilityDidChange, object: nil)
     }
 
     @objc private func dataStorageDownloadPolicyChanged() {
         collectionPrefetchCoordinator.cancelAll()
         dataStoragePreloader.cancelAll()
         messagesCollectionView.reloadData()
+    }
+
+    @objc private func dataStorageCacheAvailabilityChanged() {
+        if DataStoragePreferences.shared.maximumBytes == 0 {
+            collectionPrefetchCoordinator.cancelAll()
+            dataStoragePreloader.cancelAll()
+        } else if viewIfLoaded?.window != nil {
+            messagesCollectionView.indexPathsForVisibleItems.forEach { enqueueDataStoragePreloads(for: $0) }
+        }
     }
     
     @objc func updateBackground() {
@@ -9640,6 +9650,7 @@ class ChatViewController: MessagesViewController {
     
     deinit {
         NotificationCenter.default.removeObserver(self, name: .dataStorageDownloadPolicyDidChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .dataStorageCacheAvailabilityDidChange, object: nil)
         self.dataStoragePreloader.cancelAll()
         self.mediaOpenTasks.forEach { $0.cancel() }
         self.mediaDownloadTask?.cancel()

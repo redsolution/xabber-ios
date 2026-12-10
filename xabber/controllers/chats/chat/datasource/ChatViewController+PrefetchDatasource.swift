@@ -392,6 +392,15 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         (cell as? ChatOffscreenWorkManaging)?.resumeOnscreenWork()
+        enqueueDataStoragePreloads(for: indexPath)
+
+        self.enqueueScrollWork(
+            visibleIndexPaths: self.currentVisibleIndexPaths(including: indexPath),
+            work: [.updateFloatingDate, .advanceReadBoundary, .updateVoiceQueue]
+        )
+    }
+
+    func enqueueDataStoragePreloads(for indexPath: IndexPath) {
         if let message = datasourceItem(at: indexPath), !message.isOutgoing, DataStoragePreferences.shared.maximumBytes > 0 {
             let kind = DataStorageChatKind(conversationType: conversationType)
             let prefs = DataStoragePreferences.shared
@@ -408,11 +417,6 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
             }
             dataStoragePreloader.enqueue(videos + voices + files, limitMB: prefs.preloadMegabytes(kind))
         }
-
-        self.enqueueScrollWork(
-            visibleIndexPaths: self.currentVisibleIndexPaths(including: indexPath),
-            work: [.updateFloatingDate, .advanceReadBoundary, .updateVoiceQueue]
-        )
     }
     
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {

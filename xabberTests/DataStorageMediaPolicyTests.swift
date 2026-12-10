@@ -53,6 +53,64 @@ final class DataStorageMediaPolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testCacheLimitNotifiesAvailabilityOnlyWhenCrossingZero() {
+        let preferences = DataStoragePreferences.shared
+        let previous = preferences.maximumBytes
+        preferences.maximumBytes = 1_000_000_000
+        defer { preferences.maximumBytes = previous }
+        var downloadChanges = 0
+        var availabilityChanges = 0
+        let center = NotificationCenter.default
+        let downloadObserver = center.addObserver(forName: .dataStorageDownloadPolicyDidChange, object: nil, queue: nil) { _ in downloadChanges += 1 }
+        let availabilityObserver = center.addObserver(forName: Notification.Name("dataStorageCacheAvailabilityDidChange"), object: nil, queue: nil) { _ in availabilityChanges += 1 }
+        defer { center.removeObserver(downloadObserver); center.removeObserver(availabilityObserver) }
+
+        preferences.maximumBytes = 2_000_000_000
+        XCTAssertEqual(downloadChanges, 0)
+        XCTAssertEqual(availabilityChanges, 0)
+        preferences.maximumBytes = 0
+        preferences.maximumBytes = 500_000_000
+        XCTAssertEqual(downloadChanges, 0)
+        XCTAssertEqual(availabilityChanges, 2)
+    }
+
+    @MainActor
+    func testChangingCacheLimitDoesNotReloadAnOpenChat() {
+        let preferences = DataStoragePreferences.shared
+        let previous = preferences.maximumBytes
+        preferences.maximumBytes = 1_000_000_000
+        defer { preferences.maximumBytes = previous }
+        let collection = DataStorageReloadRecordingCollectionView()
+        let chat = ChatViewController()
+        chat.messagesCollectionView = collection
+        chat.owner = "owner@example.test"
+        chat.jid = "contact@example.test"
+        chat.conversationType = .regular
+        chat.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        chat.loadViewIfNeeded()
+        let prefetcher = DataStoragePrefetchRecorder()
+        let item = ChatCollectionPrefetchItem(
+            messagePrimary: "message", owner: chat.owner, jid: chat.jid, avatarURL: nil,
+            images: [.init(primary: "photo", url: URL(fileURLWithPath: "/tmp/photo.jpg"))],
+            videos: [], locations: [], contacts: []
+        )
+        chat.collectionPrefetchCoordinator = ChatCollectionPrefetchCoordinator(
+            itemProvider: { _ in item }, contextProvider: { .empty() }, prefetcher: prefetcher
+        )
+        chat.collectionPrefetchCoordinator.prefetchItems(at: [IndexPath(item: 0, section: 0)])
+        XCTAssertGreaterThan(chat.collectionPrefetchCoordinator.activeResourceCount, 0)
+        collection.reloadCount = 0
+
+        preferences.maximumBytes = 2_000_000_000
+        XCTAssertGreaterThan(chat.collectionPrefetchCoordinator.activeResourceCount, 0)
+        preferences.maximumBytes = 0
+        XCTAssertEqual(chat.collectionPrefetchCoordinator.activeResourceCount, 0)
+        XCTAssertGreaterThan(prefetcher.cancelledCount, 0)
+        preferences.maximumBytes = 500_000_000
+        XCTAssertEqual(collection.reloadCount, 0)
+    }
+
+    @MainActor
     func testDisabledPhotoKeepsEmbeddedPreviewWhileWaitingForManualDownload() throws {
         let pipeline = TestThumbnailServing()
         let grid = InlineImagesGridView(frame: CGRect(x: 0, y: 0, width: 220, height: 220))
@@ -87,6 +145,20 @@ final class DataStorageMediaPolicyTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(pipeline.requests.last).cacheOnly)
     }
 
+}
+
+private final class DataStorageReloadRecordingCollectionView: MessagesCollectionView {
+    var reloadCount = 0
+    override func reloadData() {
+        reloadCount += 1
+        super.reloadData()
+    }
+}
+
+private final class DataStoragePrefetchRecorder: ChatCollectionContentPrefetching {
+    var cancelledCount = 0
+    func prefetch(_ resources: Set<ChatCollectionPrefetchResource>) {}
+    func cancelPrefetching(_ resources: Set<ChatCollectionPrefetchResource>) { cancelledCount += resources.count }
 }
 
 

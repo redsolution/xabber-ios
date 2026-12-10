@@ -4,6 +4,7 @@ import Cache
 
 extension Notification.Name {
     static let dataStorageDownloadPolicyDidChange = Notification.Name("dataStorageDownloadPolicyDidChange")
+    static let dataStorageCacheAvailabilityDidChange = Notification.Name("dataStorageCacheAvailabilityDidChange")
 }
 
 enum DataStorageChatKind: String, CaseIterable {
@@ -54,8 +55,9 @@ final class DataStoragePreferences {
         }
         set {
             guard newValue >= 0, newValue <= Self.cacheStepBytes * Int64(Self.maximumCacheSteps), newValue % Self.cacheStepBytes == 0 else { return }
+            let wasEnabled = maximumBytes > 0
             defaults.set(newValue, forKey: prefix + "maximumBytes.v2")
-            notifyDownloadPolicyChanged()
+            if wasEnabled != (newValue > 0) { notifyChange(.dataStorageCacheAvailabilityDidChange) }
         }
     }
     func photos(_ kind: DataStorageChatKind) -> Bool {
@@ -85,8 +87,11 @@ final class DataStoragePreferences {
         }
     }
     private func notifyDownloadPolicyChanged() {
+        notifyChange(.dataStorageDownloadPolicyDidChange)
+    }
+    private func notifyChange(_ name: Notification.Name) {
         guard self === Self.shared else { return }
-        let post = { NotificationCenter.default.post(name: .dataStorageDownloadPolicyDidChange, object: nil) }
+        let post = { NotificationCenter.default.post(name: name, object: nil) }
         if Thread.isMainThread { post() } else { DispatchQueue.main.async(execute: post) }
     }
 }
