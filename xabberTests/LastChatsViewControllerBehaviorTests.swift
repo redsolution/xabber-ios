@@ -640,6 +640,29 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
     }
 
+    func testSkeletonAndSpecialMessageRowsUseSystemBackground() throws {
+        let controller = LastChatsViewController()
+        controller.loadViewIfNeeded()
+        controller.skeletonItemsCount = 1
+        controller.showSkeleton.accept(true)
+        let rows = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows, showsSkeleton: true)
+        controller.setDatasource(rows, sections: sections, showsSkeleton: true)
+        controller.tableView.reloadData()
+
+        let skeleton = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(skeleton.backgroundColor, .systemBackground)
+        XCTAssertNil(skeleton.backgroundConfiguration?.visualEffect)
+
+        for kind in [LastChatsViewController.SpecialMessageKind.contact, .invite] {
+            let item = makeDatasource(jid: "banner@example.com", specialMessageKind: kind)
+            let cell = SpecialMessageTableViewCell(style: .default, reuseIdentifier: nil)
+            controller.configureSpecialMessageCell(cell, with: item)
+            XCTAssertEqual(cell.backgroundColor, .systemBackground)
+            XCTAssertNil(cell.backgroundConfiguration?.visualEffect)
+        }
+    }
+
     func testAppearingChatListClearsSelectedChatRow() throws {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
@@ -2543,7 +2566,8 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         jid: String,
         owner: String = "owner@example.com",
         message: String = "Hello",
-        conversationType: ClientSynchronizationManager.ConversationType = .regular
+        conversationType: ClientSynchronizationManager.ConversationType = .regular,
+        specialMessageKind: LastChatsViewController.SpecialMessageKind = .none
     ) -> LastChatsViewController.Datasource {
         LastChatsViewController.Datasource(
             jid: jid,
@@ -2573,7 +2597,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
             hasErrorInChat: false,
             updateTS: 0,
             isVerificationActionRequired: false,
-            specialMessageKind: .none,
+            specialMessageKind: specialMessageKind,
             avatars: []
         )
     }

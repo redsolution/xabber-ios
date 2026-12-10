@@ -53,7 +53,7 @@ extension LastChatsViewController: UITableViewDataSource {
             guard let cell = tableView.dequeueReusableCell(withIdentifier: SkeletonCell.cellName, for: indexPath) as? SkeletonCell else {
                 fatalError()
             }
-            cell.applyContinuousSplitGlassBackground()
+            cell.applyPlainGroupedSystemBackground()
             return cell
         }
 
@@ -169,7 +169,7 @@ extension LastChatsViewController: UITableViewDataSource {
             return
         }
         cell.closeCallback = onCloseNotificationCallback
-        cell.applyContinuousSplitGlassBackground()
+        cell.applyPlainGroupedSystemBackground()
     }
     
     public func onCloseNotificationCallback(_ key: String) {
