@@ -1,4 +1,6 @@
 import Foundation
+import Kingfisher
+import Cache
 
 extension Notification.Name {
     static let dataStorageDownloadPolicyDidChange = Notification.Name("dataStorageDownloadPolicyDidChange")
@@ -110,6 +112,52 @@ enum DataStorageFileKind: String, CaseIterable, Codable {
 struct DataStorageCacheInventory {
     var bytes: [DataStorageFileKind: Int64] = [:]
     var totalBytes: Int64 { bytes.values.reduce(0, +) }
+}
+
+/// Library caches are shared across the app: Kingfisher also contains avatars,
+/// and the Cache store contains decoded voice data. Original files are separate.
+final class DataStorageLibraryCaches {
+    enum Error: Swift.Error { case audioStorageUnavailable }
+    static let shared = DataStorageLibraryCaches(imageCache: .default, audioStorage: AudioManager.shared.storage)
+    private let imageCache: ImageCache
+    private let audioStorage: Storage<String, Data>?
+
+    init(imageCache: ImageCache, audioStorage: Storage<String, Data>?) {
+        self.imageCache = imageCache
+        self.audioStorage = audioStorage
+    }
+    func inventory() throws -> DataStorageCacheInventory {
+        guard let audioSize = audioStorage?.totalDiskStorageSize else { throw Error.audioStorageUnavailable }
+        var result = DataStorageCacheInventory()
+        result.bytes[.photo] = Int64(clamping: try imageCache.diskStorage.totalSize())
+        result.bytes[.audio] = Int64(audioSize)
+        return result
+    }
+    func clear(_ kind: DataStorageFileKind? = nil) throws {
+        if kind == nil || kind == .photo {
+            imageCache.clearMemoryCache()
+            try imageCache.diskStorage.removeAll()
+        }
+        if kind == nil || kind == .audio {
+            guard let audioStorage else { throw Error.audioStorageUnavailable }
+            try audioStorage.removeAll()
+        }
+    }
+    func applyPolicy(keepDays: Int, maximumBytes: Int64, reservedBytes: Int64 = 0) throws {
+        imageCache.diskStorage.config.expiration = maximumBytes == 0 ? .expired : (keepDays == 0 ? .never : .days(keepDays))
+        if maximumBytes == 0 { try clear(); return }
+        guard let audioStorage, let storedAudio = audioStorage.totalDiskStorageSize else { throw Error.audioStorageUnavailable }
+        var audioSize = Int64(storedAudio)
+        let available = max(0, maximumBytes - min(maximumBytes, max(0, reservedBytes)))
+        if audioSize > available {
+            try audioStorage.removeAll()
+            audioSize = 0
+        }
+        // Kingfisher treats zero as unlimited, so use one byte when the other
+        // caches occupy the whole budget.
+        imageCache.diskStorage.config.sizeLimit = UInt(clamping: max(1, available - audioSize))
+        _ = try imageCache.diskStorage.removeSizeExceededValues()
+    }
 }
 
 /// Keeps a file available while a viewer or player holds it. Cache deletion is

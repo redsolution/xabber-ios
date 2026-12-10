@@ -47,8 +47,18 @@ final class DataStorageControlsTests: XCTestCase {
             XCTAssertNotNil(button.image(for: .normal))
             XCTAssertNil(button.title(for: .normal))
             XCTAssertEqual(button.tintColor, .systemRed)
-            let expected = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))
-            XCTAssertEqual(button.image(for: .normal)?.size, expected?.size)
+            button.layoutIfNeeded()
+            let imageView = try XCTUnwrap(button.imageView)
+            XCTAssertEqual(button.bounds.size, CGSize(width: 44, height: 44))
+            XCTAssertEqual(imageView.frame.size, CGSize(width: 24, height: 24))
+            XCTAssertEqual(imageView.tintColor, .systemRed)
+            XCTAssertEqual(imageView.tintAdjustmentMode, .normal)
+            button.isEnabled = false
+            button.layoutIfNeeded()
+            XCTAssertEqual(imageView.tintColor, .systemRed)
+            XCTAssertEqual(imageView.tintAdjustmentMode, .normal)
+            button.isEnabled = true
+            XCTAssertEqual(imageView.tintColor, .systemRed)
             XCTAssertEqual(button.accessibilityIdentifier, "dataStorage.cache.clear.\(row)")
         }
     }

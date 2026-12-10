@@ -128397,37 +128397,37 @@
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "نسخ الملفات على هذا الجهاز. لا تُحذف الرسائل والمفاتيح والملفات على الخادم. لا تُحتسب الصور المصغرة وذاكرات النظام المؤقتة الأخرى."
+            "value": "يشمل الصور والصور الشخصية المخزنة مؤقتًا ونسخ الصوت والملفات على هذا الجهاز. لا تُحذف الرسائل والمفاتيح والملفات على الخادم."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "File copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included."
+            "value": "Includes cached images and avatars, audio and file copies on this device. Messages, keys and files on the server are not removed."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copias de archivos en este dispositivo. No se eliminan mensajes, claves ni archivos del servidor. No se incluyen miniaturas ni otras cachés del sistema."
+            "value": "Incluye imágenes y avatares en caché, audio y copias de archivos en este dispositivo. No se eliminan mensajes, claves ni archivos del servidor."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Copies de fichiers sur cet appareil. Les messages, clés et fichiers sur le serveur ne sont pas supprimés. Les miniatures et autres caches système ne sont pas inclus."
+            "value": "Inclut les images et avatars en cache, ainsi que les copies audio et de fichiers sur cet appareil. Les messages, clés et fichiers sur le serveur ne sont pas supprimés."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Копии файлов на этом устройстве. Сообщения, ключи и файлы на сервере не удаляются. Миниатюры изображений и другие системные кэши не учитываются."
+            "value": "Включает кэш изображений и аватаров, аудио и копии файлов на этом устройстве. Сообщения, ключи и файлы на сервере не удаляются."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此设备上的文件副本。不会删除服务器上的消息、密钥和文件。不包括图片缩略图和其他系统缓存。"
+            "value": "包括此设备上的缓存图片和头像、音频及文件副本。不会删除服务器上的消息、密钥和文件。"
           }
         }
       }

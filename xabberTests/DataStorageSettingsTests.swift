@@ -1,7 +1,75 @@
 import XCTest
+import Kingfisher
+import Cache
 @testable import xabber
 
 final class DataStorageSettingsTests: XCTestCase {
+    func testLibraryCacheInventoryAndCategoryClearingUseRealStores() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let images = try ImageCache(name: UUID().uuidString, cacheDirectoryURL: root)
+        let audio = try Storage<String, Data>(diskConfig: DiskConfig(name: "audio", directory: root), memoryConfig: MemoryConfig(), transformer: TransformerFactory.forData())
+        try images.diskStorage.store(value: Data(repeating: 1, count: 123), forKey: "image")
+        try audio.setObject(Data(repeating: 2, count: 456), forKey: "voice")
+        let recording = root.appendingPathComponent("recording.m4a")
+        try Data("original voice".utf8).write(to: recording)
+        let libraries = DataStorageLibraryCaches(imageCache: images, audioStorage: audio)
+        let receiver = ChatEncryptedAttachmentReceiver(cacheDirectory: root.appendingPathComponent("managed"), libraryCaches: libraries)
+
+        let initial = try libraries.inventory()
+        let audioSize = try XCTUnwrap(initial.bytes[.audio])
+        XCTAssertGreaterThanOrEqual(audioSize, 456)
+        XCTAssertEqual(initial.bytes[.photo], 123)
+        let loaded = expectation(description: "Both library caches are included")
+        receiver.cacheInventory { result in
+            XCTAssertEqual(try? result.get().bytes[.photo], 123)
+            XCTAssertEqual(try? result.get().bytes[.audio], audioSize)
+            loaded.fulfill()
+        }
+        wait(for: [loaded], timeout: 3)
+        let cleared = expectation(description: "Photo category clears Kingfisher")
+        receiver.clearCache(kind: .photo) { result in
+            if case .failure(let error) = result { XCTFail("\(error)") }
+            cleared.fulfill()
+        }
+        wait(for: [cleared], timeout: 3)
+        XCTAssertEqual(try libraries.inventory().bytes[.photo], 0)
+        XCTAssertEqual(try libraries.inventory().bytes[.audio], audioSize)
+        try libraries.clear(.audio)
+        XCTAssertEqual(try libraries.inventory().totalBytes, 0)
+        XCTAssertEqual(try Data(contentsOf: recording), Data("original voice".utf8))
+        try libraries.applyPolicy(keepDays: 30, maximumBytes: 0)
+        try images.diskStorage.store(value: Data(repeating: 3, count: 10), forKey: "disabled")
+        XCTAssertEqual(try libraries.inventory().bytes[.photo], 0)
+    }
+
+    func testLibraryCacheLimitAccountsForOtherStoredFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let images = try ImageCache(name: UUID().uuidString, cacheDirectoryURL: root)
+        let audio = try Storage<String, Data>(diskConfig: DiskConfig(name: "audio", directory: root), memoryConfig: MemoryConfig(), transformer: TransformerFactory.forData())
+        try images.diskStorage.store(value: Data(repeating: 1, count: 123), forKey: "image")
+        try audio.setObject(Data(repeating: 2, count: 456), forKey: "voice")
+        let libraries = DataStorageLibraryCaches(imageCache: images, audioStorage: audio)
+        let audioSize = try XCTUnwrap(try libraries.inventory().bytes[.audio])
+        try libraries.applyPolicy(keepDays: 0, maximumBytes: audioSize + 100, reservedBytes: 50)
+        let remaining = try libraries.inventory()
+        XCTAssertEqual(remaining.bytes[.photo], 0)
+        XCTAssertEqual(remaining.bytes[.audio], audioSize)
+    }
+
+    func testAudioManagerDoesNotStoreNewCacheEntriesWhenDisabled() {
+        let preferences = DataStoragePreferences.shared
+        let previous = preferences.maximumBytes
+        defer { preferences.maximumBytes = previous }
+        preferences.maximumBytes = 0
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        AudioManager.shared.cache(url, data: Data("voice".utf8))
+        XCTAssertFalse(AudioManager.shared.isCached(url))
+    }
+
     func testDefaultsAndPersistenceForEachChatKind() throws {
         let suite = "DataStorageSettingsTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

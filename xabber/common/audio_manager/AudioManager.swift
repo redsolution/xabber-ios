@@ -161,6 +161,7 @@ class AudioManager: NSObject {
     
     
     func cache(_ url: URL, data: Data) {
+        guard DataStoragePreferences.shared.maximumBytes > 0 else { return }
         do {
             try storage?.setObject(data, forKey: url.absoluteString)
             //            (data as NSData).write(toFile: [url.absoluteString, "_file_",ext].joined(), atomically: true

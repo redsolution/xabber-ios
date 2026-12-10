@@ -254,6 +254,7 @@ final class ChatEncryptedAttachmentReceiver {
     private let cacheDirectory: URL
     private let temporaryDirectory: URL
     private let cachePreferences: DataStoragePreferences?
+    private let libraryCaches: DataStorageLibraryCaches?
     private let maximumCiphertextBytes: Int
     private let resolveMediaURL: (URL, String) async throws -> URL
     private let resolveImageURL: (URL, String) async throws -> URL
@@ -263,34 +264,54 @@ final class ChatEncryptedAttachmentReceiver {
     private var workByIdentity: [WorkIdentity: Work] = [:]
     private var plainWorkByIdentity: [WorkIdentity: PlainWork] = [:]
     private var lastCachePrune = Date.distantPast
+    private var lastLibraryPrune = Date.distantPast
     private var managedCache: DataStorageFileCache { DataStorageFileCache(directory: cacheDirectory) }
 
     func cacheInventory(completion: @escaping (Result<DataStorageCacheInventory, Error>) -> Void) {
         queue.async {
-            let result = Result { try self.managedCache.inventory() }
+            let result = Result {
+                var inventory = try self.managedCache.inventory()
+                if let libraries = self.libraryCaches {
+                    for (kind, size) in try libraries.inventory().bytes { inventory.bytes[kind, default: 0] += size }
+                }
+                return inventory
+            }
             DispatchQueue.main.async { completion(result) }
         }
     }
 
     func clearCache(kind: DataStorageFileKind? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
         queue.async {
-            let result = Result { try self.managedCache.clear(kind) }
+            let result = Result {
+                try self.managedCache.clear(kind)
+                try self.libraryCaches?.clear(kind)
+            }
             DispatchQueue.main.async { completion(result) }
         }
     }
 
     func applyCachePolicy(completion: (() -> Void)? = nil) {
         queue.async {
-            self.pruneCache(force: true)
+            self.pruneCache(force: true, updateLibraries: false)
+            let prefs = self.cachePreferences ?? DataStoragePreferences.shared
+            self.applyLibraryPolicy(prefs)
             if let completion { DispatchQueue.main.async(execute: completion) }
         }
     }
 
-    private func pruneCache(force: Bool = false, excluding: String? = nil) {
+    private func pruneCache(force: Bool = false, excluding: String? = nil, updateLibraries: Bool = true) {
         guard force || Date().timeIntervalSince(lastCachePrune) > 60 else { return }
         lastCachePrune = Date()
         let prefs = cachePreferences ?? DataStoragePreferences.shared
         try? managedCache.prune(keepDays: prefs.keepDays, maximumBytes: prefs.maximumBytes, excluding: excluding)
+        if updateLibraries && Date().timeIntervalSince(lastLibraryPrune) > 60 { applyLibraryPolicy(prefs) }
+    }
+
+    private func applyLibraryPolicy(_ prefs: DataStoragePreferences) {
+        guard let libraryCaches else { return }
+        lastLibraryPrune = Date()
+        let reserved = (try? managedCache.inventory().totalBytes) ?? 0
+        try? libraryCaches.applyPolicy(keepDays: prefs.keepDays, maximumBytes: prefs.maximumBytes, reservedBytes: reserved)
     }
 
     private var cacheEnabled: Bool {
@@ -299,7 +320,7 @@ final class ChatEncryptedAttachmentReceiver {
     }
 
     init(session: URLSession? = nil, cacheDirectory: URL? = nil, maximumCiphertextBytes: Int = 512 * 1_024 * 1_024,
-         cachePreferences: DataStoragePreferences? = nil, temporaryDirectory: URL? = nil,
+         cachePreferences: DataStoragePreferences? = nil, temporaryDirectory: URL? = nil, libraryCaches: DataStorageLibraryCaches? = nil,
          resolveMediaURL: @escaping (URL, String) async throws -> URL = { url, owner in
              try await PrivacyProxyMediaRouter.shared.resolve(url, owner: owner)
          }, resolveImageURL: @escaping (URL, String) async throws -> URL = { url, owner in
@@ -321,6 +342,7 @@ final class ChatEncryptedAttachmentReceiver {
         }
         self.cacheDirectory = cacheDirectory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ChatAuthenticatedMedia-v1", isDirectory: true)
         self.cachePreferences = cachePreferences
+        self.libraryCaches = libraryCaches ?? (cacheDirectory == nil ? DataStorageLibraryCaches.shared : nil)
         self.temporaryDirectory = temporaryDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("xabber-transient-media", isDirectory: true)
         if cacheDirectory == nil && temporaryDirectory == nil { try? FileManager.default.removeItem(at: self.temporaryDirectory) }
         self.maximumCiphertextBytes = max(16, maximumCiphertextBytes)

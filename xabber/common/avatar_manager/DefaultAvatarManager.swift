@@ -441,8 +441,7 @@ class DefaultAvatarManager: NSObject {
         ImageCache.default.memoryStorage.config.countLimit = 3000
         ImageCache.default.memoryStorage.config.keepWhenEnteringBackground = true
         ImageCache.default.memoryStorage.config.totalCostLimit = 300 * 1024 * 1024
-        ImageCache.default.diskStorage.config.expiration = .never
-        ImageCache.default.diskStorage.config.sizeLimit = 0
+        // The data-and-storage policy owns Kingfisher's disk limits and expiry.
     }
     
     public final func preheat() {

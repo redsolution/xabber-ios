@@ -53,7 +53,7 @@ final class DataStorageSettingsViewController: UITableViewController {
         }
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        if section == 0 { return L10n.text("settings__data_storage__cache_explanation_v2", fallback: "File copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included.") }
+        if section == 0 { return L10n.text("settings__data_storage__cache_explanation_v2", fallback: "Includes cached images and avatars, audio and file copies on this device. Messages, keys and files on the server are not removed.") }
         if section == 1 { return L10n.text("settings__data_storage__ios_cache_explanation", fallback: "iOS may also remove cached files when storage is low.") }
         return nil
     }
@@ -108,19 +108,21 @@ final class DataStorageSettingsViewController: UITableViewController {
                 cell.imageView?.image = UIImage(systemName: icon)
                 cell.imageView?.tintColor = color
                 cell.detailTextLabel?.text = inventory.map { size($0.bytes[kind] ?? 0) } ?? "—"
-                let button = UIButton(type: .system)
+                let button = DataStorageClearButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
                 let trash = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))
                 button.setImage(trash, for: .normal)
                 button.setImage(trash, for: .disabled)
                 button.tintColor = .systemRed
                 button.tintAdjustmentMode = .normal
                 button.adjustsImageWhenDisabled = false
+                button.imageView?.tintColor = .systemRed
+                button.imageView?.tintAdjustmentMode = .normal
+                button.imageView?.contentMode = .scaleAspectFit
                 button.accessibilityLabel = "\(L10n.text("settings__data_storage__clear", fallback: "Clear")) \(kindTitle(kind))"
                 button.accessibilityIdentifier = "dataStorage.cache.clear.\(indexPath.row)"
                 button.tag = indexPath.row
                 button.isEnabled = !working && (inventory?.bytes[kind] ?? 0) > 0
                 button.addTarget(self, action: #selector(clearCategory(_:)), for: .touchUpInside)
-                button.frame.size = CGSize(width: 44, height: 44)
                 cell.accessoryView = button
                 cell.selectionStyle = .none
                 cell.accessibilityIdentifier = "dataStorage.cache.\(indexPath.row)"
@@ -189,6 +191,14 @@ final class DataStorageSettingsViewController: UITableViewController {
             }
         })
         present(alert, animated: true)
+    }
+}
+
+private final class DataStorageClearButton: UIButton {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size: CGFloat = 24
+        imageView?.frame = CGRect(x: (bounds.width - size) / 2, y: (bounds.height - size) / 2, width: size, height: size)
     }
 }
 

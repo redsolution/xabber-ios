@@ -5716,7 +5716,7 @@
           "argumentCount": 0,
           "fallback": "Mark as read",
           "formatSignature": [],
-          "line": 528,
+          "line": 527,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -14422,7 +14422,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 176,
+          "line": 178,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -25024,7 +25024,7 @@
           "argumentCount": 0,
           "fallback": "Message text",
           "formatSignature": [],
-          "line": 520,
+          "line": 519,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -25719,7 +25719,7 @@
           "argumentCount": 0,
           "fallback": "Reply",
           "formatSignature": [],
-          "line": 517,
+          "line": 516,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -28094,7 +28094,7 @@
           "argumentCount": 0,
           "fallback": "Send",
           "formatSignature": [],
-          "line": 519,
+          "line": 518,
           "origin": "sourceLiteral",
           "path": "xabber/application/AppDelegate.swift",
           "surfaces": [
@@ -64656,7 +64656,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 185,
+          "line": 187,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77005,7 +77005,7 @@
           "argumentCount": 0,
           "fallback": "Any size",
           "formatSignature": [],
-          "line": 247,
+          "line": 257,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77147,7 +77147,7 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "File copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included.",
+          "fallback": "Includes cached images and avatars, audio and file copies on this device. Messages, keys and files on the server are not removed.",
           "formatSignature": [],
           "line": 56,
           "origin": "sourceLiteral",
@@ -77161,10 +77161,10 @@
       ],
       "english": {
         "fallbackStatus": "consistent",
-        "value": "File copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included."
+        "value": "Includes cached images and avatars, audio and file copies on this device. Messages, keys and files on the server are not removed."
       },
       "fallbacks": [
-        "File copies on this device. Messages, keys and files on the server are not removed. Image thumbnails and other system caches are not included."
+        "Includes cached images and avatars, audio and file copies on this device. Messages, keys and files on the server are not removed."
       ],
       "formatSignature": [],
       "key": "settings__data_storage__cache_explanation_v2",
@@ -77185,7 +77185,7 @@
           "argumentCount": 0,
           "fallback": "Clear",
           "formatSignature": [],
-          "line": 118,
+          "line": 121,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77199,7 +77199,7 @@
           "argumentCount": 0,
           "fallback": "Clear",
           "formatSignature": [],
-          "line": 177,
+          "line": 179,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77235,7 +77235,7 @@
           "argumentCount": 0,
           "fallback": "Remove the cached copies from this device?",
           "formatSignature": [],
-          "line": 175,
+          "line": 177,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77271,7 +77271,7 @@
           "argumentCount": 0,
           "fallback": "Could not clear the cache",
           "formatSignature": [],
-          "line": 184,
+          "line": 186,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77307,7 +77307,7 @@
           "argumentCount": 0,
           "fallback": "Clear file cache",
           "formatSignature": [],
-          "line": 128,
+          "line": 130,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77321,7 +77321,7 @@
           "argumentCount": 0,
           "fallback": "Clear file cache",
           "formatSignature": [],
-          "line": 175,
+          "line": 177,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77501,7 +77501,7 @@
           "argumentCount": 0,
           "fallback": "Forever",
           "formatSignature": [],
-          "line": 149,
+          "line": 151,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77609,7 +77609,7 @@
           "argumentCount": 0,
           "fallback": "Keep media",
           "formatSignature": [],
-          "line": 134,
+          "line": 136,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77623,7 +77623,7 @@
           "argumentCount": 0,
           "fallback": "Keep media",
           "formatSignature": [],
-          "line": 158,
+          "line": 160,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77659,7 +77659,7 @@
           "argumentCount": 0,
           "fallback": "Maximum cache size",
           "formatSignature": [],
-          "line": 327,
+          "line": 337,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77695,7 +77695,7 @@
           "argumentCount": 0,
           "fallback": "Maximum file size",
           "formatSignature": [],
-          "line": 228,
+          "line": 238,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77731,7 +77731,7 @@
           "argumentCount": 0,
           "fallback": "Off",
           "formatSignature": [],
-          "line": 247,
+          "line": 257,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77745,7 +77745,7 @@
           "argumentCount": 0,
           "fallback": "Off",
           "formatSignature": [],
-          "line": 363,
+          "line": 373,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77781,7 +77781,7 @@
           "argumentCount": 0,
           "fallback": "1 month",
           "formatSignature": [],
-          "line": 148,
+          "line": 150,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77817,7 +77817,7 @@
           "argumentCount": 0,
           "fallback": "1 week",
           "formatSignature": [],
-          "line": 147,
+          "line": 149,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77867,7 +77867,7 @@
           "argumentCount": 0,
           "fallback": "Photos",
           "formatSignature": [],
-          "line": 238,
+          "line": 248,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77903,7 +77903,7 @@
           "argumentCount": 0,
           "fallback": "Files with unknown size are downloaded when opened. Automatic downloads are limited to 512 MB.",
           "formatSignature": [],
-          "line": 231,
+          "line": 241,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -77989,7 +77989,7 @@
           "argumentCount": 0,
           "fallback": "Storage usage",
           "formatSignature": [],
-          "line": 273,
+          "line": 283,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -78061,7 +78061,7 @@
           "argumentCount": 0,
           "fallback": "Up to 100 MB",
           "formatSignature": [],
-          "line": 247,
+          "line": 257,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
@@ -78097,7 +78097,7 @@
           "argumentCount": 0,
           "fallback": "Up to 10 MB",
           "formatSignature": [],
-          "line": 247,
+          "line": 257,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/DataStorageSettingsViewController.swift",
           "surfaces": [
