@@ -517,6 +517,125 @@ final class PushHTTPIQProvisioningTests: XCTestCase {
         XCTAssertTrue(f.manager.httpPreviewReady)
     }
 
+    func testReenablingSummaryKeepsUsableGrantWithoutIssuingAnotherToken() throws {
+        let f = fixture()
+        try completeProvisioning(f)
+        let originalGrant = try XCTUnwrap(f.record.httpArchive)
+        let originalGeneration = f.record.tokenGeneration
+        let originalKey = f.record.keyBytes
+        let originalWrites = f.writes
+
+        f.manager.clearSession()
+        f.manager.enable(xmppStream: f.stream) { f.callbacks.append($0) }
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: pushRequest(f, index: 1), body: "")))
+
+        XCTAssertTrue(f.manager.enabled)
+        XCTAssertTrue(f.manager.httpPreviewReady)
+        XCTAssertEqual(f.callbacks, [true, true])
+        XCTAssertEqual(requests(f, "endpoints").count, 1)
+        XCTAssertEqual(requests(f, "token").count, 1)
+        XCTAssertEqual(f.writes, originalWrites)
+        XCTAssertEqual(f.record.httpArchive, originalGrant)
+        XCTAssertEqual(f.record.tokenGeneration, originalGeneration)
+        XCTAssertEqual(f.record.keyBytes, originalKey)
+    }
+
+    func testReenableDoesNotReplaceValidGrantWhenInvalidationStoreIsUnavailable() throws {
+        for useUnreadableStore in [false, true] {
+            let f = fixture()
+            try completeProvisioning(f)
+            let originalStore = try XCTUnwrap(f.manager.tokenInvalidationStore)
+            let originalGeneration = f.record.tokenGeneration
+            if useUnreadableStore {
+                try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: true)
+                let blockingFile = f.directory.appendingPathComponent("not-a-directory")
+                try Data().write(to: blockingFile)
+                f.manager.tokenInvalidationStore = PushTokenInvalidationStore(directory: blockingFile)
+            } else {
+                f.manager.tokenInvalidationStore = nil
+            }
+
+            f.manager.clearSession()
+            f.manager.enable(xmppStream: f.stream) { f.callbacks.append($0) }
+            XCTAssertTrue(f.manager.read(withIQ: try reply(to: pushRequest(f, index: 1), body: "")))
+
+            XCTAssertFalse(f.manager.httpPreviewReady, "unreadable invalidation state must remain fail-closed")
+            XCTAssertEqual(requests(f, "endpoints").count, 1, "an I/O failure must not rotate a potentially usable token")
+            XCTAssertEqual(f.record.tokenGeneration, originalGeneration)
+            f.manager.tokenInvalidationStore = originalStore
+            XCTAssertTrue(f.manager.httpPreviewReady)
+        }
+    }
+
+    func testSummaryGrantExpiringDuringReenableIsRenewed() throws {
+        let f = fixture()
+        var now = Date()
+        f.manager.httpArchiveNow = { now }
+        try completeProvisioning(f)
+        let originalKey = f.record.keyBytes
+        let originalGeneration = f.record.tokenGeneration
+
+        f.manager.clearSession()
+        f.manager.enable(xmppStream: f.stream) { f.callbacks.append($0) }
+        now = now.addingTimeInterval(4_000)
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: pushRequest(f, index: 1), body: "")))
+        XCTAssertEqual(requests(f, "endpoints").count, 2)
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: request(f, "endpoints", index: 1), body: endpoints())))
+        XCTAssertTrue(f.manager.read(withIQ: try reply(
+            to: request(f, "token", index: 1),
+            body: tokenResult(expires: now.addingTimeInterval(3_600))
+        )))
+
+        XCTAssertTrue(f.manager.httpPreviewReady)
+        XCTAssertNotEqual(f.record.tokenGeneration, originalGeneration)
+        XCTAssertEqual(f.record.keyBytes, originalKey)
+    }
+
+    func testSummaryGrantRejectedDuringReenableIsRenewed() throws {
+        let f = fixture()
+        try completeProvisioning(f)
+        let originalKey = f.record.keyBytes
+        let rejectedGeneration = f.record.tokenGeneration
+        let markers = try XCTUnwrap(f.manager.tokenInvalidationStore)
+
+        f.manager.clearSession()
+        f.manager.enable(xmppStream: f.stream) { f.callbacks.append($0) }
+        try markers.invalidate(node: f.manager.node, generation: rejectedGeneration)
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: pushRequest(f, index: 1), body: "")))
+        XCTAssertEqual(requests(f, "endpoints").count, 2)
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: request(f, "endpoints", index: 1), body: endpoints())))
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: request(f, "token", index: 1), body: tokenResult())))
+
+        XCTAssertTrue(f.manager.httpPreviewReady)
+        XCTAssertNotEqual(f.record.tokenGeneration, rejectedGeneration)
+        XCTAssertEqual(f.record.keyBytes, originalKey)
+        XCTAssertTrue(try markers.contains(node: f.manager.node, generation: rejectedGeneration))
+        XCTAssertFalse(try markers.contains(node: f.manager.node, generation: f.record.tokenGeneration))
+    }
+
+    func testExplicitRefreshJoiningReenableStillRenewsUsableGrantOnce() throws {
+        let f = fixture()
+        try completeProvisioning(f)
+        let originalKey = f.record.keyBytes
+        let originalGeneration = f.record.tokenGeneration
+        var callbacks: [Bool] = []
+
+        f.manager.clearSession()
+        f.manager.enable(xmppStream: f.stream) { callbacks.append($0) }
+        f.manager.refresh(xmppStream: f.stream) { callbacks.append($0) }
+        XCTAssertEqual(f.stream.requests("enable", namespace: "https://xabber.com/protocol/push").count, 2)
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: pushRequest(f, index: 1), body: "")))
+        XCTAssertEqual(callbacks, [true, true])
+        XCTAssertEqual(requests(f, "endpoints").count, 2)
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: request(f, "endpoints", index: 1), body: endpoints())))
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: request(f, "token", index: 1), body: tokenResult())))
+
+        XCTAssertEqual(requests(f, "token").count, 2)
+        XCTAssertTrue(f.manager.httpPreviewReady)
+        XCTAssertNotEqual(f.record.tokenGeneration, originalGeneration)
+        XCTAssertEqual(f.record.keyBytes, originalKey)
+    }
+
     func testReadinessExpiresByServerAbsoluteExpirationWithoutDisablingPush() throws {
         let f = fixture()
         var now = Date(timeIntervalSince1970: 1_900_000_000)

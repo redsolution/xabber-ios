@@ -161,6 +161,8 @@ final class PushLifecycleCapabilityTests: XCTestCase {
                 expiresAt: Date().addingTimeInterval(3600), discoveryDomain: "example.invalid")
         )
         let originalKey = f.memory.record.keyBytes
+        let originalGrant = f.memory.record.httpArchive
+        let originalGeneration = f.memory.record.tokenGeneration
         f.account.push.awaitCustomPushSupport()
         XCTAssertTrue(f.account.push.httpPreviewReady)
         XCTAssertFalse(f.account.push.enabled)
@@ -178,6 +180,12 @@ final class PushLifecycleCapabilityTests: XCTestCase {
         XCTAssertTrue(f.account.push.read(withIQ: try iq("<iq type='result' id='\(enableID)' from='\(f.account.jid)'/>")))
         XCTAssertTrue(f.account.push.enabled)
         XCTAssertTrue(f.account.pushStatusMessage.value)
+        XCTAssertTrue(f.account.push.httpPreviewReady)
+        XCTAssertEqual(f.memory.record.httpArchive, originalGrant)
+        XCTAssertEqual(f.memory.record.tokenGeneration, originalGeneration)
+        XCTAssertFalse(f.stream.sent.contains {
+            $0.element(forName: "endpoints", xmlns: "https://xabber.com/protocol/http-iq") != nil
+        }, "Foreground registration must not request a replacement for a usable HTTP grant")
     }
 
     func testForegroundDoesNotSendRefreshOnUnauthenticatedStream() {

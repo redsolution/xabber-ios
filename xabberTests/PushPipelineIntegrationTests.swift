@@ -60,6 +60,18 @@ final class PushPipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(key.count, 32)
         XCTAssertTrue(manager.enabled)
 
+        // Reopening the app re-registers the push session. Its still-usable
+        // HTTP grant must survive and continue to load the message preview.
+        manager.clearSession()
+        manager.enable(xmppStream: stream) { XCTAssertTrue($0) }
+        XCTAssertTrue(manager.read(withIQ: try result(requestID("enable", namespace: manager.getPrimaryNamespace()), body: "")))
+        XCTAssertEqual(stream.sent.filter { $0.element(forName: "endpoints", xmlns: httpNamespace) != nil }.count, 1)
+        XCTAssertEqual(stream.sent.filter { $0.element(forName: "token", xmlns: httpNamespace) != nil }.count, 1)
+        let restoredRecord = try CredentialsManager.staticGetPushCredentials(for: node)
+        XCTAssertEqual(restoredRecord.tokenGeneration, record.tokenGeneration)
+        XCTAssertEqual(restoredRecord.httpArchive, record.httpArchive)
+        XCTAssertTrue(manager.httpPreviewReady)
+
         let summary = "<stanza-id xmlns='urn:xmpp:sid:0' by='romeo@example.invalid' id='123'/>"
         let iv = Array(repeating: UInt8(9), count: 16)
         var plaintext = Array(summary.utf8)
@@ -74,9 +86,9 @@ final class PushPipelineIntegrationTests: XCTestCase {
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [PipelineArchiveProtocol.self]
-        let grant = try XCTUnwrap(record.httpArchive)
+        let grant = try XCTUnwrap(restoredRecord.httpArchive)
         let client = try XCTUnwrap(PushArchiveHTTPClient(endpointURL: try XCTUnwrap(URL(string: grant.endpoint)),
-            token: grant.token, archiveOwner: record.jid, configuration: configuration))
+            token: grant.token, archiveOwner: restoredRecord.jid, configuration: configuration))
         let delivered = expectation(description: "Validated archive preview")
         client.fetch(id: identifier.id, by: identifier.by) { outcome in
             guard case .message(let message) = outcome,
