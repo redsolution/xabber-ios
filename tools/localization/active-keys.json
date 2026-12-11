@@ -64712,7 +64712,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 63,
+          "line": 77,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -67803,7 +67803,7 @@
           "argumentCount": 0,
           "fallback": "Error",
           "formatSignature": [],
-          "line": 59,
+          "line": 73,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -78515,7 +78515,7 @@
               "width": null
             }
           ],
-          "line": 175,
+          "line": 189,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -91189,7 +91189,7 @@
           "argumentCount": 0,
           "fallback": "Could not sign in. Try again.",
           "formatSignature": [],
-          "line": 60,
+          "line": 74,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
