@@ -31,6 +31,19 @@ open class SettingManager: NSObject {
         "regular_conversation_deletion_tombstones_v1"
     static let privacyProxyEnabledKey = PrivacyProxyPushRouting.preferenceName
     static let regularChatAttachmentEncryptionKey = "encrypt_regular_chat_attachments"
+    static let photoMetadataRemovalKey = "security_photo_metadata_removal"
+
+    /// Whether location and camera metadata is stripped from outgoing photos.
+    /// Enabled by default; the toggle lives in Settings → Security → Photo metadata.
+    var isPhotoMetadataRemovalEnabled: Bool {
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())
+        return (defaults?.object(forKey: Self.photoMetadataRemovalKey) as? Bool) ?? true
+    }
+
+    func setPhotoMetadataRemovalEnabled(_ enabled: Bool) {
+        UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())?
+            .set(enabled, forKey: Self.photoMetadataRemovalKey)
+    }
 
     func encryptRegularChatAttachments(for owner: String) -> Bool {
         let key = [KeyScope.security.rawValue, Self.regularChatAttachmentEncryptionKey, owner].prp()

@@ -111,16 +111,24 @@ final class ChatAttachmentMediaPreparationFileWriter: ChatAttachmentMediaPrepara
     private let outputDirectory: URL
     private let uuidProvider: () -> UUID
     private let fileManager: FileManager
+    private let shouldStripPhotoMetadata: () -> Bool
 
     init(
         outputDirectory: URL = FileManager.default.temporaryDirectory
             .appendingPathComponent("xabber-chat-attachment-prepared-\(UUID().uuidString)", isDirectory: true),
         uuidProvider: @escaping () -> UUID = UUID.init,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        shouldStripPhotoMetadata: @escaping () -> Bool = { SettingManager.shared.isPhotoMetadataRemovalEnabled }
     ) {
         self.outputDirectory = outputDirectory.standardizedFileURL
         self.uuidProvider = uuidProvider
         self.fileManager = fileManager
+        self.shouldStripPhotoMetadata = shouldStripPhotoMetadata
+    }
+
+    private func preparedImageData(for loadedMedia: ChatAttachmentLoadedMedia, data: Data) -> Data {
+        guard loadedMedia.mediaType.hasPrefix("image/"), shouldStripPhotoMetadata() else { return data }
+        return PhotoMetadataSanitizer.strippingMetadata(from: data)
     }
 
     func makePreparedFile(
@@ -139,9 +147,10 @@ final class ChatAttachmentMediaPreparationFileWriter: ChatAttachmentMediaPrepara
             guard !data.isEmpty else {
                 throw ChatAttachmentMediaPreparationError.unreadableFile
             }
+            let outputData = preparedImageData(for: loadedMedia, data: data)
             do {
-                try data.write(to: destinationURL, options: .atomic)
-                byteSize = data.count
+                try outputData.write(to: destinationURL, options: .atomic)
+                byteSize = outputData.count
             } catch {
                 throw ChatAttachmentMediaPreparationError.outputWriteFailed
             }
@@ -154,7 +163,18 @@ final class ChatAttachmentMediaPreparationFileWriter: ChatAttachmentMediaPrepara
                 if fileManager.fileExists(atPath: destinationURL.path) {
                     try fileManager.removeItem(at: destinationURL)
                 }
-                try fileManager.copyItem(at: sourceURL, to: destinationURL)
+                var wroteStrippedImage = false
+                if loadedMedia.mediaType.hasPrefix("image/"), shouldStripPhotoMetadata(),
+                   let sourceData = try? Data(contentsOf: sourceURL) {
+                    let cleaned = PhotoMetadataSanitizer.strippingMetadata(from: sourceData)
+                    if cleaned != sourceData {
+                        try cleaned.write(to: destinationURL, options: .atomic)
+                        wroteStrippedImage = true
+                    }
+                }
+                if !wroteStrippedImage {
+                    try fileManager.copyItem(at: sourceURL, to: destinationURL)
+                }
                 byteSize = try fileByteSize(destinationURL)
             } catch let error as ChatAttachmentMediaPreparationError {
                 throw error

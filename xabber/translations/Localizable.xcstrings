@@ -106697,6 +106697,90 @@
         }
       }
     },
+    "settings__photo_metadata__explanation": {
+      "comment": "Photo metadata removal footer in Settings → Security, paragraph 1.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عادةً ما تسجّل الصورة الملتقطة بهاتف أو كاميرا مكان التقاطها ووقته وطراز الجهاز وأحيانًا رقمه التسلسلي. تُزال هذه البيانات قبل إرسال الصورة. لا تتغيّر الصورة نفسها ولا يُعاد ضغطها؛ ويُحتفظ باتجاهها وملفها اللوني."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A photo from a phone or camera usually records where and when it was taken, the device model and sometimes its serial number. These are removed before the photo is sent. The picture itself is not changed or re-compressed; its orientation and color profile are kept."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Una foto tomada con un teléfono o una cámara suele registrar dónde y cuándo se tomó, el modelo del dispositivo y, a veces, su número de serie. Estos datos se eliminan antes de enviar la foto. La imagen en sí no se modifica ni se vuelve a comprimir; se conservan su orientación y su perfil de color."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Une photo prise avec un téléphone ou un appareil photo enregistre généralement le lieu et la date de la prise de vue, le modèle de l’appareil et parfois son numéro de série. Ces informations sont supprimées avant l’envoi de la photo. L’image elle-même n’est ni modifiée ni recompressée ; son orientation et son profil colorimétrique sont conservés."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фотография, снятая на телефон или камеру, обычно содержит сведения о месте и времени съёмки, модели устройства, а иногда и его серийном номере. Эти данные удаляются перед отправкой фото. Само изображение не изменяется и не пережимается; ориентация и цветовой профиль сохраняются."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用手机或相机拍摄的照片通常会记录拍摄地点和时间、设备型号，有时还包括序列号。这些信息会在照片发送前被移除。图片本身不会被修改或重新压缩，其方向和色彩配置文件都会保留。"
+          }
+        }
+      }
+    },
+    "settings__photo_metadata__explanation_formats": {
+      "comment": "Photo metadata removal footer in Settings → Security, paragraph 2 (formats).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تُنظَّف صور JPEG وPNG وWebP. تُرسَل الصورة المتحركة كصورة ثابتة، وصورة HDR بالنطاق القياسي. تُرسَل صور HEIC وAVIF وملفات GIF والفيديوهات كما هي."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JPEG, PNG and WebP photos are cleaned. A motion photo is sent as a still, and an HDR photo in standard range. HEIC and AVIF photos, GIFs and videos are sent as they are."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se limpian las fotos JPEG, PNG y WebP. Una foto en movimiento se envía como imagen fija y una foto HDR en rango estándar. Las fotos HEIC y AVIF, los GIF y los vídeos se envían tal cual."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les photos JPEG, PNG et WebP sont nettoyées. Une photo animée est envoyée comme une image fixe, et une photo HDR en plage standard. Les photos HEIC et AVIF, les GIF et les vidéos sont envoyés tels quels."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очищаются фото в форматах JPEG, PNG и WebP. Движущееся фото отправляется как статичное, а HDR-фото — в стандартном диапазоне. Фото HEIC и AVIF, GIF и видео отправляются без изменений."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JPEG、PNG 和 WebP 照片会被清理。动态照片将作为静态图片发送，HDR 照片将以标准动态范围发送。HEIC 和 AVIF 照片、GIF 和视频均按原样发送。"
+          }
+        }
+      }
+    },
     "settings__photo_metadata__title": {
       "extractionState": "manual",
       "localizations": {
@@ -106734,6 +106818,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "照片元数据"
+          }
+        }
+      }
+    },
+    "settings__photo_metadata__toggle": {
+      "comment": "Toggle in Settings → Security → Photo metadata.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إزالة بيانات الموقع والكاميرا من الصور"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove location and camera details from photos"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar la ubicación y los datos de la cámara de las fotos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer la position et les informations de l’appareil photo des photos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалять из фото данные о местоположении и камере"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除照片中的位置和相机信息"
           }
         }
       }

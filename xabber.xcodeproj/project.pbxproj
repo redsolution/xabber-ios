@@ -180,6 +180,7 @@
 		4E5695520000000000000001 /* RedmineIssue56955Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5695510000000000000001 /* RedmineIssue56955Tests.swift */; };
 		4EC100023A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */; };
 		4EC400023A1B00000ABC001 /* XabberAccountPlatformURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC400013A1B00000ABC001 /* XabberAccountPlatformURLTests.swift */; };
+		4EC500043A1B00000ABC001 /* PhotoMetadataRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC500033A1B00000ABC001 /* PhotoMetadataRemovalTests.swift */; };
 		5A1300023B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */; };
 		5A1400023B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */; };
 		5A1900023B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1900013B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift */; };
@@ -457,6 +458,7 @@
 		4E5900392F85000000ABC001 /* ChatAttachmentGeolocationSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900382F85000000ABC001 /* ChatAttachmentGeolocationSourceTests.swift */; };
 		4E59003B2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E59003A2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift */; };
 		4E59003D2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E59003C2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift */; };
+		4EC500023A1B00000ABC001 /* PhotoMetadataSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC500013A1B00000ABC001 /* PhotoMetadataSanitizer.swift */; };
 		4E59003F2F87000000ABC001 /* ChatAttachmentSendIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E59003E2F87000000ABC001 /* ChatAttachmentSendIntegrationTests.swift */; };
 		B130CADD5313940401E0B33A /* ForwardAuthenticatedSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F4931FBC6F9CD77A298487 /* ForwardAuthenticatedSourceTests.swift */; };
 		4E5900412F87000000ABC001 /* ChatAttachmentSendPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900402F87000000ABC001 /* ChatAttachmentSendPipeline.swift */; };
@@ -1571,6 +1573,7 @@
 		4E5695510000000000000001 /* RedmineIssue56955Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RedmineRegression/RedmineIssue56955Tests.swift; sourceTree = "<group>"; };
 		4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APNSManagerDiagnosticPrivacyTests.swift; sourceTree = "<group>"; };
 		4EC400013A1B00000ABC001 /* XabberAccountPlatformURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountPlatformURLTests.swift; sourceTree = "<group>"; };
+		4EC500033A1B00000ABC001 /* PhotoMetadataRemovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoMetadataRemovalTests.swift; sourceTree = "<group>"; };
 		5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubscriptionDiagnosticsTests.swift; sourceTree = "<group>"; };
 		5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountProductsAuthorizationRaceTests.swift; sourceTree = "<group>"; };
 		5A1900013B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountTokenHTTPBootstrapTests.swift; sourceTree = "<group>"; };
@@ -2275,6 +2278,7 @@
 		4E5900382F85000000ABC001 /* ChatAttachmentGeolocationSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentGeolocationSourceTests.swift; sourceTree = "<group>"; };
 		4E59003A2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentMediaPreparationTests.swift; sourceTree = "<group>"; };
 		4E59003C2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentMediaPreparation.swift; sourceTree = "<group>"; };
+		4EC500013A1B00000ABC001 /* PhotoMetadataSanitizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoMetadataSanitizer.swift; sourceTree = "<group>"; };
 		4E59003E2F87000000ABC001 /* ChatAttachmentSendIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentSendIntegrationTests.swift; sourceTree = "<group>"; };
 		C0F4931FBC6F9CD77A298487 /* ForwardAuthenticatedSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardAuthenticatedSourceTests.swift; sourceTree = "<group>"; };
 		4E5900402F87000000ABC001 /* ChatAttachmentSendPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentSendPipeline.swift; sourceTree = "<group>"; };
@@ -4471,6 +4475,7 @@
 				ACDB99110000000000000001 /* ChatAttachmentCloudSelection.swift */,
 				4E5900362F85000000ABC001 /* ChatAttachmentGeolocationSource.swift */,
 				4E59003C2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift */,
+				4EC500013A1B00000ABC001 /* PhotoMetadataSanitizer.swift */,
 				4E5900402F87000000ABC001 /* ChatAttachmentSendPipeline.swift */,
 				4E5A00022FB2000000ABC001 /* ScheduledAttachmentUpload.swift */,
 				A32110210000000000000004 /* OMEMOThreeClientDiagnostics.swift */,
@@ -4911,6 +4916,7 @@
 				4E5695510000000000000001 /* RedmineRegression/RedmineIssue56955Tests.swift */,
 				4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */,
 				4EC400013A1B00000ABC001 /* XabberAccountPlatformURLTests.swift */,
+				4EC500033A1B00000ABC001 /* PhotoMetadataRemovalTests.swift */,
 				5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */,
 				5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */,
 				5A1900013B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift */,
@@ -7014,6 +7020,7 @@
 				ACDB99110000000000000002 /* ChatAttachmentCloudSelection.swift in Sources */,
 				4E5900372F85000000ABC001 /* ChatAttachmentGeolocationSource.swift in Sources */,
 				4E59003D2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift in Sources */,
+				4EC500023A1B00000ABC001 /* PhotoMetadataSanitizer.swift in Sources */,
 				4E5900412F87000000ABC001 /* ChatAttachmentSendPipeline.swift in Sources */,
 				4E5A00012FB2000000ABC001 /* ScheduledAttachmentUpload.swift in Sources */,
 				A32110210000000000000003 /* OMEMOThreeClientDiagnostics.swift in Sources */,
@@ -7485,6 +7492,7 @@
 				4E5695520000000000000001 /* RedmineRegression/RedmineIssue56955Tests.swift in Sources */,
 				4EC100023A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift in Sources */,
 				4EC400023A1B00000ABC001 /* XabberAccountPlatformURLTests.swift in Sources */,
+				4EC500043A1B00000ABC001 /* PhotoMetadataRemovalTests.swift in Sources */,
 				5A1300023B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift in Sources */,
 				5A1400023B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift in Sources */,
 				5A1900023B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift in Sources */,

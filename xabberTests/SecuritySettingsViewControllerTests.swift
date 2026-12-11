@@ -115,8 +115,53 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
         XCTAssertTrue(file.accessoryView is UISwitch)
         XCTAssertEqual(controller.tableView(controller.tableView, titleForHeaderInSection: 1), L10n.text("settings__file_encryption__title", fallback: "File encryption"))
         XCTAssertEqual(metadata.accessibilityIdentifier, "settings.security.photoMetadata")
-        XCTAssertNil(metadata.accessoryView)
-        XCTAssertEqual(metadata.detailTextLabel?.text, L10n.text("settings__placeholder__coming_soon", fallback: "Coming soon"))
+        XCTAssertTrue(metadata.accessoryView is UISwitch)
+        XCTAssertNil(metadata.detailTextLabel?.text)
+        XCTAssertEqual(
+            controller.tableView(controller.tableView, titleForHeaderInSection: 2),
+            L10n.text("settings__photo_metadata__title", fallback: "Photo metadata")
+        )
+    }
+
+    @MainActor
+    func testPhotoMetadataSectionHasToggleFooterAndPersistsChoice() throws {
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())
+        let key = SettingManager.photoMetadataRemovalKey
+        let previous = defaults?.object(forKey: key)
+        defer {
+            if let previous { defaults?.set(previous, forKey: key) } else { defaults?.removeObject(forKey: key) }
+        }
+        defaults?.removeObject(forKey: key)
+
+        let controller = SecuritySettingsViewController(owners: ["alice@example.com"])
+        controller.loadViewIfNeeded()
+        let indexPath = IndexPath(row: 0, section: 2)
+        let cell = controller.tableView(controller.tableView, cellForRowAt: indexPath)
+        let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
+        XCTAssertEqual(toggle.accessibilityIdentifier, "settings.security.photoMetadata.enabled")
+        XCTAssertTrue(toggle.isOn, "Removal is enabled by default")
+        XCTAssertEqual(
+            (cell.contentConfiguration as? UIListContentConfiguration)?.text,
+            L10n.text("settings__photo_metadata__toggle", fallback: "Remove location and camera details from photos")
+        )
+
+        toggle.setOn(false, animated: false)
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertFalse(SettingManager.shared.isPhotoMetadataRemovalEnabled)
+        let reopened = SecuritySettingsViewController(owners: ["alice@example.com"])
+        reopened.loadViewIfNeeded()
+        let reopenedCell = reopened.tableView(reopened.tableView, cellForRowAt: indexPath)
+        XCTAssertEqual((reopenedCell.accessoryView as? UISwitch)?.isOn, false)
+
+        let footer = try XCTUnwrap(controller.tableView(controller.tableView, titleForFooterInSection: 2))
+        XCTAssertTrue(footer.contains(L10n.text(
+            "settings__photo_metadata__explanation",
+            fallback: "A photo from a phone or camera usually records where and when it was taken"
+        )))
+        XCTAssertTrue(footer.contains(L10n.text(
+            "settings__photo_metadata__explanation_formats",
+            fallback: "JPEG, PNG and WebP photos are cleaned."
+        )))
     }
 
     @MainActor

@@ -129,8 +129,10 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch sections[section] {
-        case .screenLock, .photoMetadata, .yubikey:
+        case .screenLock, .yubikey:
             return nil
+        case .photoMetadata:
+            return L10n.text("settings__photo_metadata__title", fallback: "Photo metadata")
         case .fileEncryption:
             return L10n.text("settings__file_encryption__title", fallback: "File encryption")
         case .proxyInformation:
@@ -143,6 +145,18 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if case .photoMetadata = sections[section] {
+            return [
+                L10n.text(
+                    "settings__photo_metadata__explanation",
+                    fallback: "A photo from a phone or camera usually records where and when it was taken, the device model and sometimes its serial number. These are removed before the photo is sent. The picture itself is not changed or re-compressed; its orientation and color profile are kept."
+                ),
+                L10n.text(
+                    "settings__photo_metadata__explanation_formats",
+                    fallback: "JPEG, PNG and WebP photos are cleaned. A motion photo is sent as a still, and an HDR photo in standard range. HEIC and AVIF photos, GIFs and videos are sent as they are."
+                )
+            ].joined(separator: "\n\n")
+        }
         if case .fileEncryption = sections[section], !owners.isEmpty {
             return L10n.text(
                 "settings__file_encryption__explanation",
@@ -180,10 +194,26 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
             cell.accessoryType = .disclosureIndicator
             return cell
         case .photoMetadata:
-            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-            cell.textLabel?.text = L10n.text("settings__photo_metadata__title", fallback: "Photo metadata")
-            cell.detailTextLabel?.text = L10n.text("settings__placeholder__coming_soon", fallback: "Coming soon")
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             cell.selectionStyle = .none
+            let label = L10n.text(
+                "settings__photo_metadata__toggle",
+                fallback: "Remove location and camera details from photos"
+            )
+            var content = cell.defaultContentConfiguration()
+            content.text = label
+            content.textProperties.numberOfLines = 0
+            cell.contentConfiguration = content
+            let toggle = UISwitch()
+            toggle.accessibilityLabel = label
+            toggle.accessibilityIdentifier = "settings.security.photoMetadata.enabled"
+            toggle.isOn = SettingManager.shared.isPhotoMetadataRemovalEnabled
+            toggle.addAction(UIAction { [weak toggle] _ in
+                guard let toggle else { return }
+                SettingManager.shared.setPhotoMetadataRemovalEnabled(toggle.isOn)
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
+            cell.isAccessibilityElement = false
             cell.accessibilityIdentifier = "settings.security.photoMetadata"
             return cell
         case .yubikey:

@@ -4079,7 +4079,7 @@
           "argumentCount": 0,
           "fallback": "Background",
           "formatSignature": [],
-          "line": 153,
+          "line": 166,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4116,7 +4116,7 @@
           "argumentCount": 0,
           "fallback": "Chat",
           "formatSignature": [],
-          "line": 150,
+          "line": 163,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4166,7 +4166,7 @@
           "argumentCount": 0,
           "fallback": "Chat items display settings",
           "formatSignature": [],
-          "line": 180,
+          "line": 193,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4202,7 +4202,7 @@
           "argumentCount": 0,
           "fallback": "On chats screen message preview",
           "formatSignature": [],
-          "line": 234,
+          "line": 247,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4238,7 +4238,7 @@
           "argumentCount": 0,
           "fallback": "Choose background",
           "formatSignature": [],
-          "line": 156,
+          "line": 169,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4310,7 +4310,7 @@
           "argumentCount": 0,
           "fallback": "Contact list",
           "formatSignature": [],
-          "line": 196,
+          "line": 209,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4347,7 +4347,7 @@
           "argumentCount": 0,
           "fallback": "Developer",
           "formatSignature": [],
-          "line": 317,
+          "line": 330,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4397,7 +4397,7 @@
           "argumentCount": 0,
           "fallback": "Developer mode",
           "formatSignature": [],
-          "line": 320,
+          "line": 333,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4469,7 +4469,7 @@
           "argumentCount": 0,
           "fallback": "Display",
           "formatSignature": [],
-          "line": 171,
+          "line": 184,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4505,7 +4505,7 @@
           "argumentCount": 0,
           "fallback": "Display options",
           "formatSignature": [],
-          "line": 199,
+          "line": 212,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4542,7 +4542,7 @@
           "argumentCount": 0,
           "fallback": "In-app notifications",
           "formatSignature": [],
-          "line": 231,
+          "line": 244,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4592,7 +4592,7 @@
           "argumentCount": 0,
           "fallback": "In-App sounds",
           "formatSignature": [],
-          "line": 240,
+          "line": 253,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4628,7 +4628,7 @@
           "argumentCount": 0,
           "fallback": "Choose type of message sending options",
           "formatSignature": [],
-          "line": 191,
+          "line": 204,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4664,7 +4664,7 @@
           "argumentCount": 0,
           "fallback": "Messaging",
           "formatSignature": [],
-          "line": 182,
+          "line": 195,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4701,7 +4701,7 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
-          "line": 228,
+          "line": 241,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4751,7 +4751,7 @@
           "argumentCount": 0,
           "fallback": "Notification settings for application",
           "formatSignature": [],
-          "line": 246,
+          "line": 259,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4787,7 +4787,7 @@
           "argumentCount": 0,
           "fallback": "Show offline contacts",
           "formatSignature": [],
-          "line": 203,
+          "line": 216,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4823,7 +4823,7 @@
           "argumentCount": 0,
           "fallback": "Privacy",
           "formatSignature": [],
-          "line": 298,
+          "line": 311,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4859,7 +4859,7 @@
           "argumentCount": 0,
           "fallback": "Privacy settings",
           "formatSignature": [],
-          "line": 301,
+          "line": 314,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4895,7 +4895,7 @@
           "argumentCount": 0,
           "fallback": "Send by enter",
           "formatSignature": [],
-          "line": 185,
+          "line": 198,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4931,7 +4931,7 @@
           "argumentCount": 0,
           "fallback": "Show avatars",
           "formatSignature": [],
-          "line": 209,
+          "line": 222,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -4967,7 +4967,7 @@
           "argumentCount": 0,
           "fallback": "Show background",
           "formatSignature": [],
-          "line": 174,
+          "line": 187,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -5003,7 +5003,7 @@
           "argumentCount": 0,
           "fallback": "Show circles",
           "formatSignature": [],
-          "line": 215,
+          "line": 228,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -5149,7 +5149,7 @@
           "argumentCount": 0,
           "fallback": "Send typing notification",
           "formatSignature": [],
-          "line": 305,
+          "line": 318,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -5185,7 +5185,7 @@
           "argumentCount": 0,
           "fallback": "Write log",
           "formatSignature": [],
-          "line": 324,
+          "line": 337,
           "origin": "sourceLiteral",
           "path": "xabber/common/settings_manager/SettingManager.swift",
           "surfaces": [
@@ -78269,7 +78269,7 @@
           "argumentCount": 0,
           "fallback": "In regular direct chats, file storage receives encrypted files. The key and image thumbnails are sent in the message.",
           "formatSignature": [],
-          "line": 147,
+          "line": 161,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78305,7 +78305,7 @@
           "argumentCount": 0,
           "fallback": "File encryption",
           "formatSignature": [],
-          "line": 135,
+          "line": 137,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78341,7 +78341,7 @@
           "argumentCount": 0,
           "fallback": "Encrypt files before uploading",
           "formatSignature": [],
-          "line": 252,
+          "line": 282,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78876,7 +78876,7 @@
           "argumentCount": 0,
           "fallback": "Protect the app with a passcode. If you forget it, you will need to reinstall the app.",
           "formatSignature": [],
-          "line": 235,
+          "line": 265,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78910,9 +78910,81 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "A photo from a phone or camera usually records where and when it was taken, the device model and sometimes its serial number. These are removed before the photo is sent. The picture itself is not changed or re-compressed; its orientation and color profile are kept.",
+          "formatSignature": [],
+          "line": 150,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "A photo from a phone or camera usually records where and when it was taken, the device model and sometimes its serial number. These are removed before the photo is sent. The picture itself is not changed or re-compressed; its orientation and color profile are kept."
+      },
+      "fallbacks": [
+        "A photo from a phone or camera usually records where and when it was taken, the device model and sometimes its serial number. These are removed before the photo is sent. The picture itself is not changed or re-compressed; its orientation and color profile are kept."
+      ],
+      "formatSignature": [],
+      "key": "settings__photo_metadata__explanation",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "JPEG, PNG and WebP photos are cleaned. A motion photo is sent as a still, and an HDR photo in standard range. HEIC and AVIF photos, GIFs and videos are sent as they are.",
+          "formatSignature": [],
+          "line": 154,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "JPEG, PNG and WebP photos are cleaned. A motion photo is sent as a still, and an HDR photo in standard range. HEIC and AVIF photos, GIFs and videos are sent as they are."
+      },
+      "fallbacks": [
+        "JPEG, PNG and WebP photos are cleaned. A motion photo is sent as a still, and an HDR photo in standard range. HEIC and AVIF photos, GIFs and videos are sent as they are."
+      ],
+      "formatSignature": [],
+      "key": "settings__photo_metadata__explanation_formats",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Photo metadata",
           "formatSignature": [],
-          "line": 184,
+          "line": 135,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78946,9 +79018,9 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Coming soon",
+          "fallback": "Remove location and camera details from photos",
           "formatSignature": [],
-          "line": 185,
+          "line": 199,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78956,7 +79028,29 @@
           ],
           "symbol": "tableView",
           "typeSafety": "typed"
-        },
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Remove location and camera details from photos"
+      },
+      "fallbacks": [
+        "Remove location and camera details from photos"
+      ],
+      "formatSignature": [],
+      "key": "settings__photo_metadata__toggle",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
         {
           "api": "text",
           "argumentCount": 0,
@@ -78998,7 +79092,7 @@
           "argumentCount": 0,
           "fallback": "your IP address",
           "formatSignature": [],
-          "line": 461,
+          "line": 491,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79034,7 +79128,7 @@
           "argumentCount": 0,
           "fallback": "proxy’s address",
           "formatSignature": [],
-          "line": 451,
+          "line": 481,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79070,7 +79164,7 @@
           "argumentCount": 0,
           "fallback": "your IP",
           "formatSignature": [],
-          "line": 450,
+          "line": 480,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79106,7 +79200,7 @@
           "argumentCount": 0,
           "fallback": "Checking…",
           "formatSignature": [],
-          "line": 305,
+          "line": 335,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79150,7 +79244,7 @@
               "width": null
             }
           ],
-          "line": 165,
+          "line": 179,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79194,7 +79288,7 @@
           "argumentCount": 0,
           "fallback": "The site sees your IP address, and when and how often you opened its media.",
           "formatSignature": [],
-          "line": 429,
+          "line": 459,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79230,7 +79324,7 @@
           "argumentCount": 0,
           "fallback": "Enabled",
           "formatSignature": [],
-          "line": 311,
+          "line": 341,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79266,7 +79360,7 @@
           "argumentCount": 0,
           "fallback": "Messages often carry media hosted on other sites: link previews, pictures, videos, voice and video messages, attached files. Contacts' avatars are media too. Loading any of it directly tells that site your IP address and roughly when you read the message. A privacy proxy shields your IP address from being exposed: it fetches the media for you, so the site only ever sees the proxy.",
           "formatSignature": [],
-          "line": 322,
+          "line": 352,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79302,7 +79396,7 @@
           "argumentCount": 0,
           "fallback": "How it works",
           "formatSignature": [],
-          "line": 341,
+          "line": 371,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79338,7 +79432,7 @@
           "argumentCount": 0,
           "fallback": "Proxy",
           "formatSignature": [],
-          "line": 454,
+          "line": 484,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79374,7 +79468,7 @@
           "argumentCount": 0,
           "fallback": "Other site",
           "formatSignature": [],
-          "line": 465,
+          "line": 495,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79410,7 +79504,7 @@
           "argumentCount": 0,
           "fallback": "You",
           "formatSignature": [],
-          "line": 447,
+          "line": 477,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79446,7 +79540,7 @@
           "argumentCount": 0,
           "fallback": "Not available",
           "formatSignature": [],
-          "line": 307,
+          "line": 337,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79490,7 +79584,7 @@
               "width": null
             }
           ],
-          "line": 159,
+          "line": 173,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79534,7 +79628,7 @@
           "argumentCount": 0,
           "fallback": "Not responding",
           "formatSignature": [],
-          "line": 309,
+          "line": 339,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79570,7 +79664,7 @@
           "argumentCount": 0,
           "fallback": "Premium is required to enable the privacy proxy.",
           "formatSignature": [],
-          "line": 169,
+          "line": 183,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79614,7 +79708,7 @@
               "width": null
             }
           ],
-          "line": 167,
+          "line": 181,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79658,7 +79752,7 @@
           "argumentCount": 0,
           "fallback": "Without a proxy",
           "formatSignature": [],
-          "line": 423,
+          "line": 453,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79694,7 +79788,7 @@
           "argumentCount": 0,
           "fallback": "The site sees only the proxy. The proxy, named by your server, sees your address instead.",
           "formatSignature": [],
-          "line": 425,
+          "line": 455,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79730,7 +79824,7 @@
           "argumentCount": 0,
           "fallback": "With a privacy proxy",
           "formatSignature": [],
-          "line": 422,
+          "line": 452,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79794,7 +79888,7 @@
           "argumentCount": 0,
           "fallback": "Privacy proxy",
           "formatSignature": [],
-          "line": 139,
+          "line": 141,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79844,7 +79938,7 @@
           "argumentCount": 0,
           "fallback": "Load external media through the privacy proxy",
           "formatSignature": [],
-          "line": 277,
+          "line": 307,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79880,7 +79974,7 @@
           "argumentCount": 0,
           "fallback": "What it does",
           "formatSignature": [],
-          "line": 137,
+          "line": 139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79916,7 +80010,7 @@
           "argumentCount": 0,
           "fallback": "Screen lock",
           "formatSignature": [],
-          "line": 178,
+          "line": 192,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79930,7 +80024,7 @@
           "argumentCount": 0,
           "fallback": "Screen lock",
           "formatSignature": [],
-          "line": 234,
+          "line": 264,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80326,7 +80420,7 @@
           "argumentCount": 0,
           "fallback": "Attempts",
           "formatSignature": [],
-          "line": 242,
+          "line": 272,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80362,7 +80456,7 @@
           "argumentCount": 0,
           "fallback": "Auto-Lock",
           "formatSignature": [],
-          "line": 241,
+          "line": 271,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80462,7 +80556,7 @@
           "argumentCount": 0,
           "fallback": "Biometrics",
           "formatSignature": [],
-          "line": 237,
+          "line": 267,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80512,7 +80606,7 @@
           "argumentCount": 0,
           "fallback": "Change Passcode",
           "formatSignature": [],
-          "line": 236,
+          "line": 266,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80954,7 +81048,7 @@
           "argumentCount": 0,
           "fallback": "Show attempts left",
           "formatSignature": [],
-          "line": 243,
+          "line": 273,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -81004,7 +81098,7 @@
           "argumentCount": 0,
           "fallback": "Turn Passcode Off",
           "formatSignature": [],
-          "line": 238,
+          "line": 268,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -81040,7 +81134,7 @@
           "argumentCount": 0,
           "fallback": "YubiKey signature",
           "formatSignature": [],
-          "line": 191,
+          "line": 221,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -81076,7 +81170,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock is unavailable",
           "formatSignature": [],
-          "line": 228,
+          "line": 258,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -101407,9 +101501,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1965,
+    "activeKeys": 1968,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3520,
+    "catalogKeys": 3523,
     "catalogOnlyKeys": 1555,
     "computedFallbacks": 12,
     "directLookups": 0,
