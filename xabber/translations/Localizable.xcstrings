@@ -24714,6 +24714,48 @@
         }
       }
     },
+    "chat__link_mismatch_warning": {
+      "comment": "Warning appended to the open-link confirmation when link text and destination domains differ. %1$@ is the displayed host, %2$@ the actual host.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يبدو نص الرابط كعنوان (%1$@)، لكن الرابط يفتح موقعًا مختلفًا (%2$@)."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The link text looks like an address (%1$@), but the link opens a different site (%2$@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El texto del enlace parece una dirección (%1$@), pero el enlace abre un sitio distinto (%2$@)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le texte du lien ressemble à une adresse (%1$@), mais le lien ouvre un autre site (%2$@)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст ссылки выглядит как адрес (%1$@), но ссылка открывает другой сайт (%2$@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接文本看似地址（%1$@），但链接实际打开的是另一个网站（%2$@）。"
+          }
+        }
+      }
+    },
     "chat__message_action__manage_cloud_storage": {
       "comment": "Chat / message action: user-visible screen, row, or action title.",
       "extractionState": "manual",
@@ -105769,6 +105811,258 @@
           "stringUnit": {
             "state": "translated",
             "value": "上传前加密文件"
+          }
+        }
+      }
+    },
+    "settings__link_mismatch__explanation": {
+      "comment": "Subtitle of the misleading link warning toggle in Settings → Security.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يمكن لرابط نصه \"paypal.com\" أن يفتح أي موقع. عندما يكون نص الرابط عنوانًا ويؤدي الرابط إلى مكان آخر، يوضح تأكيد الفتح ذلك."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A link reading \"paypal.com\" can open any site. When the text of a link is an address and the link goes elsewhere, the confirmation says so."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un enlace con el texto «paypal.com» puede abrir cualquier sitio. Cuando el texto de un enlace es una dirección y el enlace lleva a otro sitio, la confirmación lo indica."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un lien intitulé « paypal.com » peut ouvrir n’importe quel site. Lorsque le texte d’un lien est une adresse et que le lien mène ailleurs, la confirmation le signale."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылка с текстом «paypal.com» может открыть любой сайт. Если текст ссылки выглядит как адрес, а ведёт она на другой домен, в подтверждении будет предупреждение."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示为“paypal.com”的链接可以打开任何网站。当链接文本是一个地址而链接指向其他网站时，确认对话框会作出提示。"
+          }
+        }
+      }
+    },
+    "settings__link_mismatch__toggle": {
+      "comment": "Toggle in Settings → Security → Links and files.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التحذير عندما يؤدي الرابط إلى غير ما يشير إليه"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warn when a link leads somewhere other than it says"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avisar cuando un enlace lleva a un sitio distinto del que indica"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avertir lorsqu’un lien mène ailleurs que ce qu’il indique"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждать, если ссылка ведёт не туда, куда указано"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当链接指向与其显示不符的网站时发出警告"
+          }
+        }
+      }
+    },
+    "settings__link_tracking__explanation": {
+      "comment": "Subtitle of the tracking removal toggle in Settings → Security.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تخبر إضافات مثل utm_source وfbclid الموقعَ بمكان مشاركة الرابط ومن شاركه. تُزال هذه الإضافات من الروابط التي تفتحها ومن الروابط التي تلصقها في الرسالة."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "utm_source, fbclid and similar additions tell a site where the link was shared and by whom. They are removed from links you open and links you paste into a message."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "utm_source, fbclid y añadidos similares indican al sitio dónde se compartió el enlace y quién lo hizo. Se eliminan de los enlaces que abres y de los que pegas en un mensaje."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "utm_source, fbclid et d’autres ajouts similaires indiquent à un site où le lien a été partagé et par qui. Ils sont supprimés des liens que vous ouvrez et de ceux que vous collez dans un message."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "utm_source, fbclid и подобные добавки сообщают сайту, где и кем была опубликована ссылка. Они удаляются из открываемых вами ссылок и из ссылок, которые вы вставляете в сообщение."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "utm_source、fbclid 等附加参数会告诉网站链接是在哪里、由谁分享的。这些参数会从您打开的链接和粘贴到消息中的链接里移除。"
+          }
+        }
+      }
+    },
+    "settings__link_tracking__toggle": {
+      "comment": "Toggle in Settings → Security → Links and files.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إزالة التتبّع من الروابط"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove tracking from links"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminar el seguimiento de los enlaces"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supprimer le suivi des liens"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалять отслеживание из ссылок"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除链接中的跟踪参数"
+          }
+        }
+      }
+    },
+    "settings__links_and_files__explanation": {
+      "comment": "Section footer in Settings → Security → Links and files.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يسأل %1$@ دائمًا قبل فتح أي رابط، لأن الموقع يتعرّف على عنوان IP الخاص بك. تضيف هذه الفحوصات مزيدًا من الحماية."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ always asks before opening a link, because the site learns your IP address. These checks add to that."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ siempre pregunta antes de abrir un enlace, porque el sitio conoce tu dirección IP. Estas comprobaciones se suman a esa protección."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ demande toujours confirmation avant d’ouvrir un lien, car le site connaît alors votre adresse IP. Ces vérifications renforcent cette protection."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ всегда спрашивает перед открытием ссылки, потому что сайт узнаёт ваш IP-адрес. Эти проверки дополняют такую защиту."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 在打开链接前总会询问，因为网站会获知您的 IP 地址。这些检查进一步加强了保护。"
+          }
+        }
+      }
+    },
+    "settings__links_and_files__title": {
+      "comment": "Section header in Settings → Security.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الروابط والملفات"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Links and files"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enlaces y archivos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Liens et fichiers"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ссылки и файлы"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接和文件"
           }
         }
       }

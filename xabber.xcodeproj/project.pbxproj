@@ -181,6 +181,7 @@
 		4EC100023A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */; };
 		4EC400023A1B00000ABC001 /* XabberAccountPlatformURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC400013A1B00000ABC001 /* XabberAccountPlatformURLTests.swift */; };
 		4EC500043A1B00000ABC001 /* PhotoMetadataRemovalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC500033A1B00000ABC001 /* PhotoMetadataRemovalTests.swift */; };
+		4EC600043A1B00000ABC001 /* LinkPrivacyPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC600033A1B00000ABC001 /* LinkPrivacyPolicyTests.swift */; };
 		5A1300023B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */; };
 		5A1400023B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */; };
 		5A1900023B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1900013B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift */; };
@@ -459,6 +460,7 @@
 		4E59003B2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E59003A2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift */; };
 		4E59003D2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E59003C2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift */; };
 		4EC500023A1B00000ABC001 /* PhotoMetadataSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC500013A1B00000ABC001 /* PhotoMetadataSanitizer.swift */; };
+		4EC600023A1B00000ABC001 /* LinkPrivacyPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EC600013A1B00000ABC001 /* LinkPrivacyPolicy.swift */; };
 		4E59003F2F87000000ABC001 /* ChatAttachmentSendIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E59003E2F87000000ABC001 /* ChatAttachmentSendIntegrationTests.swift */; };
 		B130CADD5313940401E0B33A /* ForwardAuthenticatedSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F4931FBC6F9CD77A298487 /* ForwardAuthenticatedSourceTests.swift */; };
 		4E5900412F87000000ABC001 /* ChatAttachmentSendPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E5900402F87000000ABC001 /* ChatAttachmentSendPipeline.swift */; };
@@ -1574,6 +1576,7 @@
 		4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APNSManagerDiagnosticPrivacyTests.swift; sourceTree = "<group>"; };
 		4EC400013A1B00000ABC001 /* XabberAccountPlatformURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XabberAccountPlatformURLTests.swift; sourceTree = "<group>"; };
 		4EC500033A1B00000ABC001 /* PhotoMetadataRemovalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoMetadataRemovalTests.swift; sourceTree = "<group>"; };
+		4EC600033A1B00000ABC001 /* LinkPrivacyPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkPrivacyPolicyTests.swift; sourceTree = "<group>"; };
 		5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubscriptionDiagnosticsTests.swift; sourceTree = "<group>"; };
 		5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountProductsAuthorizationRaceTests.swift; sourceTree = "<group>"; };
 		5A1900013B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountTokenHTTPBootstrapTests.swift; sourceTree = "<group>"; };
@@ -2279,6 +2282,7 @@
 		4E59003A2F86000000ABC001 /* ChatAttachmentMediaPreparationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentMediaPreparationTests.swift; sourceTree = "<group>"; };
 		4E59003C2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentMediaPreparation.swift; sourceTree = "<group>"; };
 		4EC500013A1B00000ABC001 /* PhotoMetadataSanitizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoMetadataSanitizer.swift; sourceTree = "<group>"; };
+		4EC600013A1B00000ABC001 /* LinkPrivacyPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkPrivacyPolicy.swift; sourceTree = "<group>"; };
 		4E59003E2F87000000ABC001 /* ChatAttachmentSendIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentSendIntegrationTests.swift; sourceTree = "<group>"; };
 		C0F4931FBC6F9CD77A298487 /* ForwardAuthenticatedSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardAuthenticatedSourceTests.swift; sourceTree = "<group>"; };
 		4E5900402F87000000ABC001 /* ChatAttachmentSendPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachmentSendPipeline.swift; sourceTree = "<group>"; };
@@ -4363,6 +4367,7 @@
 				665F923322CF1D980019D301 /* avatar_manager */,
 				66232BB222AA73EE008B272D /* color_manager */,
 				6696B6D2221577A600D6D437 /* settings_manager */,
+				4EC600013A1B00000ABC001 /* LinkPrivacyPolicy.swift */,
 				6696B6D12215778100D6D437 /* account_manager */,
 				6696B6D02215777600D6D437 /* notify_manager */,
 				6696B6C12215770600D6D437 /* audio_manager */,
@@ -4917,6 +4922,7 @@
 				4EC100013A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift */,
 				4EC400013A1B00000ABC001 /* XabberAccountPlatformURLTests.swift */,
 				4EC500033A1B00000ABC001 /* PhotoMetadataRemovalTests.swift */,
+				4EC600033A1B00000ABC001 /* LinkPrivacyPolicyTests.swift */,
 				5A1300013B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift */,
 				5A1400013B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift */,
 				5A1900013B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift */,
@@ -7021,6 +7027,7 @@
 				4E5900372F85000000ABC001 /* ChatAttachmentGeolocationSource.swift in Sources */,
 				4E59003D2F86000000ABC001 /* ChatAttachmentMediaPreparation.swift in Sources */,
 				4EC500023A1B00000ABC001 /* PhotoMetadataSanitizer.swift in Sources */,
+				4EC600023A1B00000ABC001 /* LinkPrivacyPolicy.swift in Sources */,
 				4E5900412F87000000ABC001 /* ChatAttachmentSendPipeline.swift in Sources */,
 				4E5A00012FB2000000ABC001 /* ScheduledAttachmentUpload.swift in Sources */,
 				A32110210000000000000003 /* OMEMOThreeClientDiagnostics.swift in Sources */,
@@ -7493,6 +7500,7 @@
 				4EC100023A1B00000ABC001 /* APNSManagerDiagnosticPrivacyTests.swift in Sources */,
 				4EC400023A1B00000ABC001 /* XabberAccountPlatformURLTests.swift in Sources */,
 				4EC500043A1B00000ABC001 /* PhotoMetadataRemovalTests.swift in Sources */,
+				4EC600043A1B00000ABC001 /* LinkPrivacyPolicyTests.swift in Sources */,
 				5A1300023B3000000ABC0001 /* SubscriptionDiagnosticsTests.swift in Sources */,
 				5A1400023B3000000ABC0001 /* AccountProductsAuthorizationRaceTests.swift in Sources */,
 				5A1900023B3000000ABC0001 /* AccountTokenHTTPBootstrapTests.swift in Sources */,

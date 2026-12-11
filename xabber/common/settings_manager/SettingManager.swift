@@ -32,6 +32,32 @@ open class SettingManager: NSObject {
     static let privacyProxyEnabledKey = PrivacyProxyPushRouting.preferenceName
     static let regularChatAttachmentEncryptionKey = "encrypt_regular_chat_attachments"
     static let photoMetadataRemovalKey = "security_photo_metadata_removal"
+    static let linkTrackingRemovalKey = "security_link_tracking_removal"
+    static let linkMismatchWarningKey = "security_link_mismatch_warning"
+
+    /// Whether tracking query parameters are stripped from opened and pasted links.
+    /// Enabled by default; toggle lives in Settings → Security → Links and files.
+    var isLinkTrackingRemovalEnabled: Bool {
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())
+        return (defaults?.object(forKey: Self.linkTrackingRemovalKey) as? Bool) ?? true
+    }
+
+    func setLinkTrackingRemovalEnabled(_ enabled: Bool) {
+        UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())?
+            .set(enabled, forKey: Self.linkTrackingRemovalKey)
+    }
+
+    /// Whether the open-link confirmation warns when link text and destination domains differ.
+    /// Enabled by default; toggle lives in Settings → Security → Links and files.
+    var isLinkMismatchWarningEnabled: Bool {
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())
+        return (defaults?.object(forKey: Self.linkMismatchWarningKey) as? Bool) ?? true
+    }
+
+    func setLinkMismatchWarningEnabled(_ enabled: Bool) {
+        UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())?
+            .set(enabled, forKey: Self.linkMismatchWarningKey)
+    }
 
     /// Whether location and camera metadata is stripped from outgoing photos.
     /// Enabled by default; the toggle lives in Settings → Security → Photo metadata.

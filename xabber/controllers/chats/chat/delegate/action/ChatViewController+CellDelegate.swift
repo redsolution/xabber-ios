@@ -549,7 +549,10 @@ extension ChatViewController: MessageCellDelegate {
                 buttonIndex: handle.buttonIndex, isCurrent: isCurrent)
             if admitted.isEmpty { showFailure() }
         case .url(let rawURL):
-            guard let url = BotButtonURLPolicy.validatedURL(rawURL) else { return }
+            guard let validatedURL = BotButtonURLPolicy.validatedURL(rawURL) else { return }
+            let url = SettingManager.shared.isLinkTrackingRemovalEnabled
+                ? LinkTrackingSanitizer.stripTracking(from: validatedURL)
+                : validatedURL
             YesNoPresenter().present(in: self,
                 title: L10n.text("open_this_link", fallback: "Open this link?"),
                 message: url.absoluteString,

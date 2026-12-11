@@ -71,20 +71,20 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
         CommonConfigManager.shared.config.use_yubikey = false
         let disabled = SecuritySettingsViewController(owners: ["alice@example.com"])
         disabled.loadViewIfNeeded()
-        XCTAssertEqual(disabled.numberOfSections(in: disabled.tableView), 3)
+        XCTAssertEqual(disabled.numberOfSections(in: disabled.tableView), 4)
 
         CommonConfigManager.shared.config.use_yubikey = true
         let enabled = SecuritySettingsViewController(owners: ["alice@example.com"])
         enabled.loadViewIfNeeded()
-        XCTAssertEqual(enabled.numberOfSections(in: enabled.tableView), 4)
-        guard enabled.numberOfSections(in: enabled.tableView) == 4 else { return }
-        let cell = enabled.tableView(enabled.tableView, cellForRowAt: IndexPath(row: 0, section: 3))
+        XCTAssertEqual(enabled.numberOfSections(in: enabled.tableView), 5)
+        guard enabled.numberOfSections(in: enabled.tableView) == 5 else { return }
+        let cell = enabled.tableView(enabled.tableView, cellForRowAt: IndexPath(row: 0, section: 4))
         XCTAssertEqual(cell.accessibilityIdentifier, "settings.security.yubikey")
         XCTAssertEqual(cell.textLabel?.text, L10n.text("settings__title__yubikey_signature", fallback: "YubiKey signature"))
         XCTAssertEqual(cell.accessoryType, .disclosureIndicator)
         var tappedYubikey = false
         enabled.onYubikeyPressed = { tappedYubikey = true }
-        enabled.tableView(enabled.tableView, didSelectRowAt: IndexPath(row: 0, section: 3))
+        enabled.tableView(enabled.tableView, didSelectRowAt: IndexPath(row: 0, section: 4))
         XCTAssertTrue(tappedYubikey)
 
         let proxy = SecuritySettingsViewController(owners: ["alice@example.com"], mode: .privacyProxy)
@@ -107,7 +107,7 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
             return self.makeSettings(availability: .notAdvertised)
         }
         controller.loadViewIfNeeded()
-        XCTAssertEqual(controller.numberOfSections(in: controller.tableView), 3)
+        XCTAssertEqual(controller.numberOfSections(in: controller.tableView), 4)
         let lock = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
         let file = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 1))
         let metadata = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 2))
@@ -165,6 +165,63 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testLinksAndFilesSectionHasTwoTogglesAndPersistsChoices() throws {
+        let defaults = UserDefaults(suiteName: CredentialsManager.uniqueAccessGroup())
+        let keys = [SettingManager.linkTrackingRemovalKey, SettingManager.linkMismatchWarningKey]
+        let previous = keys.map { defaults?.object(forKey: $0) }
+        defer {
+            for (index, key) in keys.enumerated() {
+                if let value = previous[index] { defaults?.set(value, forKey: key) } else { defaults?.removeObject(forKey: key) }
+            }
+        }
+        keys.forEach { defaults?.removeObject(forKey: $0) }
+
+        let controller = SecuritySettingsViewController(owners: ["alice@example.com"])
+        controller.loadViewIfNeeded()
+        let section = 3
+        XCTAssertEqual(
+            controller.tableView(controller.tableView, titleForHeaderInSection: section),
+            L10n.text("settings__links_and_files__title", fallback: "Links and files")
+        )
+        XCTAssertEqual(
+            controller.tableView(controller.tableView, titleForFooterInSection: section),
+            L10n.format(
+                "settings__links_and_files__explanation",
+                fallback: "%1$@ always asks before opening a link, because the site learns your IP address. These checks add to that.",
+                arguments: [CommonConfigManager.shared.config.app_name]
+            )
+        )
+        XCTAssertEqual(controller.tableView(controller.tableView, numberOfRowsInSection: section), 2)
+
+        let trackingCell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: section))
+        let trackingToggle = try XCTUnwrap(trackingCell.accessoryView as? UISwitch)
+        XCTAssertEqual(trackingToggle.accessibilityIdentifier, "settings.security.linkTracking.enabled")
+        XCTAssertTrue(trackingToggle.isOn)
+        let trackingContent = try XCTUnwrap(trackingCell.contentConfiguration as? UIListContentConfiguration)
+        XCTAssertEqual(trackingContent.text, L10n.text("settings__link_tracking__toggle", fallback: "Remove tracking from links"))
+        XCTAssertFalse(trackingContent.secondaryText?.isEmpty ?? true)
+
+        trackingToggle.setOn(false, animated: false)
+        trackingToggle.sendActions(for: .valueChanged)
+        XCTAssertFalse(SettingManager.shared.isLinkTrackingRemovalEnabled)
+        XCTAssertTrue(SettingManager.shared.isLinkMismatchWarningEnabled)
+
+        let mismatchCell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 1, section: section))
+        let mismatchToggle = try XCTUnwrap(mismatchCell.accessoryView as? UISwitch)
+        XCTAssertEqual(mismatchToggle.accessibilityIdentifier, "settings.security.linkMismatch.enabled")
+        mismatchToggle.setOn(false, animated: false)
+        mismatchToggle.sendActions(for: .valueChanged)
+        XCTAssertFalse(SettingManager.shared.isLinkMismatchWarningEnabled)
+
+        let reopened = SecuritySettingsViewController(owners: ["alice@example.com"])
+        reopened.loadViewIfNeeded()
+        for row in 0..<2 {
+            let cell = reopened.tableView(reopened.tableView, cellForRowAt: IndexPath(row: row, section: section))
+            XCTAssertEqual((cell.accessoryView as? UISwitch)?.isOn, false)
+        }
+    }
+
+    @MainActor
     func testAboutUsesProjectWebsite() {
         XCTAssertEqual(SettingsAboutWebViewController.pageURL.absoluteString, "https://www.xabber.com/")
     }
@@ -211,7 +268,7 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
 
         let reopened = makeController(.never)
         reopened.loadViewIfNeeded()
-        XCTAssertEqual(reopened.numberOfSections(in: reopened.tableView), 3)
+        XCTAssertEqual(reopened.numberOfSections(in: reopened.tableView), 4)
         XCTAssertFalse(try fileSwitch(reopened, row: 0).isOn)
         XCTAssertTrue(try fileSwitch(reopened, row: 1).isOn)
         CommonConfigManager.shared.config.use_file_enryption_by_default = false

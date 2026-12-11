@@ -7,6 +7,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         case screenLock
         case fileEncryption
         case photoMetadata
+        case linksAndFiles
         case yubikey
         case proxy(Int?)
         case proxyInformation
@@ -31,7 +32,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         self.mode = mode
         if mode == .security {
             self.proxySettings = []
-            self.sections = [.screenLock, .fileEncryption, .photoMetadata]
+            self.sections = [.screenLock, .fileEncryption, .photoMetadata, .linksAndFiles]
                 + (CommonConfigManager.shared.config.use_yubikey ? [.yubikey] : [])
         } else if proxyPolicy == .never {
             self.proxySettings = []
@@ -121,6 +122,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch sections[section] {
         case .screenLock, .photoMetadata, .yubikey: return 1
+        case .linksAndFiles: return 2
         case .fileEncryption: return owners.count
         case .proxy: return 1
         case .proxyInformation: return 2
@@ -133,6 +135,8 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
             return nil
         case .photoMetadata:
             return L10n.text("settings__photo_metadata__title", fallback: "Photo metadata")
+        case .linksAndFiles:
+            return L10n.text("settings__links_and_files__title", fallback: "Links and files")
         case .fileEncryption:
             return L10n.text("settings__file_encryption__title", fallback: "File encryption")
         case .proxyInformation:
@@ -145,6 +149,13 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if case .linksAndFiles = sections[section] {
+            return L10n.format(
+                "settings__links_and_files__explanation",
+                fallback: "%1$@ always asks before opening a link, because the site learns your IP address. These checks add to that.",
+                arguments: [CommonConfigManager.shared.config.app_name]
+            )
+        }
         if case .photoMetadata = sections[section] {
             return [
                 L10n.text(
@@ -222,6 +233,8 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
             cell.accessibilityIdentifier = "settings.security.yubikey"
             cell.accessoryType = .disclosureIndicator
             return cell
+        case .linksAndFiles:
+            return linkPrivacyCell(at: indexPath.row)
         case .fileEncryption:
             return fileEncryptionCell(for: owners[indexPath.row])
         case .proxyInformation:
@@ -295,6 +308,56 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         }, for: .valueChanged)
         cell.accessoryView = toggle
         cell.isAccessibilityElement = false
+        return cell
+    }
+
+    private func linkPrivacyCell(at row: Int) -> UITableViewCell {
+        let title: String
+        let subtitle: String
+        let identifier: String
+        let isOn: Bool
+        let onChange: (Bool) -> Void
+        if row == 0 {
+            title = L10n.text("settings__link_tracking__toggle", fallback: "Remove tracking from links")
+            subtitle = L10n.text(
+                "settings__link_tracking__explanation",
+                fallback: "utm_source, fbclid and similar additions tell a site where the link was shared and by whom. They are removed from links you open and links you paste into a message."
+            )
+            identifier = "settings.security.linkTracking"
+            isOn = SettingManager.shared.isLinkTrackingRemovalEnabled
+            onChange = { SettingManager.shared.setLinkTrackingRemovalEnabled($0) }
+        } else {
+            title = L10n.text("settings__link_mismatch__toggle", fallback: "Warn when a link leads somewhere other than it says")
+            subtitle = L10n.text(
+                "settings__link_mismatch__explanation",
+                fallback: "A link reading \"paypal.com\" can open any site. When the text of a link is an address and the link goes elsewhere, the confirmation says so."
+            )
+            identifier = "settings.security.linkMismatch"
+            isOn = SettingManager.shared.isLinkMismatchWarningEnabled
+            onChange = { SettingManager.shared.setLinkMismatchWarningEnabled($0) }
+        }
+
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        var content = cell.defaultContentConfiguration()
+        content.text = title
+        content.textProperties.numberOfLines = 0
+        content.secondaryText = subtitle
+        content.secondaryTextProperties.numberOfLines = 0
+        content.secondaryTextProperties.color = .secondaryLabel
+        content.secondaryTextProperties.font = .preferredFont(forTextStyle: .footnote)
+        cell.contentConfiguration = content
+        let toggle = UISwitch()
+        toggle.accessibilityLabel = title
+        toggle.accessibilityIdentifier = identifier + ".enabled"
+        toggle.isOn = isOn
+        toggle.addAction(UIAction { [weak toggle] _ in
+            guard let toggle else { return }
+            onChange(toggle.isOn)
+        }, for: .valueChanged)
+        cell.accessoryView = toggle
+        cell.isAccessibilityElement = false
+        cell.accessibilityIdentifier = identifier
         return cell
     }
 

@@ -362,13 +362,19 @@ final class InputTextView: UITextView {
     }
     
     final override func paste(_ sender: Any?) {
-        
-        guard let image = UIPasteboard.general.image else {
-            return super.paste(sender)
+
+        guard UIPasteboard.general.image == nil else {
+            return
         }
-//        xabberInputBar?.delegate?.imageDidAttach(xabberInputBar!, image: image)
-//        messageInputBar?.delegate?.messageInputBar(attachedImage: image)
-//        pasteImageInTextContainer(with: image)
+        if SettingManager.shared.isLinkTrackingRemovalEnabled,
+           let pastedText = UIPasteboard.general.string {
+            let cleaned = LinkTrackingSanitizer.stripTracking(inText: pastedText)
+            if cleaned != pastedText {
+                insertText(cleaned)
+                return
+            }
+        }
+        return super.paste(sender)
     }
     
     /// Addes a new UIImage to the NSTextContainer as an NSTextAttachment

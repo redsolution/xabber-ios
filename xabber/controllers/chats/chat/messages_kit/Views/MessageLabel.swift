@@ -428,7 +428,7 @@ open class MessageLabel: UILabel {
         for (detectorType, ranges) in rangesForDetectors {
             for (range, value) in ranges {
                 if range.contains(index) {
-                    handleGesture(for: detectorType, value: value)
+                    handleGesture(for: detectorType, value: value, range: range)
                     return true
                 }
             }
@@ -436,7 +436,7 @@ open class MessageLabel: UILabel {
         return false
     }
 
-    private func handleGesture(for detectorType: DetectorType, value: MessageTextCheckingType) {
+    private func handleGesture(for detectorType: DetectorType, value: MessageTextCheckingType, range: NSRange) {
         
         switch value {
         case let .addressComponents(addressComponents):
@@ -454,7 +454,10 @@ open class MessageLabel: UILabel {
             handleDate(date)
         case let .link(url):
             guard let url = url else { return }
-            handleURL(url)
+            let displayText = range.location + range.length <= textStorage.length
+                ? textStorage.attributedSubstring(from: range).string
+                : ""
+            handleURL(url, displayText: displayText)
         case let .transitInfoComponents(transitInformation):
             var transformedTransitInformation = [String: String]()
             guard let transitInformation = transitInformation else { return }
@@ -473,8 +476,8 @@ open class MessageLabel: UILabel {
         delegate?.didSelectDate(date)
     }
     
-    private func handleURL(_ url: URL) {
-        delegate?.didSelectURL(url)
+    private func handleURL(_ url: URL, displayText: String) {
+        delegate?.didSelectURL(url, displayText: displayText)
     }
     
     private func handlePhoneNumber(_ phoneNumber: String) {
