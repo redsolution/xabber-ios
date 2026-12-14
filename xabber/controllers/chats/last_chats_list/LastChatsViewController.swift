@@ -1937,6 +1937,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
         shouldSuppressNextDatasetAnimation = true
         onUnlockContentReady = completion
+        // Authentication is complete. Publish cached chats behind the PIN
+        // window without waiting for the first network sync to finish.
+        startupRecentsPresentation.end()
     }
 
     func unlockContentDidDisplay(_ cell: UITableViewCell) {

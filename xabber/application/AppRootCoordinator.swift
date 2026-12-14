@@ -1897,6 +1897,9 @@ final class MinimizedBotAppBarHost {
         if let container = controller as? MinimizedBotAppRootContainer {
             return visibleController(from: container.content)
         }
+        if let background = controller as? BackgroundRootContainerViewController {
+            return visibleController(from: background.contentViewController)
+        }
         if let split = controller as? UISplitViewController {
             let columns: [UISplitViewController.Column] = split.isCollapsed
                 ? [.compact, .supplementary, .secondary] : [.secondary, .supplementary, .primary]

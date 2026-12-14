@@ -20,11 +20,19 @@ final class PasscodeWindowLifecycleTests: XCTestCase {
         XCTAssertTrue(coordinator.show(animated: false, mainWindow: main, onUnlock: {}))
         let pin = try XCTUnwrap(coordinator.visibleWindow)
         let chats = LastChatsViewController()
+        let previousRoot = AppRootCoordinator.active
+        let root = AppRootCoordinator(window: main, appDelegate: nil)
+        defer { AppRootCoordinator.active = previousRoot }
         coordinator.revealAfterUnlock {
             XCTAssertFalse(pin.isHidden)
             XCTAssertFalse(coordinator.isProtected)
+            let split = UISplitViewController(style: .tripleColumn)
+            split.viewControllers = [UIViewController(), UINavigationController(rootViewController: chats),
+                                     UINavigationController(rootViewController: UIViewController())]
+            split.delegate = root
+            MainSplitLayout.apply(to: split)
             main.rootViewController = MinimizedBotAppRootContainer(
-                content: UINavigationController(rootViewController: chats))
+                content: BackgroundRootContainerViewController(contentViewController: split))
         }
         XCTAssertFalse(pin.isHidden)
         XCTAssertTrue(main.isKeyWindow)

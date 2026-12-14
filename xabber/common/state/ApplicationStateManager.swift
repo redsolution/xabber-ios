@@ -514,6 +514,8 @@ final class PasscodeLockCoordinator {
         hide(animated: false)
         resume()
         guard retiringPINWindow === pinWindow else { return }
+        // On cold launch UIKit attaches the collapsed split columns during layout.
+        main.layoutIfNeeded()
         guard let root = main.rootViewController,
               let chats = MinimizedBotAppBarHost.visibleController(from: root) as? LastChatsViewController else {
             finishReveal()

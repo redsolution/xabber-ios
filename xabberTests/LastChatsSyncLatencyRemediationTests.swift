@@ -772,6 +772,27 @@ final class LastChatsSyncLatencyRemediationTests: XCTestCase {
         XCTAssertEqual(recreated.datasource.first?.message, fixture.message.body)
     }
 
+    func testPasscodeUnlockPublishesCachedRecentsWhileStartupSyncIsPending() throws {
+        let fixture = try makeFixture()
+        AccountManager.shared.connectingUsers.accept([fixture.owner])
+        let presentation = LastChatsStartupPresentation()
+        presentation.begin(owners: [fixture.owner])
+        let controller = LastChatsViewController()
+        controller.startupRecentsPresentation = presentation
+        controller.startupRecentsSyncPendingForTesting = { $0 == fixture.owner }
+        controllers.append(controller)
+        controller.loadViewIfNeeded()
+        controller.subscribe()
+        XCTAssertTrue(controller.datasourceShowsSkeleton)
+
+        controller.revealWhenChatIsVisible {}
+        waitForCachedRows(controller)
+
+        XCTAssertFalse(controller.datasourceShowsSkeleton)
+        XCTAssertEqual(controller.datasource.first?.message, fixture.message.body)
+        XCTAssertEqual(AccountManager.shared.connectingUsers.value, [fixture.owner])
+    }
+
     func testColdStartupDeadlineShowsCachedRecentsWhileSyncIsStillPending() throws {
         let fixture = try makeFixture()
         AccountManager.shared.connectingUsers.accept([fixture.owner])
@@ -795,7 +816,7 @@ final class LastChatsSyncLatencyRemediationTests: XCTestCase {
         XCTAssertEqual(scheduledDeadlines.count, 1)
 
         try XCTUnwrap(scheduledDeadlines.first)()
-        pumpMainRunLoop(for: 0.5)
+        waitForCachedRows(controller)
 
         XCTAssertEqual(AccountManager.shared.connectingUsers.value, [fixture.owner])
         XCTAssertFalse(controller.datasourceShowsSkeleton)
@@ -1190,6 +1211,13 @@ final class LastChatsSyncLatencyRemediationTests: XCTestCase {
         try XCTUnwrap(controller.mapDataset(in: realm,
             showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
             .first { $0.owner == fixture.owner && $0.jid == fixture.chat.jid })
+    }
+
+    private func waitForCachedRows(_ controller: LastChatsViewController) {
+        let deadline = Date().addingTimeInterval(3)
+        while (controller.datasourceShowsSkeleton || controller.datasource.isEmpty), Date() < deadline {
+            pumpMainRunLoop(for: 0.01)
+        }
     }
 
     private func pumpMainRunLoop(for interval: TimeInterval) {

@@ -705,8 +705,8 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
             chats.setDatasource(rows, sections: sections, showsSkeleton: true)
             chats.tableView.reloadData()
             chats.tableView.layoutIfNeeded()
+            XCTAssertFalse(chats.tableView.visibleCells.isEmpty)
         }
-        XCTAssertFalse(chats.tableView.visibleCells.isEmpty)
         XCTAssertFalse(pin.isHidden)
         chats.setDatasource(rows, sections: sections, showsSkeleton: false)
         XCTAssertFalse(pin.isHidden)
