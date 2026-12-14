@@ -51,10 +51,10 @@ enum ScreenLockPreferences {
 }
 
 final class ScreenLockViewController: UITableViewController {
-    enum Row: String { case enable, disable, change, timer, attempts, biometric, blur, erase }
+    enum Row: String { case enable, disable, change, timer, attempts, showAttempts, biometric, blur, erase }
     static func rows(enabled: Bool, biometric: Bool, required: Bool = false) -> [[Row]] {
         guard enabled else { return [[.enable], [.blur]] }
-        return [required ? [.change] : [.disable, .change], biometric ? [.timer, .attempts, .biometric, .blur, .erase] : [.timer, .attempts, .blur, .erase]]
+        return [required ? [.change] : [.disable, .change], biometric ? [.timer, .attempts, .showAttempts, .biometric, .blur, .erase] : [.timer, .attempts, .showAttempts, .blur, .erase]]
     }
 
     static func status(_ on: Bool) -> String {
@@ -144,28 +144,32 @@ final class ScreenLockViewController: UITableViewController {
             if showIntro { cell.textLabel?.textAlignment = .center }
         case .timer:
             cell.textLabel?.text = L10n.text("settings__title__auto_lock", fallback: "Auto-Lock")
-            let button = UIButton(type: .system)
-            let period = ScreenLockPreferences.period
-            button.setTitle(timerTitle(period), for: .normal)
-            button.accessibilityIdentifier = "settings.screenLock.timer.menu"
-            button.titleLabel?.adjustsFontSizeToFitWidth = true
-            button.menu = UIMenu(children: PasscodeSettingsOptionLocalization.autoLockSeconds.map { seconds in
-                UIAction(title: timerTitle(seconds), state: seconds == period ? .on : .off) { [weak self] _ in
-                    ScreenLockPreferences.period = seconds
-                    self?.tableView.reloadData()
-                }
-            })
-            button.showsMenuAsPrimaryAction = true
-            button.sizeToFit()
-            button.frame.size.width = min(button.bounds.width, tableView.bounds.width * 0.46)
-            cell.accessoryView = button
-            cell.selectionStyle = .none
+            configureMenu(cell, values: PasscodeSettingsOptionLocalization.autoLockSeconds,
+                          current: ScreenLockPreferences.period, title: timerTitle) { [weak self] seconds in
+                ScreenLockPreferences.period = seconds
+                self?.tableView.reloadData()
+            }
         case .attempts:
             cell.textLabel?.text = L10n.text("settings__title__attempts", fallback: "Attempts")
-            cell.detailTextLabel?.text = PasscodeSettingsOptionLocalization.attemptLimitTitle(
-                attempts: attemptLimit ?? 0, localizer: LocalizationRuntime.shared.service
-            )
-            cell.accessoryType = .disclosureIndicator
+            configureMenu(cell, values: PasscodeSettingsOptionLocalization.attemptLimits,
+                          current: attemptLimit ?? 0, title: {
+                PasscodeSettingsOptionLocalization.attemptLimitTitle(attempts: $0, localizer: LocalizationRuntime.shared.service)
+            }) { [weak self] limit in
+                self?.open(.verifyCurrent(.attempts(limit)))
+            }
+        case .showAttempts:
+            cell.textLabel?.text = L10n.text("settings__title__show_attempts_left", fallback: "Show attempts left")
+            let toggle = UISwitch()
+            toggle.accessibilityIdentifier = "settings.screenLock.showAttempts.switch"
+            toggle.isOn = SettingManager.shared.get(bool: SettingsViewController.Datasource.Keys.showAttempts.rawValue)
+            toggle.addAction(UIAction { [weak self, weak toggle] _ in
+                guard let toggle else { return }
+                let requested = toggle.isOn
+                toggle.setOn(!requested, animated: false)
+                self?.open(.verifyCurrent(.showAttempts(requested)))
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
+            cell.selectionStyle = .none
         case .biometric, .blur:
             let blur = row == .blur
             cell.textLabel?.text = blur ? LockCopy.blur : (biometricType == .faceID ? LockCopy.face : LockCopy.touch)
@@ -186,6 +190,24 @@ final class ScreenLockViewController: UITableViewController {
             cell.accessoryType = .disclosureIndicator
         }
         return cell
+    }
+
+    private func configureMenu(_ cell: UITableViewCell, values: [Int], current: Int,
+                               title: (Int) -> String, select: @escaping (Int) -> Void) {
+        let button = UIButton(type: .system)
+        button.setTitle(title(current), for: .normal)
+        button.accessibilityIdentifier = cell.accessibilityIdentifier.map { $0 + ".menu" }
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.menu = UIMenu(children: values.map { value in
+            UIAction(title: title(value), state: value == current ? .on : .off) { _ in
+                if value != current { select(value) }
+            }
+        })
+        button.showsMenuAsPrimaryAction = true
+        button.sizeToFit()
+        button.frame.size.width = min(button.bounds.width, tableView.bounds.width * 0.46)
+        cell.accessoryView = button
+        cell.selectionStyle = .none
     }
 
     private func timerTitle(_ seconds: Int) -> String {
@@ -218,7 +240,6 @@ final class ScreenLockViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
         tableView.deselectRow(at: path, animated: true)
         switch sections[path.section][path.row] {
-        case .attempts: open(.verifyCurrent(.attempts))
         case .enable: open(.createNew)
         case .change: open(.verifyCurrent(.change))
         case .disable, .erase:
@@ -243,7 +264,7 @@ final class ScreenLockViewController: UITableViewController {
 }
 
 final class PasscodeViewController: UIViewController {
-    enum VerifiedAction { case change, remove, setErase, removeErase, attempts }
+    enum VerifiedAction: Equatable { case change, remove, setErase, removeErase, attempts(Int), showAttempts(Bool) }
     enum Mode { case createNew, verifyCurrent(VerifiedAction) }
     private let store = PasscodeCredentialStore.shared
     private let digits = PasscodeEdtitView()
@@ -429,28 +450,17 @@ final class PasscodeViewController: UIViewController {
                     ScreenLockPreferences.biometrics = false
                 case .removeErase:
                     try store.setEraseCode(nil)
-                case .attempts:
-                    showAttempts(in: navigationController)
-                    return
+                case .attempts(let limit):
+                    try store.setAttemptLimit(limit == 0 ? nil : limit)
+                    SettingManager.shared.saveItem(for: "", scope: .security,
+                        key: SettingsViewController.Datasource.Keys.passcodeAttempts.rawValue, value: limit)
+                case .showAttempts(let enabled):
+                    SettingManager.shared.saveItem(key: SettingsViewController.Datasource.Keys.showAttempts.rawValue, bool: enabled)
                 case nil: return
                 }
             }
             navigationController.popViewController(animated: true)
         } catch { block() }
-    }
-
-    private func showAttempts(in navigation: UINavigationController) {
-        typealias D = SettingsViewController.Datasource
-        let controller = SimpleTableViewController()
-        let title = L10n.text("settings__title__attempts", fallback: "Attempts")
-        controller.datasource = D(section: .security, title: title, childs: [
-            D(section: .autolock, subtitle: LockCopy.limit, childs: [
-                D(section: .autolock, title: title, key: .passcodeAttempts),
-                D(section: .autolock, title: L10n.text("settings__title__show_attempts_left", fallback: "Show attempts left"), itemType: .toggle,
-                  toggle: SettingManager.shared.get(bool: D.Keys.showAttempts.rawValue), key: .showAttempts)
-            ])
-        ], key: .passcode)
-        navigation.setViewControllers(Array(navigation.viewControllers.dropLast()) + [controller], animated: true)
     }
 }
 
