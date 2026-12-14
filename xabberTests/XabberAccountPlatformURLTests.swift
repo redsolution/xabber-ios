@@ -8,6 +8,21 @@ final class XabberAccountPlatformURLTests: XCTestCase {
         return components.queryItems?.first(where: { $0.name == "platform" })?.value
     }
 
+    @MainActor
+    func testScreenLockUsesCabinetOriginAndRejectsInvalidBaseURL() {
+        let manager = CommonConfigManager.shared
+        let previous = manager.config
+        defer { manager.config = previous }
+        let controller = XabberAccountWebViewController()
+        controller.destination = .screenLock
+        manager.config.xabber_account_url = "https://account.example.test"
+        XCTAssertEqual(controller.initialURL?.absoluteString, "https://account.example.test/?platform=ios#/feature/screen-lock/")
+        for invalid in ["", "http://account.example.test", "https://user@account.example.test"] {
+            manager.config.xabber_account_url = invalid
+            XCTAssertNil(controller.initialURL)
+        }
+    }
+
     func testPlainURLGainsPlatformQueryItem() {
         let url = URL(string: "https://testrun.xabber.com:8084")!
         XCTAssertEqual(platformQueryValue(url.appendingXabberAccountPlatform()), "ios")

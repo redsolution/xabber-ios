@@ -32490,7 +32490,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 747,
+          "line": 740,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SimpleTableViewController/SimpleTableViewController.swift",
           "surfaces": [
@@ -32928,7 +32928,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 703,
+          "line": 696,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SimpleTableViewController/SimpleTableViewController.swift",
           "surfaces": [
@@ -57751,7 +57751,7 @@
           "argumentCount": 0,
           "fallback": "Register Yubikey for account",
           "formatSignature": [],
-          "line": 215,
+          "line": 208,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
           "surfaces": [
@@ -64764,7 +64764,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 77,
+          "line": 84,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -67797,7 +67797,7 @@
           "argumentCount": 0,
           "fallback": "Error",
           "formatSignature": [],
-          "line": 73,
+          "line": 80,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -78349,7 +78349,7 @@
           "argumentCount": 0,
           "fallback": "Encrypt files before uploading",
           "formatSignature": [],
-          "line": 280,
+          "line": 273,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78385,7 +78385,7 @@
           "argumentCount": 0,
           "fallback": "A link reading \"paypal.com\" can open any site. When the text of a link is an address and the link goes elsewhere, the confirmation says so.",
           "formatSignature": [],
-          "line": 316,
+          "line": 309,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78421,7 +78421,7 @@
           "argumentCount": 0,
           "fallback": "Warn when a link leads somewhere other than it says",
           "formatSignature": [],
-          "line": 315,
+          "line": 308,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78457,7 +78457,7 @@
           "argumentCount": 0,
           "fallback": "utm_source, fbclid and similar additions tell a site where the link was shared and by whom. They are removed from links you open and links you paste into a message.",
           "formatSignature": [],
-          "line": 307,
+          "line": 300,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78493,7 +78493,7 @@
           "argumentCount": 0,
           "fallback": "Remove tracking from links",
           "formatSignature": [],
-          "line": 306,
+          "line": 299,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78755,7 +78755,7 @@
               "width": null
             }
           ],
-          "line": 189,
+          "line": 196,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -78974,13 +78974,13 @@
           "argumentCount": 0,
           "fallback": "Premium",
           "formatSignature": [],
-          "line": 265,
+          "line": 687,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "tableView",
+          "symbol": "openScreenLockFeature",
           "typeSafety": "typed"
         },
         {
@@ -79009,34 +79009,6 @@
             "app"
           ],
           "symbol": "tableView",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Premium",
-          "formatSignature": [],
-          "line": 161,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "tableView",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Premium",
-          "formatSignature": [],
-          "line": 679,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SimpleTableViewController/SimpleTableViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "handlePasscodeConfigurationAccess",
           "typeSafety": "typed"
         },
         {
@@ -79310,7 +79282,7 @@
           "argumentCount": 0,
           "fallback": "your IP address",
           "formatSignature": [],
-          "line": 539,
+          "line": 532,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79346,7 +79318,7 @@
           "argumentCount": 0,
           "fallback": "proxy’s address",
           "formatSignature": [],
-          "line": 529,
+          "line": 522,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79382,7 +79354,7 @@
           "argumentCount": 0,
           "fallback": "your IP",
           "formatSignature": [],
-          "line": 528,
+          "line": 521,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79418,7 +79390,7 @@
           "argumentCount": 0,
           "fallback": "Checking…",
           "formatSignature": [],
-          "line": 383,
+          "line": 376,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79506,7 +79478,7 @@
           "argumentCount": 0,
           "fallback": "The site sees your IP address, and when and how often you opened its media.",
           "formatSignature": [],
-          "line": 507,
+          "line": 500,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79542,7 +79514,7 @@
           "argumentCount": 0,
           "fallback": "Enabled",
           "formatSignature": [],
-          "line": 389,
+          "line": 382,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79578,7 +79550,7 @@
           "argumentCount": 0,
           "fallback": "Messages often carry media hosted on other sites: link previews, pictures, videos, voice and video messages, attached files. Contacts' avatars are media too. Loading any of it directly tells that site your IP address and roughly when you read the message. A privacy proxy shields your IP address from being exposed: it fetches the media for you, so the site only ever sees the proxy.",
           "formatSignature": [],
-          "line": 400,
+          "line": 393,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79614,7 +79586,7 @@
           "argumentCount": 0,
           "fallback": "How it works",
           "formatSignature": [],
-          "line": 419,
+          "line": 412,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79650,7 +79622,7 @@
           "argumentCount": 0,
           "fallback": "Proxy",
           "formatSignature": [],
-          "line": 532,
+          "line": 525,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79686,7 +79658,7 @@
           "argumentCount": 0,
           "fallback": "Other site",
           "formatSignature": [],
-          "line": 543,
+          "line": 536,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79722,7 +79694,7 @@
           "argumentCount": 0,
           "fallback": "You",
           "formatSignature": [],
-          "line": 525,
+          "line": 518,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79758,7 +79730,7 @@
           "argumentCount": 0,
           "fallback": "Not available",
           "formatSignature": [],
-          "line": 385,
+          "line": 378,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79846,7 +79818,7 @@
           "argumentCount": 0,
           "fallback": "Not responding",
           "formatSignature": [],
-          "line": 387,
+          "line": 380,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79970,7 +79942,7 @@
           "argumentCount": 0,
           "fallback": "Without a proxy",
           "formatSignature": [],
-          "line": 501,
+          "line": 494,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80006,7 +79978,7 @@
           "argumentCount": 0,
           "fallback": "The site sees only the proxy. The proxy, named by your server, sees your address instead.",
           "formatSignature": [],
-          "line": 503,
+          "line": 496,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80042,7 +80014,7 @@
           "argumentCount": 0,
           "fallback": "With a privacy proxy",
           "formatSignature": [],
-          "line": 500,
+          "line": 493,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80156,7 +80128,7 @@
           "argumentCount": 0,
           "fallback": "Load external media through the privacy proxy",
           "formatSignature": [],
-          "line": 355,
+          "line": 348,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -82224,7 +82196,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock is unavailable",
           "formatSignature": [],
-          "line": 273,
+          "line": 266,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -82238,7 +82210,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock is unavailable",
           "formatSignature": [],
-          "line": 170,
+          "line": 163,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
           "surfaces": [
@@ -84489,7 +84461,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock is unavailable",
           "formatSignature": [],
-          "line": 688,
+          "line": 681,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SimpleTableViewController/SimpleTableViewController.swift",
           "surfaces": [
@@ -92337,7 +92309,7 @@
           "argumentCount": 0,
           "fallback": "Could not sign in. Try again.",
           "formatSignature": [],
-          "line": 74,
+          "line": 81,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [

@@ -98,6 +98,31 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testPremiumScreenLockOpensCabinetFeatureForSelectedOwner() throws {
+        let manager = CommonConfigManager.shared
+        let previous = manager.config
+        defer { manager.config = previous }
+        manager.config.show_screen_lock_option = true
+        manager.config.required_touch_id_or_password = false
+        manager.config.premium_features = ["screen_lock"]
+        manager.config.support_xabber_account = true
+        manager.config.xabber_account_url = "https://account.example.test:8443/cabinet?theme=dark#/billing/"
+        for subscriptions in [false, true] {
+            manager.config.support_subscribtions = subscriptions
+            let security = SecuritySettingsViewController(owners: ["alice@example.com", "bob@example.com"])
+            security.jid = "bob@example.com"
+            let navigation = ScreenLockNavigationSpy(rootViewController: security)
+            security.tableView(security.tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
+
+            let cabinet = try XCTUnwrap(navigation.cabinet)
+            XCTAssertEqual(cabinet.owner, security.jid)
+            XCTAssertEqual(cabinet.jid, security.jid)
+            XCTAssertEqual(cabinet.initialURL?.absoluteString,
+                           "https://account.example.test:8443/cabinet/?theme=dark&platform=ios#/feature/screen-lock/")
+        }
+    }
+
+    @MainActor
     func testFreeScreenLockOpensDirectlyWithSubscriptionsEnabled() {
         let previous = CommonConfigManager.shared.config
         defer { CommonConfigManager.shared.config = previous }
@@ -445,5 +470,17 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
             readPreference: readPreference,
             writePreference: writePreference
         )
+    }
+}
+
+private final class ScreenLockNavigationSpy: UINavigationController {
+    private(set) var cabinet: XabberAccountWebViewController?
+
+    override func pushViewController(_ viewController: UIViewController, animated: Bool) {
+        if let account = viewController as? XabberAccountWebViewController {
+            cabinet = account
+        } else {
+            super.pushViewController(viewController, animated: animated)
+        }
     }
 }

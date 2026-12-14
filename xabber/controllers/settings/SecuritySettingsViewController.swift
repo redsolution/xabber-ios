@@ -261,14 +261,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         case .available:
             navigationController?.pushViewController(ScreenLockViewController(), animated: true)
         case .premiumRequired:
-            guard CommonConfigManager.shared.config.support_subscribtions else {
-                view.makeToast(L10n.text("settings__passcode__premium_required_status", fallback: "Premium"))
-                return
-            }
-            let controller = PremiumSubscribtionViewController()
-            controller.owner = account
-            controller.jid = account
-            navigationController?.pushViewController(controller, animated: true)
+            openScreenLockFeature(owner: account)
         case .disabledByConfig:
             view.makeToast(L10n.text("settings__toast__passcode_lock_is_unavailable", fallback: "Passcode Lock is unavailable"))
         }
@@ -682,5 +675,20 @@ private final class PrivacyProxyRouteArrow: UIView {
         arrow.close()
         color.setFill()
         arrow.fill()
+    }
+}
+
+extension BaseViewController {
+    func openScreenLockFeature(owner: String) {
+        let cabinet = XabberAccountWebViewController()
+        cabinet.destination = .screenLock
+        guard CommonConfigManager.shared.config.support_xabber_account,
+              !owner.isEmpty, cabinet.initialURL != nil else {
+            view.makeToast(L10n.text("settings__passcode__premium_required_status", fallback: "Premium"))
+            return
+        }
+        cabinet.owner = owner
+        cabinet.jid = owner
+        navigationController?.pushViewController(cabinet, animated: true)
     }
 }

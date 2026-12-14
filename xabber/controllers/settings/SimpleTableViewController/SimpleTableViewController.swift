@@ -675,14 +675,7 @@ private extension SimpleTableViewController {
         case .available:
             return true
         case .premiumRequired:
-            guard CommonConfigManager.shared.config.support_subscribtions else {
-                self.view.makeToast(L10n.text("settings__passcode__premium_required_status", fallback: "Premium"))
-                return false
-            }
-            let vc = PremiumSubscribtionViewController()
-            vc.owner = self.jid
-            vc.jid = self.jid
-            navigationController?.pushViewController(vc, animated: true)
+            openScreenLockFeature(owner: self.jid)
             return false
         case .disabledByConfig:
             self.view.makeToast(L10n.text("settings_security__toast__passcode_lock_is_unavailable", fallback: "Passcode Lock is unavailable"))

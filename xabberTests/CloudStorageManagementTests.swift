@@ -197,8 +197,8 @@ final class CloudStorageManagementTests: XCTestCase {
         let accountController = try XCTUnwrap(navigationController.openedAccount)
         XCTAssertEqual(accountController.owner, controller.jid)
         XCTAssertEqual(accountController.jid, controller.jid)
-        XCTAssertEqual(accountController.initialURL?.absoluteString, expectedURL)
-        XCTAssertEqual(XabberAccountWebViewController().initialURL?.absoluteString, manager.config.xabber_account_url)
+        XCTAssertEqual(accountController.initialURL?.absoluteString, "https://account.example.test:8443/cabinet/?platform=ios#/storage/")
+        XCTAssertEqual(XabberAccountWebViewController().initialURL?.absoluteString, "https://account.example.test:8443/?platform=ios")
     }
 
     @MainActor
