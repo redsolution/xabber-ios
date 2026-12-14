@@ -98,6 +98,29 @@ final class SecuritySettingsViewControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testFreeScreenLockOpensDirectlyWithSubscriptionsEnabled() {
+        let previous = CommonConfigManager.shared.config
+        defer { CommonConfigManager.shared.config = previous }
+        var config = previous
+        config.show_screen_lock_option = true
+        config.required_touch_id_or_password = false
+        config.support_subscribtions = true
+        config.premium_features = ["auto_delete_messages", "media_upload_quota", "appearance"]
+        CommonConfigManager.shared.config = config
+        XCTAssertEqual(PasscodeLockPolicy.access(config: config, hasActiveSubscription: false), .available)
+
+        let security = SecuritySettingsViewController(owners: ["alice@example.com"])
+        let navigation = UINavigationController(rootViewController: security)
+        security.loadViewIfNeeded()
+        let row = IndexPath(row: 0, section: 0)
+        let cell = security.tableView(security.tableView, cellForRowAt: row)
+        XCTAssertEqual(cell.accessibilityIdentifier, "settings.security.screenLock")
+        security.tableView(security.tableView, didSelectRowAt: row)
+
+        XCTAssertTrue(navigation.topViewController is ScreenLockViewController)
+    }
+
+    @MainActor
     func testSecurityShowsScreenLockFileEncryptionAndPhotoMetadata() {
         let previous = CommonConfigManager.shared.config.use_yubikey
         CommonConfigManager.shared.config.use_yubikey = false
