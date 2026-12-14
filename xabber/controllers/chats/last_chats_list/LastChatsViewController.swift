@@ -188,6 +188,36 @@ enum LastChatsBootstrapDatasetUpdatePolicy {
     }
 }
 
+/// Keep the last opaque PIN frame visible until the first local list update settles.
+@MainActor
+final class ChatListUnlockTransition {
+    private weak var cover: UIView?
+
+    func begin(_ snapshot: UIView, in host: UIView, hasContent: Bool) {
+        cancel()
+        guard !hasContent else { return }
+        snapshot.frame = host.bounds
+        snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        snapshot.isUserInteractionEnabled = true
+        snapshot.accessibilityElementsHidden = true
+        host.addSubview(snapshot)
+        cover = snapshot
+        // A stalled projection must never leave a noninteractive PIN screen in place.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak snapshot] in
+            snapshot?.removeFromSuperview()
+        }
+    }
+
+    func finishIfCommitted(_ committed: Bool) {
+        if committed { cancel() }
+    }
+
+    func cancel() {
+        cover?.removeFromSuperview()
+        cover = nil
+    }
+}
+
 enum LastChatsFirstDatasetApplyOwnershipPolicy {
     static func pendingAfterCycle(
         wasPending: Bool,
@@ -1928,6 +1958,13 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     private var unreadCounterBag: DisposeBag = DisposeBag()
     internal private(set) var unreadChatsCount: Int = 0
     
+    private let unlockTransition = ChatListUnlockTransition()
+
+    func coverInitialChatLoadAfterUnlock(_ snapshot: UIView, in window: UIWindow) {
+        unlockTransition.begin(snapshot, in: window, hasContent: !datasource.isEmpty || isShowingSearchResults)
+        if snapshot.superview != nil { shouldSuppressNextDatasetAnimation = true }
+    }
+
     internal var isFirstLayout: Bool = false
     
     internal var isAppeared: Bool = false
@@ -5273,6 +5310,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         if self.deferDatasetMutationForNavigationTransitionIfNeeded() {
             return
         }
+        unlockTransition.finishIfCommitted(didCommitDatasetApply)
         self.isFirstLayout =
             LastChatsFirstDatasetApplyOwnershipPolicy.pendingAfterCycle(
                 wasPending: self.isFirstLayout,
@@ -6566,6 +6604,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        unlockTransition.cancel()
         clearSelectedChatSelection(animated: false)
         botMiniAppScopeLease.invalidate()
         botMiniAppLaunchTracker.cancelAll()

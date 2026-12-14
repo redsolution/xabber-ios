@@ -1310,8 +1310,16 @@ class ApplicationStateManager: NSObject {
                     )
                 )
             }
+            let lock = PasscodeLockCoordinator.shared
+            let mainWindow = lock.protectedMainWindow
+            let pinFrame = lock.visibleWindow?.snapshotView(afterScreenUpdates: false)
             self.hidePincodeScreen(animated: false)
             AppRootCoordinator.active?.resumeAfterUnlock()
+            if !lock.isProtected, let mainWindow, let pinFrame,
+               let root = mainWindow.rootViewController,
+               let chats = MinimizedBotAppBarHost.visibleController(from: root) as? LastChatsViewController {
+                chats.coverInitialChatLoadAfterUnlock(pinFrame, in: mainWindow)
+            }
             (UIApplication.shared.delegate as? AppDelegate)?.removeBlurredScreen()
         }
         if Thread.isMainThread { finish() } else { DispatchQueue.main.async(execute: finish) }

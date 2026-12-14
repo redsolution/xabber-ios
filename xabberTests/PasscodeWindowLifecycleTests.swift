@@ -4,6 +4,35 @@ import XCTest
 
 final class PasscodeWindowLifecycleTests: XCTestCase {
     @MainActor
+    func testUnlockCoverWaitsForCommittedListIncludingEmptyResult() {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let cover = UIView()
+        let transition = ChatListUnlockTransition()
+        transition.begin(cover, in: host, hasContent: false)
+        XCTAssertTrue(cover.superview === host)
+        XCTAssertEqual(cover.frame, host.bounds)
+        transition.finishIfCommitted(false)
+        XCTAssertTrue(cover.superview === host)
+        transition.finishIfCommitted(true)
+        XCTAssertNil(cover.superview)
+        transition.begin(cover, in: host, hasContent: true)
+        XCTAssertNil(cover.superview)
+    }
+
+    @MainActor
+    func testCancelledUnlockCoverCannotDismissLaterUnlock() {
+        let host = UIView()
+        let transition = ChatListUnlockTransition()
+        let old = UIView()
+        let new = UIView()
+        transition.begin(old, in: host, hasContent: false)
+        transition.begin(new, in: host, hasContent: false)
+        XCTAssertNil(old.superview)
+        transition.cancel()
+        XCTAssertNil(new.superview)
+    }
+
+    @MainActor
     func testSpecialWipeShowsConnectingStatusIncludingRetry() throws {
         let blocker = PasscodeWipeBlockingViewController()
         blocker.special = true
