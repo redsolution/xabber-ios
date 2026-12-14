@@ -51,10 +51,10 @@ enum ScreenLockPreferences {
 }
 
 final class ScreenLockViewController: UITableViewController {
-    enum Row: String { case enable, disable, change, timer, biometric, blur, erase }
+    enum Row: String { case enable, disable, change, timer, attempts, biometric, blur, erase }
     static func rows(enabled: Bool, biometric: Bool, required: Bool = false) -> [[Row]] {
         guard enabled else { return [[.enable], [.blur]] }
-        return [required ? [.change] : [.disable, .change], biometric ? [.timer, .biometric, .blur, .erase] : [.timer, .blur, .erase]]
+        return [required ? [.change] : [.disable, .change], biometric ? [.timer, .attempts, .biometric, .blur, .erase] : [.timer, .attempts, .blur, .erase]]
     }
 
     static func status(_ on: Bool) -> String {
@@ -62,6 +62,7 @@ final class ScreenLockViewController: UITableViewController {
     }
 
     private var sections = [[Row]]()
+    private var attemptLimit: Int?
     private var eraseEnabled = false
     private var showIntro = true
     private var biometricType = LABiometryType.none
@@ -78,15 +79,13 @@ final class ScreenLockViewController: UITableViewController {
             guard state == .enrolled || state == .notEnrolled else { throw PasscodeCredentialStore.Error.storageUnavailable }
             let enabled = state == .enrolled
             if enabled { showIntro = false }
+            attemptLimit = enabled ? try store.attemptLimit() : nil
             eraseEnabled = enabled ? try store.hasEraseCode() : false
             let context = LAContext()
             _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
             biometricType = context.biometryType
             sections = Self.rows(enabled: enabled, biometric: biometricType != .none, required: CommonConfigManager.shared.config.required_touch_id_or_password)
             tableView.tableHeaderView = showIntro ? introduction() : nil
-            navigationItem.rightBarButtonItem = enabled ? UIBarButtonItem(
-                title: L10n.text("settings__title__attempts", fallback: "Attempts"),
-                style: .plain, target: self, action: #selector(attempts)) : nil
             tableView.reloadData()
         } catch {
             ApplicationStateManager.shared.runPincodeTask(animated: false, force: true)
@@ -161,6 +160,12 @@ final class ScreenLockViewController: UITableViewController {
             button.frame.size.width = min(button.bounds.width, tableView.bounds.width * 0.46)
             cell.accessoryView = button
             cell.selectionStyle = .none
+        case .attempts:
+            cell.textLabel?.text = L10n.text("settings__title__attempts", fallback: "Attempts")
+            cell.detailTextLabel?.text = PasscodeSettingsOptionLocalization.attemptLimitTitle(
+                attempts: attemptLimit ?? 0, localizer: LocalizationRuntime.shared.service
+            )
+            cell.accessoryType = .disclosureIndicator
         case .biometric, .blur:
             let blur = row == .blur
             cell.textLabel?.text = blur ? LockCopy.blur : (biometricType == .faceID ? LockCopy.face : LockCopy.touch)
@@ -206,8 +211,6 @@ final class ScreenLockViewController: UITableViewController {
         }
     }
 
-    @objc private func attempts() { open(.verifyCurrent(.attempts)) }
-
     private func open(_ mode: PasscodeViewController.Mode) {
         navigationController?.pushViewController(PasscodeViewController(mode: mode), animated: true)
     }
@@ -215,6 +218,7 @@ final class ScreenLockViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
         tableView.deselectRow(at: path, animated: true)
         switch sections[path.section][path.row] {
+        case .attempts: open(.verifyCurrent(.attempts))
         case .enable: open(.createNew)
         case .change: open(.verifyCurrent(.change))
         case .disable, .erase:
