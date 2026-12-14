@@ -1039,7 +1039,7 @@
           "argumentCount": 0,
           "fallback": "Access revoked",
           "formatSignature": [],
-          "line": 749,
+          "line": 743,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -1053,7 +1053,7 @@
           "argumentCount": 0,
           "fallback": "Access revoked",
           "formatSignature": [],
-          "line": 768,
+          "line": 762,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -33352,7 +33352,7 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 260,
+          "line": 257,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -33734,7 +33734,7 @@
           "argumentCount": 0,
           "fallback": "Internal error",
           "formatSignature": [],
-          "line": 271,
+          "line": 268,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -66044,56 +66044,6 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Deleting local data",
-          "formatSignature": [],
-          "line": 250,
-          "origin": "sourceLiteral",
-          "path": "xabber/common/state/ApplicationStateManager.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "viewDidLoad",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Deleting local data",
-          "formatSignature": [],
-          "line": 291,
-          "origin": "sourceLiteral",
-          "path": "xabber/common/state/ApplicationStateManager.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "showAccountStoreError",
-          "typeSafety": "typed"
-        }
-      ],
-      "english": {
-        "fallbackStatus": "consistent",
-        "value": "Deleting local data"
-      },
-      "fallbacks": [
-        "Deleting local data"
-      ],
-      "formatSignature": [],
-      "key": "passcode__content__deleting_local_data",
-      "origins": [
-        "sourceLiteral"
-      ],
-      "surfaces": [
-        "app"
-      ]
-    },
-    {
-      "apis": [
-        "text"
-      ],
-      "callsites": [
-        {
-          "api": "text",
-          "argumentCount": 0,
           "fallback": "Enter passcode",
           "formatSignature": [],
           "line": 118,
@@ -66174,7 +66124,7 @@
           "argumentCount": 0,
           "fallback": "Could not delete local data. Try again.",
           "formatSignature": [],
-          "line": 271,
+          "line": 268,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -66210,7 +66160,7 @@
           "argumentCount": 0,
           "fallback": "Could not open local data. Try again.",
           "formatSignature": [],
-          "line": 281,
+          "line": 278,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -66229,42 +66179,6 @@
       ],
       "formatSignature": [],
       "key": "passcode__content__local_data_unavailable",
-      "origins": [
-        "sourceLiteral"
-      ],
-      "surfaces": [
-        "app"
-      ]
-    },
-    {
-      "apis": [
-        "text"
-      ],
-      "callsites": [
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Removing local data…",
-          "formatSignature": [],
-          "line": 397,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "blockForWipe",
-          "typeSafety": "typed"
-        }
-      ],
-      "english": {
-        "fallbackStatus": "consistent",
-        "value": "Removing local data…"
-      },
-      "fallbacks": [
-        "Removing local data…"
-      ],
-      "formatSignature": [],
-      "key": "passcode__content__removing_data",
       "origins": [
         "sourceLiteral"
       ],
@@ -97912,6 +97826,14 @@
     },
     {
       "classification": "reviewCandidate",
+      "key": "passcode__content__deleting_local_data"
+    },
+    {
+      "classification": "reviewCandidate",
+      "key": "passcode__content__removing_data"
+    },
+    {
+      "classification": "reviewCandidate",
       "key": "password_changed_fail"
     },
     {
@@ -102645,10 +102567,10 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1998,
+    "activeKeys": 1996,
     "activeWithoutEnglish": 0,
     "catalogKeys": 3554,
-    "catalogOnlyKeys": 1556,
+    "catalogOnlyKeys": 1558,
     "computedFallbacks": 12,
     "directLookups": 0,
     "domainReservedKeys": 9,

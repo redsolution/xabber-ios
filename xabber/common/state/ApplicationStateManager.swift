@@ -220,7 +220,7 @@ struct PasscodeAccountStoreRecoveryPolicy {
 
 final class PasscodeWipeBlockingViewController: UIViewController {
     // The requested status is identical in every UI language, including after a retry.
-    static let connectionStatus = "connecting to server"
+    static let progressStatus = "checking credentials"
     var special = false
     private let spinner = UIActivityIndicatorView(style: .medium)
     var onRetry: (() -> Void)?
@@ -247,10 +247,7 @@ final class PasscodeWipeBlockingViewController: UIViewController {
         ])
 
         if special { spinner.startAnimating() }
-        messageLabel.text = special ? PasscodeWipeBlockingViewController.connectionStatus : L10n.text(
-            "passcode__content__deleting_local_data",
-            fallback: "Deleting local data"
-        )
+        messageLabel.text = Self.progressStatus
         messageLabel.font = .preferredFont(forTextStyle: .headline)
         messageLabel.textAlignment = .center
         messageLabel.numberOfLines = 0
@@ -288,10 +285,7 @@ final class PasscodeWipeBlockingViewController: UIViewController {
     @objc private func retryTapped() {
         retryButton.isHidden = true
         if special { spinner.startAnimating() }
-        messageLabel.text = special ? PasscodeWipeBlockingViewController.connectionStatus : L10n.text(
-            "passcode__content__deleting_local_data",
-            fallback: "Deleting local data"
-        )
+        messageLabel.text = Self.progressStatus
         onRetry?()
     }
 }

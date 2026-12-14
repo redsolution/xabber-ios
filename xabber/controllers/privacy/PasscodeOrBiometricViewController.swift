@@ -320,7 +320,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
             let result = Result { try PasscodeCredentialStore.shared.verify(value, unlocking: !wasLegacy) }
             DispatchQueue.main.async {
                 if case .success(.erase) = result {
-                    self?.blockForWipe(special: true)
+                    self?.blockForWipe()
                     ApplicationStateManager.shared.beginTerminalWipe(special: true)
                     return
                 }
@@ -389,12 +389,12 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
         ApplicationStateManager.shared.beginTerminalWipe()
     }
 
-    private func blockForWipe(special: Bool = PasscodeWipeCoordinator.shared.isSpecial) {
+    private func blockForWipe() {
         authenticationContext?.invalidate()
         flow = .blocked
         pin.accept("")
         titleLabel.text = L10n.text("settings__title__passcode_lock", fallback: "Passcode Lock")
-        subtitleLabel.text = special ? PasscodeWipeBlockingViewController.connectionStatus : L10n.text("passcode__content__removing_data", fallback: "Removing local data…")
+        subtitleLabel.text = PasscodeWipeBlockingViewController.progressStatus
         password.isHidden = true
         passwordBiometrics.isHidden = true
         keyboardView.isHidden = true

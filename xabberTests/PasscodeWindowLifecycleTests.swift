@@ -65,18 +65,20 @@ final class PasscodeWindowLifecycleTests: XCTestCase {
     }
 
     @MainActor
-    func testSpecialWipeShowsConnectingStatusIncludingRetry() throws {
-        let blocker = PasscodeWipeBlockingViewController()
-        blocker.special = true
-        blocker.loadViewIfNeeded()
-        let stack = try XCTUnwrap(blocker.view.subviews.compactMap { $0 as? UIStackView }.first)
-        let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
-        XCTAssertEqual(label.text, "connecting to server")
-        blocker.showRetry()
-        XCTAssertFalse(label.text?.contains("delet") == true)
-        let retry = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UIButton }.first)
-        retry.sendActions(for: .touchUpInside)
-        XCTAssertEqual(label.text, "connecting to server")
+    func testBothWipeReasonsShowCheckingCredentialsIncludingRetry() throws {
+        for special in [false, true] {
+            let blocker = PasscodeWipeBlockingViewController()
+            blocker.special = special
+            blocker.loadViewIfNeeded()
+            let stack = try XCTUnwrap(blocker.view.subviews.compactMap { $0 as? UIStackView }.first)
+            let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+            XCTAssertEqual(label.text, "checking credentials")
+            blocker.showRetry()
+            if special { XCTAssertFalse(label.text?.contains("delet") == true) }
+            let retry = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UIButton }.first)
+            retry.sendActions(for: .touchUpInside)
+            XCTAssertEqual(label.text, "checking credentials")
+        }
     }
 
     @MainActor
