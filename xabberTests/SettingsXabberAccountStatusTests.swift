@@ -163,6 +163,67 @@ final class SettingsAccountAvatarTests: XCTestCase {
         XCTAssertEqual(cell.avatarView.image?.pngData(), second.pngData())
     }
 
+    func testAccountCellReceivesImageAfterRealManagerCacheMiss() {
+        let manager = DefaultAvatarManager()
+        let cell = SettingsViewController.AccountCell(style: .default, reuseIdentifier: nil)
+        let requested = expectation(description: "uncached download started")
+        var completeDownload: ((UIImage?) -> Void)?
+        manager.uncachedAvatarLoader = { _, _, _, completion in
+            completeDownload = completion
+            requested.fulfill()
+        }
+        cell.avatarLoader = { url, jid, owner, size, completion in
+            manager.getAvatar(url: url, jid: jid, owner: owner, size: size,
+                              deliverDownloadedImage: true, callback: completion)
+        }
+        let url = "https://avatars.example.org/\(UUID().uuidString).png"
+        cell.configure(jid: "me@example.org", username: "Me", status: .online,
+                       statusText: "", enabled: true, avatarUrl: url)
+        wait(for: [requested], timeout: 2)
+        let avatar = image(.blue)
+        completeDownload?(avatar)
+        XCTAssertEqual(cell.avatarView.image?.pngData(), avatar.pngData())
+    }
+
+    func testHeaderReceivesImageAfterManagerCacheMiss() {
+        let manager = DefaultAvatarManager()
+        let header = InfoScreenHeaderView(frame: .zero)
+        let requested = expectation(description: "uncached header download started")
+        var completeDownload: ((UIImage?) -> Void)?
+        manager.uncachedAvatarLoader = { _, _, _, completion in
+            completeDownload = completion
+            requested.fulfill()
+        }
+        header.avatarLoader = { url, jid, owner, size, completion in
+            manager.getAvatar(url: url, jid: jid, owner: owner, size: size,
+                              deliverDownloadedImage: true, callback: completion)
+        }
+        header.configure(avatarUrl: "https://avatars.example.org/\(UUID().uuidString).png",
+                         owner: "me@example.org", jid: "me@example.org", titleColor: .label,
+                         title: "Me", subtitle: nil, thirdLine: nil)
+        wait(for: [requested], timeout: 2)
+        let avatar = image(.blue)
+        completeDownload?(avatar)
+        XCTAssertEqual(header.imageButton.image(for: .normal)?.pngData(), avatar.pngData())
+    }
+
+    func testManagerPreservesDefaultCacheMissCallbackBehavior() {
+        let manager = DefaultAvatarManager()
+        let requested = expectation(description: "uncached download started")
+        var completeDownload: ((UIImage?) -> Void)?
+        var callbacks: [UIImage?] = []
+        manager.uncachedAvatarLoader = { _, _, _, completion in
+            completeDownload = completion
+            requested.fulfill()
+        }
+        manager.getAvatar(url: "https://avatars.example.org/\(UUID().uuidString).png",
+                          jid: "me@example.org", owner: "me@example.org") { callbacks.append($0) }
+        wait(for: [requested], timeout: 2)
+        completeDownload?(image(.blue))
+        XCTAssertEqual(callbacks.count, 1)
+        XCTAssertNil(callbacks.first!)
+    }
+
     func testHeaderRestoresSameAvatarAfterFallbackAndIgnoresStaleResponse() {
         let header = InfoScreenHeaderView(frame: .zero)
         var requests: [(String?, (UIImage?) -> Void)] = []

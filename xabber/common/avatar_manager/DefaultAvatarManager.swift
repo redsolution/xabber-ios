@@ -426,6 +426,12 @@ class DefaultAvatarManager: NSObject {
     )
     
     internal var bag: DisposeBag = DisposeBag()
+    @MainActor var uncachedAvatarLoader: (URL, String, String, @escaping (UIImage?) -> Void) -> Void = { url, cacheKey, owner, completion in
+        _ = AvatarHTTPImageLoad(
+            url: url, cacheKey: cacheKey, owner: owner,
+            options: [.cacheOriginalImage, .alsoPrefetchToMemory], completion: completion
+        )
+    }
     private let pushAvatarPreheatLock = NSLock()
     private var didSchedulePushAvatarPreheat = false
     private lazy var pushAvatarPublisher = PushAvatarSnapshotPublisher(
@@ -639,7 +645,9 @@ class DefaultAvatarManager: NSObject {
         callback?(nil)
     }
     
-    public final func getAvatar(url: String?, jid: String, owner: String, size requiredSize: CGFloat = 0, callback: ((UIImage?) -> Void)?) {
+    // Opt-in callers can receive nil on a cache miss followed by the downloaded image.
+    // Reusable views must reject callbacks for an outdated request.
+    public final func getAvatar(url: String?, jid: String, owner: String, size requiredSize: CGFloat = 0, deliverDownloadedImage: Bool = false, callback: ((UIImage?) -> Void)?) {
         guard let url = url else {
             callback?(nil)
             return
@@ -678,11 +686,9 @@ class DefaultAvatarManager: NSObject {
             return
         }
         Task { @MainActor in
-            _ = AvatarHTTPImageLoad(
-                url: urlUnwr, cacheKey: url, owner: owner,
-                options: [.cacheOriginalImage, .alsoPrefetchToMemory]
-            ) { image in
+            self.uncachedAvatarLoader(urlUnwr, url, owner) { image in
                 guard let image else { return }
+                if deliverDownloadedImage { callback?(image) }
                 self.pushAvatarPublisher.publish(image, token: token)
                 DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
                     do {

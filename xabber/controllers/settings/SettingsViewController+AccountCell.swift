@@ -94,7 +94,7 @@ extension SettingsViewController {
         
         internal var bag: DisposeBag = DisposeBag()
         var avatarLoader: (String?, String, String, CGFloat, @escaping (UIImage?) -> Void) -> Void = { url, jid, owner, size, completion in
-            DefaultAvatarManager.shared.getAvatar(url: url, jid: jid, owner: owner, size: size, callback: completion)
+            DefaultAvatarManager.shared.getAvatar(url: url, jid: jid, owner: owner, size: size, deliverDownloadedImage: true, callback: completion)
         }
         private var avatarRequestID = UUID()
 
