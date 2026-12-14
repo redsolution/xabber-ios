@@ -221,7 +221,8 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
                 flow = .verifyLegacy
             case .notEnrolled:
                 credentialIsFullyEnrolled = false
-                flow = .blocked
+                flow = CommonConfigManager.shared.config.required_touch_id_or_password &&
+                    AccountManager.shared.accountStorePresence() == .hasAccounts ? .createReplacement : .blocked
             }
             updatePresentation()
         } catch {
@@ -248,7 +249,8 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
             updateRemainingSubtitle()
         case .createReplacement:
             titleLabel.text = L10n.text("settings__passcode__create_prompt", fallback: "Create a passcode to protect your data")
-            subtitleLabel.text = ""
+            subtitleLabel.text = (try? PasscodeCredentialStore.shared.enrollmentState()) == .notEnrolled
+                ? L10n.text("settings__screen_lock__initial", fallback: "Five failed attempts will erase all local data.") : ""
             allowBiometrics = false
         case .confirmReplacement:
             titleLabel.text = L10n.text("settings__passcode__confirm_prompt", fallback: "Confirm your new passcode")
@@ -348,9 +350,23 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
 
     private func saveReplacement(_ value: String) {
         isProcessing = true
+        let initial: Bool
+        do {
+            initial = try PasscodeCredentialStore.shared.enrollmentState() == .notEnrolled
+            if initial {
+                guard CommonConfigManager.shared.config.required_touch_id_or_password,
+                      AccountManager.shared.accountStorePresence() == .hasAccounts,
+                      !PasscodeWipeCoordinator.shared.isPending else { throw PasscodeCredentialStore.Error.notEnrolled }
+                ScreenLockPreferences.prepareEnrollment()
+            }
+        } catch {
+            isProcessing = false
+            showBlockedError()
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
-                let limit = try PasscodeCredentialStore.shared.attemptLimit()
+                let limit = initial ? 5 : try PasscodeCredentialStore.shared.attemptLimit()
                 try PasscodeCredentialStore.shared.enroll(value, attempts: limit)
             }
             DispatchQueue.main.async {
@@ -359,7 +375,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
                 self.isProcessing = false
                 switch result {
                 case .success:
-                    self.flow = .unlock
+                    self.configureFlow()
                     self.onUnlockSucceeded?()
                 case .failure:
                     self.showBlockedError()

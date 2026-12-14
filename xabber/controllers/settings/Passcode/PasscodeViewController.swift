@@ -22,6 +22,15 @@ import UIKit
 import LocalAuthentication
 
 enum ScreenLockPreferences {
+    static func prepareEnrollment() {
+        // Stage a finite period before the verifier can commit, including interrupted enrollment.
+        ScreenLockPreferences.period = 3600
+        ScreenLockPreferences.biometrics = false
+        typealias Keys = SettingsViewController.Datasource.Keys
+        SettingManager.shared.saveItem(for: "", scope: .security, key: Keys.passcodeAttempts.rawValue, value: 5)
+        SettingManager.shared.saveItem(key: Keys.showAttempts.rawValue, bool: true)
+    }
+
     static var blurEnabled: Bool {
         get { UserDefaults.standard.object(forKey: "screenLockBlur") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "screenLockBlur") }
@@ -43,9 +52,9 @@ enum ScreenLockPreferences {
 
 final class ScreenLockViewController: UITableViewController {
     enum Row: String { case enable, disable, change, timer, biometric, blur, erase }
-    static func rows(enabled: Bool, biometric: Bool) -> [[Row]] {
+    static func rows(enabled: Bool, biometric: Bool, required: Bool = false) -> [[Row]] {
         guard enabled else { return [[.enable], [.blur]] }
-        return [[.disable, .change], biometric ? [.timer, .biometric, .blur, .erase] : [.timer, .blur, .erase]]
+        return [required ? [.change] : [.disable, .change], biometric ? [.timer, .biometric, .blur, .erase] : [.timer, .blur, .erase]]
     }
 
     static func status(_ on: Bool) -> String {
@@ -73,7 +82,7 @@ final class ScreenLockViewController: UITableViewController {
             let context = LAContext()
             _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
             biometricType = context.biometryType
-            sections = Self.rows(enabled: enabled, biometric: biometricType != .none)
+            sections = Self.rows(enabled: enabled, biometric: biometricType != .none, required: CommonConfigManager.shared.config.required_touch_id_or_password)
             tableView.tableHeaderView = showIntro ? introduction() : nil
             navigationItem.rightBarButtonItem = enabled ? UIBarButtonItem(
                 title: L10n.text("settings__title__attempts", fallback: "Attempts"),
@@ -357,12 +366,7 @@ final class PasscodeViewController: UIViewController {
         busy = true
         navigationItem.hidesBackButton = true
         if !verifying && self.action == nil {
-            // Stage a finite period before the verifier can commit, including interrupted enrollment.
-            ScreenLockPreferences.period = 3600
-            ScreenLockPreferences.biometrics = false
-            typealias Keys = SettingsViewController.Datasource.Keys
-            SettingManager.shared.saveItem(for: "", scope: .security, key: Keys.passcodeAttempts.rawValue, value: 5)
-            SettingManager.shared.saveItem(key: Keys.showAttempts.rawValue, bool: true)
+            ScreenLockPreferences.prepareEnrollment()
         }
         view.endEditing(true)
         password.text = nil
@@ -416,6 +420,7 @@ final class PasscodeViewController: UIViewController {
                     focus()
                     return
                 case .remove:
+                    guard !CommonConfigManager.shared.config.required_touch_id_or_password else { return }
                     try store.clear()
                     ScreenLockPreferences.biometrics = false
                 case .removeErase:

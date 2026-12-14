@@ -32,7 +32,8 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         self.mode = mode
         if mode == .security {
             self.proxySettings = []
-            self.sections = [.screenLock, .fileEncryption, .photoMetadata, .linksAndFiles]
+            self.sections = (PasscodeLockPolicy.shouldShowSettingsEntry ? [Section.screenLock] : [])
+                + [.fileEncryption, .photoMetadata, .linksAndFiles]
                 + (CommonConfigManager.shared.config.use_yubikey ? [.yubikey] : [])
         } else if proxyPolicy == .never {
             self.proxySettings = []
@@ -260,6 +261,10 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         case .available:
             navigationController?.pushViewController(ScreenLockViewController(), animated: true)
         case .premiumRequired:
+            guard CommonConfigManager.shared.config.support_subscribtions else {
+                view.makeToast(L10n.text("settings__passcode__premium_required_status", fallback: "Premium"))
+                return
+            }
             let controller = PremiumSubscribtionViewController()
             controller.owner = account
             controller.jid = account

@@ -40375,44 +40375,53 @@ private final class ChatUnreadMentionV15HostedController: ChatViewController {
 }
 
 final class PasscodeLockPolicyTests: XCTestCase {
-    func testConfigDisabledBlocksPasscodeLock() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: false,
-            subscriptionsEnabled: false,
-            hasActiveSubscription: true
-        )
-
-        XCTAssertEqual(access, .disabledByConfig)
+    func testFeatureListAndVisibilityAreIndependent() {
+        let config = CommonConfigManager.shared.config
+        for subscriptions in [false, true] {
+            var options = config
+            options.support_subscribtions = subscriptions
+            options.required_touch_id_or_password = false
+            options.show_screen_lock_option = true
+            options.premium_features = ["appearance", "auto_delete_messages", "media_upload_quota"]
+            XCTAssertTrue(options.isPremiumFeature(.appearance))
+            XCTAssertTrue(options.isPremiumFeature(.autoDeleteMessages))
+            XCTAssertTrue(options.isPremiumFeature(.mediaUploadQuota))
+            XCTAssertFalse(options.isPremiumFeature(.screenLock))
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: false), .available)
+            options.premium_features = ["screen_lock"]
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: false), .premiumRequired)
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: true), .available)
+            options.show_screen_lock_option = false
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: true), .disabledByConfig)
+        }
     }
 
-    func testConfigEnabledWithoutSubscriptionsAllowsPasscodeLock() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: true,
-            subscriptionsEnabled: false,
-            hasActiveSubscription: false
-        )
-
-        XCTAssertEqual(access, .available)
+    func testMandatoryEnrollmentCannotBeSkippedOrPaywalled() {
+        var config = CommonConfigManager.shared.config
+        config.required_touch_id_or_password = true
+        config.show_screen_lock_option = false
+        config.premium_features = ["screen_lock"]
+        XCTAssertFalse(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: false, enrollment: .notEnrolled))
+        XCTAssertTrue(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true, enrollment: .notEnrolled))
+        XCTAssertFalse(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true, enrollment: .enrolled))
+        config.show_screen_lock_option = true
+        XCTAssertEqual(PasscodeLockPolicy.access(config: config, hasActiveSubscription: false), .available)
+        config.required_touch_id_or_password = false
+        XCTAssertFalse(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true, enrollment: .notEnrolled))
     }
 
-    func testSubscriptionsEnabledWithActivePremiumAllowsPasscodeLock() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: true,
-            subscriptionsEnabled: true,
-            hasActiveSubscription: true
-        )
-
-        XCTAssertEqual(access, .available)
-    }
-
-    func testSubscriptionsEnabledWithoutPremiumRequiresPremium() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: true,
-            subscriptionsEnabled: true,
-            hasActiveSubscription: false
-        )
-
-        XCTAssertEqual(access, .premiumRequired)
+    @MainActor
+    func testHiddenScreenLockAndMandatoryRows() {
+        let old = CommonConfigManager.shared.config
+        defer { CommonConfigManager.shared.config = old }
+        CommonConfigManager.shared.config.show_screen_lock_option = false
+        let controller = SecuritySettingsViewController(owners: [])
+        XCTAssertEqual(controller.tableView(controller.tableView, numberOfRowsInSection: 0), 0)
+        CommonConfigManager.shared.config.show_screen_lock_option = true
+        let visible = SecuritySettingsViewController(owners: [])
+        XCTAssertEqual(visible.numberOfSections(in: visible.tableView), controller.numberOfSections(in: controller.tableView) + 1)
+        XCTAssertEqual(visible.tableView(visible.tableView, numberOfRowsInSection: 0), 1)
+        XCTAssertEqual(ScreenLockViewController.rows(enabled: true, biometric: false, required: true).first, [.change])
     }
 }
 

@@ -123,6 +123,20 @@ class CommonConfigManager: NSObject {
         var locked_avatar_mask: String
         var supports_multiaccounts: Bool
         var required_touch_id_or_password: Bool
+        var show_screen_lock_option: Bool?
+        var premium_features: [String]?
+
+        enum PremiumFeature: String {
+            case screenLock = "screen_lock"
+            case autoDeleteMessages = "auto_delete_messages"
+            case mediaUploadQuota = "media_upload_quota"
+            case appearance
+        }
+
+        func isPremiumFeature(_ feature: PremiumFeature) -> Bool {
+            premium_features?.contains(feature.rawValue) == true
+        }
+
         var onboarding_subtitle_text: String
         var app_name: String
         var bundle_id: String

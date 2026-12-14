@@ -37,40 +37,30 @@ struct PasscodeLockPolicy {
         case disabledByConfig
     }
 
-    static func access(
-        requiredByConfig: Bool,
-        subscriptionsEnabled: Bool,
-        hasActiveSubscription: Bool
-    ) -> Access {
-        guard requiredByConfig else {
-            return .disabledByConfig
-        }
-
-        if subscriptionsEnabled && !hasActiveSubscription {
+    static func access(config: CommonConfigManager.CommonConfig, hasActiveSubscription: Bool) -> Access {
+        guard config.show_screen_lock_option ?? true else { return .disabledByConfig }
+        // A mandatory credential must remain configurable without a purchase.
+        if !config.required_touch_id_or_password,
+           config.isPremiumFeature(.screenLock), !hasActiveSubscription {
             return .premiumRequired
         }
-
         return .available
     }
 
+    static func needsSetup(config: CommonConfigManager.CommonConfig, hasAccounts: Bool,
+                           enrollment: PasscodeCredentialStore.EnrollmentState) -> Bool {
+        config.required_touch_id_or_password && hasAccounts && enrollment == .notEnrolled
+    }
+
     static func accessForCurrentState(jid: String? = nil) -> Access {
-        access(
-            requiredByConfig: CommonConfigManager.shared.config.required_touch_id_or_password,
-            subscriptionsEnabled: CommonConfigManager.shared.config.support_subscribtions,
-            hasActiveSubscription: SubscribtionsManager.shared.hasActiveSubsription(for: jid)
-        )
-    }
-
-    static var currentAccess: Access {
-        accessForCurrentState()
-    }
-
-    static var canUsePasscodeLock: Bool {
-        currentAccess == .available
+        let config = CommonConfigManager.shared.config
+        let access = access(config: config, hasActiveSubscription: false)
+        guard access == .premiumRequired else { return access }
+        return SubscribtionsManager.shared.hasActiveSubsription(for: jid) ? .available : .premiumRequired
     }
 
     static var shouldShowSettingsEntry: Bool {
-        currentAccess != .disabledByConfig
+        CommonConfigManager.shared.config.show_screen_lock_option ?? true
     }
 }
 
@@ -103,7 +93,7 @@ struct AutoDeleteMessagesPolicy {
     static func currentAccess(timerSeconds: Double, jid: String?) -> Access {
         access(
             timerSeconds: timerSeconds,
-            subscriptionsEnabled: CommonConfigManager.shared.config.support_subscribtions,
+            subscriptionsEnabled: CommonConfigManager.shared.config.isPremiumFeature(.autoDeleteMessages),
             hasActiveSubscription: SubscribtionsManager.shared.hasActiveSubsription(for: jid)
         )
     }
@@ -150,7 +140,7 @@ struct MediaUploadQuotaPolicy {
     }
 
     static func currentAccess(jid: String?) -> Access {
-        let subscriptionsEnabled = CommonConfigManager.shared.config.support_subscribtions
+        let subscriptionsEnabled = CommonConfigManager.shared.config.isPremiumFeature(.mediaUploadQuota)
         let hasActiveSubscription = SubscribtionsManager.shared.hasActiveSubsription(for: jid)
 
         guard subscriptionsEnabled, !hasActiveSubscription else {
@@ -1115,6 +1105,7 @@ class ApplicationStateManager: NSObject {
             }
 
             if enrollment == .notEnrolled {
+                if requireScreenLockSetupIfNeeded() { return }
                 appState = .unlocked
                 hidePincodeScreen(animated: false)
                 return
@@ -1131,6 +1122,23 @@ class ApplicationStateManager: NSObject {
             appState = .locked
             showPincodeScreen(animated: false)
         }
+    }
+
+    @discardableResult
+    func requireScreenLockSetupIfNeeded() -> Bool {
+        let config = CommonConfigManager.shared.config
+        guard config.required_touch_id_or_password,
+              AccountManager.shared.accountStorePresence() == .hasAccounts,
+              !PasscodeWipeCoordinator.shared.isPending else { return false }
+        do {
+            guard PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true,
+                enrollment: try PasscodeCredentialStore.shared.enrollmentState()) else { return false }
+        } catch {
+            // Keep storage errors behind the protected window.
+        }
+        appState = .locked
+        showPincodeScreen(animated: false)
+        return true
     }
 
     private final func shouldLockPasscode() -> Bool {
@@ -1230,6 +1238,7 @@ class ApplicationStateManager: NSObject {
         do {
             let enrollment = try PasscodeCredentialStore.shared.enrollmentState()
             if enrollment == .notEnrolled {
+                if requireScreenLockSetupIfNeeded() { return true }
                 accountStoreResumeRequiresPIN = false
                 backgroundEnteredAt = nil
                 return false

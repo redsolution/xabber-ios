@@ -47,6 +47,15 @@
 	</array>
 	<key>supports_multiaccounts</key>
 	<false/>
+	<key>show_screen_lock_option</key>
+	<true/>
+	<key>premium_features</key>
+	<array>
+		<string>screen_lock</string>
+		<string>auto_delete_messages</string>
+		<string>media_upload_quota</string>
+		<string>appearance</string>
+	</array>
 	<key>required_touch_id_or_password</key>
 	<true/>
 	<key>locked_conversation_type</key>

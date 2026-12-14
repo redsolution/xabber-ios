@@ -776,6 +776,11 @@ final class AppRootCoordinator: NSObject {
             }
             return
         }
+        if accountPresence == .hasAccounts, ApplicationStateManager.shared.requireScreenLockSetupIfNeeded() {
+            needsRootRebuild = true
+            pendingRebuildUserInfo = userInfo
+            return
+        }
         needsRootRebuild = false
         pendingRebuildUserInfo = nil
         LocalizationUIKitDirection.apply(

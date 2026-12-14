@@ -269,10 +269,10 @@ final class XabberAppearanceCloudWallpaperClient: AppearanceCloudWallpaperClient
 
 struct LiveAppearanceEntitlementProvider: AppearanceEntitlementProviding {
     var hasActiveAppearanceEntitlement: Bool {
-        SubscribtionsManager.shared.hasActiveSubsription()
+        !CommonConfigManager.shared.config.isPremiumFeature(.appearance) || SubscribtionsManager.shared.hasActiveSubsription()
     }
 
     var areSubscriptionsEnabled: Bool {
-        CommonConfigManager.shared.config.support_subscribtions
+        hasActiveAppearanceEntitlement || CommonConfigManager.shared.config.support_subscribtions
     }
 }
