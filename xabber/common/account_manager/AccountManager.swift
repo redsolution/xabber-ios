@@ -1287,7 +1287,7 @@ public class AccountManager: NSObject {
     /// The terminal PIN path has no network prerequisite and never calls the
     /// normal per-account deletion pipeline, which may clear shared security
     /// state before its Realm transaction succeeds.
-    func prepareForPasscodeWipe() {
+    func prepareForPasscodeWipe(sendAttemptNotice: Bool = true) {
         precondition(Thread.isMainThread)
         bag = DisposeBag()
         NotifyManager.shared.clearPendingRoutesForPasscodeWipe()
@@ -1295,7 +1295,7 @@ public class AccountManager: NSObject {
         loadedAccounts.forEach { account in
             // Preserve the previous self-alert behavior without making local
             // deletion depend on Realm device rows or network completion.
-            if !account.xmppStream.isDisconnected,
+            if sendAttemptNotice, !account.xmppStream.isDisconnected,
                let recipient = XMPPJID(string: account.jid) {
                 let elementID = UUID().uuidString
                 let message = XMPPMessage(

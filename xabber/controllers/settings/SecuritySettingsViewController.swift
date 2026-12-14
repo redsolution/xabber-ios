@@ -75,6 +75,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        tableView.reloadData()
         guard !isObserving else { return }
         isObserving = true
         let center = NotificationCenter.default
@@ -201,6 +202,9 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         case .screenLock:
             let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
             cell.textLabel?.text = L10n.text("settings__screen_lock__title", fallback: "Screen lock")
+            if let state = try? PasscodeCredentialStore.shared.enrollmentState() {
+                cell.detailTextLabel?.text = ScreenLockViewController.status(state != .notEnrolled)
+            }
             cell.accessibilityIdentifier = "settings.security.screenLock"
             cell.accessoryType = .disclosureIndicator
             return cell
@@ -254,14 +258,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         let account = jid.isEmpty ? (owners.first ?? "") : jid
         switch PasscodeLockPolicy.accessForCurrentState(jid: account) {
         case .available:
-            if !CredentialsManager.shared.isPincodeSetted() {
-                navigationController?.pushViewController(PasscodeViewController(mode: .createNew), animated: true)
-                return
-            }
-            let controller = SimpleTableViewController()
-            controller.datasource = Self.passcodeDatasource()
-            controller.jid = account
-            navigationController?.pushViewController(controller, animated: true)
+            navigationController?.pushViewController(ScreenLockViewController(), animated: true)
         case .premiumRequired:
             let controller = PremiumSubscribtionViewController()
             controller.owner = account
@@ -270,23 +267,6 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         case .disabledByConfig:
             view.makeToast(L10n.text("settings__toast__passcode_lock_is_unavailable", fallback: "Passcode Lock is unavailable"))
         }
-    }
-
-    private static func passcodeDatasource() -> SettingsViewController.Datasource {
-        typealias D = SettingsViewController.Datasource
-        return D(section: .security, title: L10n.text("settings__screen_lock__title", fallback: "Screen lock"), childs: [
-            D(section: .security, subtitle: L10n.text("settings__passcode__warning", fallback: "Protect the app with a passcode. If you forget it, you will need to reinstall the app."), childs: [
-                D(section: .security, title: L10n.text("settings__title__change_passcode", fallback: "Change Passcode"), key: .changePasscode),
-                D(section: .security, title: L10n.text("settings__title__biometrics", fallback: "Biometrics"), key: .turnBiometricsOnOff),
-                D(section: .security, title: L10n.text("settings__title__turn_passcode_off", fallback: "Turn Passcode Off"), key: .turnPasscodeOff)
-            ]),
-            D(section: .autolock, childs: [
-                D(section: .autolock, title: L10n.text("settings__title__auto_lock", fallback: "Auto-Lock"), key: .passcodeTimer),
-                D(section: .autolock, title: L10n.text("settings__title__attempts", fallback: "Attempts"), key: .passcodeAttempts),
-                D(section: .autolock, title: L10n.text("settings__title__show_attempts_left", fallback: "Show attempts left"), itemType: .toggle,
-                  toggle: SettingManager.shared.get(bool: D.Keys.showAttempts.rawValue), key: .showAttempts)
-            ])
-        ], key: .passcode)
     }
 
     private func fileEncryptionCell(for owner: String) -> UITableViewCell {

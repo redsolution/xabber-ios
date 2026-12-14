@@ -3,6 +3,34 @@ import XCTest
 @testable import xabber
 
 final class PasscodeWindowLifecycleTests: XCTestCase {
+    @MainActor
+    func testSpecialWipeShowsConnectingStatusIncludingRetry() throws {
+        let blocker = PasscodeWipeBlockingViewController()
+        blocker.special = true
+        blocker.loadViewIfNeeded()
+        let stack = try XCTUnwrap(blocker.view.subviews.compactMap { $0 as? UIStackView }.first)
+        let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        XCTAssertEqual(label.text, "connecting to server")
+        blocker.showRetry()
+        XCTAssertFalse(label.text?.contains("delet") == true)
+        let retry = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UIButton }.first)
+        retry.sendActions(for: .touchUpInside)
+        XCTAssertEqual(label.text, "connecting to server")
+    }
+
+    @MainActor
+    func testScreenLockIntroAndInputLoad() throws {
+        let screen = ScreenLockViewController()
+        screen.loadViewIfNeeded()
+        screen.viewWillAppear(false)
+        screen.view.layoutIfNeeded()
+        XCTAssertNotNil(screen.tableView.tableHeaderView)
+        let input = PasscodeViewController(mode: .createNew)
+        input.loadViewIfNeeded()
+        input.view.layoutIfNeeded()
+        XCTAssertFalse(input.view.subviews.isEmpty)
+    }
+
     func testUnlockCompletionRequiresForegroundPINWindow() {
         XCTAssertTrue(PasscodeUnlockPresentationPolicy.canComplete(
             isLocked: true,

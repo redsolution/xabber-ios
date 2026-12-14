@@ -1223,7 +1223,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func addBlurredScreen() {
-        guard appDelegate?.excludeBlur != true else { return }
+        guard ScreenLockPreferences.blurEnabled, appDelegate?.excludeBlur != true else { return }
         guard blurEffectView == nil,
               !PasscodeLockCoordinator.shared.isProtected,
               !ApplicationStateManager.shared.isPincodeShowed else {

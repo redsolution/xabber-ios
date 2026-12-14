@@ -778,7 +778,7 @@ final class LocalizationCatalogTests: XCTestCase {
     func testPasscodeOptionValuesStayIndependentFromLocalizedTitles() {
         XCTAssertEqual(
             PasscodeSettingsOptionLocalization.autoLockSeconds,
-            [0, 60, 120, 300, 600]
+            [0, 60, 300, 3600, 18000]
         )
         XCTAssertEqual(
             PasscodeSettingsOptionLocalization.attemptLimits,

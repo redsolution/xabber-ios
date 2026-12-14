@@ -1120,66 +1120,6 @@
       "value": "Confirm your new passcode"
     },
     {
-      "comment": "Passcode setup or verification instruction shown on the security screen.",
-      "key": "settings__passcode__create_prompt",
-      "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-      "sink": "titleText",
-      "translations": {
-        "ar": "أنشئ رمز دخول لحماية بياناتك",
-        "en": "Create a passcode to protect your data",
-        "es": "Crea un código para proteger tus datos",
-        "fr": "Créez un code pour protéger vos données",
-        "ru": "Создайте код-пароль, чтобы защитить свои данные",
-        "zh-Hans": "创建密码以保护你的数据"
-      },
-      "value": "Create a passcode to protect your data"
-    },
-    {
-      "comment": "Passcode setup or verification instruction shown on the security screen.",
-      "key": "settings__passcode__enter_current_to_change",
-      "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-      "sink": "titleText",
-      "translations": {
-        "ar": "أدخل رمز الدخول الحالي لتغييره",
-        "en": "Enter your current passcode to change it",
-        "es": "Introduce tu código actual para cambiarlo",
-        "fr": "Saisissez votre code actuel pour le modifier",
-        "ru": "Введите текущий код-пароль, чтобы изменить его",
-        "zh-Hans": "输入当前密码以进行更改"
-      },
-      "value": "Enter your current passcode to change it"
-    },
-    {
-      "comment": "Passcode setup or verification instruction shown on the security screen.",
-      "key": "settings__passcode__enter_current_to_disable",
-      "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-      "sink": "titleText",
-      "translations": {
-        "ar": "أدخل رمز الدخول الحالي لإيقاف القفل",
-        "en": "Enter your current passcode to turn Passcode Lock off",
-        "es": "Introduce tu código actual para desactivar el bloqueo",
-        "fr": "Saisissez votre code actuel pour désactiver le verrouillage",
-        "ru": "Введите текущий код-пароль, чтобы отключить блокировку",
-        "zh-Hans": "输入当前密码以关闭密码锁"
-      },
-      "value": "Enter your current passcode to turn Passcode Lock off"
-    },
-    {
-      "comment": "User-visible interface copy migrated from a hard-coded Swift literal.",
-      "key": "settings__title__passcode_lock",
-      "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-      "sink": "titleText",
-      "translations": {
-        "ar": "القفل برمز الدخول",
-        "en": "Passcode Lock",
-        "es": "Bloqueo con código",
-        "fr": "Verrouillage par code",
-        "ru": "Блокировка кодом-паролем",
-        "zh-Hans": "密码锁"
-      },
-      "value": "Passcode Lock"
-    },
-    {
       "comment": "User-visible interface copy migrated from a hard-coded Swift literal.",
       "key": "settings__title__turn_passcode_off",
       "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",

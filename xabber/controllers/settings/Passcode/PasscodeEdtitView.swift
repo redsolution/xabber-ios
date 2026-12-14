@@ -49,10 +49,10 @@ class PasscodeEdtitView: UIView, UITextInputTraits {
         }
         
         private func setupUI() {
-            pin.backgroundColor = .black
+            pin.backgroundColor = .label
             pin.layer.cornerRadius = diameter / 2.0
             pin.layer.borderWidth = 1
-            pin.layer.borderColor = UIColor.black.cgColor
+            pin.layer.borderColor = UIColor.label.cgColor
             pin.layer.masksToBounds = true
             pin.translatesAutoresizingMaskIntoConstraints = false
             self.translatesAutoresizingMaskIntoConstraints = false
@@ -139,7 +139,7 @@ class PasscodeEdtitView: UIView, UITextInputTraits {
     
     private func pin() -> UIView {
         let pin = Pin()
-        pin.pin.backgroundColor = .black
+        pin.pin.backgroundColor = .label
         return pin
     }
 

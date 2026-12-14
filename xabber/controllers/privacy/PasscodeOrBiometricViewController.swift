@@ -48,6 +48,16 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
     private let keyboardView = UIStackView()
     private let retryButton = UIButton(type: .system)
     private var dots: [UIView] = []
+    private var format = PasscodeCredentialStore.Format.six
+    private let password = UITextField()
+    private let passwordBiometrics = UIButton(type: .system)
+
+    @objc private func submitPassword() {
+        guard case .unlock = flow, !isProcessing, format == .password,
+              let text = password.text, !text.isEmpty else { return }
+        password.text = nil
+        verifyPIN(text)
+    }
     private var biometricsButton: UIButton?
 
     override func setupSubviews() {
@@ -101,7 +111,18 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
         retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
         retryButton.isHidden = true
 
-        let content = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel, dotsView, keyboardView, retryButton])
+        password.isSecureTextEntry = true
+        password.borderStyle = .roundedRect
+        password.returnKeyType = .done
+        password.accessibilityIdentifier = "passcode.lock.password"
+        password.accessibilityLabel = L10n.text("passcode__content__enter_passcode", fallback: "Enter passcode")
+        password.addTarget(self, action: #selector(submitPassword), for: .editingDidEndOnExit)
+        password.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        passwordBiometrics.setTitle(L10n.text("settings__title__biometrics", fallback: "Biometrics"), for: .normal)
+        passwordBiometrics.addTarget(self, action: #selector(useBiometrics), for: .touchUpInside)
+        password.isHidden = true
+        passwordBiometrics.isHidden = true
+        let content = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel, dotsView, keyboardView, password, passwordBiometrics, retryButton])
         content.axis = .vertical
         content.alignment = .center
         content.spacing = 18
@@ -171,6 +192,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
     }
 
     func cancelAuthenticationForBackground() {
+        password.text = nil
         authenticationContext?.invalidate()
         authenticationContext = nil
     }
@@ -186,6 +208,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
             return
         }
         do {
+            format = try PasscodeCredentialStore.shared.format()
             switch try PasscodeCredentialStore.shared.enrollmentState() {
             case .enrolled:
                 credentialIsFullyEnrolled = true
@@ -208,8 +231,10 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
 
     private func updatePresentation() {
         retryButton.isHidden = true
-        keyboardView.isHidden = false
-        dotsView.isHidden = false
+        keyboardView.isHidden = format == .password
+        dotsView.isHidden = format == .password
+        password.isHidden = format != .password
+        for (index, dot) in dots.enumerated() { dot.isHidden = index >= format.digits }
         let allowBiometrics: Bool
         switch flow {
         case .unlock:
@@ -234,6 +259,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
             return
         }
         biometricsButton?.isHidden = !allowBiometrics
+        passwordBiometrics.isHidden = password.isHidden || !allowBiometrics
         updateDots(count: pin.value.count)
     }
 
@@ -260,7 +286,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
 
     private func pinDidChange(_ value: String) {
         updateDots(count: value.count)
-        guard value.count == 6, !isProcessing else { return }
+        guard format != .password, value.count == format.digits, !isProcessing else { return }
         switch flow {
         case .unlock, .verifyLegacy:
             verifyPIN(value)
@@ -283,12 +309,19 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
     }
 
     private func verifyPIN(_ value: String) {
+        authenticationContext?.invalidate()
+        authenticationContext = nil
         isProcessing = true
         let wasLegacy: Bool
         if case .verifyLegacy = flow { wasLegacy = true } else { wasLegacy = false }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try PasscodeCredentialStore.shared.verify(value) }
+            let result = Result { try PasscodeCredentialStore.shared.verify(value, unlocking: !wasLegacy) }
             DispatchQueue.main.async {
+                if case .success(.erase) = result {
+                    self?.blockForWipe(special: true)
+                    ApplicationStateManager.shared.beginTerminalWipe(special: true)
+                    return
+                }
                 guard let self else { return }
                 self.isProcessing = false
                 self.pin.accept("")
@@ -303,6 +336,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
                     }
                 case .success(.incorrect):
                     self.updateRemainingSubtitle()
+                case .success(.erase): break
                 case .success(.exhausted):
                     self.beginTerminalWipe()
                 case .failure:
@@ -339,12 +373,14 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
         ApplicationStateManager.shared.beginTerminalWipe()
     }
 
-    private func blockForWipe() {
+    private func blockForWipe(special: Bool = PasscodeWipeCoordinator.shared.isSpecial) {
         authenticationContext?.invalidate()
         flow = .blocked
         pin.accept("")
         titleLabel.text = L10n.text("settings__title__passcode_lock", fallback: "Passcode Lock")
-        subtitleLabel.text = L10n.text("passcode__content__removing_data", fallback: "Removing local data…")
+        subtitleLabel.text = special ? PasscodeWipeBlockingViewController.connectionStatus : L10n.text("passcode__content__removing_data", fallback: "Removing local data…")
+        password.isHidden = true
+        passwordBiometrics.isHidden = true
         keyboardView.isHidden = true
         dotsView.isHidden = true
         retryButton.isHidden = true
@@ -356,6 +392,8 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
         pin.accept("")
         titleLabel.text = L10n.text("settings__title__passcode_lock", fallback: "Passcode Lock")
         subtitleLabel.text = L10n.text("common__error__internal", fallback: "Internal error")
+        password.isHidden = true
+        passwordBiometrics.isHidden = true
         keyboardView.isHidden = true
         dotsView.isHidden = true
         retryButton.isHidden = false
@@ -373,7 +411,7 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
     }
 
     @objc private func enterDigit(_ sender: KeyboardButton) {
-        guard !isProcessing, pin.value.count < 6 else { return }
+        guard !isProcessing, pin.value.count < format.digits else { return }
         switch flow {
         case .blocked: return
         default: break

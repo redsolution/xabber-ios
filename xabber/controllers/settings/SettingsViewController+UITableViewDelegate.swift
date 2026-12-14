@@ -155,18 +155,7 @@ extension SettingsViewController: UITableViewDelegate {
                 case .passcode:
                     switch PasscodeLockPolicy.accessForCurrentState(jid: self.jid) {
                     case .available:
-                        if !CredentialsManager.shared.isPincodeSetted() {
-                            let vc = PasscodeViewController(mode: .createNew)
-                            navigationController?.pushViewController(vc, animated: true)
-                            return
-                        }
-                        let vc = SimpleTableViewController()
-                        vc.datasource = menuItem
-                        vc.jid = self.jid
-                        vc.resources = self.resources
-                        vc.currentResource = self.currentResource
-                        navigationController?.pushViewController(vc, animated: true)
-                        return
+                        navigationController?.pushViewController(ScreenLockViewController(), animated: true)
                     case .premiumRequired:
                         let vc = PremiumSubscribtionViewController()
                         vc.owner = self.jid

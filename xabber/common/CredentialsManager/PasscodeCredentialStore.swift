@@ -150,6 +150,7 @@ final class PasscodeCredentialStore {
 
     enum Error: Swift.Error, Equatable {
         case invalidPIN
+        case duplicateCode
         case invalidAttemptLimit
         case storageUnavailable
         case corruptStorage
@@ -165,6 +166,7 @@ final class PasscodeCredentialStore {
 
     enum VerificationResult: Equatable {
         case matched
+        case erase
         case incorrect(remaining: Int?)
         case exhausted
     }
@@ -178,7 +180,30 @@ final class PasscodeCredentialStore {
         static let legacyRemaining = "passcode_attempts_left"
     }
 
+    enum Format: String, Codable {
+        case four, six, password
+
+        var digits: Int { self == .four ? 4 : 6 }
+
+        func accepts(_ value: String) -> Bool {
+            if self == .password { return value.count >= 4 && value.utf8.count <= 256 }
+            return value.utf8.count == digits && value.utf8.allSatisfy { (48...57).contains($0) }
+        }
+    }
+
+    private struct EraseVerifier: Codable {
+        let salt: Data
+        let digest: Data
+
+        func matches(_ code: String) throws -> Bool {
+            let hash = try PasscodeCredentialStore.derive(pin: code, salt: salt, iterations: 600_000)
+            return PasscodeCredentialStore.constantTimeEqual(hash, digest)
+        }
+    }
+
     private struct Verifier: Codable {
+        var format: Format? = nil
+        var erase: EraseVerifier? = nil
         let version: Int
         let algorithm: String
         let iterations: Int
@@ -231,10 +256,43 @@ final class PasscodeCredentialStore {
         return legacy == nil ? .notEnrolled : .legacyNeedsReenrollment
     }
 
-    func enroll(_ pin: String, attempts: Int? = 5) throws {
+    func format() throws -> Format {
         lock.lock()
         defer { lock.unlock() }
-        guard Self.isValidPIN(pin) else { throw Error.invalidPIN }
+        switch try enrollmentState() {
+        case .enrolled, .pendingFirstEnrollment: return try loadVerifier().format ?? .six
+        default: return .six
+        }
+    }
+
+    func hasEraseCode() throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return try loadVerifier().erase != nil
+    }
+
+    func setEraseCode(_ code: String?) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard try enrollmentState() == .enrolled, try remainingAttempts() != 0 else { throw Error.notEnrolled }
+        var verifier = try loadVerifier()
+        if let code {
+            guard (verifier.format ?? .six).accepts(code) else { throw Error.invalidPIN }
+            let candidate = try Self.derive(pin: code, salt: verifier.salt, iterations: verifier.iterations)
+            guard !Self.constantTimeEqual(candidate, verifier.digest) else { throw Error.duplicateCode }
+            let salt = try Self.randomSalt()
+            verifier.erase = EraseVerifier(salt: salt, digest: try Self.derive(pin: code, salt: salt, iterations: verifier.iterations))
+        } else {
+            verifier.erase = nil
+        }
+        // Both verifiers share a single atomic Keychain replacement.
+        try secrets.write(JSONEncoder().encode(verifier), for: Key.verifier)
+    }
+
+    func enroll(_ pin: String, attempts: Int? = 5, format: Format = .six) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard format.accepts(pin) else { throw Error.invalidPIN }
         guard attempts == nil || attempts! > 0 else { throw Error.invalidAttemptLimit }
         let state = try enrollmentState()
         if state == .pendingFirstEnrollment { throw Error.corruptStorage }
@@ -244,7 +302,12 @@ final class PasscodeCredentialStore {
 
         let salt = try Self.randomSalt()
         let digest = try Self.derive(pin: pin, salt: salt, iterations: 600_000)
-        let verifier = Verifier(version: 2, algorithm: "PBKDF2-HMAC-SHA256",
+        let previous = state == .enrolled ? try loadVerifier() : nil
+        if let erase = previous?.erase {
+            guard (previous?.format ?? .six) == format else { throw Error.invalidPIN }
+            if try erase.matches(pin) { throw Error.duplicateCode }
+        }
+        let verifier = Verifier(format: format, erase: previous?.erase, version: 2, algorithm: "PBKDF2-HMAC-SHA256",
                                 iterations: 600_000, salt: salt, digest: digest)
         try writeBudget(attempts, key: Key.limit)
         try writeBudget(attempts, key: Key.remaining)
@@ -259,7 +322,7 @@ final class PasscodeCredentialStore {
         try secrets.remove(Key.legacyRemaining)
     }
 
-    func verify(_ pin: String) throws -> VerificationResult {
+    func verify(_ pin: String, unlocking: Bool = false) throws -> VerificationResult {
         lock.lock()
         defer { lock.unlock() }
         let state = try enrollmentState()
@@ -271,10 +334,14 @@ final class PasscodeCredentialStore {
         switch state {
         case .enrolled, .pendingFirstEnrollment:
             let verifier = try loadVerifier()
-            if Self.isValidPIN(pin) {
+            if (verifier.format ?? .six).accepts(pin) {
                 let derived = try Self.derive(pin: pin, salt: verifier.salt,
                                               iterations: verifier.iterations)
                 matches = Self.constantTimeEqual(derived, verifier.digest)
+                if unlocking, state == .enrolled, let erase = verifier.erase, try erase.matches(pin) {
+                    guard !matches else { throw Error.corruptStorage }
+                    return .erase
+                }
             } else {
                 matches = false
             }
@@ -430,6 +497,7 @@ final class PasscodeCredentialStore {
               verifier.algorithm == "PBKDF2-HMAC-SHA256",
               verifier.iterations == 600_000,
               verifier.salt.count == 16,
+              verifier.erase.map({ $0.salt.count == 16 && $0.digest.count == 32 }) ?? true,
               verifier.digest.count == 32 else {
             throw Error.corruptStorage
         }
@@ -468,11 +536,6 @@ final class PasscodeCredentialStore {
             return number.intValue
         }
         throw Error.corruptStorage
-    }
-
-    private static func isValidPIN(_ pin: String) -> Bool {
-        let bytes = Array(pin.utf8)
-        return bytes.count == 6 && bytes.allSatisfy { $0 >= 48 && $0 <= 57 }
     }
 
     private static func randomSalt() throws -> Data {

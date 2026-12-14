@@ -4,6 +4,16 @@ import XCTest
 
 @MainActor
 final class MediaGalleryVoicePlaybackTests: XCTestCase {
+    func testLocalWipeDiscardsPlaybackAndQueuedVoiceData() {
+        let coordinator = VoiceMessagePlaybackCoordinator(downloader: GalleryFakeVoiceDownloader(), player: GalleryFakeVoicePlayer())
+        let controller = makeController(coordinator: coordinator)
+        controller.handlePrimaryAction(for: datasourceItem(primary: "local", downloaded: true))
+        XCTAssertNotNil(coordinator.currentPlaybackSnapshot)
+        coordinator.resetForPasscodeWipe()
+        XCTAssertNil(coordinator.currentPlaybackSnapshot)
+        XCTAssertEqual(coordinator.state(forReferencePrimary: "local"), .notDownloaded)
+    }
+
     func testNotDownloadedTapUsesCoordinatorDownloadQueue() {
         let downloader = GalleryFakeVoiceDownloader()
         let player = GalleryFakeVoicePlayer()

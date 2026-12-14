@@ -267,6 +267,22 @@ final class ChatEncryptedAttachmentReceiver {
     private var lastLibraryPrune = Date.distantPast
     private var managedCache: DataStorageFileCache { DataStorageFileCache(directory: cacheDirectory) }
 
+    // Drain queued writes before the cleanup worker removes the cache directory.
+    func cancelForPasscodeWipe() {
+        queue.sync {
+            for work in workByIdentity.values {
+                work.resolution?.cancel()
+                work.task?.cancel()
+            }
+            for work in plainWorkByIdentity.values {
+                work.resolution?.cancel()
+                work.task?.cancel()
+            }
+            workByIdentity.removeAll()
+            plainWorkByIdentity.removeAll()
+        }
+    }
+
     func cacheInventory(completion: @escaping (Result<DataStorageCacheInventory, Error>) -> Void) {
         queue.async {
             let result = Result {
@@ -398,6 +414,7 @@ final class ChatEncryptedAttachmentReceiver {
         let delivery = PlainDelivery(token: token, completion: completion)
         queue.async { [weak self] in
             guard let self, !token.isCancelled else { return }
+            if self === Self.shared && PasscodeWipeCoordinator.shared.isPending { return }
             guard descriptor.state == .plaintext, let url = descriptor.sourceURL, let size = descriptor.originalSize,
                   size >= 0, size <= self.maximumCiphertextBytes, !descriptor.owner.isEmpty,
                   !descriptor.referenceIdentity.isEmpty else {
@@ -504,6 +521,7 @@ final class ChatEncryptedAttachmentReceiver {
         let delivery = Delivery(token: token, completion: completion)
         queue.async { [weak self] in
             guard let self, !token.isCancelled else { return }
+            if self === Self.shared && PasscodeWipeCoordinator.shared.isPending { return }
             guard descriptor.state == .encrypted, let url = descriptor.sourceURL, let size = descriptor.originalSize else { return self.deliver(.failure(.invalidMetadata), to: delivery) }
             guard size <= self.maximumCiphertextBytes - 16 else { return self.deliver(.failure(.tooLarge), to: delivery) }
             if let existing = self.workByIdentity[identity] { existing.subscribers[subscriber] = delivery; return }

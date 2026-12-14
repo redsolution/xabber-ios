@@ -1039,7 +1039,7 @@
           "argumentCount": 0,
           "fallback": "Access revoked",
           "formatSignature": [],
-          "line": 686,
+          "line": 714,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -1053,7 +1053,7 @@
           "argumentCount": 0,
           "fallback": "Access revoked",
           "formatSignature": [],
-          "line": 705,
+          "line": 733,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -31630,6 +31630,20 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
+          "line": 225,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Cancel",
+          "formatSignature": [],
           "line": 241,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+InfoScreenHeaderButtonDelegate.swift",
@@ -32448,7 +32462,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 138,
+          "line": 159,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -33338,7 +33352,7 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 265,
+          "line": 270,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -33436,7 +33450,7 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 99,
+          "line": 109,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -33720,7 +33734,21 @@
           "argumentCount": 0,
           "fallback": "Internal error",
           "formatSignature": [],
-          "line": 358,
+          "line": 281,
+          "origin": "sourceLiteral",
+          "path": "xabber/common/state/ApplicationStateManager.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRetry",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Internal error",
+          "formatSignature": [],
+          "line": 394,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -33755,48 +33783,6 @@
             "app"
           ],
           "symbol": "didGenerateDigitalSignature",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Internal error",
-          "formatSignature": [],
-          "line": 217,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "verifyCurrentPasscode",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Internal error",
-          "formatSignature": [],
-          "line": 239,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "handleVerifiedCurrentPasscode",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Internal error",
-          "formatSignature": [],
-          "line": 278,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "saveNewPasscode",
           "typeSafety": "typed"
         },
         {
@@ -57765,7 +57751,7 @@
           "argumentCount": 0,
           "fallback": "Register Yubikey for account",
           "formatSignature": [],
-          "line": 222,
+          "line": 211,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
           "surfaces": [
@@ -65964,7 +65950,7 @@
               "width": null
             }
           ],
-          "line": 368,
+          "line": 406,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -66016,7 +66002,7 @@
               "width": null
             }
           ],
-          "line": 405,
+          "line": 443,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -66060,7 +66046,7 @@
           "argumentCount": 0,
           "fallback": "Deleting local data",
           "formatSignature": [],
-          "line": 255,
+          "line": 260,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -66074,7 +66060,7 @@
           "argumentCount": 0,
           "fallback": "Deleting local data",
           "formatSignature": [],
-          "line": 294,
+          "line": 301,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -66110,7 +66096,21 @@
           "argumentCount": 0,
           "fallback": "Enter passcode",
           "formatSignature": [],
-          "line": 216,
+          "line": 118,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "setupSubviews",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Enter passcode",
+          "formatSignature": [],
+          "line": 241,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -66124,13 +66124,27 @@
           "argumentCount": 0,
           "fallback": "Enter passcode",
           "formatSignature": [],
-          "line": 404,
+          "line": 442,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "updateDots",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Enter passcode",
+          "formatSignature": [],
+          "line": 317,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "update",
           "typeSafety": "typed"
         }
       ],
@@ -66160,7 +66174,7 @@
           "argumentCount": 0,
           "fallback": "Could not delete local data. Try again.",
           "formatSignature": [],
-          "line": 275,
+          "line": 281,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -66196,7 +66210,7 @@
           "argumentCount": 0,
           "fallback": "Could not open local data. Try again.",
           "formatSignature": [],
-          "line": 285,
+          "line": 291,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -66232,7 +66246,7 @@
           "argumentCount": 0,
           "fallback": "Removing local data…",
           "formatSignature": [],
-          "line": 347,
+          "line": 381,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -66304,13 +66318,13 @@
           "argumentCount": 0,
           "fallback": "Incorrect passcode. Try again.",
           "formatSignature": [],
-          "line": 210,
+          "line": 391,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "verifyCurrentPasscode",
+          "symbol": "submit",
           "typeSafety": "typed"
         }
       ],
@@ -66340,7 +66354,7 @@
           "argumentCount": 0,
           "fallback": "Passcodes did not match. Try again.",
           "formatSignature": [],
-          "line": 276,
+          "line": 302,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -66354,13 +66368,13 @@
           "argumentCount": 0,
           "fallback": "Passcodes did not match. Try again.",
           "formatSignature": [],
-          "line": 41,
+          "line": 352,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "Mode",
+          "symbol": "submit",
           "typeSafety": "typed"
         }
       ],
@@ -66398,7 +66412,7 @@
               "width": null
             }
           ],
-          "line": 251,
+          "line": 277,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "pluralCountArgument": true,
@@ -76782,6 +76796,20 @@
           "argumentCount": 0,
           "fallback": "Unlock application with biometrics",
           "formatSignature": [],
+          "line": 189,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "enableBiometrics",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Unlock application with biometrics",
+          "formatSignature": [],
           "line": 432,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SimpleTableViewController/SimpleTableViewController.swift",
@@ -78335,7 +78363,7 @@
           "argumentCount": 0,
           "fallback": "In regular direct chats, file storage receives encrypted files. The key and image thumbnails are sent in the message.",
           "formatSignature": [],
-          "line": 172,
+          "line": 173,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78371,7 +78399,7 @@
           "argumentCount": 0,
           "fallback": "File encryption",
           "formatSignature": [],
-          "line": 141,
+          "line": 142,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78407,7 +78435,7 @@
           "argumentCount": 0,
           "fallback": "Encrypt files before uploading",
           "formatSignature": [],
-          "line": 295,
+          "line": 275,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78443,7 +78471,7 @@
           "argumentCount": 0,
           "fallback": "A link reading \"paypal.com\" can open any site. When the text of a link is an address and the link goes elsewhere, the confirmation says so.",
           "formatSignature": [],
-          "line": 331,
+          "line": 311,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78479,7 +78507,7 @@
           "argumentCount": 0,
           "fallback": "Warn when a link leads somewhere other than it says",
           "formatSignature": [],
-          "line": 330,
+          "line": 310,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78515,7 +78543,7 @@
           "argumentCount": 0,
           "fallback": "utm_source, fbclid and similar additions tell a site where the link was shared and by whom. They are removed from links you open and links you paste into a message.",
           "formatSignature": [],
-          "line": 322,
+          "line": 302,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78551,7 +78579,7 @@
           "argumentCount": 0,
           "fallback": "Remove tracking from links",
           "formatSignature": [],
-          "line": 321,
+          "line": 301,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78595,7 +78623,7 @@
               "width": null
             }
           ],
-          "line": 153,
+          "line": 154,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78639,7 +78667,7 @@
           "argumentCount": 0,
           "fallback": "Links and files",
           "formatSignature": [],
-          "line": 139,
+          "line": 140,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -78910,7 +78938,7 @@
           "argumentCount": 0,
           "fallback": "Confirm your new passcode",
           "formatSignature": [],
-          "line": 229,
+          "line": 254,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -78924,13 +78952,13 @@
           "argumentCount": 0,
           "fallback": "Confirm your new passcode",
           "formatSignature": [],
-          "line": 161,
+          "line": 319,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "setupUI",
+          "symbol": "update",
           "typeSafety": "typed"
         }
       ],
@@ -78960,27 +78988,13 @@
           "argumentCount": 0,
           "fallback": "Create a passcode to protect your data",
           "formatSignature": [],
-          "line": 225,
+          "line": 250,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "updatePresentation",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Create a passcode to protect your data",
-          "formatSignature": [],
-          "line": 159,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "setupUI",
           "typeSafety": "typed"
         }
       ],
@@ -79010,27 +79024,13 @@
           "argumentCount": 0,
           "fallback": "Enter your current passcode to change it",
           "formatSignature": [],
-          "line": 221,
+          "line": 246,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "updatePresentation",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Enter your current passcode to change it",
-          "formatSignature": [],
-          "line": 163,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "setupUI",
           "typeSafety": "typed"
         }
       ],
@@ -79043,42 +79043,6 @@
       ],
       "formatSignature": [],
       "key": "settings__passcode__enter_current_to_change",
-      "origins": [
-        "sourceLiteral"
-      ],
-      "surfaces": [
-        "app"
-      ]
-    },
-    {
-      "apis": [
-        "text"
-      ],
-      "callsites": [
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Enter your current passcode to turn Passcode Lock off",
-          "formatSignature": [],
-          "line": 165,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "setupUI",
-          "typeSafety": "typed"
-        }
-      ],
-      "english": {
-        "fallbackStatus": "consistent",
-        "value": "Enter your current passcode to turn Passcode Lock off"
-      },
-      "fallbacks": [
-        "Enter your current passcode to turn Passcode Lock off"
-      ],
-      "formatSignature": [],
-      "key": "settings__passcode__enter_current_to_disable",
       "origins": [
         "sourceLiteral"
       ],
@@ -79174,13 +79138,13 @@
           "argumentCount": 0,
           "fallback": "Protect the app with a passcode. If you forget it, you will need to reinstall the app.",
           "formatSignature": [],
-          "line": 278,
+          "line": 95,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "passcodeDatasource",
+          "symbol": "introduction",
           "typeSafety": "typed"
         }
       ],
@@ -79210,7 +79174,7 @@
           "argumentCount": 0,
           "fallback": "A photo from a phone or camera usually records where and when it was taken, the device model and sometimes its serial number. These are removed before the photo is sent. The picture itself is not changed or re-compressed; its orientation and color profile are kept.",
           "formatSignature": [],
-          "line": 161,
+          "line": 162,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79246,7 +79210,7 @@
           "argumentCount": 0,
           "fallback": "JPEG, PNG and WebP photos are cleaned. A motion photo is sent as a still, and an HDR photo in standard range. HEIC and AVIF photos, GIFs and videos are sent as they are.",
           "formatSignature": [],
-          "line": 165,
+          "line": 166,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79282,7 +79246,7 @@
           "argumentCount": 0,
           "fallback": "Photo metadata",
           "formatSignature": [],
-          "line": 137,
+          "line": 138,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79318,7 +79282,7 @@
           "argumentCount": 0,
           "fallback": "Remove location and camera details from photos",
           "formatSignature": [],
-          "line": 210,
+          "line": 214,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79390,7 +79354,7 @@
           "argumentCount": 0,
           "fallback": "your IP address",
           "formatSignature": [],
-          "line": 554,
+          "line": 534,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79426,7 +79390,7 @@
           "argumentCount": 0,
           "fallback": "proxy’s address",
           "formatSignature": [],
-          "line": 544,
+          "line": 524,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79462,7 +79426,7 @@
           "argumentCount": 0,
           "fallback": "your IP",
           "formatSignature": [],
-          "line": 543,
+          "line": 523,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79498,7 +79462,7 @@
           "argumentCount": 0,
           "fallback": "Checking…",
           "formatSignature": [],
-          "line": 398,
+          "line": 378,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79542,7 +79506,7 @@
               "width": null
             }
           ],
-          "line": 190,
+          "line": 191,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79586,7 +79550,7 @@
           "argumentCount": 0,
           "fallback": "The site sees your IP address, and when and how often you opened its media.",
           "formatSignature": [],
-          "line": 522,
+          "line": 502,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79622,7 +79586,7 @@
           "argumentCount": 0,
           "fallback": "Enabled",
           "formatSignature": [],
-          "line": 404,
+          "line": 384,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79658,7 +79622,7 @@
           "argumentCount": 0,
           "fallback": "Messages often carry media hosted on other sites: link previews, pictures, videos, voice and video messages, attached files. Contacts' avatars are media too. Loading any of it directly tells that site your IP address and roughly when you read the message. A privacy proxy shields your IP address from being exposed: it fetches the media for you, so the site only ever sees the proxy.",
           "formatSignature": [],
-          "line": 415,
+          "line": 395,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79694,7 +79658,7 @@
           "argumentCount": 0,
           "fallback": "How it works",
           "formatSignature": [],
-          "line": 434,
+          "line": 414,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79730,7 +79694,7 @@
           "argumentCount": 0,
           "fallback": "Proxy",
           "formatSignature": [],
-          "line": 547,
+          "line": 527,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79766,7 +79730,7 @@
           "argumentCount": 0,
           "fallback": "Other site",
           "formatSignature": [],
-          "line": 558,
+          "line": 538,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79802,7 +79766,7 @@
           "argumentCount": 0,
           "fallback": "You",
           "formatSignature": [],
-          "line": 540,
+          "line": 520,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79838,7 +79802,7 @@
           "argumentCount": 0,
           "fallback": "Not available",
           "formatSignature": [],
-          "line": 400,
+          "line": 380,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79882,7 +79846,7 @@
               "width": null
             }
           ],
-          "line": 184,
+          "line": 185,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79926,7 +79890,7 @@
           "argumentCount": 0,
           "fallback": "Not responding",
           "formatSignature": [],
-          "line": 402,
+          "line": 382,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -79962,7 +79926,7 @@
           "argumentCount": 0,
           "fallback": "Premium is required to enable the privacy proxy.",
           "formatSignature": [],
-          "line": 194,
+          "line": 195,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80006,7 +79970,7 @@
               "width": null
             }
           ],
-          "line": 192,
+          "line": 193,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80050,7 +80014,7 @@
           "argumentCount": 0,
           "fallback": "Without a proxy",
           "formatSignature": [],
-          "line": 516,
+          "line": 496,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80086,7 +80050,7 @@
           "argumentCount": 0,
           "fallback": "The site sees only the proxy. The proxy, named by your server, sees your address instead.",
           "formatSignature": [],
-          "line": 518,
+          "line": 498,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80122,7 +80086,7 @@
           "argumentCount": 0,
           "fallback": "With a privacy proxy",
           "formatSignature": [],
-          "line": 515,
+          "line": 495,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80186,7 +80150,7 @@
           "argumentCount": 0,
           "fallback": "Privacy proxy",
           "formatSignature": [],
-          "line": 145,
+          "line": 146,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80236,7 +80200,7 @@
           "argumentCount": 0,
           "fallback": "Load external media through the privacy proxy",
           "formatSignature": [],
-          "line": 370,
+          "line": 350,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80272,7 +80236,7 @@
           "argumentCount": 0,
           "fallback": "What it does",
           "formatSignature": [],
-          "line": 143,
+          "line": 144,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -80306,15 +80270,735 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Screen lock",
+          "fallback": "Blur Screen on Dismiss",
           "formatSignature": [],
-          "line": 203,
+          "line": 455,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "tableView",
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Blur Screen on Dismiss"
+      },
+      "fallbacks": [
+        "Blur Screen on Dismiss"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__blur",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Disabled",
+          "formatSignature": [],
+          "line": 459,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Disabled"
+      },
+      "fallbacks": [
+        "Disabled"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__disabled",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Choose two different codes.",
+          "formatSignature": [],
+          "line": 468,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Choose two different codes."
+      },
+      "fallbacks": [
+        "Choose two different codes."
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__duplicate",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Turn Passcode On",
+          "formatSignature": [],
+          "line": 454,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Turn Passcode On"
+      },
+      "fallbacks": [
+        "Turn Passcode On"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__enable",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Enter a new passcode",
+          "formatSignature": [],
+          "line": 466,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Enter a new passcode"
+      },
+      "fallbacks": [
+        "Enter a new passcode"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__enter",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Code for Clear All Data",
+          "formatSignature": [],
+          "line": 456,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Code for Clear All Data"
+      },
+      "fallbacks": [
+        "Code for Clear All Data"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__erase",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Unlock with Face ID",
+          "formatSignature": [],
+          "line": 457,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Unlock with Face ID"
+      },
+      "fallbacks": [
+        "Unlock with Face ID"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__face",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "4-Digit Code",
+          "formatSignature": [],
+          "line": 464,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "4-Digit Code"
+      },
+      "fallbacks": [
+        "4-Digit Code"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__four",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "If away for 1 hour",
+          "formatSignature": [],
+          "line": 460,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "If away for 1 hour"
+      },
+      "fallbacks": [
+        "If away for 1 hour"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__hour",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "If away for 5 hours",
+          "formatSignature": [],
+          "line": 461,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "If away for 5 hours"
+      },
+      "fallbacks": [
+        "If away for 5 hours"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__hours",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Five failed attempts will erase all local data.",
+          "formatSignature": [],
+          "line": 470,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Five failed attempts will erase all local data."
+      },
+      "fallbacks": [
+        "Five failed attempts will erase all local data."
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__initial",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Reaching the attempt limit erases all local data.",
+          "formatSignature": [],
+          "line": 471,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Reaching the attempt limit erases all local data."
+      },
+      "fallbacks": [
+        "Reaching the attempt limit erases all local data."
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__limit",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Turn off the data clearing code before changing the format.",
+          "formatSignature": [],
+          "line": 469,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Turn off the data clearing code before changing the format."
+      },
+      "fallbacks": [
+        "Turn off the data clearing code before changing the format."
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__locked",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Off",
+          "formatSignature": [],
+          "line": 453,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Off"
+      },
+      "fallbacks": [
+        "Off"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__off",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "On",
+          "formatSignature": [],
+          "line": 452,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "On"
+      },
+      "fallbacks": [
+        "On"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__on",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Passcode Options",
+          "formatSignature": [],
+          "line": 462,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Passcode Options"
+      },
+      "fallbacks": [
+        "Passcode Options"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__options",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Alphanumeric Password",
+          "formatSignature": [],
+          "line": 465,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Alphanumeric Password"
+      },
+      "fallbacks": [
+        "Alphanumeric Password"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__password",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Enter at least 4 characters",
+          "formatSignature": [],
+          "line": 467,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Enter at least 4 characters"
+      },
+      "fallbacks": [
+        "Enter at least 4 characters"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__password_hint",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "This also disables biometrics and the data clearing code. Your data will be kept.",
+          "formatSignature": [],
+          "line": 473,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "This also disables biometrics and the data clearing code. Your data will be kept."
+      },
+      "fallbacks": [
+        "This also disables biometrics and the data clearing code. Your data will be kept."
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__remove",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "6-Digit Code",
+          "formatSignature": [],
+          "line": 463,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "6-Digit Code"
+      },
+      "fallbacks": [
+        "6-Digit Code"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__six",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Screen lock",
+          "formatSignature": [],
+          "line": 449,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
           "typeSafety": "typed"
         },
         {
@@ -80322,13 +81006,13 @@
           "argumentCount": 0,
           "fallback": "Screen lock",
           "formatSignature": [],
-          "line": 277,
+          "line": 204,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "passcodeDatasource",
+          "symbol": "tableView",
           "typeSafety": "typed"
         }
       ],
@@ -80341,6 +81025,78 @@
       ],
       "formatSignature": [],
       "key": "settings__screen_lock__title",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Unlock with Touch ID",
+          "formatSignature": [],
+          "line": 458,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Unlock with Touch ID"
+      },
+      "fallbacks": [
+        "Unlock with Touch ID"
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__touch",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Entering this code on the lock screen immediately and permanently erases all local data and encryption keys for every account on this device. Server accounts are kept.",
+          "formatSignature": [],
+          "line": 472,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "LockCopy",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Entering this code on the lock screen immediately and permanently erases all local data and encryption keys for every account on this device. Server accounts are kept."
+      },
+      "fallbacks": [
+        "Entering this code on the lock screen immediately and permanently erases all local data and encryption keys for every account on this device. Server accounts are kept."
+      ],
+      "formatSignature": [],
+      "key": "settings__screen_lock__warning",
       "origins": [
         "sourceLiteral"
       ],
@@ -80718,13 +81474,27 @@
           "argumentCount": 0,
           "fallback": "Attempts",
           "formatSignature": [],
-          "line": 285,
+          "line": 79,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "passcodeDatasource",
+          "symbol": "viewWillAppear",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Attempts",
+          "formatSignature": [],
+          "line": 436,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showAttempts",
           "typeSafety": "typed"
         }
       ],
@@ -80754,13 +81524,13 @@
           "argumentCount": 0,
           "fallback": "Auto-Lock",
           "formatSignature": [],
-          "line": 284,
+          "line": 138,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "passcodeDatasource",
+          "symbol": "tableView",
           "typeSafety": "typed"
         },
         {
@@ -80840,13 +81610,13 @@
           "argumentCount": 0,
           "fallback": "Biometrics",
           "formatSignature": [],
-          "line": 130,
+          "line": 121,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "makeButton",
+          "symbol": "setupSubviews",
           "typeSafety": "typed"
         },
         {
@@ -80854,13 +81624,13 @@
           "argumentCount": 0,
           "fallback": "Biometrics",
           "formatSignature": [],
-          "line": 280,
+          "line": 151,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "passcodeDatasource",
+          "symbol": "makeButton",
           "typeSafety": "typed"
         }
       ],
@@ -80890,27 +81660,13 @@
           "argumentCount": 0,
           "fallback": "Change Passcode",
           "formatSignature": [],
-          "line": 150,
+          "line": 450,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "setupUI",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Change Passcode",
-          "formatSignature": [],
-          "line": 279,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "passcodeDatasource",
+          "symbol": "LockCopy",
           "typeSafety": "typed"
         }
       ],
@@ -81098,7 +81854,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock",
           "formatSignature": [],
-          "line": 346,
+          "line": 380,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
@@ -81112,27 +81868,13 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock",
           "formatSignature": [],
-          "line": 357,
+          "line": 393,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PasscodeOrBiometricViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "showBlockedError",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Passcode Lock",
-          "formatSignature": [],
-          "line": 148,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "setupUI",
           "typeSafety": "typed"
         },
         {
@@ -81346,13 +82088,13 @@
           "argumentCount": 0,
           "fallback": "Show attempts left",
           "formatSignature": [],
-          "line": 286,
+          "line": 440,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
+          "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "passcodeDatasource",
+          "symbol": "showAttempts",
           "typeSafety": "typed"
         }
       ],
@@ -81382,27 +82124,13 @@
           "argumentCount": 0,
           "fallback": "Turn Passcode Off",
           "formatSignature": [],
-          "line": 152,
+          "line": 451,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/Passcode/PasscodeViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "setupUI",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Turn Passcode Off",
-          "formatSignature": [],
-          "line": 281,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "passcodeDatasource",
+          "symbol": "LockCopy",
           "typeSafety": "typed"
         }
       ],
@@ -81432,7 +82160,7 @@
           "argumentCount": 0,
           "fallback": "YubiKey signature",
           "formatSignature": [],
-          "line": 232,
+          "line": 236,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -81468,7 +82196,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock is unavailable",
           "formatSignature": [],
-          "line": 271,
+          "line": 268,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SecuritySettingsViewController.swift",
           "surfaces": [
@@ -81482,7 +82210,7 @@
           "argumentCount": 0,
           "fallback": "Passcode Lock is unavailable",
           "formatSignature": [],
-          "line": 177,
+          "line": 166,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
           "surfaces": [
@@ -91365,7 +92093,7 @@
           "argumentCount": 0,
           "fallback": "Audio file is unavailable",
           "formatSignature": [],
-          "line": 536,
+          "line": 551,
           "origin": "sourceLiteral",
           "path": "xabber/common/audio_manager/VoiceMessagePlaybackCoordinator.swift",
           "surfaces": [
@@ -97934,6 +98662,10 @@
     },
     {
       "classification": "reviewCandidate",
+      "key": "settings__passcode__enter_current_to_disable"
+    },
+    {
+      "classification": "reviewCandidate",
       "key": "settings__section_appearance__background__button_update"
     },
     {
@@ -101799,10 +102531,10 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1975,
+    "activeKeys": 1996,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3530,
-    "catalogOnlyKeys": 1555,
+    "catalogKeys": 3552,
+    "catalogOnlyKeys": 1556,
     "computedFallbacks": 12,
     "directLookups": 0,
     "domainReservedKeys": 9,

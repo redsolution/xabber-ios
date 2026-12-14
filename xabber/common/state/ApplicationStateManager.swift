@@ -229,6 +229,10 @@ struct PasscodeAccountStoreRecoveryPolicy {
 }
 
 final class PasscodeWipeBlockingViewController: UIViewController {
+    // The requested status is identical in every UI language, including after a retry.
+    static let connectionStatus = "connecting to server"
+    var special = false
+    private let spinner = UIActivityIndicatorView(style: .medium)
     var onRetry: (() -> Void)?
 
     private let messageLabel = UILabel()
@@ -239,7 +243,7 @@ final class PasscodeWipeBlockingViewController: UIViewController {
         view.backgroundColor = .systemBackground
         view.accessibilityIdentifier = "passcode.wipeBlockingScreen"
 
-        let stack = UIStackView(arrangedSubviews: [messageLabel, retryButton])
+        let stack = UIStackView(arrangedSubviews: [spinner, messageLabel, retryButton])
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 24
@@ -252,7 +256,8 @@ final class PasscodeWipeBlockingViewController: UIViewController {
             stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24)
         ])
 
-        messageLabel.text = L10n.text(
+        if special { spinner.startAnimating() }
+        messageLabel.text = special ? PasscodeWipeBlockingViewController.connectionStatus : L10n.text(
             "passcode__content__deleting_local_data",
             fallback: "Deleting local data"
         )
@@ -272,7 +277,8 @@ final class PasscodeWipeBlockingViewController: UIViewController {
 
     func showRetry() {
         loadViewIfNeeded()
-        messageLabel.text = L10n.text(
+        spinner.stopAnimating()
+        messageLabel.text = special ? L10n.text("common__error__internal", fallback: "Internal error") : L10n.text(
             "passcode__content__local_data_deletion_failed",
             fallback: "Could not delete local data. Try again."
         )
@@ -291,7 +297,8 @@ final class PasscodeWipeBlockingViewController: UIViewController {
 
     @objc private func retryTapped() {
         retryButton.isHidden = true
-        messageLabel.text = L10n.text(
+        if special { spinner.startAnimating() }
+        messageLabel.text = special ? PasscodeWipeBlockingViewController.connectionStatus : L10n.text(
             "passcode__content__deleting_local_data",
             fallback: "Deleting local data"
         )
@@ -355,6 +362,24 @@ final class PasscodeLockCoordinator {
         neutralRoot.view.backgroundColor = .systemBackground
         neutralRoot.view.isOpaque = true
         neutralRoot.view.accessibilityIdentifier = "passcode.neutralRoot"
+        // A protected scene must never use chat pixels as its blur source.
+        if ScreenLockPreferences.blurEnabled && !UIAccessibility.isReduceTransparencyEnabled {
+            let symbol = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
+            symbol.translatesAutoresizingMaskIntoConstraints = false
+            symbol.tintColor = .systemBlue
+            symbol.contentMode = .scaleAspectFit
+            neutralRoot.view.addSubview(symbol)
+            NSLayoutConstraint.activate([
+                symbol.centerXAnchor.constraint(equalTo: neutralRoot.view.centerXAnchor),
+                symbol.centerYAnchor.constraint(equalTo: neutralRoot.view.centerYAnchor),
+                symbol.widthAnchor.constraint(equalToConstant: 128),
+                symbol.heightAnchor.constraint(equalToConstant: 128)
+            ])
+            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+            blur.frame = neutralRoot.view.bounds
+            blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            neutralRoot.view.addSubview(blur)
+        }
 
         detachedRootViewController = window.rootViewController
         mainWindow = window
@@ -414,6 +439,7 @@ final class PasscodeLockCoordinator {
 
     @discardableResult
     func showWipeBlocker(
+        special: Bool = false,
         mainWindow requestedWindow: UIWindow? = nil,
         onRetry: @escaping () -> Void
     ) -> Bool {
@@ -424,6 +450,7 @@ final class PasscodeLockCoordinator {
         detachedRootViewController = nil
         accountStoreBlockerActive = false
         let blocker = PasscodeWipeBlockingViewController()
+        blocker.special = special
         blocker.onRetry = onRetry
         let window = lockWindow ?? UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
@@ -535,6 +562,7 @@ class ApplicationStateManager: NSObject {
     private var didEnterBackgroundSinceActivation = false
     private var accountStoreResumeRequiresPIN = false
     private var wipeInProgress = false
+    private var specialWipe = false
     private var didPrepare = false
     var isPincodeShowed: Bool = false
     var isSubscribtionsShowed: Bool = false
@@ -1123,7 +1151,8 @@ class ApplicationStateManager: NSObject {
 
     private func showWipeScreen(shouldBegin: Bool) {
         appState = .locked
-        let didShow = PasscodeLockCoordinator.shared.showWipeBlocker { [weak self] in
+        specialWipe = specialWipe || PasscodeWipeCoordinator.shared.isSpecial
+        let didShow = PasscodeLockCoordinator.shared.showWipeBlocker(special: specialWipe) { [weak self] in
             self?.resumeWipe()
         }
         isPincodeShowed = didShow
@@ -1135,6 +1164,7 @@ class ApplicationStateManager: NSObject {
                 guard let self else { return }
                 self.wipeInProgress = false
                 if success {
+                    self.specialWipe = false
                     self.appState = .unsecure
                     self.isPincodeShowed = false
                     self.accountStoreResumeRequiresPIN = false
@@ -1158,7 +1188,7 @@ class ApplicationStateManager: NSObject {
             }
         }
         if shouldBegin {
-            if !PasscodeWipeCoordinator.shared.beginWipe(completion: completion) {
+            if !PasscodeWipeCoordinator.shared.beginWipe(special: specialWipe, completion: completion) {
                 wipeInProgress = false
                 PasscodeLockCoordinator.shared.showWipeRetry()
             }
@@ -1167,10 +1197,21 @@ class ApplicationStateManager: NSObject {
         }
     }
 
-    public final func beginTerminalWipe() {
+    public final func beginTerminalWipe(special: Bool = false) {
         if !Thread.isMainThread {
-            DispatchQueue.main.async { [weak self] in self?.beginTerminalWipe() }
+            DispatchQueue.main.async { [weak self] in self?.beginTerminalWipe(special: special) }
             return
+        }
+        specialWipe = special
+        // Persist intent even if the submitting scene disconnected during verification.
+        if special {
+            do {
+                try PasscodeWipeMarkerStore.live().markPending(special: true)
+                showWipeScreen(shouldBegin: false)
+                return
+            } catch {
+                // beginWipe retries the write and keeps the opaque retry UI on failure.
+            }
         }
         showWipeScreen(shouldBegin: true)
     }

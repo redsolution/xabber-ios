@@ -341,6 +341,15 @@ final class ChatEncryptedAttachmentReceiverTests: XCTestCase {
         wait(for: [done], timeout: 3)
         XCTAssertEqual(EncryptedAttachmentURLProtocol.requestCount, 1)
     }
+    func testWipeStopsPendingAttachmentBeforeCacheWrite() {
+        let delivered = expectation(description: "Old account completion")
+        delivered.isInverted = true
+        tasks.append(receiver.receive(descriptor()) { _ in delivered.fulfill() })
+        receiver.cancelForPasscodeWipe()
+        wait(for: [delivered], timeout: 0.15)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
     func testCancelledConsumerCannotReceiveLatePlaintext() {
         let cancelled = expectation(description: "Cancelled consumer must not publish"); cancelled.isInverted = true
         let task = receiver.receive(descriptor()) { _ in cancelled.fulfill() }
@@ -475,7 +484,7 @@ final class ChatEncryptedAttachmentReceiverTests: XCTestCase {
         let configuration = realm.configuration, primary = reference.primary
         let newIV = Data(repeating: 9, count: 16).base64EncodedString()
         let done = DispatchSemaphore(value: 0), result = BackgroundWriteResult()
-        Thread {
+        let writer = Thread {
             autoreleasepool {
                 do {
                     let background = try Realm(configuration: configuration)
@@ -484,7 +493,9 @@ final class ChatEncryptedAttachmentReceiverTests: XCTestCase {
                 } catch { result.record(error) }
             }
             done.signal()
-        }.start()
+        }
+        writer.qualityOfService = .userInteractive
+        writer.start()
         XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
         try result.rethrowError()
         XCTAssertEqual(reference.metadata?["iv"] as? String, iv, "Precondition: the main read version remains stale")

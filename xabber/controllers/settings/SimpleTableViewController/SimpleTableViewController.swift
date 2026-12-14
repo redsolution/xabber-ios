@@ -27,7 +27,7 @@ import XMPPFramework.XMPPJID
 import LocalAuthentication
 
 enum PasscodeSettingsOptionLocalization {
-    static let autoLockSeconds = [0, 60, 120, 300, 600]
+    static let autoLockSeconds = [0, 60, 300, 3600, 18000]
     static let attemptLimits = [0, 1, 2, 3, 4, 5]
     static let displayedAttemptOffsets = [0, 1, 2, 3, 4, 5, 10]
 

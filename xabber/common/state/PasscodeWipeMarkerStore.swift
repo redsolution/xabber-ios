@@ -10,6 +10,7 @@ final class PasscodeWipeMarkerStore {
         let version: Int
         let pending: Bool
         let generation: String
+        var special: Bool? = nil
 
         static let initial = State(
             version: 1,
@@ -124,8 +125,14 @@ final class PasscodeWipeMarkerStore {
         }
     }
 
-    func markPending() throws {
-        try writeState(State(version: 1, pending: true, generation: UUID().uuidString))
+    func isSpecial() throws -> Bool {
+        let state = try readState()
+        return state.pending && state.special == true
+    }
+
+    func markPending(special: Bool = false) throws {
+        guard try !readPending() else { return }
+        try writeState(State(version: 1, pending: true, generation: UUID().uuidString, special: special))
     }
 
     private func writeState(_ state: State) throws {

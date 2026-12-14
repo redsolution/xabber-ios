@@ -361,6 +361,21 @@ final class VoiceMessagePlaybackCoordinator {
         return newTime
     }
 
+    func resetForPasscodeWipe() {
+        activeDownloadGeneration = nil
+        activeDownloadPrimary = nil
+        activeDownloadTask?.cancel()
+        activeDownloadTask = nil
+        downloadQueue.removeAll()
+        observers.removeAll()
+        stopPlayback()
+        visibleVoiceMessagesInPlaybackOrder.removeAll()
+        descriptors.removeAll()
+        states.removeAll()
+        playbackPositions.removeAll()
+        routes.removeAll()
+    }
+
     func stopPlayback() {
         guard let primary = currentPlaybackPrimary else { return }
         playbackTimer?.invalidate()

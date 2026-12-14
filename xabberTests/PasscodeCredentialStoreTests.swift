@@ -48,6 +48,31 @@ final class PasscodeCredentialStoreTests: XCTestCase {
         PasscodeCredentialStore(secrets: secrets, marker: marker, legacyAttemptLimit: { legacyLimit })
     }
 
+
+    func testSpecialCodeOnlyTriggersAtUnlockAndPreservesLastAttempt() throws {
+        let store = makeStore()
+        try store.enroll("1234", attempts: 2, format: .four)
+        XCTAssertThrowsError(try store.setEraseCode("1234"))
+        try store.setEraseCode("4321")
+        XCTAssertThrowsError(try store.enroll("4321", format: .four))
+        XCTAssertEqual(try store.verify("4321"), .incorrect(remaining: 1))
+        XCTAssertEqual(try store.verify("4321", unlocking: true), .erase)
+        XCTAssertEqual(try store.remainingAttempts(), 1)
+        XCTAssertEqual(try store.verify("1234"), .matched)
+        try store.setEraseCode(nil)
+        XCTAssertFalse(try store.hasEraseCode())
+    }
+
+    func testPasswordPairSurvivesPrimaryChange() throws {
+        let store = makeStore()
+        try store.enroll("alpha1", attempts: nil, format: .password)
+        try store.setEraseCode("beta22")
+        try store.enroll("gamma3", attempts: nil, format: .password)
+        XCTAssertEqual(try store.verify("beta22", unlocking: true), .erase)
+        XCTAssertEqual(try store.verify("gamma3"), .matched)
+        XCTAssertNil(try store.remainingAttempts())
+    }
+
     func testEnrollmentStoresVerifierWithoutPlaintextAndVerifiesPIN() throws {
         let secrets = MemorySecrets()
         let marker = MemoryMarker()
