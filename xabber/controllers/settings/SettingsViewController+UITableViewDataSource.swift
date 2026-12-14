@@ -57,7 +57,8 @@ extension SettingsViewController: UITableViewDataSource {
                            username: item.username,
                            status: item.resource?.status ?? .offline,
                            statusText: item.statusMessage,
-                           enabled: item.enabled)
+                           enabled: item.enabled,
+                           avatarUrl: item.avatarUrl)
             return cell
         case .session:
             guard let item = datasource[indexPath.section].childs.first else {
