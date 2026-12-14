@@ -42713,6 +42713,31 @@ final class CloudStorageQuotaRefreshTests: XCTestCase {
         XCTAssertEqual(fakeClient.uploadContexts, ["avatar"])
     }
 
+    func testOwnAvatarUploadStoresOriginalURLWhenThumbnailIsPresent() throws {
+        let realm = try WRealm.safe()
+        let account = AccountStorageItem()
+        account.jid = owner
+        try realm.write { realm.add(account) }
+        fakeClient.uploadResponses = [.response(statusCode: 200, value: [
+            "file": "https://gallery.example/original.png",
+            "hash": "avatar-hash",
+            "name": "avatar.png",
+            "quota": 3000,
+            "used": 128,
+            "size": 128,
+            "thumbnails": [["url": "https://gallery.example/avatar-512.webp", "width": 512, "height": 512]]
+        ])]
+        let manager = AvatarUploadManager(withOwner: owner)
+        let uploaded = expectation(description: "avatar upload")
+        manager.setAvatar(image: testImage(), successCallback: { uploaded.fulfill() }, failureCallback: { status, error in
+            XCTFail("Avatar upload failed: \(status) \(error)")
+        })
+        wait(for: [uploaded], timeout: 1)
+
+        XCTAssertEqual(account.avatarMaxUrl, "https://gallery.example/original.png")
+        XCTAssertEqual(account.avatarUrl, "https://gallery.example/original.png")
+    }
+
     func testAvatarUploadAcceptsUnifiedFilesUploadThumbnailResponse() {
         fakeClient.uploadResponses = [.response(statusCode: 200, value: [
             "file": "https://gallery.example/avatar",

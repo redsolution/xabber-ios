@@ -285,14 +285,16 @@ class XmppAvatarManager: AbstractXMPPManager {
                     }
                 }
                 if jid == self.owner {
+                    // The original may remain available even when generated thumbnails are gone.
+                    let accountAvatarURL = url.isEmpty ? maxUrl : url
                     if let instance = realm.object(ofType: AccountStorageItem.self, forPrimaryKey: self.owner) {
                         if instance.oldschoolAvatarKey == id,
-                           instance.avatarMaxUrl == maxUrl,
+                           instance.avatarMaxUrl == accountAvatarURL,
                            instance.avatarMinUrl == minUrl {
                             return true
                         }
                         if instance.oldschoolAvatarKey != id
-                            || instance.avatarMaxUrl != maxUrl
+                            || instance.avatarMaxUrl != accountAvatarURL
                             || instance.avatarMinUrl != minUrl {
                             DefaultAvatarManager.shared.invalidatePushAvatarSnapshot(
                                 owner: self.owner,
@@ -300,7 +302,7 @@ class XmppAvatarManager: AbstractXMPPManager {
                             )
                         }
                         try realm.write {
-                            instance.avatarMaxUrl = maxUrl
+                            instance.avatarMaxUrl = accountAvatarURL
                             instance.avatarMinUrl = minUrl
                             instance.oldschoolAvatarKey = id
                             instance.avatarUpdatedTS = Date().timeIntervalSince1970

@@ -54,6 +54,28 @@ final class RedmineIssue51338Tests: XCTestCase {
         XCTAssertEqual(realm.objects(RosterStorageItem.self).filter("jid == %@", contact).count, 2)
     }
 
+    func testOwnMetadataRestoresOriginalURLInsteadOfUnavailableThumbnail() throws {
+        let realm = try WRealm.safe()
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.oldschoolAvatarKey = avatarID
+        account.avatarMaxUrl = largeURL
+        account.avatarMinUrl = smallURL
+        try realm.write { realm.add(account) }
+        let manager = XmppAvatarManager(withOwner: owner)
+        let metadata = try publishedMetadata(thumbnails: [(smallURL, 128), (largeURL, 512)])
+        let item = try XCTUnwrap(metadata.element(forName: "event", xmlns: "http://jabber.org/protocol/pubsub#event")?
+            .element(forName: "items")?.element(forName: "item"))
+
+        XCTAssertTrue(manager.readFromPubSubMetadata(jid: owner, pubsub: item))
+        XCTAssertEqual(account.avatarMaxUrl, originalURL)
+        XCTAssertEqual(account.avatarUrl, originalURL)
+        XCTAssertEqual(account.avatarMinUrl, smallURL)
+        let timestamp = account.avatarUpdatedTS
+        XCTAssertTrue(manager.readFromPubSubMetadata(jid: owner, pubsub: item))
+        XCTAssertEqual(account.avatarUpdatedTS, timestamp)
+    }
+
     func testMetadataWithoutThumbnailsUsesOriginalAvatarURL() throws {
         let realm = try WRealm.safe()
         let roster = makeRoster(owner: owner, legacyAvatar: "old-avatar")

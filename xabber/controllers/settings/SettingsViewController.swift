@@ -705,6 +705,12 @@ class SettingsViewController: BaseViewController {
                 ])
 
             self.load()
+            // Refresh once per appearance so existing accounts recover the original URL
+            // even when a previously stored thumbnail is no longer available.
+            self.accounts?.filter { $0.enabled }.forEach { account in
+                AccountManager.shared.find(for: account.jid)?.avatarManager
+                    .enqueuePubSubItemRequest(node: .metadata, jid: account.jid, by: "")
+            }
             updateCloudStorageQuota(
                 from: realm.object(ofType: AccountQuotaStorageItem.self, forPrimaryKey: self.jid),
                 reloadRow: false
