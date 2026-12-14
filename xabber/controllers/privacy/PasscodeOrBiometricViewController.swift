@@ -275,12 +275,12 @@ final class PasscodeOrBiometricViewController: SimpleBaseViewController {
                 beginTerminalWipe()
                 return
             }
-            let showAttempts = SettingManager.shared.get(bool: SettingsViewController.Datasource.Keys.showAttempts.rawValue)
-            subtitleLabel.text = showAttempts ? L10n.plural(
-                "passcode_or_biometric__text__value_attempts_left",
-                count: remaining,
-                fallback: "%lld attempts left"
-            ) : ""
+            let displayed = ScreenLockPreferences.displayedRemaining(remaining,
+                show: ScreenLockPreferences.showsAttempts, offset: ScreenLockPreferences.displayedAttemptOffset)
+            subtitleLabel.text = displayed.map { count in
+                L10n.plural("passcode_or_biometric__text__value_attempts_left",
+                            count: count, fallback: "%lld attempts left")
+            } ?? ""
         } catch {
             showBlockedError()
         }

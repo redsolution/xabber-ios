@@ -107230,6 +107230,90 @@
         }
       }
     },
+    "settings__screen_lock__offset": {
+      "comment": "Screen Lock settings. The offset only affects the displayed count.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "محاولات إضافية معروضة"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extra attempts shown"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Intentos extra mostrados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Essais en plus affichés"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить к счётчику"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "额外显示的尝试次数"
+          }
+        }
+      }
+    },
+    "settings__screen_lock__offset_hint": {
+      "comment": "Screen Lock settings. The offset only affects the displayed count.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يتغير العدد المعروض فقط. تُمسح جميع البيانات المحلية عند بلوغ الحد الفعلي للمحاولات."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only the displayed count changes. All local data is erased at the actual attempt limit."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo cambia el número mostrado. Al alcanzar el límite real de intentos, se borran todos los datos locales."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seul le nombre affiché change. Toutes les données locales sont effacées à la limite réelle d’essais."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Меняется только число на экране. При исчерпании реальных попыток все локальные данные будут удалены."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅更改显示的次数。达到实际尝试上限时，所有本地数据都会被清除。"
+          }
+        }
+      }
+    },
     "settings__screen_lock__on": {
       "extractionState": "manual",
       "localizations": {

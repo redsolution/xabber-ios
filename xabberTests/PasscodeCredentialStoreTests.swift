@@ -94,6 +94,27 @@ final class PasscodeCredentialStoreTests: XCTestCase {
         XCTAssertEqual(try store.verify("012345"), .matched)
     }
 
+    func testDisplayedAttemptsDoNotExtendTheRealBudget() throws {
+        let store = makeStore()
+        try store.enroll("012345", attempts: 2)
+        func displayed(_ offset: Int, show: Bool = true) throws -> Int? {
+            ScreenLockPreferences.displayedRemaining(try store.remainingAttempts(), show: show, offset: offset)
+        }
+
+        XCTAssertEqual(try displayed(0), 2)
+        XCTAssertEqual(try displayed(3), 5)
+        XCTAssertNil(try displayed(3, show: false))
+        XCTAssertEqual(try displayed(-1), 2)
+        XCTAssertEqual(try displayed(99), 2)
+        XCTAssertNil(ScreenLockPreferences.displayedRemaining(nil, show: true, offset: 3))
+        XCTAssertEqual(try store.verify("000000"), .incorrect(remaining: 1))
+        XCTAssertEqual(try displayed(3), 4)
+        XCTAssertEqual(try displayed(10), 11)
+        XCTAssertEqual(try store.verify("000000"), .exhausted)
+        XCTAssertNil(try displayed(3))
+        XCTAssertEqual(try store.remainingAttempts(), 0)
+    }
+
     func testSharedBudgetExhaustsOnFinalWrongPINAndNeverResetsAtZero() throws {
         let store = makeStore()
         try store.enroll("012345", attempts: 2)

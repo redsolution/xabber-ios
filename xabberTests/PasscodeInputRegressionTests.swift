@@ -58,8 +58,8 @@ extension PasscodeInputRegressionTests {
     func testScreenLockRowsAndBiometricAvailability() {
         XCTAssertEqual(ScreenLockViewController.rows(enabled: false, biometric: true), [[.enable], [.blur]])
         XCTAssertEqual(ScreenLockViewController.rows(enabled: true, biometric: false),
-                       [[.disable, .change], [.timer, .attempts, .showAttempts, .blur, .erase]])
+                       [[.disable, .change], [.timer, .attempts, .showAttempts, .displayedAttempts, .blur, .erase]])
         XCTAssertEqual(ScreenLockViewController.rows(enabled: true, biometric: true),
-                       [[.disable, .change], [.timer, .attempts, .showAttempts, .biometric, .blur, .erase]])
+                       [[.disable, .change], [.timer, .attempts, .showAttempts, .displayedAttempts, .biometric, .blur, .erase]])
     }
 }

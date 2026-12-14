@@ -22,8 +22,34 @@ import UIKit
 import LocalAuthentication
 
 enum ScreenLockPreferences {
+    private static func validOffset(_ value: Int) -> Int {
+        PasscodeSettingsOptionLocalization.displayedAttemptOffsets.contains(value) ? value : 0
+    }
+
+    static var displayedAttemptOffset: Int {
+        get {
+            validOffset(SettingManager.shared.getInt(for: "", scope: .security,
+                key: SettingsViewController.Datasource.Keys.displayedAttempts.rawValue))
+        }
+        set {
+            SettingManager.shared.saveItem(for: "", scope: .security,
+                key: SettingsViewController.Datasource.Keys.displayedAttempts.rawValue, value: validOffset(newValue))
+        }
+    }
+
+    static var showsAttempts: Bool {
+        SettingManager.shared.get(bool: SettingsViewController.Datasource.Keys.showAttempts.rawValue)
+    }
+
+    static func displayedRemaining(_ remaining: Int?, show: Bool, offset: Int) -> Int? {
+        guard show, let remaining, remaining > 0 else { return nil }
+        let (count, overflow) = remaining.addingReportingOverflow(validOffset(offset))
+        return overflow ? remaining : count
+    }
+
     static func prepareEnrollment() {
         // Stage a finite period before the verifier can commit, including interrupted enrollment.
+        displayedAttemptOffset = 0
         ScreenLockPreferences.period = 3600
         ScreenLockPreferences.biometrics = false
         typealias Keys = SettingsViewController.Datasource.Keys
@@ -51,10 +77,12 @@ enum ScreenLockPreferences {
 }
 
 final class ScreenLockViewController: UITableViewController {
-    enum Row: String { case enable, disable, change, timer, attempts, showAttempts, biometric, blur, erase }
+    enum Row: String { case enable, disable, change, timer, attempts, showAttempts, displayedAttempts, biometric, blur, erase }
     static func rows(enabled: Bool, biometric: Bool, required: Bool = false) -> [[Row]] {
         guard enabled else { return [[.enable], [.blur]] }
-        return [required ? [.change] : [.disable, .change], biometric ? [.timer, .attempts, .showAttempts, .biometric, .blur, .erase] : [.timer, .attempts, .showAttempts, .blur, .erase]]
+        var options: [Row] = [.timer, .attempts, .showAttempts, .displayedAttempts]
+        if biometric { options.append(.biometric) }
+        return [required ? [.change] : [.disable, .change], options + [.blur, .erase]]
     }
 
     static func status(_ on: Bool) -> String {
@@ -128,6 +156,10 @@ final class ScreenLockViewController: UITableViewController {
     override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections[section].count }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == 1, attemptLimit != nil, ScreenLockPreferences.showsAttempts,
+           ScreenLockPreferences.displayedAttemptOffset > 0 {
+            return L10n.text("settings__screen_lock__offset_hint", fallback: "Only the displayed count changes. All local data is erased at the actual attempt limit.")
+        }
         guard section == 0 else { return nil }
         return showIntro || sections[0].first == .enable ? LockCopy.initial : LockCopy.limit
     }
@@ -161,7 +193,7 @@ final class ScreenLockViewController: UITableViewController {
             cell.textLabel?.text = L10n.text("settings__title__show_attempts_left", fallback: "Show attempts left")
             let toggle = UISwitch()
             toggle.accessibilityIdentifier = "settings.screenLock.showAttempts.switch"
-            toggle.isOn = SettingManager.shared.get(bool: SettingsViewController.Datasource.Keys.showAttempts.rawValue)
+            toggle.isOn = ScreenLockPreferences.showsAttempts
             toggle.addAction(UIAction { [weak self, weak toggle] _ in
                 guard let toggle else { return }
                 let requested = toggle.isOn
@@ -170,6 +202,17 @@ final class ScreenLockViewController: UITableViewController {
             }, for: .valueChanged)
             cell.accessoryView = toggle
             cell.selectionStyle = .none
+        case .displayedAttempts:
+            cell.textLabel?.text = L10n.text("settings__screen_lock__offset", fallback: "Extra attempts shown")
+            configureMenu(cell, values: PasscodeSettingsOptionLocalization.displayedAttemptOffsets,
+                          current: ScreenLockPreferences.displayedAttemptOffset, title: {
+                PasscodeSettingsOptionLocalization.displayedAttemptOffsetTitle(offset: $0, localizer: LocalizationRuntime.shared.service)
+            }) { [weak self] offset in
+                self?.open(.verifyCurrent(.displayedAttempts(offset)))
+            }
+            let enabled = attemptLimit != nil && ScreenLockPreferences.showsAttempts
+            cell.textLabel?.isEnabled = enabled
+            (cell.accessoryView as? UIButton)?.isEnabled = enabled
         case .biometric, .blur:
             let blur = row == .blur
             cell.textLabel?.text = blur ? LockCopy.blur : (biometricType == .faceID ? LockCopy.face : LockCopy.touch)
@@ -264,7 +307,7 @@ final class ScreenLockViewController: UITableViewController {
 }
 
 final class PasscodeViewController: UIViewController {
-    enum VerifiedAction: Equatable { case change, remove, setErase, removeErase, attempts(Int), showAttempts(Bool) }
+    enum VerifiedAction: Equatable { case change, remove, setErase, removeErase, attempts(Int), showAttempts(Bool), displayedAttempts(Int) }
     enum Mode { case createNew, verifyCurrent(VerifiedAction) }
     private let store = PasscodeCredentialStore.shared
     private let digits = PasscodeEdtitView()
@@ -454,6 +497,8 @@ final class PasscodeViewController: UIViewController {
                     try store.setAttemptLimit(limit == 0 ? nil : limit)
                     SettingManager.shared.saveItem(for: "", scope: .security,
                         key: SettingsViewController.Datasource.Keys.passcodeAttempts.rawValue, value: limit)
+                case .displayedAttempts(let offset):
+                    ScreenLockPreferences.displayedAttemptOffset = offset
                 case .showAttempts(let enabled):
                     SettingManager.shared.saveItem(key: SettingsViewController.Datasource.Keys.showAttempts.rawValue, bool: enabled)
                 case nil: return
