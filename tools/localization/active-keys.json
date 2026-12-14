@@ -1039,7 +1039,7 @@
           "argumentCount": 0,
           "fallback": "Access revoked",
           "formatSignature": [],
-          "line": 704,
+          "line": 747,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -1053,7 +1053,7 @@
           "argumentCount": 0,
           "fallback": "Access revoked",
           "formatSignature": [],
-          "line": 723,
+          "line": 766,
           "origin": "sourceLiteral",
           "path": "xabber/common/state/ApplicationStateManager.swift",
           "surfaces": [
@@ -15181,7 +15181,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 4834,
+          "line": 4819,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -18457,7 +18457,7 @@
           "argumentCount": 0,
           "fallback": "Back",
           "formatSignature": [],
-          "line": 2763,
+          "line": 2748,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -23285,7 +23285,7 @@
           "argumentCount": 0,
           "fallback": "Voice message",
           "formatSignature": [],
-          "line": 958,
+          "line": 928,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -23299,7 +23299,7 @@
           "argumentCount": 0,
           "fallback": "Voice message",
           "formatSignature": [],
-          "line": 959,
+          "line": 929,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -23441,7 +23441,7 @@
           "argumentCount": 0,
           "fallback": "Encrypted message",
           "formatSignature": [],
-          "line": 4734,
+          "line": 4719,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -23505,7 +23505,7 @@
           "argumentCount": 0,
           "fallback": "Message",
           "formatSignature": [],
-          "line": 4736,
+          "line": 4721,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -24019,7 +24019,7 @@
           "argumentCount": 0,
           "fallback": "Forwarded message",
           "formatSignature": [],
-          "line": 4803,
+          "line": 4788,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -24758,7 +24758,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 4668,
+          "line": 4653,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -57787,7 +57787,7 @@
           "argumentCount": 0,
           "fallback": "Close voice player",
           "formatSignature": [],
-          "line": 916,
+          "line": 886,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -57823,7 +57823,7 @@
           "argumentCount": 0,
           "fallback": "Play or pause voice message",
           "formatSignature": [],
-          "line": 864,
+          "line": 834,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -57859,7 +57859,7 @@
           "argumentCount": 0,
           "fallback": "Unread chats filter",
           "formatSignature": [],
-          "line": 1949,
+          "line": 1919,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -58655,7 +58655,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 1851,
+          "line": 1821,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -58669,7 +58669,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 1946,
+          "line": 1916,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -58683,7 +58683,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 6409,
+          "line": 6397,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -70384,7 +70384,7 @@
               "width": null
             }
           ],
-          "line": 1398,
+          "line": 1368,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -73120,7 +73120,7 @@
           "argumentCount": 0,
           "fallback": "Saved messages",
           "formatSignature": [],
-          "line": 1172,
+          "line": 1142,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -73170,7 +73170,7 @@
           "argumentCount": 0,
           "fallback": "Save messages here",
           "formatSignature": [],
-          "line": 1177,
+          "line": 1147,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -87775,7 +87775,7 @@
           "argumentCount": 0,
           "fallback": "Chats",
           "formatSignature": [],
-          "line": 3311,
+          "line": 3296,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [

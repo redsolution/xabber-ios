@@ -678,6 +678,44 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(cell.backgroundColor, .systemBackground)
     }
 
+    func testPINWindowWaitsForVisibleChatInsteadOfStartupSkeleton() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let prior = scene.windows.first(where: \.isKeyWindow)
+        let main = UIWindow(windowScene: scene)
+        let lock = PasscodeLockCoordinator()
+        main.rootViewController = UIViewController()
+        main.makeKeyAndVisible()
+        defer {
+            lock.sceneDidDisconnect(mainWindow: main)
+            main.isHidden = true
+            prior?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(lock.show(animated: false, mainWindow: main, onUnlock: {}))
+        let pin = try XCTUnwrap(lock.visibleWindow)
+        let chats = LastChatsViewController()
+        let rows = [makeDatasource(jid: "romeo@example.com")]
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
+        lock.revealAfterUnlock {
+            let tabs = XabberTabBarViewController()
+            tabs.viewControllers = [UINavigationController(rootViewController: chats),
+                                    UIViewController(), UIViewController(), UIViewController(), UIViewController()]
+            main.rootViewController = MinimizedBotAppRootContainer(content: tabs)
+            main.layoutIfNeeded()
+            chats.setDatasource(rows, sections: sections, showsSkeleton: true)
+            chats.tableView.reloadData()
+            chats.tableView.layoutIfNeeded()
+        }
+        XCTAssertFalse(chats.tableView.visibleCells.isEmpty)
+        XCTAssertFalse(pin.isHidden)
+        chats.setDatasource(rows, sections: sections, showsSkeleton: false)
+        XCTAssertFalse(pin.isHidden)
+        chats.tableView.reloadData()
+        chats.tableView.layoutIfNeeded()
+        XCTAssertTrue(chats.tableView.visibleCells.first is ChatListTableViewCell)
+        XCTAssertTrue(pin.isHidden)
+    }
+
     func testSwitchingChatsUpdatesBothHighlightsWhileResponsivenessGateIsActive() throws {
         let controller = LastChatsViewController()
         let first = makeDatasource(jid: "first@example.com")

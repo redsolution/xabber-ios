@@ -4,32 +4,56 @@ import XCTest
 
 final class PasscodeWindowLifecycleTests: XCTestCase {
     @MainActor
-    func testUnlockCoverWaitsForCommittedListIncludingEmptyResult() {
-        let host = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        let cover = UIView()
-        let transition = ChatListUnlockTransition()
-        transition.begin(cover, in: host, hasContent: false)
-        XCTAssertTrue(cover.superview === host)
-        XCTAssertEqual(cover.frame, host.bounds)
-        transition.finishIfCommitted(false)
-        XCTAssertTrue(cover.superview === host)
-        transition.finishIfCommitted(true)
-        XCTAssertNil(cover.superview)
-        transition.begin(cover, in: host, hasContent: true)
-        XCTAssertNil(cover.superview)
+    func testUnlockKeepsRealPINWindowUntilChatCellAppears() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let prior = scene.windows.first(where: \.isKeyWindow)
+        let main = UIWindow(windowScene: scene)
+        let coordinator = PasscodeLockCoordinator()
+        main.rootViewController = UIViewController()
+        main.makeKeyAndVisible()
+        defer {
+            coordinator.sceneDidDisconnect(mainWindow: main)
+            main.isHidden = true
+            prior?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(coordinator.show(animated: false, mainWindow: main, onUnlock: {}))
+        let pin = try XCTUnwrap(coordinator.visibleWindow)
+        let chats = LastChatsViewController()
+        coordinator.revealAfterUnlock {
+            XCTAssertFalse(pin.isHidden)
+            XCTAssertFalse(coordinator.isProtected)
+            main.rootViewController = MinimizedBotAppRootContainer(
+                content: UINavigationController(rootViewController: chats))
+        }
+        XCTAssertFalse(pin.isHidden)
+        XCTAssertTrue(main.isKeyWindow)
+        XCTAssertNil((pin.rootViewController as? PasscodeOrBiometricViewController)?.onUnlockSucceeded)
+        chats.unlockContentDidDisplay(UITableViewCell())
+        XCTAssertFalse(pin.isHidden)
+        chats.unlockContentDidDisplay(ChatListTableViewCell(style: .default, reuseIdentifier: nil))
+        XCTAssertTrue(pin.isHidden)
+        XCTAssertNil(pin.rootViewController)
     }
 
     @MainActor
-    func testCancelledUnlockCoverCannotDismissLaterUnlock() {
-        let host = UIView()
-        let transition = ChatListUnlockTransition()
-        let old = UIView()
-        let new = UIView()
-        transition.begin(old, in: host, hasContent: false)
-        transition.begin(new, in: host, hasContent: false)
-        XCTAssertNil(old.superview)
-        transition.cancel()
-        XCTAssertNil(new.superview)
+    func testUnlockDoesNotWaitForChatsOnAnotherScreen() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let prior = scene.windows.first(where: \.isKeyWindow)
+        let main = UIWindow(windowScene: scene)
+        let coordinator = PasscodeLockCoordinator()
+        main.rootViewController = UIViewController()
+        main.makeKeyAndVisible()
+        defer {
+            main.isHidden = true
+            prior?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(coordinator.show(animated: false, mainWindow: main, onUnlock: {}))
+        let pin = try XCTUnwrap(coordinator.visibleWindow)
+        coordinator.revealAfterUnlock {}
+        XCTAssertTrue(pin.isHidden)
+        XCTAssertTrue(main.isKeyWindow)
     }
 
     @MainActor

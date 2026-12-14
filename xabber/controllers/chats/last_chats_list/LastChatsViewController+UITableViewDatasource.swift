@@ -236,6 +236,7 @@ extension LastChatsViewController: UITableViewDataSource {
               item.specialMessageKind == .none else {
             return
         }
+        unlockContentDidDisplay(cell)
         requestVisibleVCard(owner: item.owner, jid: item.jid)
     }
 

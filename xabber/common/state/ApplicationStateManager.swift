@@ -300,6 +300,7 @@ final class PasscodeLockCoordinator {
     static let shared = PasscodeLockCoordinator()
 
     private var lockWindow: UIWindow?
+    private var retiringPINWindow: UIWindow?
     private weak var mainWindow: UIWindow?
     private var detachedRootViewController: UIViewController?
     private var neutralRootViewController: UIViewController?
@@ -331,6 +332,7 @@ final class PasscodeLockCoordinator {
     @discardableResult
     func protect(mainWindow requestedWindow: UIWindow? = nil) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
+        finishReveal()
         guard let window = requestedWindow ?? AppRootCoordinator.active?.window
             ?? (UIApplication.shared.delegate as? AppDelegate)?.window,
               window !== lockWindow else {
@@ -492,6 +494,46 @@ final class PasscodeLockCoordinator {
         neutralRootViewController = nil
     }
 
+    /// Restore the real root under the opaque PIN window. UIKit may replace the
+    /// entire main window hierarchy while resuming a cold launch.
+    func revealAfterUnlock(resume: () -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let pinWindow = lockWindow, let main = mainWindow,
+              let pin = pinWindow.rootViewController as? PasscodeOrBiometricViewController else {
+            hide(animated: false)
+            resume()
+            return
+        }
+        pin.onUnlockSucceeded = nil
+        pin.view.endEditing(true)
+        pin.view.isUserInteractionEnabled = false
+        pinWindow.accessibilityElementsHidden = true
+        pinWindow.accessibilityViewIsModal = false
+        retiringPINWindow = pinWindow
+        lockWindow = nil
+        hide(animated: false)
+        resume()
+        guard retiringPINWindow === pinWindow else { return }
+        guard let root = main.rootViewController,
+              let chats = MinimizedBotAppBarHost.visibleController(from: root) as? LastChatsViewController else {
+            finishReveal()
+            return
+        }
+        let reveal = { [weak self, weak pinWindow] in
+            guard let self, let pinWindow, self.retiringPINWindow === pinWindow else { return }
+            self.finishReveal()
+        }
+        chats.revealWhenChatIsVisible(reveal)
+        // Do not trap the user if the list never publishes (e.g. unavailable storage).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reveal)
+    }
+
+    private func finishReveal() {
+        retiringPINWindow?.isHidden = true
+        retiringPINWindow?.rootViewController = nil
+        retiringPINWindow = nil
+    }
+
     func hide(animated: Bool) {
         dispatchPrecondition(condition: .onQueue(.main))
         if let mainWindow,
@@ -515,6 +557,7 @@ final class PasscodeLockCoordinator {
 
     func sceneDidDisconnect(mainWindow disconnectedWindow: UIWindow) {
         dispatchPrecondition(condition: .onQueue(.main))
+        if retiringPINWindow?.windowScene === disconnectedWindow.windowScene { finishReveal() }
         guard mainWindow === disconnectedWindow else { return }
         if let window = lockWindow {
             window.isHidden = true
@@ -1310,15 +1353,9 @@ class ApplicationStateManager: NSObject {
                     )
                 )
             }
-            let lock = PasscodeLockCoordinator.shared
-            let mainWindow = lock.protectedMainWindow
-            let pinFrame = lock.visibleWindow?.snapshotView(afterScreenUpdates: false)
-            self.hidePincodeScreen(animated: false)
-            AppRootCoordinator.active?.resumeAfterUnlock()
-            if !lock.isProtected, let mainWindow, let pinFrame,
-               let root = mainWindow.rootViewController,
-               let chats = MinimizedBotAppBarHost.visibleController(from: root) as? LastChatsViewController {
-                chats.coverInitialChatLoadAfterUnlock(pinFrame, in: mainWindow)
+            self.isPincodeShowed = false
+            PasscodeLockCoordinator.shared.revealAfterUnlock {
+                AppRootCoordinator.active?.resumeAfterUnlock()
             }
             (UIApplication.shared.delegate as? AppDelegate)?.removeBlurredScreen()
         }
