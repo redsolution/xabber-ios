@@ -1259,6 +1259,7 @@ public class AccountManager: NSObject {
         removeAccountFromMemory(jid: jid)
         #if DEBUG
         CallRecordingOutbox.discard(owner: jid)
+        CallRecordingIndex.shared.remove(owner: jid)
         #endif
         MiniAppOriginBindings().removeAccount(jid)
         try ScheduledMessageActionJournal.shared.invalidate(forOwner: jid)

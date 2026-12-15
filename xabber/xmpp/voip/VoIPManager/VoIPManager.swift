@@ -238,7 +238,15 @@ class VoIPManager: NSObject {
    
     internal var isCallEnded: Bool = false
    
-    internal var currentCall: VoIPCall? = nil
+    internal var currentCall: VoIPCall? = nil {
+        didSet {
+            #if DEBUG
+            if currentCall != nil {
+                DispatchQueue.main.async { VoiceMessagePlaybackCoordinator.shared.interruptRecordingPlayback() }
+            }
+            #endif
+        }
+    }
     internal var callsQueue: [VoIPCall] = []
    
     internal var callScreenDelegate: VoIPCallManagerDelegate? = nil

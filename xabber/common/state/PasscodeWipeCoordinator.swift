@@ -167,6 +167,9 @@ final class PasscodeWipeCoordinator {
             AccountManager.shared.prepareForPasscodeWipe(sendAttemptNotice: !special)
             VoIPManager.shared.endCall()
             VoiceMessagePlaybackCoordinator.shared.resetForPasscodeWipe()
+            #if DEBUG
+            CallRecordingIndex.shared.remove()
+            #endif
             UIApplication.shared.applicationIconBadgeNumber = 0
             ImageDownloader.default.cancelAll()
             NotifyManager.shared.clearAllNotifications()

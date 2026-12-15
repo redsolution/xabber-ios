@@ -2729,6 +2729,14 @@ class XabberUploadManager: AbstractXMPPManager {
                 && AccountManager.shared.find(for: self.owner)?.cloudStorage === self
         }
         guard allowed() else { return completion(false) }
+        func attach(_ value: Any?) {
+            guard let file = (value as? [String: Any])?["file"] as? String,
+                  let url = URL(string: file), url.scheme == "https", url.host != nil,
+                  AccountManager.shared.find(for: self.owner)?.cloudStorage === self else { return }
+            DispatchQueue.global(qos: .utility).async {
+                CallRecordingIndex.shared.store(job, remote: url)
+            }
+        }
         let name = "call-\(job.started).ogg"
         func send(asFile: Bool) {
             guard allowed() else { return completion(false) }
@@ -2739,6 +2747,7 @@ class XabberUploadManager: AbstractXMPPManager {
                 }
                 let saved = CallRecordingUpload.saved(response)
                 if saved {
+                    if case .response(_, let value, _) = response { attach(value) }
                     self.postCloudStorageContentDidChange(context)
                     self.refreshQuotaIfCurrent(context, reason: .uploadCompleted, force: true)
                 } else if case .failure(let code, _, _) = response {
@@ -2765,7 +2774,8 @@ class XabberUploadManager: AbstractXMPPManager {
             guard allowed() else { return completion(false) }
             self.getFilesPage(filter: filter, page: page) { result in
                 guard case .success(let list) = result else { return completion(false) }
-                if list.items.contains(where: job.identifies) {
+                if let match = list.items.first(where: job.identifies) {
+                    attach(match)
                     self.postCloudStorageContentDidChange(context)
                     completion(true)
                 } else if page < min(3, list.totalPages) {

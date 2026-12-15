@@ -48,6 +48,143 @@ final class CallRecordingNotice {
     }
 }
 
+struct CallRecordingLink: Codable {
+    let job: CallRecordingUpload
+    var filename: String?
+    var remote: URL?
+
+    var primary: String {
+        MessageStorageItem.messageIdForVoIPCall(owner: job.owner,
+            jid: String(job.peer.prefix { $0 != "/" }), callId: job.sid)
+    }
+
+    var descriptor: VoiceMessageDescriptor {
+        let local = filename.flatMap { name -> URL? in
+            guard name == (name as NSString).lastPathComponent, name.hasSuffix(".ogg") else { return nil }
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Call Recordings").appendingPathComponent(name)
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        let selected = AccountGalleryConfiguration(owner: job.owner).currentGalleryIdentity == job.gallery
+        return VoiceMessageDescriptor(referencePrimary: "recording:" + primary + ":" + String(job.started),
+            containerMessagePrimary: primary, remoteURL: selected ? remote : nil,
+            decodedURL: nil, duration: job.duration, downloaded: false, pcm: job.levels ?? [],
+            sentDate: Date(timeIntervalSince1970: Double(job.started) / 1000), owner: job.owner,
+            recordingFile: local, isCallRecording: true)
+    }
+}
+
+// Private playback bindings never enter XMPP messages, forwards or the share sheet.
+final class CallRecordingIndex {
+    static let shared = CallRecordingIndex(directory: FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("CallRecordingLinks", isDirectory: true))
+    static let changed = Notification.Name("CallRecordingIndexChanged")
+    private let queue = DispatchQueue(label: "com.xabber.call.links")
+    private let directory: URL
+    private var links: [String: CallRecordingLink] = [:]
+
+    init(directory: URL) {
+        self.directory = directory
+        queue.async {
+            let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for url in files ?? [] where url.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: url),
+                      let link = try? JSONDecoder().decode(CallRecordingLink.self, from: data) else { continue }
+                self.links[link.primary] = link
+            }
+        }
+    }
+
+    private func path(_ primary: String) -> URL {
+        directory.appendingPathComponent(primary.sha256Data.hexEncodedString() + ".json")
+    }
+
+    func link(owner: String, primary: String) -> CallRecordingLink? {
+        queue.sync {
+            guard let link = links[primary], link.job.owner == owner else { return nil }
+            return link
+        }
+    }
+
+    func store(_ job: CallRecordingUpload, filename: String? = nil, remote: URL? = nil) {
+        guard !job.sid.isEmpty, filename != nil || remote != nil else { return }
+        queue.sync {
+            var link = CallRecordingLink(job: job, filename: filename, remote: remote)
+            let key = link.primary
+            if let old = links[key] {
+                guard old.job.started <= job.started else { return }
+                if old.job.started == job.started {
+                    link.filename = filename ?? old.filename
+                    link.remote = remote ?? old.remote
+                }
+            }
+            do {
+                var folder = directory
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try folder.setResourceValues(values)
+                try JSONEncoder().encode(link).write(to: path(key), options: [.atomic, .completeFileProtectionUnlessOpen])
+            } catch {
+                NSLog("Unable to persist call recording link")
+            }
+            links[key] = link
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.changed, object: nil,
+                    userInfo: ["owner": job.owner, "primary": key])
+            }
+        }
+    }
+
+    func remove(owner: String? = nil) {
+        queue.sync {
+            for (key, link) in links where owner == nil || link.job.owner == owner {
+                try? FileManager.default.removeItem(at: path(key))
+                links.removeValue(forKey: key)
+            }
+        }
+    }
+}
+
+extension MessageType {
+    var callRecording: CallRecordingLink? {
+        guard case .call = kind else { return nil }
+        return CallRecordingIndex.shared.link(owner: owner, primary: primary)
+    }
+}
+
+// Peak amplitude per quarter second, normalized into the Web player's 64 bars.
+struct CallRecordingMeter {
+    private var peaks: [Float] = []
+    private var peak: UInt16 = 0
+    private var samples = 0
+
+    mutating func append(_ buffer: ArraySlice<Int16>) {
+        for sample in buffer {
+            peak = max(peak, sample.magnitude)
+            samples += 1
+            if samples == 12000 {
+                peaks.append(Float(peak))
+                peak = 0
+                samples = 0
+            }
+        }
+    }
+
+    var levels: [Float] {
+        let values = samples == 0 ? peaks : peaks + [Float(peak)]
+        guard !values.isEmpty else { return [] }
+        let bars = (0..<64).map { index -> Float in
+            let start = index * values.count / 64
+            let end = max(start + 1, (index + 1) * values.count / 64)
+            return values[start..<end].reduce(0, +) / Float(end - start)
+        }
+        let maximum = max(1, bars.max() ?? 0)
+        return bars.map { $0 / maximum }
+    }
+}
+
 struct CallRecordingUpload: Codable {
     let owner: String
     let gallery: String
@@ -56,6 +193,7 @@ struct CallRecordingUpload: Codable {
     let outgoing: Bool
     var started: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     var duration = 0.0
+    var levels: [Float]?
 
     func matches(owner: String, gallery: String, encrypted: Bool) -> Bool {
         !encrypted && self.owner == owner && self.gallery == gallery && !sid.isEmpty
@@ -63,12 +201,18 @@ struct CallRecordingUpload: Codable {
 
     var metadata: Data {
         get throws {
-            try JSONSerialization.data(withJSONObject: [
+            var fields: [String: Any] = [
                 "type": "call-recording", "v": 1, "callSid": sid,
                 "peer": String(peer.prefix { $0 != "/" }),
                 "direction": outgoing ? "outgoing" : "incoming",
                 "duration": duration, "ts": started
-            ] as [String: Any])
+            ]
+            if let levels, !levels.isEmpty {
+                fields["meters"] = levels.map {
+                    String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), $0)
+                }.joined(separator: " ")
+            }
+            return try JSONSerialization.data(withJSONObject: fields)
         }
     }
 
@@ -190,6 +334,7 @@ enum CallRecordingOutbox {
 final class CallRecordingWriter {
     private var upload: CallRecordingUpload?
     private var sampleCount = 0
+    private var meter = CallRecordingMeter()
     let callbacks = DispatchGroup()
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ogg")
     private let destination: URL
@@ -247,6 +392,7 @@ final class CallRecordingWriter {
         do {
             if count > 0 {
                 try remainder.withUnsafeBytes { try encoder.encode(pcm: Data($0.prefix(count * 2))) }
+                meter.append(remainder.prefix(count))
                 sampleCount += count
                 encodedAudio = true
                 remainder.removeFirst(count)
@@ -266,9 +412,13 @@ final class CallRecordingWriter {
             if encodedAudio && !failed {
                 if var job = upload {
                     job.duration = Double(sampleCount) / 48000
+                    job.levels = meter.levels
+                    upload = job
                     do {
-                        try CallRecordingOutbox.stage(job, from: url)
-                        CallRecordingOutbox.resume(owner: job.owner)
+                        if !job.gallery.isEmpty {
+                            try CallRecordingOutbox.stage(job, from: url)
+                            CallRecordingOutbox.resume(owner: job.owner)
+                        }
                     } catch {
                         DispatchQueue.main.async {
                             ToastPresenter().presentError(message: "Could not queue recording for upload")
@@ -277,6 +427,7 @@ final class CallRecordingWriter {
                 }
                 do {
                     try FileManager.default.moveItem(at: url, to: destination)
+                    if let upload { CallRecordingIndex.shared.store(upload, filename: destination.lastPathComponent) }
                     result = destination
                 } catch {
                     // Preserve the finalized temporary file if the folder was removed mid-call.

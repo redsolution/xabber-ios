@@ -9094,9 +9094,22 @@ class ChatViewController: MessagesViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         self.configure()
+        #if DEBUG
+        NotificationCenter.default.addObserver(self, selector: #selector(recordingChanged(_:)),
+            name: CallRecordingIndex.changed, object: nil)
+        #endif
         NotificationCenter.default.addObserver(self, selector: #selector(dataStorageDownloadPolicyChanged), name: .dataStorageDownloadPolicyDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(dataStorageCacheAvailabilityChanged), name: .dataStorageCacheAvailabilityDidChange, object: nil)
     }
+
+    #if DEBUG
+    @objc private func recordingChanged(_ note: Notification) {
+        guard note.userInfo?["owner"] as? String == owner,
+              let primary = note.userInfo?["primary"] as? String,
+              datasource.contains(where: { $0.primary == primary }) else { return }
+        prepareAndApplyCurrentDatasourceLayouts()
+    }
+    #endif
 
     @objc private func dataStorageDownloadPolicyChanged() {
         collectionPrefetchCoordinator.cancelAll()

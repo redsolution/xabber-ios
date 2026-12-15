@@ -976,8 +976,8 @@ class CallScreenViewController: BaseViewController {
                 return
             }
             do {
-                let job = upload ? CallRecordingUpload(owner: call.owner, gallery: identity, sid: call.callId,
-                                                       peer: call.jid, outgoing: call.outgoing) : nil
+                let job = CallRecordingUpload(owner: call.owner, gallery: upload ? identity : "", sid: call.callId,
+                                                       peer: call.jid, outgoing: call.outgoing)
                 try client.recording.start(upload: job)
                 self.refreshRecordingButton()
             } catch {

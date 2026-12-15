@@ -502,6 +502,9 @@ private enum ChatMessageLayoutRevision {
         }
         hasher.combine(message.editDate?.timeIntervalSinceReferenceDate)
         combine(message.kind, into: &hasher)
+        #if DEBUG
+        if let link = message.callRecording { hasher.combine(String(link.job.started)) }
+        #endif
         combine(message.attributedAuthor, into: &hasher)
         combine(message.timeMarkerText, into: &hasher)
         message.images.forEach {

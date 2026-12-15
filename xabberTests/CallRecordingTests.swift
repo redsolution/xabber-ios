@@ -4,6 +4,103 @@ import Alamofire
 @testable import xabber
 
 final class CallRecordingTests: XCTestCase {
+    func testRecordingLinksSurviveRestartAndSelectLatestAttemptPerAccount() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = CallRecordingIndex(directory: directory)
+        var job = CallRecordingUpload(owner: "a", gallery: "g", sid: "same", peer: "b/device",
+                                      outgoing: true, started: 100, duration: 12)
+        let primary = MessageStorageItem.messageIdForVoIPCall(owner: "a", jid: "b", callId: "same")
+        XCTAssertNil(index.link(owner: "a", primary: primary))
+        index.store(job, filename: "first.ogg")
+        job.started = 200
+        index.store(job, remote: URL(string: "https://gallery.test/latest"))
+        index.store(job, filename: "second.ogg")
+        job.started = 100
+        index.store(job, remote: URL(string: "https://gallery.test/old"))
+        let restored = CallRecordingIndex(directory: directory)
+        let link = try XCTUnwrap(restored.link(owner: "a", primary: primary))
+        XCTAssertEqual(link.filename, "second.ogg")
+        XCTAssertEqual(link.remote?.lastPathComponent, "latest")
+        XCTAssertEqual(link.descriptor.referencePrimary, "recording:" + primary + ":200")
+        XCTAssertEqual(link.descriptor.containerMessagePrimary, primary)
+        XCTAssertEqual(link.descriptor.duration, 12)
+        XCTAssertNil(restored.link(owner: "c", primary: primary))
+        restored.remove(owner: "a")
+        XCTAssertNil(CallRecordingIndex(directory: directory).link(owner: "a", primary: primary))
+    }
+
+    func testLocalOnlyRecordingPlaysPausesSeeksAndStopsForIncomingCall() throws {
+        let job = CallRecordingUpload(owner: UUID().uuidString, gallery: "", sid: "local",
+                                      peer: "b/device", outgoing: false)
+        defer { CallRecordingIndex.shared.remove(owner: job.owner) }
+        let writer = try CallRecordingWriter(upload: job)
+        let saved = expectation(description: "Local recording linked")
+        var url: URL?
+        writer.enqueue(Array(repeating: 0, count: 48000), local: true)
+        writer.finish {
+            url = $0
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 5)
+        let source = try XCTUnwrap(url)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let key = MessageStorageItem.messageIdForVoIPCall(owner: job.owner, jid: "b", callId: job.sid)
+        let descriptor = try XCTUnwrap(CallRecordingIndex.shared.link(owner: job.owner, primary: key)).descriptor
+        XCTAssertNil(descriptor.remoteURL)
+        XCTAssertEqual(descriptor.pcm.count, 64)
+        XCTAssertEqual(descriptor.recordingFile, source)
+        let player = AudioManagerVoiceMessagePlayer()
+        let coordinator = VoiceMessagePlaybackCoordinator(downloader: URLSessionVoiceMessageDownloader(), player: player)
+        defer { coordinator.stopPlayback() }
+        let started = expectation(description: "Decoded and started from one tap")
+        let observer = coordinator.addObserver { change in
+            if case .playing = change.state { started.fulfill() }
+            if case .failed(let reason) = change.state { XCTFail(reason) }
+        }
+        coordinator.handleTap(descriptor)
+        wait(for: [started], timeout: 5)
+        coordinator.removeObserver(observer)
+        XCTAssertGreaterThan(player.duration, 0)
+        coordinator.handleTap(descriptor)
+        XCTAssertFalse(player.isPlaying)
+        let position = coordinator.seek(referencePrimary: descriptor.referencePrimary, percentage: 0.5)
+        XCTAssertEqual(position, player.duration / 2, accuracy: 0.01)
+        coordinator.handleTap(descriptor)
+        XCTAssertTrue(coordinator.hasActivePlayback)
+        coordinator.interruptRecordingPlayback()
+        XCTAssertFalse(coordinator.hasActivePlayback)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testRecordingPlayerClearsBindingWhenReused() {
+        let player = CallRecordingPlayerView()
+        let job = CallRecordingUpload(owner: "a", gallery: "", sid: "sid", peer: "b",
+                                      outgoing: false, started: 1, duration: 65)
+        player.bind(CallRecordingLink(job: job, filename: "test.ogg", remote: nil))
+        XCTAssertFalse(player.isHidden)
+        XCTAssertEqual(player.time.text, "01:05")
+        player.bind(nil)
+        XCTAssertTrue(player.isHidden)
+        XCTAssertNil(player.time.text)
+    }
+
+    func testWaveformNormalizesAudioAndSerializesWebMeters() throws {
+        var meter = CallRecordingMeter()
+        meter.append(Array(repeating: Int16.min, count: 12000)[...])
+        meter.append(Array(repeating: Int16(0), count: 12000)[...])
+        var job = CallRecordingUpload(owner: "a", gallery: "g", sid: "1", peer: "b", outgoing: false)
+        job.levels = meter.levels
+        XCTAssertEqual(job.levels?.count, 64)
+        XCTAssertEqual(job.levels?.first, 1)
+        XCTAssertEqual(job.levels?.last, 0)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: job.metadata) as? [String: Any])
+        let values = try XCTUnwrap(json["meters"] as? String).split(separator: " ")
+        XCTAssertEqual(values.count, 64)
+        XCTAssertEqual(values.first, "1.00")
+        XCTAssertEqual(values.last, "0.00")
+    }
+
     func testGalleryMetadataUsesWebTypesAndPinsAccount() throws {
         let job = CallRecordingUpload(owner: "a", gallery: "one", sid: "123", peer: "b/resource",
                                       outgoing: true, started: 123000)
