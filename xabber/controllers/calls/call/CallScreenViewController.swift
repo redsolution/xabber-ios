@@ -1043,14 +1043,14 @@ class CallScreenViewController: BaseViewController {
             showRecordingPremiumToast()
             return
         }
-        let gallery = AccountGalleryConfiguration(owner: call.owner)
-        let upload = gallery.currentGalleryURL != nil &&
-            !SettingManager.shared.encryptRegularChatAttachments(for: call.owner)
-        let identity = gallery.currentGalleryIdentity
-        let destination = upload
+        let job = CallRecordingUpload.forCall(owner: call.owner, sid: call.callId, peer: call.jid, outgoing: call.outgoing)
+        let destination = !job.gallery.isEmpty
             ? L10n.text("calls__recording__gallery", fallback: "A copy will be uploaded to your gallery without end-to-end encryption.")
             : L10n.text("calls__recording__local", fallback: "The recording will stay on this device.")
-        let notice = L10n.text("calls__recording__notice", fallback: "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.")
+        let announce = client.recording.willAnnounce(owner: call.owner)
+        let notice = announce
+            ? L10n.text("calls__recording__notice", fallback: "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.")
+            : L10n.text("calls__recording__silent", fallback: "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording.")
         let alert = UIAlertController(
             title: L10n.text("calls__recording__confirm", fallback: "Record this call?"),
             message: [notice, destination].joined(separator: "\n\n"),
@@ -1062,13 +1062,11 @@ class CallScreenViewController: BaseViewController {
         alert.addAction(UIAlertAction(title: start, style: .default) { [weak self, weak client] _ in
             guard let self, let client, manager.webRTC === client,
                   manager.currentCall === call, call.state == .connected else { return }
-            guard self.micEnabled.value else {
+            guard !announce || self.micEnabled.value else {
                 ToastPresenter().presentError(message: L10n.text("calls__recording__unmute", fallback: "Unmute to announce recording"))
                 return
             }
             do {
-                let job = CallRecordingUpload(owner: call.owner, gallery: upload ? identity : "", sid: call.callId,
-                                                       peer: call.jid, outgoing: call.outgoing)
                 try client.recording.start(upload: job)
                 self.refreshRecordingButton()
             } catch CallRecordingCapture.StartError.premiumRequired {

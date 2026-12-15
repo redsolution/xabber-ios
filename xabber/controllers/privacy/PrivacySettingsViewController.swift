@@ -99,12 +99,14 @@ class PrivacySettingsViewController: SimpleBaseViewController {
             case typing
             case media
             case pushNotifications
+            case recording
         }
         
         enum ValueType {
             case boolean
             case checkobox
             case payloadChoice
+            case recording
         }
         
         let section: Section
@@ -115,6 +117,7 @@ class PrivacySettingsViewController: SimpleBaseViewController {
         let childs: [Datasource]
     }
     
+    var recordingOwners: [String] = []
     var datasource: [Datasource] = []
     var selectedValue: String = CommonConfigManager.shared.config.default_privacy_level
     var payloadModeProvider: () -> PushPayloadMode = { PushPayloadPreferences.current }
@@ -191,6 +194,18 @@ class PrivacySettingsViewController: SimpleBaseViewController {
             )
         ]
         
+        #if DEBUG
+        let owners = recordingOwners.filter { !$0.isEmpty }
+        if CommonConfigManager.shared.config.support_calls, !owners.isEmpty {
+            let title = RecordingSettingsViewController.sectionTitle
+            let rows = owners.map {
+                Datasource(section: .recording, valueType: .recording,
+                           title: owners.count == 1 ? title : $0, key: $0, footerLabel: "", childs: [])
+            }
+            datasource.append(Datasource(section: .recording, valueType: .recording,
+                title: owners.count == 1 ? "" : title, key: "", footerLabel: "", childs: rows))
+        }
+        #endif
         self.selectedValue = SettingManager.shared.getString(for: "privacy_level") ?? CommonConfigManager.shared.config.default_privacy_level
     }
     
@@ -236,6 +251,13 @@ extension PrivacySettingsViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let item =  self.datasource[indexPath.section].childs[indexPath.row]
         switch item.valueType {
+            case .recording:
+                let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+                cell.textLabel?.text = item.title
+                cell.textLabel?.numberOfLines = 0
+                cell.accessoryType = .disclosureIndicator
+                cell.accessibilityIdentifier = "privacy.callRecording"
+                return cell
             case .checkobox:
                 guard let cell = tableView.dequeueReusableCell(withIdentifier: CheckmarkCell.cellName, for: indexPath) as? CheckmarkCell else {
                     fatalError()
@@ -277,7 +299,7 @@ extension PrivacySettingsViewController: UITableViewDataSource {
     
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         switch datasource[indexPath.section].section {
-        case .privacy, .pushNotifications: return UITableView.automaticDimension
+        case .privacy, .pushNotifications, .recording: return UITableView.automaticDimension
         default: return 40
         }
     }
@@ -287,6 +309,17 @@ extension PrivacySettingsViewController: UITableViewDataSource {
 extension PrivacySettingsViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let item = datasource[indexPath.section]
+        #if DEBUG
+        if item.section == .recording {
+            tableView.deselectRow(at: indexPath, animated: true)
+            guard let next = recordingDestination(owner: item.childs[indexPath.row].key) else {
+                view.makeToast(L10n.text("calls__recording__premium_required", fallback: "Call recording requires a Premium subscription."))
+                return
+            }
+            navigationController?.pushViewController(next, animated: true)
+            return
+        }
+        #endif
         if item.section == .privacy {
             self.selectedValue = item.childs[indexPath.row].key
             tableView.reloadSections(IndexSet([indexPath.section]), with: .none)
@@ -330,3 +363,71 @@ private final class PrivacyPushChoiceCell: UITableViewCell {
     }
 }
 
+
+#if DEBUG
+extension PrivacySettingsViewController {
+    func recordingDestination(owner: String) -> UIViewController? {
+        guard !owner.isEmpty else { return nil }
+        if CallRecordingCapture.canStart(owner: owner) {
+            return RecordingSettingsViewController(preferences: RecordingPreferences(owner: owner))
+        }
+        let cabinet = XabberAccountWebViewController()
+        cabinet.destination = .callRecording
+        guard CommonConfigManager.shared.config.support_xabber_account, cabinet.initialURL != nil else { return nil }
+        cabinet.owner = owner
+        cabinet.jid = owner
+        return cabinet
+    }
+}
+
+final class RecordingSettingsViewController: UITableViewController {
+    static var sectionTitle: String {
+        L10n.text("calls__recording__preferences", fallback: "Call recording")
+    }
+    private let preferences: RecordingPreferences
+
+    init(preferences: RecordingPreferences) {
+        self.preferences = preferences
+        super.init(style: .insetGrouped)
+        title = Self.sectionTitle
+    }
+
+    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        let automatic = indexPath.section == 0
+        let label = automatic
+            ? L10n.text("calls__recording__automatic", fallback: "Record all calls automatically")
+            : L10n.text("calls__recording__announce", fallback: "Announce recording to the other party")
+        let toggle = UISwitch()
+        toggle.accessibilityLabel = label
+        toggle.accessibilityIdentifier = automatic ? "callRecording.automatic" : "callRecording.announce"
+        toggle.isOn = automatic ? preferences.automatic : preferences.announce
+        toggle.addAction(UIAction { [weak self, weak toggle] _ in
+            guard let self, let toggle else { return }
+            if toggle.isOn && !CallRecordingCapture.canStart(owner: self.preferences.owner) {
+                toggle.setOn(false, animated: true)
+                self.view.makeToast(L10n.text("calls__recording__premium_required", fallback: "Call recording requires a Premium subscription."))
+                return
+            }
+            if automatic { self.preferences.automatic = toggle.isOn }
+            else { self.preferences.announce = toggle.isOn }
+        }, for: .valueChanged)
+        cell.textLabel?.numberOfLines = 0
+        cell.textLabel?.text = label
+        cell.accessoryView = toggle
+        cell.selectionStyle = .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        section == 0
+            ? L10n.text("calls__recording__automatic_help", fallback: "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording.")
+            : L10n.text("calls__recording__announce_help", fallback: "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute.")
+    }
+}
+#endif

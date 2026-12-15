@@ -7018,6 +7018,42 @@ final class VoIPSignalingReliabilityTests: XCTestCase {
         }
     }
 
+    #if DEBUG
+    func testAutomaticRecordingStartsOnceWithoutCallScreenAndStaysStoppedAfterICERecovery() async throws {
+        let (call, _) = session(phase: .connectingMedia)
+        let client = WebRTCClient()
+        manager.webRTC = client
+        let config = CommonConfigManager.shared
+        let previous = config.config
+        let settings = RecordingPreferences(owner: call.owner)
+        let previousAuto = settings.automatic
+        let previousNotice = settings.announce
+        defer {
+            manager.releaseWebRTC()
+            config.config = previous
+            settings.automatic = previousAuto
+            settings.announce = previousNotice
+        }
+        config.config.premium_features = []
+        settings.automatic = true
+        settings.announce = true
+        XCTAssertFalse(client.recording.active)
+        XCTAssertTrue(client.recording.willAnnounce(owner: call.owner))
+        manager.webRTCClient(client, didUpdateState: .connected)
+        await drainMain()
+        XCTAssertTrue(client.recording.active)
+        XCTAssertFalse(client.recording.willAnnounce(owner: call.owner))
+        let stopped = expectation(description: "Stopped without media")
+        client.recording.stop { _ in stopped.fulfill() }
+        await fulfillment(of: [stopped], timeout: 5)
+        manager.webRTCClient(client, didUpdateState: .completed)
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        manager.webRTCClient(client, didUpdateState: .connected)
+        await drainMain()
+        XCTAssertFalse(client.recording.active)
+    }
+    #endif
+
     func testRecoveryDeadlineSurvivesDelayedConnectedNotification() async throws {
         let (_, context) = session(phase: .connectingMedia)
         let client = WebRTCClient()

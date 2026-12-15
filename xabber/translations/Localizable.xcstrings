@@ -21761,6 +21761,174 @@
         }
       }
     },
+    "calls__recording__announce": {
+      "comment": "Call recording privacy and consent settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إبلاغ الطرف الآخر بالتسجيل"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Announce recording to the other party"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avisar al interlocutor de la grabación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prévenir l’autre personne de l’enregistrement"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предупреждать собеседника о записи"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知对方正在录音"
+          }
+        }
+      }
+    },
+    "calls__recording__announce_help": {
+      "comment": "Call recording privacy and consent settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يسمع الطرف الآخر تنبيهاً صوتياً مرة واحدة عند بدء التسجيل. إذا كان الميكروفون مكتوماً، يتم تشغيل التنبيه عند إلغاء الكتم."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La otra persona oirá un aviso al empezar a grabar, una vez por llamada. Si el micrófono está silenciado, el aviso se reproducirá al activarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Votre interlocuteur entend une annonce au début de l’enregistrement, une fois par appel. Si le micro est coupé, l’annonce attend sa réactivation."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "При начале записи собеседник услышит голосовое предупреждение один раз за звонок. Если микрофон выключен, предупреждение прозвучит после его включения."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始录音时，对方会听到一次语音提示。每次通话仅提示一次。若麦克风已静音，取消静音后才会播放提示。"
+          }
+        }
+      }
+    },
+    "calls__recording__automatic": {
+      "comment": "Call recording privacy and consent settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تسجيل جميع المكالمات تلقائياً"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record all calls automatically"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grabar todas las llamadas automáticamente"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrer automatiquement tous les appels"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматически записывать все звонки"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动录制所有通话"
+          }
+        }
+      }
+    },
+    "calls__recording__automatic_help": {
+      "comment": "Call recording privacy and consent settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يبدأ التسجيل عند اتصال المكالمة. تُحفظ التسجيلات على هذا الجهاز وتُرفع إلى المعرض عند توفره. اطلب الموافقة قبل التسجيل."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La grabación empieza al conectarse la llamada. Se guarda en este dispositivo y se sube a tu galería cuando está disponible. Pide permiso antes de grabar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’enregistrement démarre dès la connexion. Il est conservé sur cet appareil et envoyé dans votre galerie si elle est disponible. Demandez l’accord de votre interlocuteur avant d’enregistrer."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись начинается после соединения. Файл сохраняется на устройстве и загружается в галерею, если она доступна. Перед записью получите согласие собеседника."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通话接通后开始录音。录音保存在此设备上，并在图库可用时上传。录音前请征得对方同意。"
+          }
+        }
+      }
+    },
     "calls__recording__confirm": {
       "comment": "Call recording controls and feedback.",
       "extractionState": "manual",
@@ -22097,6 +22265,48 @@
         }
       }
     },
+    "calls__recording__preferences": {
+      "comment": "Call recording privacy and consent settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تسجيل المكالمات"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Call recording"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grabación de llamadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrement des appels"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись звонков"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通话录音"
+          }
+        }
+      }
+    },
     "calls__recording__premium_required": {
       "comment": "Toast shown when starting a recording on an account without Premium.",
       "extractionState": "manual",
@@ -22219,6 +22429,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "录音"
+          }
+        }
+      }
+    },
+    "calls__recording__silent": {
+      "comment": "Call recording privacy and consent settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "سيتم حفظ صوتَي الطرفين في «الملفات». لن يُشغّل تنبيه صوتي. اطلب الموافقة قبل التسجيل."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ambas voces se guardarán en Archivos. No se reproducirá ningún aviso. Pide permiso antes de grabar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les deux voix seront enregistrées dans Fichiers. Aucune annonce ne sera diffusée. Demandez l’accord de votre interlocuteur avant d’enregistrer."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Голоса обоих участников сохранятся в «Файлах». Голосового предупреждения не будет. Перед записью получите согласие собеседника."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双方的声音将保存在“文件”中。不会播放语音提示。录音前请征得对方同意。"
           }
         }
       }

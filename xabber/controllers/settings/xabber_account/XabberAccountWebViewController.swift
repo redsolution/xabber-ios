@@ -30,6 +30,7 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         case home
         case storage
         case screenLock
+        case callRecording
     }
 
     var destination: Destination = .home
@@ -41,11 +42,11 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
             return URL(string: config.xabber_account_url)?.appendingXabberAccountPlatform()
         case .storage:
             return config.xabberAccountStorageURL?.appendingXabberAccountPlatform()
-        case .screenLock:
+        case .screenLock, .callRecording:
             guard var cabinet = URLComponents(string: config.xabber_account_url),
                   XabberAccountCabinetOrigin(url: cabinet.url) != nil else { return nil }
             if !cabinet.percentEncodedPath.hasSuffix("/") { cabinet.percentEncodedPath += "/" }
-            cabinet.fragment = "/feature/screen-lock/"
+            cabinet.fragment = destination == .callRecording ? config.callRecordingFeaturePath : "/feature/screen-lock/"
             return cabinet.url?.appendingXabberAccountPlatform()
         }
     }

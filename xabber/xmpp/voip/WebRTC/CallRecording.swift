@@ -209,7 +209,36 @@ struct CallRecordingMeter {
     }
 }
 
+struct RecordingPreferences {
+    let owner: String
+    private let defaults: UserDefaults
+
+    init(owner: String, defaults: UserDefaults = .standard) {
+        self.owner = owner
+        self.defaults = defaults
+    }
+
+    private var prefix: String { "callRecording." + owner.sha256Data.hexEncodedString() + "." }
+    var automatic: Bool {
+        get { defaults.bool(forKey: prefix + "automatic") }
+        nonmutating set { defaults.set(newValue, forKey: prefix + "automatic") }
+    }
+    var announce: Bool {
+        get { defaults.bool(forKey: prefix + "announce") }
+        nonmutating set { defaults.set(newValue, forKey: prefix + "announce") }
+    }
+    var shouldAutoStart: Bool { automatic && CallRecordingCapture.canStart(owner: owner) }
+}
+
 struct CallRecordingUpload: Codable {
+    static func forCall(owner: String, sid: String, peer: String, outgoing: Bool) -> Self {
+        let gallery = AccountGalleryConfiguration(owner: owner)
+        let upload = gallery.currentGalleryURL != nil &&
+            !SettingManager.shared.encryptRegularChatAttachments(for: owner)
+        return Self(owner: owner, gallery: upload ? gallery.currentGalleryIdentity : "",
+                    sid: sid, peer: peer, outgoing: outgoing)
+    }
+
     let owner: String
     let gallery: String
     let sid: String
@@ -373,13 +402,16 @@ final class CallRecordingWriter {
     private let queue = DispatchQueue(label: "com.xabber.call.recording")
     private let capacity = DispatchSemaphore(value: 32)
 
-    init(upload: CallRecordingUpload? = nil) throws {
+    init(upload: CallRecordingUpload? = nil, announce: Bool = true) throws {
         self.upload = upload
-        // Xabber Web CC0 spoken notice converted to mono 48 kHz signed 16-bit PCM.
-        guard let data = NSDataAsset(name: "CallRecordingNotice")?.data, !data.isEmpty else {
-            throw CocoaError(.fileReadNoSuchFile)
+        if announce {
+            guard let data = NSDataAsset(name: "CallRecordingNotice")?.data, !data.isEmpty else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            notice = CallRecordingNotice(samples: data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) })
+        } else {
+            notice = CallRecordingNotice(samples: [])
         }
-        notice = CallRecordingNotice(samples: data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) })
         encoder = try OGGEncoder(pcmRate: 48000, pcmChannels: 1, pcmBytesPerFrame: 2,
                                  opusRate: 48000, application: .voip)
         let manager = FileManager.default
@@ -526,10 +558,18 @@ final class CallRecordingCapture {
             || SubscribtionsManager.shared.hasActiveSubsription(for: owner)
     }
 
+    private var announcementStarted = false
+
+    func willAnnounce(owner: String) -> Bool {
+        !announcementStarted && RecordingPreferences(owner: owner).announce
+    }
+
     func start(upload: CallRecordingUpload) throws {
         guard !active else { return }
         guard Self.canStart(owner: upload.owner) else { throw StartError.premiumRequired }
-        let next = try CallRecordingWriter(upload: upload)
+        let announce = willAnnounce(owner: upload.owner)
+        let next = try CallRecordingWriter(upload: upload, announce: announce)
+        if announce { announcementStarted = true }
         lock.lock()
         writer = next
         startedAt = ProcessInfo.processInfo.systemUptime

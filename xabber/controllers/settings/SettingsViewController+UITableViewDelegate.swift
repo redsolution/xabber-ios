@@ -169,7 +169,13 @@ extension SettingsViewController: UITableViewDelegate {
         }
         
         if let viewController = menuItem.viewController {
-            if let tableVC = viewController.init() as? SimpleTableViewController {
+            let controller = viewController.init()
+            #if DEBUG
+            if let privacy = controller as? PrivacySettingsViewController {
+                privacy.recordingOwners = accounts?.filter("enabled == true").map(\.jid) ?? [jid]
+            }
+            #endif
+            if let tableVC = controller as? SimpleTableViewController {
                 tableVC.datasource = menuItem
                 tableVC.jid = self.jid
                 tableVC.resources = self.resources
@@ -177,7 +183,7 @@ extension SettingsViewController: UITableViewDelegate {
                 navigationController?.pushViewController(tableVC, animated: true)
                 return
             } else {
-                navigationController?.pushViewController(viewController.init(), animated: true)
+                navigationController?.pushViewController(controller, animated: true)
             }
             return
         }

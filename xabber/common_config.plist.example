@@ -115,6 +115,8 @@
 	<true/>
 	<key>xabber_account_url</key>
 	<string></string>
+	<key>xabber_account_call_recording_path</key>
+	<string>/feature/call-recording/</string>
 	<key>xabber_account_storage_url</key>
 	<string></string>
 	<key>xabber_account_api_url</key>

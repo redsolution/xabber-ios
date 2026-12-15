@@ -23,6 +23,74 @@ final class WebPremiumRecognitionTests: XCTestCase {
     }
 
     #if DEBUG
+    func testRecordingPrivacyRoutesAccountToConfiguredFeatureOnlyWhenRequired() throws {
+        let manager = CommonConfigManager.shared
+        let previous = manager.config
+        defer { manager.config = previous }
+        manager.config.support_calls = true
+        manager.config.support_xabber_account = true
+        manager.config.xabber_account_url = "https://account.example.test:8443/cabinet/?theme=dark"
+        manager.config.xabber_account_call_recording_path = nil
+        manager.config.premium_features = ["call_recording"]
+        let privacy = PrivacySettingsViewController()
+        privacy.recordingOwners = [owner]
+        privacy.loadViewIfNeeded()
+        privacy.loadDatasource()
+        XCTAssertTrue(privacy.datasource.contains { $0.section == .recording })
+        let cabinet = try XCTUnwrap(privacy.recordingDestination(owner: owner) as? XabberAccountWebViewController)
+        XCTAssertEqual(cabinet.owner, owner)
+        XCTAssertEqual(cabinet.initialURL?.absoluteString,
+                       "https://account.example.test:8443/cabinet/?theme=dark&platform=ios#/feature/call-recording/")
+        manager.config.xabber_account_call_recording_path = "/feature/custom/"
+        XCTAssertEqual(cabinet.initialURL?.fragment, "/feature/custom/")
+        manager.config.xabber_account_call_recording_path = "//foreign.example"
+        XCTAssertEqual(cabinet.initialURL?.fragment, "/feature/call-recording/")
+        XCTAssertEqual(SubscribtionsManager.shared.reconcileAccountProductsRefresh([plan(id: "premium")], for: owner), true)
+        XCTAssertTrue(privacy.recordingDestination(owner: owner) is RecordingSettingsViewController)
+        XCTAssertTrue(privacy.recordingDestination(owner: "other@example.invalid") is XabberAccountWebViewController)
+        manager.config.premium_features = nil
+        XCTAssertTrue(privacy.recordingDestination(owner: "other@example.invalid") is RecordingSettingsViewController)
+    }
+
+    func testRecordingPrivacySwitchesAreIndependentAndScopedToOwner() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = RecordingPreferences(owner: owner, defaults: defaults)
+        XCTAssertFalse(preferences.automatic)
+        XCTAssertFalse(preferences.announce)
+        let config = CommonConfigManager.shared
+        let previous = config.config
+        defer { config.config = previous }
+        config.config.premium_features = []
+        let settings = RecordingSettingsViewController(preferences: preferences)
+        settings.loadViewIfNeeded()
+        for section in 0...1 {
+            let cell = settings.tableView(settings.tableView, cellForRowAt: IndexPath(row: 0, section: section))
+            let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
+            XCTAssertFalse(toggle.isOn)
+            toggle.isOn = true
+            toggle.sendActions(for: .valueChanged)
+            XCTAssertTrue(preferences.automatic)
+            XCTAssertEqual(preferences.announce, section == 1)
+        }
+        XCTAssertTrue(RecordingPreferences(owner: owner, defaults: defaults).announce)
+        XCTAssertFalse(RecordingPreferences(owner: "other", defaults: defaults).automatic)
+        config.config.premium_features = ["call_recording"]
+        XCTAssertFalse(preferences.shouldAutoStart)
+        config.config.premium_features = []
+        XCTAssertTrue(preferences.shouldAutoStart)
+    }
+
+    func testRecordingWithAnnouncementsOffLeavesMicrophoneUnchanged() throws {
+        let writer = try CallRecordingWriter(announce: false)
+        XCTAssertEqual(writer.notice.process(123, rate: 48000, muted: false), 123)
+        XCTAssertEqual(writer.notice.process(123, rate: 48000, muted: true), 0)
+        let finished = expectation(description: "Empty recording discarded")
+        writer.finish { _ in finished.fulfill() }
+        wait(for: [finished], timeout: 5)
+    }
+
     func testRecordingIsFreeWhenNotListedInPremiumFeatures() throws {
         let config = CommonConfigManager.shared
         let previous = config.config.premium_features

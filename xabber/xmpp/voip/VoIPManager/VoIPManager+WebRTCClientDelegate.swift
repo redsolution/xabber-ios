@@ -52,9 +52,22 @@ extension VoIPManager: WebRTCClientDelegate {
             context.phase = .connectingMedia
         case .connected, .completed:
             let firstConnection = context.phase != .connected
+            #if DEBUG
+            let startRecording = context.connectedAt == nil && RecordingPreferences(owner: call.owner).shouldAutoStart
+            #endif
             if firstConnection { context.connectedAt = Date() }
             context.cancelTimers()
             context.phase = .connected
+            #if DEBUG
+            if startRecording, let client = webRTC {
+                do {
+                    try client.recording.start(upload: .forCall(owner: call.owner, sid: call.callId,
+                                                               peer: call.jid, outgoing: call.outgoing))
+                } catch {
+                    ToastPresenter().presentError(message: L10n.text("calls__recording__start_failed", fallback: "Could not start recording"))
+                }
+            }
+            #endif
             call.state = .connected
             if firstConnection && call.outgoing {
                 provider.reportOutgoingCall(with: call.callUUID, connectedAt: Date())

@@ -182,6 +182,16 @@ class CommonConfigManager: NSObject {
         var support_xabber_account: Bool
         var xabber_account_url: String
         var xabber_account_storage_url: String?
+        var xabber_account_call_recording_path: String?
+
+        var callRecordingFeaturePath: String {
+            let fallback = "/feature/call-recording/"
+            guard let path = xabber_account_call_recording_path,
+                  path.hasPrefix("/"), !path.hasPrefix("//"),
+                  !path.contains(".."), path.range(of: "^/[a-zA-Z0-9_/-]+$", options: .regularExpression) != nil
+            else { return fallback }
+            return path
+        }
         var xabber_account_api_url: String
         var xabber_account_xmpp_jid: String
 

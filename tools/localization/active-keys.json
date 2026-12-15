@@ -13231,6 +13231,150 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Announce recording to the other party",
+          "formatSignature": [],
+          "line": 405,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Announce recording to the other party"
+      },
+      "fallbacks": [
+        "Announce recording to the other party"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__announce",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute.",
+          "formatSignature": [],
+          "line": 430,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute."
+      },
+      "fallbacks": [
+        "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__announce_help",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Record all calls automatically",
+          "formatSignature": [],
+          "line": 404,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Record all calls automatically"
+      },
+      "fallbacks": [
+        "Record all calls automatically"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__automatic",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording.",
+          "formatSignature": [],
+          "line": 429,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording."
+      },
+      "fallbacks": [
+        "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__automatic_help",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Record this call?",
           "formatSignature": [],
           "line": 1055,
@@ -13319,7 +13463,7 @@
           "argumentCount": 0,
           "fallback": "A copy will be uploaded to your gallery without end-to-end encryption.",
           "formatSignature": [],
-          "line": 1051,
+          "line": 1048,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13407,7 +13551,7 @@
           "argumentCount": 0,
           "fallback": "The recording will stay on this device.",
           "formatSignature": [],
-          "line": 1052,
+          "line": 1049,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13443,7 +13587,7 @@
           "argumentCount": 0,
           "fallback": "Microphone",
           "formatSignature": [],
-          "line": 1096,
+          "line": 1094,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13479,7 +13623,7 @@
           "argumentCount": 0,
           "fallback": "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.",
           "formatSignature": [],
-          "line": 1053,
+          "line": 1052,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13549,6 +13693,42 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Call recording",
+          "formatSignature": [],
+          "line": 385,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "RecordingSettingsViewController",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Call recording"
+      },
+      "fallbacks": [
+        "Call recording"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__preferences",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Call recording requires a Premium subscription.",
           "formatSignature": [],
           "line": 1017,
@@ -13558,6 +13738,34 @@
             "app"
           ],
           "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Call recording requires a Premium subscription.",
+          "formatSignature": [],
+          "line": 316,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Call recording requires a Premium subscription.",
+          "formatSignature": [],
+          "line": 414,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
           "typeSafety": "typed"
         }
       ],
@@ -13587,7 +13795,7 @@
           "argumentCount": 0,
           "fallback": "Could not queue recording for upload",
           "formatSignature": [],
-          "line": 449,
+          "line": 481,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
           "surfaces": [
@@ -13657,9 +13865,45 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording.",
+          "formatSignature": [],
+          "line": 1053,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording."
+      },
+      "fallbacks": [
+        "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__silent",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Speaker",
           "formatSignature": [],
-          "line": 1095,
+          "line": 1093,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13745,13 +13989,27 @@
           "argumentCount": 0,
           "fallback": "Could not start recording",
           "formatSignature": [],
-          "line": 1077,
+          "line": 1075,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Could not start recording",
+          "formatSignature": [],
+          "line": 67,
+          "origin": "sourceLiteral",
+          "path": "xabber/xmpp/voip/VoIPManager/VoIPManager+WebRTCClientDelegate.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "handleWebRTCStateUpdate",
           "typeSafety": "typed"
         }
       ],
@@ -25864,7 +26122,7 @@
           "argumentCount": 0,
           "fallback": "Video",
           "formatSignature": [],
-          "line": 1094,
+          "line": 1092,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47862,7 +48120,7 @@
           "argumentCount": 0,
           "fallback": "Start call",
           "formatSignature": [],
-          "line": 1130,
+          "line": 1128,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -58397,7 +58655,7 @@
           "argumentCount": 0,
           "fallback": "Register Yubikey for account",
           "formatSignature": [],
-          "line": 208,
+          "line": 214,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/SettingsViewController+UITableViewDelegate.swift",
           "surfaces": [
@@ -65011,7 +65269,7 @@
           "argumentCount": 0,
           "fallback": "Choose preferred push content. Full can include the message; partial loads it when needed.",
           "formatSignature": [],
-          "line": 182,
+          "line": 185,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -65047,7 +65305,7 @@
           "argumentCount": 0,
           "fallback": "Full",
           "formatSignature": [],
-          "line": 185,
+          "line": 188,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -65083,7 +65341,7 @@
           "argumentCount": 0,
           "fallback": "Partial",
           "formatSignature": [],
-          "line": 188,
+          "line": 191,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -65410,7 +65668,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 84,
+          "line": 85,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -68443,7 +68701,7 @@
           "argumentCount": 0,
           "fallback": "Error",
           "formatSignature": [],
-          "line": 80,
+          "line": 81,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -69964,7 +70222,7 @@
           "argumentCount": 0,
           "fallback": "Device metadata",
           "formatSignature": [],
-          "line": 130,
+          "line": 133,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70000,7 +70258,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode",
           "formatSignature": [],
-          "line": 153,
+          "line": 156,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70036,7 +70294,7 @@
           "argumentCount": 0,
           "fallback": "Privacy settings",
           "formatSignature": [],
-          "line": 210,
+          "line": 225,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70072,7 +70330,7 @@
           "argumentCount": 0,
           "fallback": "Send typing notifications",
           "formatSignature": [],
-          "line": 170,
+          "line": 173,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70108,7 +70366,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts",
           "formatSignature": [],
-          "line": 137,
+          "line": 140,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70144,7 +70402,7 @@
           "argumentCount": 0,
           "fallback": "Server Only",
           "formatSignature": [],
-          "line": 145,
+          "line": 148,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70180,7 +70438,7 @@
           "argumentCount": 0,
           "fallback": "Typing Notifications",
           "formatSignature": [],
-          "line": 163,
+          "line": 166,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70216,7 +70474,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode offers maximum privacy by not sharing any device details. Both the server and your contacts will see only anonymized data, even in the context of device management. This setting ensures your device information remains completely private, prioritizing user anonymity over personalized device management.",
           "formatSignature": [],
-          "line": 155,
+          "line": 158,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70252,7 +70510,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode text description",
           "formatSignature": [],
-          "line": 132,
+          "line": 135,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70288,7 +70546,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts text description",
           "formatSignature": [],
-          "line": 172,
+          "line": 175,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70324,7 +70582,7 @@
           "argumentCount": 0,
           "fallback": "This option shares your device information (type and OS) with both the server and your contacts, allowing users to see which devices are connected to their account. Your contacts will also see information about your device, enhancing the user experience at the cost of some privacy.",
           "formatSignature": [],
-          "line": 139,
+          "line": 142,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70360,7 +70618,7 @@
           "argumentCount": 0,
           "fallback": "typing notifications text description",
           "formatSignature": [],
-          "line": 165,
+          "line": 168,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70396,7 +70654,7 @@
           "argumentCount": 0,
           "fallback": "With this setting, your device information is shared only with the server for device management, ensuring users can manage their connected devices. Contacts, however, will see anonymized data instead, preserving your privacy. This setting provides a balance between functional device management and personal privacy.",
           "formatSignature": [],
-          "line": 147,
+          "line": 150,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -79401,7 +79659,7 @@
               "width": null
             }
           ],
-          "line": 196,
+          "line": 197,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -83574,7 +83832,7 @@
           "argumentCount": 0,
           "fallback": "Push notifications",
           "formatSignature": [],
-          "line": 180,
+          "line": 183,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -92991,7 +93249,7 @@
           "argumentCount": 0,
           "fallback": "Could not sign in. Try again.",
           "formatSignature": [],
-          "line": 81,
+          "line": 82,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/settings/xabber_account/XabberAccountWebViewController.swift",
           "surfaces": [
@@ -103221,9 +103479,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 2013,
+    "activeKeys": 2019,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3571,
+    "catalogKeys": 3577,
     "catalogOnlyKeys": 1558,
     "computedFallbacks": 12,
     "directLookups": 0,
