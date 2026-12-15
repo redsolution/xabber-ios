@@ -13225,6 +13225,42 @@
     },
     {
       "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Call recording requires a Premium subscription.",
+          "formatSignature": [],
+          "line": 940,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Call recording requires a Premium subscription."
+      },
+      "fallbacks": [
+        "Call recording requires a Premium subscription."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__premium_required",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
         "legacy"
       ],
       "callsites": [
@@ -102539,9 +102575,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1996,
+    "activeKeys": 1997,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3554,
+    "catalogKeys": 3555,
     "catalogOnlyKeys": 1558,
     "computedFallbacks": 12,
     "directLookups": 0,

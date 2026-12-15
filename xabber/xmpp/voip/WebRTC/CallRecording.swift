@@ -511,8 +511,17 @@ final class CallRecordingCapture {
         lock.unlock()
     }
 
-    func start(upload: CallRecordingUpload?) throws {
+    enum StartError: Error { case premiumRequired }
+
+    static func canStart(owner: String) -> Bool {
+        guard !owner.isEmpty else { return false }
+        return !CommonConfigManager.shared.config.isPremiumFeature(.callRecording)
+            || SubscribtionsManager.shared.hasActiveSubsription(for: owner)
+    }
+
+    func start(upload: CallRecordingUpload) throws {
         guard !active else { return }
+        guard Self.canStart(owner: upload.owner) else { throw StartError.premiumRequired }
         let next = try CallRecordingWriter(upload: upload)
         lock.lock()
         writer = next

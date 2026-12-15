@@ -131,6 +131,7 @@ class CommonConfigManager: NSObject {
             case autoDeleteMessages = "auto_delete_messages"
             case mediaUploadQuota = "media_upload_quota"
             case appearance
+            case callRecording = "call_recording"
         }
 
         func isPremiumFeature(_ feature: PremiumFeature) -> Bool {

@@ -936,6 +936,11 @@ class CallScreenViewController: BaseViewController {
         recordingButton.backgroundColor = recording ? .systemRed : UIColor.black.withAlphaComponent(0.55)
     }
 
+    private func showRecordingPremiumToast() {
+        view.makeToast(L10n.text("calls__recording__premium_required",
+                                 fallback: "Call recording requires a Premium subscription."))
+    }
+
     @objc private func toggleRecording() {
         let manager = VoIPManager.shared
         guard let client = manager.webRTC, let call = manager.currentCall,
@@ -957,6 +962,10 @@ class CallScreenViewController: BaseViewController {
             return
         }
         guard call.state == .connected else { return }
+        guard CallRecordingCapture.canStart(owner: call.owner) else {
+            showRecordingPremiumToast()
+            return
+        }
         let gallery = AccountGalleryConfiguration(owner: call.owner)
         let upload = gallery.currentGalleryURL != nil &&
             !SettingManager.shared.encryptRegularChatAttachments(for: call.owner)
@@ -980,6 +989,8 @@ class CallScreenViewController: BaseViewController {
                                                        peer: call.jid, outgoing: call.outgoing)
                 try client.recording.start(upload: job)
                 self.refreshRecordingButton()
+            } catch CallRecordingCapture.StartError.premiumRequired {
+                self.showRecordingPremiumToast()
             } catch {
                 ToastPresenter().presentError(message: "Could not start recording")
             }

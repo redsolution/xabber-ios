@@ -21761,6 +21761,48 @@
         }
       }
     },
+    "calls__recording__premium_required": {
+      "comment": "Toast shown when starting a recording on an account without Premium.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يتطلب تسجيل المكالمات اشتراك Premium."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Call recording requires a Premium subscription."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para grabar llamadas necesitas una suscripción Premium."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Un abonnement Premium est nécessaire pour enregistrer les appels."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись звонков доступна только с подпиской Premium."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录制通话需要订阅 Premium。"
+          }
+        }
+      }
+    },
     "calls_categories_intro_subtitle": {
       "extractionState": "manual",
       "localizations": {

@@ -22,6 +22,64 @@ final class WebPremiumRecognitionTests: XCTestCase {
         super.tearDown()
     }
 
+    #if DEBUG
+    func testRecordingIsFreeWhenNotListedInPremiumFeatures() throws {
+        let config = CommonConfigManager.shared
+        let previous = config.config.premium_features
+        defer { config.config.premium_features = previous }
+        for features: [String]? in [nil, [], ["appearance", "media_upload_quota"]] {
+            config.config.premium_features = features
+            XCTAssertTrue(CallRecordingCapture.canStart(owner: owner))
+        }
+        let capture = CallRecordingCapture()
+        try capture.start(upload: CallRecordingUpload(owner: owner, gallery: "", sid: "free",
+                                                     peer: "peer@example.invalid", outgoing: true))
+        let stopped = expectation(description: "Free recording finalized")
+        capture.stop { _ in stopped.fulfill() }
+        wait(for: [stopped], timeout: 5)
+    }
+
+    func testRecordingRequiresPremiumForTheAccountMakingTheCall() throws {
+        let config = CommonConfigManager.shared
+        let previous = config.config.premium_features
+        defer { config.config.premium_features = previous }
+        config.config.premium_features = ["call_recording"]
+        let manager = SubscribtionsManager.shared
+        let job = CallRecordingUpload(owner: owner, gallery: "", sid: "test", peer: "peer@example.invalid", outgoing: true)
+        let capture = CallRecordingCapture()
+        XCTAssertFalse(CallRecordingCapture.canStart(owner: owner))
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "premium")], for: owner), true)
+        XCTAssertTrue(CallRecordingCapture.canStart(owner: owner))
+        XCTAssertFalse(CallRecordingCapture.canStart(owner: "other@example.invalid"))
+        XCTAssertFalse(CallRecordingCapture.canStart(owner: ""))
+
+        // The entitlement can change while the confirmation alert is visible.
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "free")], for: owner), false)
+        XCTAssertThrowsError(try capture.start(upload: job)) { error in
+            XCTAssertEqual(error as? CallRecordingCapture.StartError, .premiumRequired)
+        }
+        XCTAssertFalse(capture.active)
+    }
+
+    func testPremiumExpirationDoesNotPreventStoppingRecording() throws {
+        let config = CommonConfigManager.shared
+        let previous = config.config.premium_features
+        defer { config.config.premium_features = previous }
+        config.config.premium_features = ["call_recording"]
+        let manager = SubscribtionsManager.shared
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "premium")], for: owner), true)
+        let capture = CallRecordingCapture()
+        try capture.start(upload: CallRecordingUpload(owner: owner, gallery: "", sid: "test",
+                                                     peer: "peer@example.invalid", outgoing: false))
+        XCTAssertTrue(capture.active)
+        XCTAssertEqual(manager.reconcileAccountProductsRefresh([plan(id: "free")], for: owner), false)
+        let stopped = expectation(description: "Empty recording finalized")
+        capture.stop { _ in stopped.fulfill() }
+        XCTAssertFalse(capture.active)
+        wait(for: [stopped], timeout: 5)
+    }
+    #endif
+
     func testOwnedAndSharedWebPlansEnableNativePremiumForTheRequestedOwner() {
         let manager = SubscribtionsManager.shared
         let products = [

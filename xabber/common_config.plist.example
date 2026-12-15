@@ -55,6 +55,7 @@
 		<string>auto_delete_messages</string>
 		<string>media_upload_quota</string>
 		<string>appearance</string>
+		<string>call_recording</string>
 	</array>
 	<key>required_touch_id_or_password</key>
 	<true/>

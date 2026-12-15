@@ -311,6 +311,7 @@ bot_start_subscription_unconfirmed,Subscription not confirmed. Reconnect and tap
 call,Call,Вызов,Appeler,Llamar,اتصال,呼叫
 calls__empty_state__under_construction,Under construction,В разработке,En cours de développement,En desarrollo,قيد التطوير,正在开发
 calls__last_calls__missed_calls_filter,Missed calls filter,Фильтр пропущенных вызовов,Filtre des appels manqués,Filtro de llamadas perdidas,عامل تصفية المكالمات الفائتة,未接来电筛选器
+calls__recording__premium_required,Call recording requires a Premium subscription.,Запись звонков доступна только с подпиской Premium.,Un abonnement Premium est nécessaire pour enregistrer les appels.,Para grabar llamadas necesitas una suscripción Premium.,يتطلب تسجيل المكالمات اشتراك Premium.,录制通话需要订阅 Premium。
 calls_categories_intro_subtitle,Manage VoIP calls and settings,Управляйте вызовами VoIP и их настройками,Gérez les appels VoIP et leurs paramètres,Gestiona las llamadas VoIP y sus ajustes,إدارة مكالمات VoIP وإعداداتها,管理 VoIP 通话和设置
 calls_empty_add_contact,Add Contact,Добавить контакт,Ajouter un contact,Añadir Contacto,إضافة جهة اتصال,添加联系人
 calls_empty_add_contact_subtitle,Add your first contact before starting a call.,"Добавьте первый контакт, прежде чем совершать вызов.",Ajoutez votre premier contact avant de passer un appel.,Añade tu primer contacto antes de iniciar una llamada.,أضف أول جهة اتصال قبل بدء مكالمة.,发起通话前，请先添加第一个联系人。
