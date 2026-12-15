@@ -50,6 +50,7 @@ final class CallRecordingNotice {
 final class CallRecordingWriter {
     let callbacks = DispatchGroup()
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ogg")
+    private let destination: URL
     let notice: CallRecordingNotice
     private let mixer = CallRecordingMixer()
     private let encoder: OGGEncoder
@@ -68,6 +69,16 @@ final class CallRecordingWriter {
         notice = CallRecordingNotice(samples: data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) })
         encoder = try OGGEncoder(pcmRate: 48000, pcmChannels: 1, pcmBytesPerFrame: 2,
                                  opusRate: 48000, application: .voip)
+        let manager = FileManager.default
+        var directory = try manager.url(for: .documentDirectory, in: .userDomainMask,
+                                        appropriateFor: nil, create: true)
+            .appendingPathComponent("Call Recordings", isDirectory: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        destination = directory.appendingPathComponent("\(timestamp) \(url.lastPathComponent)")
         try Data().write(to: url, options: .completeFileProtectionUnlessOpen)
         file = try FileHandle(forWritingTo: url)
     }
@@ -107,8 +118,19 @@ final class CallRecordingWriter {
         callbacks.notify(queue: queue) { [self] in
             write(final: true)
             do { try file.close() } catch { failed = true }
-            let result = encodedAudio && !failed ? url : nil
-            if result == nil { try? FileManager.default.removeItem(at: url) }
+            let result: URL?
+            if encodedAudio && !failed {
+                do {
+                    try FileManager.default.moveItem(at: url, to: destination)
+                    result = destination
+                } catch {
+                    // Preserve the finalized temporary file if the folder was removed mid-call.
+                    result = nil
+                }
+            } else {
+                try? FileManager.default.removeItem(at: url)
+                result = nil
+            }
             DispatchQueue.main.async { completion(result) }
         }
     }
@@ -138,7 +160,8 @@ final class CallRecordingCapture {
     private var muted = false
     let module: RTCDefaultAudioProcessingModule
 
-    init() {
+    init(writer: CallRecordingWriter? = nil) {
+        self.writer = writer
         module = RTCDefaultAudioProcessingModule(config: nil, capturePostProcessingDelegate: microphone,
                                                  renderPreProcessingDelegate: peer)
         microphone.capture = self
@@ -170,7 +193,14 @@ final class CallRecordingCapture {
         let current = writer
         writer = nil
         lock.unlock()
-        current?.finish(completion)
+        guard let current else { return }
+        let task = UIApplication.shared.beginBackgroundTask(withName: "Finish call recording")
+        current.finish { url in
+            defer {
+                if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            }
+            completion(url)
+        }
     }
 
     private func receive(_ buffer: RTCAudioBuffer, rate: Int, local: Bool) {

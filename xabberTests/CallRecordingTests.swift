@@ -3,6 +3,30 @@ import XCTest
 @testable import xabber
 
 final class CallRecordingTests: XCTestCase {
+    func testHangupSavesOnceEvenAfterCaptureIsReleased() throws {
+        let writer = try CallRecordingWriter()
+        let finished = expectation(description: "Saved after hangup")
+        var capture: CallRecordingCapture? = CallRecordingCapture(writer: writer)
+        writer.callbacks.enter()
+        capture?.stop { url in
+            defer { finished.fulfill() }
+            guard let url else { return XCTFail("Missing recording") }
+            defer { try? FileManager.default.removeItem(at: url) }
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            XCTAssertEqual(url.deletingLastPathComponent().path,
+                           documents.appendingPathComponent("Call Recordings").path)
+            XCTAssertEqual(url.pathExtension, "ogg")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: writer.url.path))
+        }
+        XCTAssertFalse(try XCTUnwrap(capture).active)
+        capture?.stop { _ in XCTFail("Duplicate finalization") }
+        capture = nil
+        writer.enqueue([100, 200], local: true)
+        writer.callbacks.leave()
+        wait(for: [finished], timeout: 5)
+    }
+
     func testStopBeforeFirstCallbackDiscardsEmptyFile() throws {
         let writer = try CallRecordingWriter()
         let finished = expectation(description: "Empty recording discarded")

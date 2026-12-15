@@ -465,7 +465,7 @@ class WebRTCClient: NSObject {
         didDisconnect = true
         #if DEBUG
         recording.stop { url in
-            if let url { try? FileManager.default.removeItem(at: url) }
+            if url == nil { ToastPresenter().presentError(message: "Could not save call recording") }
         }
         #endif
         peerConnection.delegate = nil

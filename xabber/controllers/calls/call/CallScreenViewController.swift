@@ -928,7 +928,6 @@ class CallScreenViewController: BaseViewController {
     
     #if DEBUG
     private let recordingButton = UIButton(type: .system)
-    private var recordingExportURL: URL?
 
     private func refreshRecordingButton() {
         let recording = VoIPManager.shared.webRTC?.recording.active == true
@@ -945,16 +944,13 @@ class CallScreenViewController: BaseViewController {
         if client.recording.active {
             client.recording.stop { [weak self] url in
                 guard let self, self.viewIfLoaded?.window != nil, manager.currentCall === call else {
-                    if let url { try? FileManager.default.removeItem(at: url) }
                     return
                 }
                 guard let url else {
                     ToastPresenter().presentError(message: "Recording failed")
                     return
                 }
-                self.recordingExportURL = url
                 let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
-                picker.delegate = self
                 self.present(picker, animated: true)
             }
             refreshRecordingButton()
@@ -962,7 +958,7 @@ class CallScreenViewController: BaseViewController {
         }
         guard call.state == .connected else { return }
         let alert = UIAlertController(title: "Record this call?",
-                                      message: "Both voices will be recorded locally. A spoken notice is mixed into your microphone audio. Stop recording before hanging up to save a copy.",
+                                      message: "Both voices will be recorded locally. A spoken notice is mixed into your microphone audio. Recordings are saved automatically in Files under Call Recordings when you stop recording or the call ends.",
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Start recording", style: .default) { [weak self, weak client] _ in
@@ -1334,20 +1330,3 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
         self.micEnabled.accept(enabled)
     }
 }
-
-#if DEBUG
-extension CallScreenViewController: UIDocumentPickerDelegate {
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        removeTemporaryRecording()
-    }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        removeTemporaryRecording()
-    }
-
-    private func removeTemporaryRecording() {
-        if let url = recordingExportURL { try? FileManager.default.removeItem(at: url) }
-        recordingExportURL = nil
-    }
-}
-#endif
