@@ -14,6 +14,7 @@ final class CallRecordingTests: XCTestCase {
         screen.view.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
         screen.viewWillAppear(false)
         defer { screen.viewDidDisappear(false) }
+        XCTAssertEqual(screen.vendorLabel.currentTitle, CommonConfigManager.shared.config.app_name.uppercased())
         XCTAssertTrue(screen.recordingControls.isHidden)
         XCTAssertTrue(screen.recordingIndicator.isHidden)
 

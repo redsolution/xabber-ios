@@ -671,7 +671,6 @@ chat_state_composing_video,recording a video message…,записывает в�
 chat_state_composing_voice,recording a voice message…,записывает аудиосообщение…,enregistrement d'un message vocal…,grabando un mensaje de voz…,يسجل رسالة صوتية…,正在录制语音消息…
 chat_subscription_request_pending,Subscription request pending...,Запрос подписки ожидает обработки…,Demande d’abonnement en attente…,Solicitud de suscripción pendiente...,طلب الاشتراك قيد الانتظار...,订阅请求待处理...
 chat_viewer,Chat,Чат,Chat,Chat,محادثة,聊天
-chat_xabber_call_hint,%1$@ call,Вызов %1$@,Appel %1$@,Llamada de %1$@,مكالمة %1$@,%1$@ 通话
 choose_account,Select account,Выберите аккаунт,Sélectionner un compte,Seleccionar cuenta,تحديد حساب,选择账户
 circle_mask_name,Circle,Круг,Cercle,Círculo,دائرة,圆形
 circle_name,Circle name,Название круга,Nom du cercle,Nombre del círculo,اسم الدائرة,圈子名称
