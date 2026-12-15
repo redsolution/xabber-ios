@@ -358,7 +358,7 @@ final class CallRecordingPlayerView: UIView {
         time.text = String(format: "%02d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 
-    @objc private func toggle() {
+    @objc func toggle() {
         guard let descriptor, VoIPManager.shared.currentCall == nil else { return }
         if case .queued = coordinator.state(for: descriptor) {
             coordinator.cancelDownload(referencePrimary: descriptor.referencePrimary)

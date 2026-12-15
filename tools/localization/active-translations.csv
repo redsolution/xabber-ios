@@ -326,6 +326,7 @@ calls__recording__speaker,Speaker,Динамик,Haut-parleur,Altavoz,مكبر �
 calls__recording__start,Start recording,Начать запись,Démarrer l’enregistrement,Iniciar grabación,بدء التسجيل,开始录音
 calls__recording__start_failed,Could not start recording,Не удалось начать запись,Impossible de démarrer l’enregistrement,No se pudo iniciar la grabación,تعذّر بدء التسجيل,无法开始录音
 calls__recording__stop,Stop recording,Остановить запись,Arrêter l’enregistrement,Detener grabación,إيقاف التسجيل,停止录音
+calls__recording__title,Call recording,Запись звонка,Enregistrement d’appel,Grabación de llamada,تسجيل المكالمة,通话录音
 calls__recording__unmute,Unmute to announce recording,Включите микрофон для предупреждения о записи,Activez le micro pour annoncer l’enregistrement,Activa el micrófono para avisar de la grabación,فعّل الميكروفون للإعلان عن التسجيل,请打开麦克风以播放录音提示
 calls_categories_intro_subtitle,Manage VoIP calls and settings,Управляйте вызовами VoIP и их настройками,Gérez les appels VoIP et leurs paramètres,Gestiona las llamadas VoIP y sus ajustes,إدارة مكالمات VoIP وإعداداتها,管理 VoIP 通话和设置
 calls_empty_add_contact,Add Contact,Добавить контакт,Ajouter un contact,Añadir Contacto,إضافة جهة اتصال,添加联系人

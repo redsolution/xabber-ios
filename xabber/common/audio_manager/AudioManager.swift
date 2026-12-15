@@ -46,6 +46,17 @@ class AudioManager: NSObject {
     }
     
     //    audio
+    private var installingRecording = false
+
+    func installRecording(_ audio: AVAudioPlayer) throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .spokenAudio)
+        try session.setActive(true)
+        installingRecording = true
+        defer { installingRecording = false }
+        player = audio
+    }
+
     var player: AVAudioPlayer? = nil {
         didSet {
             if player == nil {
@@ -61,6 +72,7 @@ class AudioManager: NSObject {
                 }
             } else {
                 self.player?.delegate = self
+                if installingRecording { return }
                 do {
                     UIDevice.current.isProximityMonitoringEnabled = true
                     let session = AVAudioSession.sharedInstance()

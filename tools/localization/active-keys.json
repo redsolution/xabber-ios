@@ -13815,6 +13815,42 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Call recording",
+          "formatSignature": [],
+          "line": 207,
+          "origin": "sourceLiteral",
+          "path": "xabber/common/audio_manager/VoiceMessagePlaybackCoordinator.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "QueueItem",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Call recording"
+      },
+      "fallbacks": [
+        "Call recording"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__title",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Unmute to announce recording",
           "formatSignature": [],
           "line": 1066,
@@ -30605,7 +30641,7 @@
           "argumentCount": 0,
           "fallback": "File",
           "formatSignature": [],
-          "line": 672,
+          "line": 698,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -30619,7 +30655,7 @@
           "argumentCount": 0,
           "fallback": "File",
           "formatSignature": [],
-          "line": 617,
+          "line": 620,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageShowFilesViewController.swift",
           "surfaces": [
@@ -30763,7 +30799,7 @@
           "argumentCount": 0,
           "fallback": "Couldn't load Cloud Storage. Tap to retry.",
           "formatSignature": [],
-          "line": 582,
+          "line": 595,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -30979,7 +31015,7 @@
           "argumentCount": 0,
           "fallback": "Select files",
           "formatSignature": [],
-          "line": 866,
+          "line": 904,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -31407,7 +31443,7 @@
           "argumentCount": 0,
           "fallback": "Audio message",
           "formatSignature": [],
-          "line": 636,
+          "line": 662,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -32086,7 +32122,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 886,
+          "line": 924,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -92739,7 +92775,7 @@
           "argumentCount": 0,
           "fallback": "Audio file is unavailable",
           "formatSignature": [],
-          "line": 580,
+          "line": 591,
           "origin": "sourceLiteral",
           "path": "xabber/common/audio_manager/VoiceMessagePlaybackCoordinator.swift",
           "surfaces": [
@@ -103185,9 +103221,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 2012,
+    "activeKeys": 2013,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3570,
+    "catalogKeys": 3571,
     "catalogOnlyKeys": 1558,
     "computedFallbacks": 12,
     "directLookups": 0,

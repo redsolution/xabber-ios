@@ -1,5 +1,6 @@
 #if DEBUG
 import XCTest
+import MediaPlayer
 import XMPPFramework
 import Alamofire
 @testable import xabber
@@ -205,7 +206,7 @@ final class CallRecordingTests: XCTestCase {
         XCTAssertEqual(descriptor.pcm.count, 64)
         XCTAssertEqual(descriptor.recordingFile, source)
         let player = AudioManagerVoiceMessagePlayer()
-        let coordinator = VoiceMessagePlaybackCoordinator(downloader: URLSessionVoiceMessageDownloader(), player: player)
+        let coordinator = VoiceMessagePlaybackCoordinator(downloader: URLSessionVoiceMessageDownloader(), player: player, publishRecordings: true)
         defer { coordinator.stopPlayback() }
         let started = expectation(description: "Decoded and started from one tap")
         let observer = coordinator.addObserver { change in
@@ -222,9 +223,13 @@ final class CallRecordingTests: XCTestCase {
         wait(for: [started], timeout: 5)
         coordinator.removeObserver(observer)
         XCTAssertGreaterThan(player.duration, 0)
+        let system = MPNowPlayingInfoCenter.default()
+        XCTAssertEqual(system.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
+        XCTAssertEqual(system.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, coordinator.currentPlaybackSnapshot?.title)
         XCTAssertEqual(buttons[1].accessibilityLabel, "Pause recording")
         buttons[1].sendActions(for: .touchUpInside)
         XCTAssertFalse(player.isPlaying)
+        XCTAssertEqual(system.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
         XCTAssertEqual(buttons[0].accessibilityLabel, "Resume recording")
         let position = coordinator.seek(referencePrimary: descriptor.referencePrimary, percentage: 0.5)
         XCTAssertEqual(position, player.duration / 2, accuracy: 0.01)
@@ -232,6 +237,7 @@ final class CallRecordingTests: XCTestCase {
         XCTAssertTrue(coordinator.hasActivePlayback)
         coordinator.interruptRecordingPlayback()
         XCTAssertFalse(coordinator.hasActivePlayback)
+        XCTAssertNil(system.nowPlayingInfo)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
     }
 

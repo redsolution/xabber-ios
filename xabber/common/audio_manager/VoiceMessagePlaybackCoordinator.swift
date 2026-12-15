@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import MediaPlayer
 import CocoaLumberjack
 
 enum VoiceMessagePlaybackState: Equatable {
@@ -171,7 +172,7 @@ protocol VoiceMessagePlaying: AnyObject {
 final class VoiceMessagePlaybackCoordinator {
     static let shared = VoiceMessagePlaybackCoordinator(
         downloader: URLSessionVoiceMessageDownloader(),
-        player: AudioManagerVoiceMessagePlayer()
+        player: AudioManagerVoiceMessagePlayer(), publishRecordings: true
     )
 
     private enum QueueSource {
@@ -200,9 +201,16 @@ final class VoiceMessagePlaybackCoordinator {
     private var routes: [String: VoiceMessagePlaybackRoute] = [:]
     private var playbackTimer: Timer?
 
-    init(downloader: VoiceMessageDownloading, player: VoiceMessagePlaying) {
+    private var systemPlayer: RecordingSystemPlayer?
+    private var recordingSubtitle: String?
+    private static var recordingTitle: String {
+        L10n.text("calls__recording__title", fallback: "Call recording")
+    }
+
+    init(downloader: VoiceMessageDownloading, player: VoiceMessagePlaying, publishRecordings: Bool = false) {
         self.downloader = downloader
         self.player = player
+        if publishRecordings { systemPlayer = RecordingSystemPlayer(coordinator: self) }
         self.player.onFinish = { [weak self] in
             DispatchQueue.main.async {
                 self?.handlePlaybackFinished()
@@ -376,6 +384,9 @@ final class VoiceMessagePlaybackCoordinator {
                 break
             }
         }
+        if currentPlaybackPrimary == referencePrimary, descriptors[referencePrimary]?.isCallRecording == true {
+            systemPlayer?.update(recordingNowPlayingInfo)
+        }
         return newTime
     }
 
@@ -430,8 +441,8 @@ final class VoiceMessagePlaybackCoordinator {
             referencePrimary: primary,
             containerMessagePrimary: descriptor.containerMessagePrimary,
             state: state,
-            title: AudioManager.shared.currentPlayingTitle,
-            subtitle: AudioManager.shared.currentPlayingSubtitle,
+            title: descriptor.isCallRecording ? Self.recordingTitle : AudioManager.shared.currentPlayingTitle,
+            subtitle: descriptor.isCallRecording ? recordingSubtitle : AudioManager.shared.currentPlayingSubtitle,
             route: route(for: descriptor)
         )
     }
@@ -587,6 +598,11 @@ final class VoiceMessagePlaybackCoordinator {
             let duration = try player.start(url: url, referencePrimary: descriptor.referencePrimary, at: startTime)
             playbackFileLease = lease
             currentPlaybackPrimary = descriptor.referencePrimary
+            if descriptor.isCallRecording {
+                recordingSubtitle = descriptor.sentDate.timeIntervalSince1970 > 0
+                    ? DateFormatter.localizedString(from: descriptor.sentDate, dateStyle: .medium, timeStyle: .short)
+                    : CommonConfigManager.shared.config.app_name
+            }
             setState(.playing(currentTime: min(startTime, duration), duration: duration), for: descriptor)
             startPlaybackTimer()
         } catch {
@@ -612,6 +628,10 @@ final class VoiceMessagePlaybackCoordinator {
     private func resumePlayback(_ descriptor: VoiceMessageDescriptor) {
         if currentPlaybackPrimary == descriptor.referencePrimary {
             player.resume()
+            if descriptor.isCallRecording, !player.isPlaying {
+                stopPlayback()
+                return
+            }
             let duration = player.duration > 0 ? player.duration : descriptor.duration
             let currentTime = playbackPositions[descriptor.referencePrimary] ?? player.currentTime
             setState(.playing(currentTime: currentTime, duration: duration), for: descriptor)
@@ -677,6 +697,12 @@ final class VoiceMessagePlaybackCoordinator {
     private func setState(_ state: VoiceMessagePlaybackState, for descriptor: VoiceMessageDescriptor) {
         let previousState = states[descriptor.referencePrimary]
         states[descriptor.referencePrimary] = state
+        // iOS advances elapsed time between actions. Publish seeks separately from timer ticks.
+        if descriptor.isCallRecording, let systemPlayer,
+           currentPlaybackPrimary == nil || currentPlaybackPrimary == descriptor.referencePrimary,
+           !(previousState?.isPlaying == true && state.isPlaying) {
+            systemPlayer.update(recordingNowPlayingInfo)
+        }
         let change = VoiceMessageStateChange(
             referencePrimary: descriptor.referencePrimary,
             containerMessagePrimary: descriptor.containerMessagePrimary,
@@ -1099,8 +1125,8 @@ final class AudioManagerVoiceMessagePlayer: NSObject, VoiceMessagePlaying {
     @discardableResult
     func start(url: URL, referencePrimary: String, at time: TimeInterval) throws -> TimeInterval {
         if referencePrimary.hasPrefix("recording:"), url.isFileURL {
-            AudioManager.shared.player = try AVAudioPlayer(contentsOf: url, fileTypeHint: AVFileType.m4a.rawValue)
-            AudioManager.shared.currentPlayingTitle = "Call recording"
+            try AudioManager.shared.installRecording(AVAudioPlayer(contentsOf: url, fileTypeHint: AVFileType.m4a.rawValue))
+            AudioManager.shared.currentPlayingTitle = nil
             AudioManager.shared.currentPlayingSubtitle = nil
             AudioManager.shared.messagePrimary = nil
         } else {
@@ -1117,7 +1143,11 @@ final class AudioManagerVoiceMessagePlayer: NSObject, VoiceMessagePlaying {
         }
         let duration = AudioManager.shared.player?.duration ?? 0
         AudioManager.shared.player?.currentTime = min(max(time, 0), duration)
-        AudioManager.shared.player?.play()
+        let started = AudioManager.shared.player?.play()
+        if referencePrimary.hasPrefix("recording:"), started != true {
+            stop()
+            throw AudioMessageReceiverError.urlNotFound
+        }
         return duration
     }
 
@@ -1156,5 +1186,106 @@ extension AudioManagerVoiceMessagePlayer: MulticastAVAudioPlayerDelegate {
     }
 
     func audioPlayerEndInterruption(_ player: AVAudioPlayer, withOptions flags: Int) {
+    }
+}
+
+extension VoiceMessagePlaybackCoordinator {
+    enum RecordingCommand {
+        case play, pause, toggle, stop, seek(TimeInterval), skip(TimeInterval)
+    }
+
+    var recordingNowPlayingInfo: [String: Any]? {
+        guard let key = currentPlaybackPrimary, descriptors[key]?.isCallRecording == true,
+              let state = states[key], state.isActivePlayback else { return nil }
+        let rate: Double = state.isPlaying ? 1 : 0
+        return [MPMediaItemPropertyTitle: Self.recordingTitle,
+                MPMediaItemPropertyArtist: recordingSubtitle ?? "",
+                MPMediaItemPropertyPlaybackDuration: player.duration,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: player.currentTime,
+                MPNowPlayingInfoPropertyPlaybackRate: rate]
+    }
+
+    @discardableResult
+    func controlRecording(_ command: RecordingCommand) -> Bool {
+        guard let key = currentPlaybackPrimary, let descriptor = descriptors[key], descriptor.isCallRecording,
+              let state = states[key], state.isActivePlayback else { return false }
+        switch command {
+        case .play:
+            if case .paused = state { resumePlayback(descriptor) }
+        case .pause:
+            if case .playing = state { pausePlayback(referencePrimary: key) }
+        case .toggle: toggleCurrentPlayback()
+        case .stop: stopPlayback()
+        case .skip(let delta): return controlRecording(.seek(player.currentTime + delta))
+        case .seek(let seconds):
+            guard seconds.isFinite, player.duration > 0 else { return false }
+            seek(referencePrimary: key, percentage: Float(seconds / player.duration))
+        }
+        return true
+    }
+}
+
+private final class RecordingSystemPlayer {
+    private weak var coordinator: VoiceMessagePlaybackCoordinator?
+    private var targets: [(MPRemoteCommand, Any)] = []
+    private var notifications: [NSObjectProtocol] = []
+
+    init(coordinator: VoiceMessagePlaybackCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    deinit { update(nil) }
+
+    func update(_ info: [String: Any]?) {
+        guard let info else {
+            guard !targets.isEmpty else { return }
+            for (command, token) in targets { command.removeTarget(token) }
+            targets.removeAll()
+            notifications.forEach { NotificationCenter.default.removeObserver($0) }
+            notifications.removeAll()
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        if targets.isEmpty { attach() }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func attach() {
+        let center = MPRemoteCommandCenter.shared()
+        bind(center.playCommand) { _ in .play }
+        bind(center.pauseCommand) { _ in .pause }
+        bind(center.togglePlayPauseCommand) { _ in .toggle }
+        bind(center.stopCommand) { _ in .stop }
+        bind(center.changePlaybackPositionCommand) { event in
+            (event as? MPChangePlaybackPositionCommandEvent).map { .seek($0.positionTime) }
+        }
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.preferredIntervals = [15]
+        bind(center.skipForwardCommand) { _ in .skip(15) }
+        bind(center.skipBackwardCommand) { _ in .skip(-15) }
+        let nc = NotificationCenter.default
+        notifications.append(nc.addObserver(forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main) { [weak self] note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                self?.coordinator?.controlRecording(.pause)
+            }
+        })
+        notifications.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main) { [weak self] note in
+            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                self?.coordinator?.controlRecording(.pause)
+            }
+        })
+    }
+
+    private func bind(_ command: MPRemoteCommand,
+                      action: @escaping (MPRemoteCommandEvent) -> VoiceMessagePlaybackCoordinator.RecordingCommand?) {
+        command.isEnabled = true
+        let target = command.addTarget { [weak self] event in
+            guard let self, let operation = action(event) else { return .commandFailed }
+            DispatchQueue.main.async { [weak self] in self?.coordinator?.controlRecording(operation) }
+            return .success
+        }
+        targets.append((command, target))
     }
 }
