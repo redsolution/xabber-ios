@@ -13795,13 +13795,13 @@
           "argumentCount": 0,
           "fallback": "Could not queue recording for upload",
           "formatSignature": [],
-          "line": 489,
+          "line": 328,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "finish",
+          "symbol": "RecordingUploadNotification",
           "typeSafety": "typed"
         }
       ],
@@ -13900,6 +13900,78 @@
       ],
       "formatSignature": [],
       "key": "calls__recording__responsibility",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Retrying upload to your gallery…",
+          "formatSignature": [],
+          "line": 326,
+          "origin": "sourceLiteral",
+          "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "RecordingUploadNotification",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Retrying upload to your gallery…"
+      },
+      "fallbacks": [
+        "Retrying upload to your gallery…"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__retrying",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Recording saved to your gallery.",
+          "formatSignature": [],
+          "line": 322,
+          "origin": "sourceLiteral",
+          "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "RecordingUploadNotification",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Recording saved to your gallery."
+      },
+      "fallbacks": [
+        "Recording saved to your gallery."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__saved",
       "origins": [
         "sourceLiteral"
       ],
@@ -14133,6 +14205,20 @@
           ],
           "symbol": "QueueItem",
           "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Call recording",
+          "formatSignature": [],
+          "line": 344,
+          "origin": "sourceLiteral",
+          "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "request",
+          "typeSafety": "typed"
         }
       ],
       "english": {
@@ -14180,6 +14266,42 @@
       ],
       "formatSignature": [],
       "key": "calls__recording__unmute",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Upload failed. We’ll retry when you reconnect.",
+          "formatSignature": [],
+          "line": 324,
+          "origin": "sourceLiteral",
+          "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "RecordingUploadNotification",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Upload failed. We’ll retry when you reconnect."
+      },
+      "fallbacks": [
+        "Upload failed. We’ll retry when you reconnect."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__upload_failed",
       "origins": [
         "sourceLiteral"
       ],
@@ -43464,7 +43586,7 @@
               "width": null
             }
           ],
-          "line": 951,
+          "line": 953,
           "origin": "sourceLiteral",
           "path": "xabber/common/notify_manager/NotifyManager.swift",
           "surfaces": [
@@ -103515,9 +103637,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 2020,
+    "activeKeys": 2023,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3578,
+    "catalogKeys": 3581,
     "catalogOnlyKeys": 1558,
     "computedFallbacks": 12,
     "directLookups": 0,

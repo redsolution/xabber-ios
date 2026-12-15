@@ -1549,7 +1549,7 @@ public class AccountManager: NSObject {
         self.users.forEach {
             $0.connectionResilience.setForegroundActive(false)
         }
-        NotifyManager.shared.clearAllNotifications()
+        NotifyManager.shared.clearConversationNotifications()
         NotifyManager.shared.setLastChats(displayed: false)
     }
     

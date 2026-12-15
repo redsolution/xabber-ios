@@ -22475,6 +22475,90 @@
         }
       }
     },
+    "calls__recording__retrying": {
+      "comment": "System notification for a call recording gallery upload.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ إعادة محاولة الرفع إلى معرضك…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retrying upload to your gallery…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reintentando subir a tu galería…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouvel essai d’envoi dans votre galerie…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторно загружаем запись в галерею…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重新上传录音到图库…"
+          }
+        }
+      }
+    },
+    "calls__recording__saved": {
+      "comment": "System notification for a call recording gallery upload.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم حفظ التسجيل في معرضك."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording saved to your gallery."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grabación guardada en tu galería."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrement sauvegardé dans votre galerie."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись сохранена в галерее."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音已保存到图库。"
+          }
+        }
+      }
+    },
     "calls__recording__silent": {
       "comment": "Call recording privacy and consent settings.",
       "extractionState": "manual",
@@ -22765,6 +22849,48 @@
           "stringUnit": {
             "state": "translated",
             "value": "请打开麦克风以播放录音提示"
+          }
+        }
+      }
+    },
+    "calls__recording__upload_failed": {
+      "comment": "System notification for a call recording gallery upload.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر الرفع. سنعيد المحاولة عند إعادة الاتصال."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload failed. We’ll retry when you reconnect."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error al subir. Se reintentará cuando vuelvas a conectarte."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Échec de l’envoi. Nouvel essai à la reconnexion."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить запись. Повторим при подключении."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传失败。重新连接后将重试。"
           }
         }
       }

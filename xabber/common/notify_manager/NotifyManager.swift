@@ -471,7 +471,9 @@ class NotifyManager {
     
     open weak var leftMenuDelegate: LeftMenuSelectRootScreenDelegate? = nil
 
+    static let recordingUploadCategory = "CALL_RECORDING_UPLOAD"
     public static let notificationCategories: [String] = [
+        NotifyManager.recordingUploadCategory,
         NotifyManager.notificationMessageCategory,
         NotifyManager.notificationPushMessageCategory,
         NotifyManager.notificationSubscribtionCategory,
@@ -1174,6 +1176,22 @@ class NotifyManager {
         }
     }
     
+    func clearConversationNotifications() {
+        #if DEBUG
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { notifications in
+            let ids = notifications.map(\.request).filter { $0.content.categoryIdentifier != Self.recordingUploadCategory }
+            center.removeDeliveredNotifications(withIdentifiers: ids.map(\.identifier))
+        }
+        center.getPendingNotificationRequests { requests in
+            let ids = requests.filter { $0.content.categoryIdentifier != Self.recordingUploadCategory }
+            center.removePendingNotificationRequests(withIdentifiers: ids.map(\.identifier))
+        }
+        #else
+        clearAllNotifications()
+        #endif
+    }
+
     func clearAllNotifications() {
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()

@@ -5999,7 +5999,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     @objc
     private func willEnterForeground() {
 //        print(#function)
-        NotifyManager.shared.clearAllNotifications()
+        NotifyManager.shared.clearConversationNotifications()
         updateStartupRecentsSkeleton(for: filter.value)
         guard isAppeared else { return }
         canUpdateDataset = true

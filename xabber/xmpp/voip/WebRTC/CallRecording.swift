@@ -1,5 +1,6 @@
 #if DEBUG
 import UIKit
+import UserNotifications
 import CryptoKit
 import WebRTC
 import SwiftOGG
@@ -305,6 +306,120 @@ struct CallRecordingUpload: Codable {
     }
 }
 
+extension CallRecordingUpload {
+    var notificationID: String {
+        let key = [owner, gallery, sid, String(started)].joined(separator: "\u{0}")
+        return "recording." + key.sha256Data.hexEncodedString()
+    }
+}
+
+enum RecordingUploadNotification {
+    case saved, failed, retrying, queueFailed
+
+    private var message: String {
+        switch self {
+        case .saved:
+            return L10n.text("calls__recording__saved", fallback: "Recording saved to your gallery.")
+        case .failed:
+            return L10n.text("calls__recording__upload_failed", fallback: "Upload failed. We’ll retry when you reconnect.")
+        case .retrying:
+            return L10n.text("calls__recording__retrying", fallback: "Retrying upload to your gallery…")
+        case .queueFailed:
+            return L10n.text("calls__recording__queue_failed", fallback: "Could not queue recording for upload")
+        }
+    }
+
+    static func presentation(for request: UNNotificationRequest) -> UNNotificationPresentationOptions? {
+        guard request.trigger == nil, request.content.categoryIdentifier == NotifyManager.recordingUploadCategory else {
+            return nil
+        }
+        return [.banner, .list]
+    }
+
+    @MainActor
+    func request(for job: CallRecordingUpload) -> UNNotificationRequest? {
+        guard !job.gallery.isEmpty else { return nil }
+        let content = UNMutableNotificationContent()
+        content.categoryIdentifier = NotifyManager.recordingUploadCategory
+        content.title = L10n.text("calls__recording__title", fallback: "Call recording")
+        content.body = message
+        if let icon = Self.phoneIcon() { content.attachments = [icon] }
+        return UNNotificationRequest(identifier: job.notificationID, content: content, trigger: nil)
+    }
+
+    @MainActor
+    private static func phoneIcon() -> UNNotificationAttachment? {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64))
+        let data = renderer.pngData { _ in
+            UIColor(red: 0.91, green: 0.19, blue: 0.16, alpha: 1).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 64, height: 64), cornerRadius: 15).fill()
+            let symbol = UIImage(systemName: "phone.fill")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+            symbol?.draw(in: CGRect(x: 13, y: 14, width: 36, height: 36))
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: CGRect(x: 39, y: 13, width: 12, height: 12)).fill()
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        do {
+            try data.write(to: url, options: .atomic)
+            return try UNNotificationAttachment(identifier: "call", url: url)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+    }
+
+    // Keep retry and completion ordered, even for an immediate HTTP response.
+    @MainActor private static var pending: Task<Void, Never>?
+
+    func post(for job: CallRecordingUpload) {
+        DispatchQueue.main.async {
+            let previous = Self.pending
+            Self.pending = Task { @MainActor in
+                await previous?.value
+                guard let request = self.request(for: job) else { return }
+                defer {
+                    for icon in request.content.attachments { try? FileManager.default.removeItem(at: icon.url) }
+                }
+                do { try await UNUserNotificationCenter.current().add(request) }
+                catch { NSLog("Could not deliver call recording notification") }
+            }
+        }
+    }
+}
+
+// A preflight failure needs a retry, but only a possible POST needs server reconciliation.
+struct RecordingUploadAttempt {
+    private let marker: URL
+    private let failure: URL
+
+    init(audio: URL) {
+        marker = audio.appendingPathExtension("attempt")
+        failure = audio.appendingPathExtension("failed")
+    }
+
+    var needsReconciliation: Bool { FileManager.default.fileExists(atPath: marker.path) }
+
+    func beforeSend() throws -> RecordingUploadNotification? {
+        let retry = needsReconciliation || FileManager.default.fileExists(atPath: failure.path)
+        try Data().write(to: marker, options: .atomic)
+        return retry ? .retrying : nil
+    }
+
+    func finish(saved: Bool) -> RecordingUploadNotification {
+        if saved {
+            discard()
+            return .saved
+        }
+        if !needsReconciliation { try? Data().write(to: failure, options: .atomic) }
+        return .failed
+    }
+
+    func discard() {
+        try? FileManager.default.removeItem(at: marker)
+        try? FileManager.default.removeItem(at: failure)
+    }
+}
+
 // Only private snapshots made before export may be uploaded. Files in Documents
 // can be replaced by the user or a file provider between attempts.
 enum CallRecordingOutbox {
@@ -345,9 +460,9 @@ enum CallRecordingOutbox {
                       let job = try? JSONDecoder().decode(CallRecordingUpload.self, from: data),
                       job.owner == owner else { continue }
                 let audio = manifest.deletingPathExtension()
-                let marker = audio.appendingPathExtension("attempt")
+                let attempt = RecordingUploadAttempt(audio: audio)
                 if remove {
-                    try? fm.removeItem(at: marker)
+                    attempt.discard()
                     try? fm.removeItem(at: manifest)
                     try? fm.removeItem(at: audio)
                     continue
@@ -355,9 +470,9 @@ enum CallRecordingOutbox {
                 guard active.insert(manifest).inserted else { continue }
                 let finish: (Bool) -> Void = { saved in
                     queue.async {
-                        active.remove(manifest)
+                        guard active.remove(manifest) != nil, fm.fileExists(atPath: manifest.path) else { return }
+                        attempt.finish(saved: saved).post(for: job)
                         if saved {
-                            try? fm.removeItem(at: marker)
                             try? fm.removeItem(at: manifest)
                             try? fm.removeItem(at: audio)
                         }
@@ -374,14 +489,27 @@ enum CallRecordingOutbox {
                     }
                     let hash = Data(digest.finalize()).hexEncodedString()
                     let byteCount = size
-                    let retry = fm.fileExists(atPath: marker.path)
+                    let retry = attempt.needsReconciliation
                     DispatchQueue.main.async {
-                        guard let account = AccountManager.shared.find(for: owner) else { return finish(false) }
+                        guard let account = AccountManager.shared.find(for: owner),
+                              job.matches(owner: owner, gallery: AccountGalleryConfiguration(owner: owner).currentGalleryIdentity,
+                                          encrypted: SettingManager.shared.encryptRegularChatAttachments(for: owner)) else {
+                            queue.async { active.remove(manifest) }
+                            return
+                        }
                         account.cloudStorage.uploadRecording(job, audio: audio, size: byteCount, hash: hash,
                             retry: retry, beforeSend: { ready in
                                 queue.async {
-                                    let marked = (try? Data().write(to: marker)) != nil
-                                    DispatchQueue.main.async { ready(marked) }
+                                    guard fm.fileExists(atPath: manifest.path) else {
+                                        DispatchQueue.main.async { ready(false) }
+                                        return
+                                    }
+                                    do {
+                                        try attempt.beforeSend()?.post(for: job)
+                                        DispatchQueue.main.async { ready(true) }
+                                    } catch {
+                                        DispatchQueue.main.async { ready(false) }
+                                    }
                                 }
                             }, completion: finish)
                     }
@@ -485,9 +613,7 @@ final class CallRecordingWriter {
                             CallRecordingOutbox.resume(owner: job.owner)
                         }
                     } catch {
-                        DispatchQueue.main.async {
-                            ToastPresenter().presentError(message: L10n.text("calls__recording__queue_failed", fallback: "Could not queue recording for upload"))
-                        }
+                        RecordingUploadNotification.queueFailed.post(for: job)
                     }
                 }
                 do {

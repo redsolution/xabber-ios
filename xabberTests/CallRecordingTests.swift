@@ -1,11 +1,66 @@
 #if DEBUG
 import XCTest
+import UserNotifications
 import MediaPlayer
 import XMPPFramework
 import Alamofire
 @testable import xabber
 
 final class CallRecordingTests: XCTestCase {
+    @MainActor
+    func testGalleryStatusesReplaceOnePrivateNotificationWithPhoneThumbnail() throws {
+        let job = CallRecordingUpload(owner: "me@example.org", gallery: "private-gallery",
+                                      sid: "private-sid", peer: "peer@example.org", outgoing: false, started: 123)
+        let requests = try [RecordingUploadNotification.failed, .retrying, .saved].map {
+            try XCTUnwrap($0.request(for: job))
+        }
+        defer {
+            for request in requests {
+                for attachment in request.content.attachments { try? FileManager.default.removeItem(at: attachment.url) }
+            }
+        }
+        XCTAssertEqual(Set(requests.map(\.identifier)).count, 1)
+        XCTAssertEqual(Set(requests.map { $0.content.body }).count, 3)
+        for request in requests {
+            XCTAssertNil(request.trigger)
+            XCTAssertTrue(request.content.userInfo.isEmpty)
+            XCTAssertNil(request.content.badge)
+            XCTAssertFalse(request.content.title.isEmpty)
+            XCTAssertEqual(request.content.attachments.count, 1)
+            XCTAssertEqual(RecordingUploadNotification.presentation(for: request), [.banner, .list])
+            for value in [job.peer, job.owner, job.gallery, job.sid] {
+                XCTAssertFalse((request.identifier + request.content.title + request.content.body).contains(value))
+            }
+        }
+        var other = job
+        other.started += 1
+        XCTAssertNotEqual(other.notificationID, job.notificationID)
+        let local = CallRecordingUpload(owner: "me", gallery: "", sid: "a", peer: "b", outgoing: true)
+        XCTAssertNil(RecordingUploadNotification.saved.request(for: local))
+        let unrelated = UNNotificationRequest(identifier: job.notificationID, content: UNMutableNotificationContent(), trigger: nil)
+        XCTAssertNil(RecordingUploadNotification.presentation(for: unrelated))
+    }
+
+    func testRetryIsReportedOnlyWhenSendingAgainAndFailedAttemptsSurviveRestart() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audio = root.appendingPathComponent("audio.ogg")
+        let attempt = RecordingUploadAttempt(audio: audio)
+        XCTAssertFalse(attempt.needsReconciliation)
+        XCTAssertEqual(attempt.finish(saved: false), .failed)
+        let resumed = RecordingUploadAttempt(audio: audio)
+        XCTAssertFalse(resumed.needsReconciliation)
+        XCTAssertEqual(try resumed.beforeSend(), .retrying)
+        XCTAssertTrue(resumed.needsReconciliation)
+        XCTAssertEqual(resumed.finish(saved: true), .saved)
+        XCTAssertFalse(resumed.needsReconciliation)
+        XCTAssertNil(try RecordingUploadAttempt(audio: audio).beforeSend())
+        XCTAssertEqual(try RecordingUploadAttempt(audio: audio).beforeSend(), .retrying)
+        resumed.discard()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
     @MainActor
     func testCallScreenRecordingControlAndTimer() throws {
         let screen = CallScreenViewController()

@@ -945,7 +945,7 @@ class ApplicationStateManager: NSObject {
         AccountColorManager.shared.load()
         DefaultAvatarManager.shared.preheat()
         MusicBox.shared.prepare()
-        NotifyManager.shared.clearAllNotifications()
+        NotifyManager.shared.clearConversationNotifications()
         if AccountMasksManager.shared.load() == nil {
             if let mask = AccountMasksManager.shared.masksList().first {
                 AccountMasksManager.shared.save(mask: mask)
