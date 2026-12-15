@@ -2152,7 +2152,10 @@ class XabberUploadManager: AbstractXMPPManager {
     private func publishAvailability(_ state: CloudStorageAvailabilityState) {
         availabilityPublisher.publish(state)
         #if DEBUG
-        if case .ready = state { CallRecordingOutbox.resume(owner: owner) }
+        if case .ready = state {
+            CallRecordingOutbox.resume(owner: owner)
+            reconcileRecordings()
+        }
         #endif
     }
 
@@ -2717,6 +2720,50 @@ class XabberUploadManager: AbstractXMPPManager {
     }
 
     #if DEBUG
+    private var recordingScan: String?
+    private var lastRecordingScan: (identity: String, date: Date)?
+
+    func reconcileRecordings() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let context = self.currentGalleryRequestContext(),
+                  AccountManager.shared.find(for: self.owner)?.cloudStorage === self,
+                  self.recordingScan != context.identity else { return }
+            if let last = self.lastRecordingScan, last.identity == context.identity,
+               Date().timeIntervalSince(last.date) < 60 { return }
+            self.recordingScan = context.identity
+            self.lastRecordingScan = (context.identity, Date())
+            self.scanRecordings(context, filter: .calls, page: 1)
+        }
+    }
+
+    private func scanRecordings(_ context: CloudStorageGalleryRequestContext,
+                                filter: CloudStorageFileFilter, page: Int) {
+        getFilesPage(filter: filter, page: page) { [weak self] result in
+            guard let self, self.recordingScan == context.identity else { return }
+            guard self.currentGalleryRequestContext() == context,
+                  AccountManager.shared.find(for: context.owner)?.cloudStorage === self,
+                  case .success(let list) = result else {
+                self.recordingScan = nil
+                return
+            }
+            let signals = list.items.compactMap { RecordingSignal.galleryItem($0, gallery: context.baseURL) }
+            DispatchQueue.global(qos: .utility).async {
+                for signal in signals {
+                    guard context.matchesCurrentSelection(),
+                          AccountManager.shared.find(for: context.owner)?.cloudStorage === self else { break }
+                    CallRecordingIndex.shared.receive(signal, owner: context.owner, gallery: context.identity)
+                }
+            }
+            if page < min(3, list.totalPages) {
+                self.scanRecordings(context, filter: filter, page: page + 1)
+            } else if filter == .calls {
+                self.scanRecordings(context, filter: .files, page: 1)
+            } else {
+                self.recordingScan = nil
+            }
+        }
+    }
+
     func uploadRecording(_ job: CallRecordingUpload, audio: URL, size: Int, hash: String,
                          retry: Bool, beforeSend: @escaping (@escaping (Bool) -> Void) -> Void,
                          completion: @escaping (Bool) -> Void) {
@@ -2733,6 +2780,15 @@ class XabberUploadManager: AbstractXMPPManager {
             guard let file = (value as? [String: Any])?["file"] as? String,
                   let url = URL(string: file), url.scheme == "https", url.host != nil,
                   AccountManager.shared.find(for: self.owner)?.cloudStorage === self else { return }
+            let id = (value as? [String: Any])?["id"].map { String(describing: $0) } ?? ""
+            let signal = RecordingSignal(sid: job.sid, url: url, fileID: id, duration: job.duration, levels: job.levels)
+            AccountManager.shared.find(for: self.owner)?.action { account, stream in
+                guard account.cloudStorage === self, stream.isAuthenticated,
+                      stream.myJID?.bare == job.owner, self.isCurrent(context) else { return }
+                for message in signal.messages(owner: job.owner, node: account.notifications.node) {
+                    account.sendPrimaryStanza(message)
+                }
+            }
             DispatchQueue.global(qos: .utility).async {
                 CallRecordingIndex.shared.store(job, remote: url)
             }

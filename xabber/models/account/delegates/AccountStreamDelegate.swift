@@ -803,6 +803,10 @@ extension Account: XMPPStreamDelegate {
                 ?? getCarbonForwardedMessageContainer(message) ?? message
             if MUCMessagePolicy.shouldIgnore(message) || MUCMessagePolicy.shouldIgnore(leaf) { return }
         }
+        #if DEBUG
+        if !isArchivedMessage(message), sender === xmppStream, sender.isAuthenticated,
+           sender.myJID?.bare == jid, receiveRecordingSignal(message, tracked: false) { return }
+        #endif
         //pass delayed message from offline storage, cos it doesnt have unique stanza id
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
             if sender === self.xmppStream && sender.isAuthenticated,
@@ -842,6 +846,13 @@ extension Account: XMPPStreamDelegate {
             didIntentionallyConsumeArchiveResult = true
             return
         }
+        #if DEBUG
+        if didObserveArchiveResult, sender === xmppStream, sender.isAuthenticated,
+           sender.myJID?.bare == jid, receiveRecordingSignal(message, tracked: true) {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        #endif
         let context: OMEMOReceiveContext = isArchivedMessage(message) ? .archive :
             ((isCarbonCopy(message) || isCarbonForwarded(message)) ? .carbon : .live)
         let authenticatedScheduleDelivery = sender === self.xmppStream && sender.isAuthenticated &&
@@ -1471,3 +1482,15 @@ extension Account: XMPPStreamManagementDelegate {
         PrimaryStreamStanzaIdentifier.ensureID(on: element)
     }
 }
+
+#if DEBUG
+extension Account {
+    private func receiveRecordingSignal(_ message: XMPPMessage, tracked: Bool) -> Bool {
+        let config = AccountGalleryConfiguration(owner: jid)
+        guard let signal = RecordingSignal.parse(message, owner: jid, node: notifications.node,
+                                                 gallery: config.currentGalleryURL, tracked: tracked) else { return false }
+        CallRecordingIndex.shared.receive(signal, owner: jid, gallery: config.currentGalleryIdentity)
+        return true
+    }
+}
+#endif

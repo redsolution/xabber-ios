@@ -66,7 +66,8 @@ struct CallRecordingLink: Codable {
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
         }
         let selected = AccountGalleryConfiguration(owner: job.owner).currentGalleryIdentity == job.gallery
-        return VoiceMessageDescriptor(referencePrimary: "recording:" + primary + ":" + String(job.started),
+        let attempt = job.started == 0 ? (remote?.absoluteString ?? "").sha256Data.hexEncodedString() : String(job.started)
+        return VoiceMessageDescriptor(referencePrimary: "recording:" + primary + ":" + attempt,
             containerMessagePrimary: primary, remoteURL: selected ? remote : nil,
             decodedURL: nil, duration: job.duration, downloaded: false, pcm: job.levels ?? [],
             sentDate: Date(timeIntervalSince1970: Double(job.started) / 1000), owner: job.owner,
@@ -100,10 +101,28 @@ final class CallRecordingIndex {
         directory.appendingPathComponent(primary.sha256Data.hexEncodedString() + ".json")
     }
 
-    func link(owner: String, primary: String) -> CallRecordingLink? {
+    func receive(_ signal: RecordingSignal, owner: String, gallery: String) {
+        let job = CallRecordingUpload(owner: owner, gallery: gallery, sid: signal.sid, peer: "",
+            outgoing: false, started: signal.started, duration: signal.duration,
+            levels: signal.levels, fileID: signal.fileID)
+        store(job, remote: signal.url)
+    }
+
+    func link(owner: String, primary: String, peer: String = "") -> CallRecordingLink? {
         queue.sync {
-            guard let link = links[primary], link.job.owner == owner else { return nil }
-            return link
+            let local = links[primary].flatMap { $0.job.owner == owner ? $0 : nil }
+            guard !peer.isEmpty else { return local }
+            // Web sends no peer. Resolve against the exact VoIP event prefix, keeping underscores in the SID.
+            let prefix = MessageStorageItem.messageIdForVoIPCall(owner: owner, jid: peer, callId: "")
+            guard primary.hasPrefix(prefix) else { return local }
+            let sid = String(primary.dropFirst(prefix.count))
+            let pending = MessageStorageItem.messageIdForVoIPCall(owner: owner, jid: "", callId: sid)
+            guard let sibling = links[pending], sibling.job.owner == owner, sibling.job.sid == sid,
+                  sibling.job.peer.isEmpty else { return local }
+            if let local, local.job.started >= sibling.job.started { return local }
+            var job = sibling.job
+            job.peer = peer
+            return CallRecordingLink(job: job, filename: nil, remote: sibling.remote)
         }
     }
 
@@ -115,6 +134,11 @@ final class CallRecordingIndex {
             if let old = links[key] {
                 guard old.job.started <= job.started else { return }
                 if old.job.started == job.started {
+                    if job.peer.isEmpty {
+                        if old.remote == remote { return }
+                        if let previous = Int64(old.job.fileID ?? ""), let next = Int64(job.fileID ?? ""),
+                           previous >= next { return }
+                    }
                     link.filename = filename ?? old.filename
                     link.remote = remote ?? old.remote
                 }
@@ -132,7 +156,7 @@ final class CallRecordingIndex {
             links[key] = link
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: Self.changed, object: nil,
-                    userInfo: ["owner": job.owner, "primary": key])
+                    userInfo: ["owner": job.owner, "primary": key, "sid": job.sid])
             }
         }
     }
@@ -150,7 +174,7 @@ final class CallRecordingIndex {
 extension MessageType {
     var callRecording: CallRecordingLink? {
         guard case .call = kind else { return nil }
-        return CallRecordingIndex.shared.link(owner: owner, primary: primary)
+        return CallRecordingIndex.shared.link(owner: owner, primary: primary, peer: jid)
     }
 }
 
@@ -189,11 +213,12 @@ struct CallRecordingUpload: Codable {
     let owner: String
     let gallery: String
     let sid: String
-    let peer: String
+    var peer: String
     let outgoing: Bool
     var started: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     var duration = 0.0
     var levels: [Float]?
+    var fileID: String?
 
     func matches(owner: String, gallery: String, encrypted: Bool) -> Bool {
         !encrypted && self.owner == owner && self.gallery == gallery && !sid.isEmpty

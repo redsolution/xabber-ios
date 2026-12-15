@@ -9106,7 +9106,9 @@ class ChatViewController: MessagesViewController {
     @objc private func recordingChanged(_ note: Notification) {
         guard note.userInfo?["owner"] as? String == owner,
               let primary = note.userInfo?["primary"] as? String,
-              datasource.contains(where: { $0.primary == primary }) else { return }
+              let sid = note.userInfo?["sid"] as? String else { return }
+        let event = MessageStorageItem.messageIdForVoIPCall(owner: owner, jid: jid, callId: sid)
+        guard datasourceSnapshot.primaryIndex[primary] != nil || datasourceSnapshot.primaryIndex[event] != nil else { return }
         prepareAndApplyCurrentDatasourceLayouts()
     }
     #endif
@@ -9300,6 +9302,14 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        #if DEBUG
+        if datasource.contains(where: { row in
+            if case .call = row.kind { return row.callRecording == nil }
+            return false
+        }) {
+            AccountManager.shared.find(for: owner)?.cloudStorage.reconcileRecordings()
+        }
+        #endif
         self.scheduleArchiveAutomaticRecoveryIfNeeded()
         ChatComposerFirstFocusDiagnostics.shared.noteChatViewDidAppear()
         if self.isHandlingCancelledInteractiveReappearance {

@@ -1,9 +1,103 @@
 #if DEBUG
 import XCTest
+import XMPPFramework
 import Alamofire
 @testable import xabber
 
 final class CallRecordingTests: XCTestCase {
+    private let owner = "me@example.org"
+    private let node = "notify.example.org"
+    private let gallery = URL(string: "https://gallery.example.org/")!
+    private let payload = "<call-recording xmlns='xabber:call:recording:0' sid='web_1' url='https://gallery.example.org/a.ogg' file-id='19' duration='12.5' meters=''/>"
+
+    private func parse(_ xml: String, tracked: Bool = false) throws -> RecordingSignal? {
+        RecordingSignal.parse(try XMPPMessage(xmlString: xml), owner: owner, node: node,
+                              gallery: gallery, tracked: tracked)
+    }
+
+    func testGalleryReconciliationDecodesWebMetadataObjectAndString() throws {
+        let fields: [String: Any] = ["type": "call-recording", "callSid": "abc", "duration": 8.5,
+                                    "meters": Array(repeating: "0.35", count: 64).joined(separator: " "),
+                                    "ts": 1700000000000]
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)
+        for metadata in [fields as Any, text as Any] {
+            let item: NSDictionary = ["metadata": metadata, "file": "https://gallery.example.org/f", "id": 55]
+            let signal = try XCTUnwrap(RecordingSignal.galleryItem(item, gallery: gallery))
+            XCTAssertEqual(signal.sid, "abc")
+            XCTAssertEqual(signal.started, 1700000000000)
+            XCTAssertEqual(signal.levels?.count, 64)
+            XCTAssertEqual(signal.fileID, "55")
+        }
+        XCTAssertNil(RecordingSignal.galleryItem(["metadata": ["type": "voice", "callSid": "abc"],
+                                                  "file": "https://gallery.example.org/f"], gallery: gallery))
+    }
+
+    func testOnlySelfOriginatedForwardedNotificationIsAccepted() throws {
+        let message = "<message from='\(node)' to='\(owner)'><notification xmlns='urn:xabber:xen:0'><forwarded xmlns='urn:xmpp:forward:0'><message xmlns='jabber:client' from='\(owner)/web' to='\(node)'>\(payload)</message></forwarded></notification></message>"
+        XCTAssertEqual(try parse(message)?.sid, "web_1")
+        XCTAssertNil(try parse(message.replacingOccurrences(of: "\(owner)/web", with: "attacker@example.org/web")))
+    }
+
+    func testRecordingWebDirectAndBothCarbonDirections() throws {
+        let leaf = "<message xmlns='jabber:client' from='\(owner)/web' to='\(owner)'>\(payload)<no-store xmlns='urn:xmpp:hints'/></message>"
+        let signal = try XCTUnwrap(parse(leaf))
+        XCTAssertEqual(signal.duration, 12.5)
+        for tag in ["sent", "received"] {
+            let outer = "<message from='\(owner)' to='\(owner)/ios'><\(tag) xmlns='urn:xmpp:carbons:2'><forwarded xmlns='urn:xmpp:forward:0'>\(leaf)</forwarded></\(tag)></message>"
+            XCTAssertEqual(try parse(outer), signal)
+            XCTAssertNil(try parse(outer.replacingOccurrences(of: "from='\(owner)'", with: "from='bad@example.org'")))
+        }
+        let messages = signal.messages(owner: owner, node: node)
+        XCTAssertEqual(messages.count, 2)
+        let hint = try XCTUnwrap(messages.first { $0.to?.bare == owner })
+        XCTAssertNotNil(hint.element(forName: "no-store", xmlns: "urn:xmpp:hints"))
+        XCTAssertNil(hint.body)
+        let publication = try XCTUnwrap(messages.first { $0.to?.bare == node })
+        XCTAssertEqual(publication.type, "chat")
+        XCTAssertEqual(publication.element(forName: "call-recording", xmlns: "xabber:call:recording:0")?.attributeStringValue(forName: "file-id"), "19")
+        XCTAssertNil(publication.element(forName: "no-store"))
+    }
+
+    func testRecordingNotificationRequiresTrustedArchiveAndOrigin() throws {
+        let leaf = "<message xmlns='jabber:client' from='\(node)' to='\(owner)'><notification xmlns='urn:xabber:xen:0'>\(payload)</notification></message>"
+        let archive = "<message from='\(node)' to='\(owner)/ios'><result xmlns='urn:xmpp:mam:2' id='a' queryid='q'><forwarded xmlns='urn:xmpp:forward:0'>\(leaf)</forwarded></result></message>"
+        XCTAssertEqual(try parse(leaf)?.sid, "web_1")
+        XCTAssertNil(try parse(archive))
+        let wrapped = leaf.replacingOccurrences(of: "</message>", with: "<body>Notification</body></message>")
+        XCTAssertEqual(try parse(wrapped)?.sid, "web_1")
+        let foreign = "<addresses xmlns='http://jabber.org/protocol/address'><address type='ofrom' jid='evil@example.org'/></addresses>"
+        XCTAssertNil(try parse(wrapped.replacingOccurrences(of: "</message>", with: foreign + "</message>")))
+        XCTAssertEqual(try parse(archive, tracked: true)?.sid, "web_1")
+        XCTAssertNil(try parse(leaf.replacingOccurrences(of: node, with: "other.example.org")))
+        XCTAssertNil(try parse(leaf.replacingOccurrences(of: owner, with: "other@example.org")))
+        XCTAssertNil(try parse(leaf.replacingOccurrences(of: "12.5", with: "nan")))
+        XCTAssertNil(try parse(leaf.replacingOccurrences(of: "gallery.example.org", with: "untrusted.org")))
+        XCTAssertNil(try parse(leaf.replacingOccurrences(of: "recording:0", with: "recording:9")))
+        XCTAssertNil(try parse("<message from='\(owner)' to='\(owner)'><forwarded xmlns='urn:xmpp:forward:0'>\(leaf)</forwarded></message>"))
+    }
+
+    func testRecordingSignalWithoutPeerResolvesOnlyMatchingHistory() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let signal = try XCTUnwrap(parse("<message from='\(owner)/web' to='\(owner)'>\(payload)</message>"))
+        let index = CallRecordingIndex(directory: directory)
+        index.receive(signal, owner: owner, gallery: "g")
+        index.receive(signal, owner: owner, gallery: "g")
+        let restored = CallRecordingIndex(directory: directory)
+        let primary = MessageStorageItem.messageIdForVoIPCall(owner: owner, jid: "peer@example.org", callId: signal.sid)
+        let link = try XCTUnwrap(restored.link(owner: owner, primary: primary, peer: "peer@example.org"))
+        XCTAssertEqual(link.primary, primary)
+        XCTAssertEqual(link.remote, signal.url)
+        var newer = RecordingSignal(sid: signal.sid, url: gallery.appendingPathComponent("new.ogg"),
+                                    fileID: "20", duration: 5, levels: nil)
+        newer.started = 1700000000000
+        restored.receive(newer, owner: owner, gallery: "g")
+        restored.receive(signal, owner: owner, gallery: "g")
+        XCTAssertEqual(restored.link(owner: owner, primary: primary, peer: "peer@example.org")?.remote, newer.url)
+        XCTAssertNil(restored.link(owner: owner, primary: primary + "x", peer: "peer@example.org"))
+        XCTAssertNil(restored.link(owner: "other@example.org", primary: primary, peer: "peer@example.org"))
+    }
+
     func testRecordingLinksSurviveRestartAndSelectLatestAttemptPerAccount() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

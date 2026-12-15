@@ -44,6 +44,7 @@ extension Account {
         }
         #if DEBUG
         CallRecordingOutbox.resume(owner: jid)
+        cloudStorage.reconcileRecordings()
         #endif
         registerRegularPushForAccount()
         registerVoIPPushForAccount()
