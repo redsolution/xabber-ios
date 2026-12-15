@@ -852,6 +852,7 @@ final class AppRootCoordinator: NSObject {
         if let pendingRoute, route(pendingRoute) {
             self.pendingRoute = nil
         }
+        VoIPManager.shared.presentAnsweredCallIfNeeded()
         retryPendingMessageNotificationChatRouteIfPossible()
         retryPendingNotificationRequestListIfPossible()
     }
@@ -1010,6 +1011,7 @@ final class AppRootCoordinator: NSObject {
         )
         ApplicationStateManager.shared.sceneDidBecomeActive()
         removeBlurredScreen()
+        VoIPManager.shared.presentAnsweredCallIfNeeded()
         retryPendingMessageNotificationChatRouteIfPossible()
         retryPendingNotificationRequestListIfPossible()
     }

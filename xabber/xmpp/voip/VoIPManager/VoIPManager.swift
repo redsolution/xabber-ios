@@ -139,12 +139,24 @@ final class CallSessionContext {
     var jid: String
     let outgoing: Bool
 
-    var phase: CallSessionPhase
+    var phase: CallSessionPhase {
+        didSet {
+            if oldValue != phase {
+                DDLogDebug("VoIP session \(callUUID) \(oldValue) -> \(phase)")
+            }
+        }
+    }
+    var endDeadline: VoIPScheduledTask?
     var incomingTimeoutTask: VoIPScheduledTask?
     var proposeSendTimeoutTask: VoIPScheduledTask?
     var outgoingTimeoutTask: VoIPScheduledTask?
     var confirmationTimeoutTask: VoIPScheduledTask?
     var mediaSetupTimeoutTask: VoIPScheduledTask?
+    var recoveryTask: VoIPScheduledTask?
+    var connectedAt: Date?
+    var muted = false
+    var remoteVideoState: VoIPCall.VideoState?
+    var applyingRemoteAnswer = false
     var didReportIncomingCall: Bool = false
     var localEndRequested: Bool = false
     var localAnswerRequested: Bool = false
@@ -166,6 +178,8 @@ final class CallSessionContext {
     }
 
     func cancelTimers() {
+        recoveryTask?.cancel()
+        recoveryTask = nil
         incomingTimeoutTask?.cancel()
         proposeSendTimeoutTask?.cancel()
         outgoingTimeoutTask?.cancel()
@@ -229,7 +243,13 @@ class VoIPManager: NSObject {
     internal var timeoutScheduler: VoIPCallTimeoutScheduling = DispatchVoIPCallTimeoutScheduler()
     internal var sessionsByCallId: [String: CallSessionContext] = [:]
     internal var currentSession: CallSessionContext? = nil
-    internal var pendingSignalingCalls: [String: VoIPCall] = [:]
+    private struct IncomingID: Hashable {
+        let owner: String
+        let peer: String
+        let sid: String
+    }
+    private var recentIncoming: [IncomingID: (uuid: UUID, time: TimeInterval)] = [:]
+    private var pendingSignalingCalls: [UUID: VoIPCall] = [:]
    
     internal var hasActiveCall: Bool = false
    
@@ -247,9 +267,15 @@ class VoIPManager: NSObject {
             #endif
         }
     }
-    internal var callsQueue: [VoIPCall] = []
-   
-    internal var callScreenDelegate: VoIPCallManagerDelegate? = nil
+
+    internal var callScreenDelegate: VoIPCallManagerDelegate? {
+        didSet {
+            if let context = currentSession, currentCall?.callUUID == context.callUUID,
+               let state = context.remoteVideoState {
+                callScreenDelegate?.didChangeOpponentVideoMode(to: state)
+            }
+        }
+    }
    
     public var cameraPosition: AVCaptureDevice.Position = .front
        
@@ -349,6 +375,7 @@ class VoIPManager: NSObject {
             outgoing: outgoing,
             phase: phase
         )
+        DDLogDebug("VoIP session \(callUUID) start \(phase)")
         sessionsByCallId[callId] = context
         currentSession = context
         return context
@@ -358,7 +385,7 @@ class VoIPManager: NSObject {
         context.incomingTimeoutTask?.cancel()
         context.incomingTimeoutTask = timeoutScheduler.schedule(after: 30.0) { [weak self] in
             guard let self,
-                  self.currentSession?.callId == context.callId,
+                  self.currentSession === context,
                   context.phase == .ringing else { return }
             self.finishCurrentCall(
                 reason: .incomingUnansweredTimeout,
@@ -372,8 +399,8 @@ class VoIPManager: NSObject {
         context.outgoingTimeoutTask?.cancel()
         context.outgoingTimeoutTask = timeoutScheduler.schedule(after: 30.0) { [weak self] in
             guard let self,
-                  self.currentSession?.callId == context.callId,
-                  context.phase == .waitingRemoteOffer else { return }
+                  self.currentSession === context,
+                  context.phase == .waitingRemoteOffer, !context.remoteAcceptReceived else { return }
             self.finishCurrentCall(
                 reason: .outgoingUnansweredTimeout,
                 trigger: .outgoingUnansweredTimeout,
@@ -387,7 +414,7 @@ class VoIPManager: NSObject {
         context.proposeSendTimeoutTask = timeoutScheduler.schedule(after: 30.0) { [weak self] in
             guard let self,
                   let call = self.currentCall,
-                  self.currentSession?.callId == context.callId,
+                  self.currentSession === context,
                   context.phase == .startingSignaling else { return }
             DDLogDebug("VoIPManager: propose send timeout owner=\(context.owner) callId=\(context.callId) phase=\(context.phase) queued=\(call.stanzaQueue.count)")
             call.clearQueuedPropose()
@@ -403,7 +430,7 @@ class VoIPManager: NSObject {
         context.confirmationTimeoutTask?.cancel()
         context.confirmationTimeoutTask = timeoutScheduler.schedule(after: 5.0) { [weak self] in
             guard let self,
-                  self.currentSession?.callId == context.callId,
+                  self.currentSession === context,
                   context.phase == .awaitingConfirmation else { return }
             self.finishCurrentCall(
                 reason: .signalingError,
@@ -414,12 +441,13 @@ class VoIPManager: NSObject {
     }
 
     internal func scheduleMediaSetupTimeout(for context: CallSessionContext) {
+        guard context.phase != .connected else { return }
         context.mediaSetupTimeoutTask?.cancel()
         context.mediaSetupTimeoutTask = timeoutScheduler.schedule(after: 30.0) { [weak self] in
             guard let self,
-                  self.currentSession?.callId == context.callId,
+                  self.currentSession === context,
                   [.waitingRemoteOffer, .creatingLocalOffer, .connectingMedia].contains(context.phase) else { return }
-            let reason: CallTerminationReason = context.remoteAnswerReceived ? .webRTCFailure : .signalingError
+            let reason: CallTerminationReason = (context.remoteAnswerReceived || context.remoteOfferReceived) ? .webRTCFailure : .signalingError
             self.finishCurrentCall(reason: reason, trigger: .mediaFailure, shouldReportToCallKit: true)
         }
     }
@@ -553,27 +581,23 @@ class VoIPManager: NSObject {
     }
    
     public final func reset() {
-        self.reset(keepPendingSignalingCalls: false)
-    }
-
-    internal final func reset(keepPendingSignalingCalls: Bool) {
         guard Thread.isMainThread else {
             let retainedManager = self
             DispatchQueue.main.async {
-                retainedManager.reset(keepPendingSignalingCalls: keepPendingSignalingCalls)
+                retainedManager.reset()
             }
             return
         }
 
+        currentCall?.delegate = nil
         sessionsByCallId.values.forEach {
+            $0.endDeadline?.cancel()
+            $0.endDeadline = nil
             $0.clearPendingAnswerRequest(failAction: true)
             $0.cancelTimers()
         }
         sessionsByCallId.removeAll()
         currentSession = nil
-        if !keepPendingSignalingCalls {
-            pendingSignalingCalls.removeAll()
-        }
         self.callScreenDelegate = nil
         self.hasActiveCall = false
         self.callOwner = nil
@@ -585,7 +609,7 @@ class VoIPManager: NSObject {
         self.currentCall = nil
         self.isVideoEnabled = false
         self.shouldChangeVideoModeAfterConnecting = false
-        self.callsQueue.removeAll()
+
        
         AccountManager.shared.users.forEach {
             if !$0.xmppStream.isAuthenticated { return }
@@ -656,6 +680,7 @@ class VoIPManager: NSObject {
         guard context.phase != .ending && context.phase != .ended else { return }
 
         context.phase = .ending
+        DDLogDebug("VoIP session \(context.callUUID) finished \(reason)")
         context.lastTerminationReason = reason
         context.cancelTimers()
         context.clearPendingAnswerRequest(failAction: true)
@@ -665,21 +690,11 @@ class VoIPManager: NSObject {
         }
 
         if sendReject && call.shouldSendReject {
-            self.pendingSignalingCalls[call.callId] = call
-            call.queuedRejectDidFinish = { [weak self, weak call] in
-                guard let call else { return }
-                self?.pendingSignalingCalls.removeValue(forKey: call.callId)
-            }
-            call.rejectCall(reason: reason.legacyState(outgoing: call.outgoing))
-            if !call.shouldDisconnectAfterQueuedRejectSend {
-                call.queuedRejectDidFinish = nil
-                self.pendingSignalingCalls.removeValue(forKey: call.callId)
-            }
-        } else if !sendReject {
+            sendFinalReject(call, reason: reason.legacyState(outgoing: call.outgoing))
+        } else {
             call.shouldSendReject = false
             call.disconnect()
         }
-        let shouldKeepPendingSignalingCall = self.pendingSignalingCalls[call.callId] != nil
 
         var duration: TimeInterval?
         if let end = call.end, let start = call.start {
@@ -708,7 +723,20 @@ class VoIPManager: NSObject {
         }
 
         self.notifyCallScreenDidFinish(reason: reason, outgoing: call.outgoing)
-        self.reset(keepPendingSignalingCalls: shouldKeepPendingSignalingCall)
+        self.reset()
+    }
+
+    private func sendFinalReject(_ call: VoIPCall, reason: MessageStorageItem.VoIPCallState) {
+        let uuid = call.callUUID
+        pendingSignalingCalls[uuid] = call
+        call.queuedRejectDidFinish = { [weak self] in
+            self?.pendingSignalingCalls.removeValue(forKey: uuid)
+        }
+        call.rejectCall(reason: reason)
+        if !call.shouldDisconnectAfterQueuedRejectSend {
+            call.queuedRejectDidFinish = nil
+            pendingSignalingCalls.removeValue(forKey: uuid)
+        }
     }
 
     internal func requestIncomingAnswer(
@@ -716,6 +744,11 @@ class VoIPManager: NSObject {
         context: CallSessionContext,
         action: CXAnswerCallAction?
     ) {
+        guard currentSession === context, currentCall === call,
+              !context.localEndRequested, !context.localAnswerRequested, !context.pendingAnswerRequested else {
+            action?.fail()
+            return
+        }
         guard !call.outgoing else {
             action?.fail()
             self.finishCurrentCall(
@@ -762,6 +795,8 @@ class VoIPManager: NSObject {
             return
         }
 
+        guard currentSession === context, currentCall === call, context.phase == .ringing,
+              !context.localAnswerRequested else { action?.fail(); return }
         context.clearPendingAnswerRequest(failAction: false)
         context.incomingTimeoutTask?.cancel()
         context.incomingTimeoutTask = nil
@@ -795,10 +830,11 @@ class VoIPManager: NSObject {
         self.releaseWebRTC()
         self.webRTC = WebRTCClient()
         self.webRTC?.delegate = self
+        if context.muted { self.disableAudio() }
         self.webRTC?.offer { [weak self, weak call, weak context] sdp, error in
             guard let self, let call, let context,
                   self.currentCall === call,
-                  self.currentSession === context else {
+                  self.currentSession === context, !context.localEndRequested else {
                 return
             }
             if let error {
@@ -827,6 +863,7 @@ class VoIPManager: NSObject {
             return
         }
 
+        guard currentSession == nil, currentCall == nil else { return }
         SoundManager.configureAudioSession()
        
         AccountManager.shared.users.forEach {
@@ -858,10 +895,14 @@ class VoIPManager: NSObject {
             phase: .startingSignaling
         )
        
+        self.scheduleProposeSendTimeout(for: context)
         self.controller.request(transaction) { error in
+            guard self.currentSession === context, !context.localEndRequested else { return }
             if let error = error {
                 DDLogDebug(error.localizedDescription)
-                self.callScreenDelegate?.shouldDismiss()
+                let screen = self.callScreenDelegate
+                self.finishCurrentCall(reason: .connectionError, trigger: .connectionFailure, shouldReportToCallKit: false)
+                screen?.shouldDismiss()
                 return
             }
            
@@ -882,7 +923,7 @@ class VoIPManager: NSObject {
             self.releaseWebRTC()
             self.webRTC = WebRTCClient()
             self.webRTC?.delegate = self
-            self.scheduleProposeSendTimeout(for: context)
+            if context.muted { self.disableAudio() }
             self.currentCall?.start(shouldConfirmOnAuthenticate: false)
             self.currentCall?.proposeCall()
            
@@ -909,212 +950,144 @@ class VoIPManager: NSObject {
         self.internalStartCall(owner: owner, jid: jid)
     }
    
-    public final func receiveAnotherCall(payload: [AnyHashable: Any]) {
-        let callUUID = UUID()
+    // Keep CallKit reporting synchronous with PushKit delivery. Its callback may
+    // arrive after a cancel, a provider reset or even the next call.
+    func reportToCallKit(uuid: UUID, update: CXCallUpdate, completion: @escaping (Error?) -> Void) {
+        provider.reportNewIncomingCall(with: uuid, update: update, completion: completion)
+    }
 
-        guard let body = payload["body"] as? String else { return }
-
-        let data = EncryptedPushDate(body)
-
-        guard let target = payload["target"] as? String,
-              let credentials = try? CredentialsManager.staticGetPushCredentials(for: target),
-              let key = credentials.keyBytes, !credentials.jid.isEmpty else {
-            return
+    private func reportPush(uuid: UUID, update: CXCallUpdate, completion: @escaping () -> Void,
+                            result: @escaping (Bool) -> Void) {
+        var resolved = false
+        let deadline = timeoutScheduler.schedule(after: 5) {
+            guard !resolved else { return }
+            resolved = true
+            result(false)
+            completion()
         }
-
-        let owner = credentials.jid
-
-        guard let decrypted = data.payloadStanza(key: key),
-              case .call? = PushPayloadXML.classify(decrypted),
-              let from = decrypted.attributeStringValue(forName: "from"),
-              let fromJid = XMPPJID(string: from), fromJid.isFull,
-              let propose = decrypted.element(forName: "propose", xmlns: VoIPCall.namespace),
-              let callId = propose.attributeStringValue(forName: "id") else {
-            return
-        }
-
-        let bareJid = fromJid.bare
-        let anotherUpdate = Self.callUpdate()
-
-        do {
-            let realm = try WRealm.safe()
-            if let name = realm.object(ofType: RosterStorageItem.self, forPrimaryKey: [bareJid, owner].prp())?.displayName {
-                anotherUpdate.localizedCallerName = name
-            } else {
-                anotherUpdate.localizedCallerName = bareJid
+        reportToCallKit(uuid: uuid, update: update) { [weak self] error in
+            let handle = {
+                guard !resolved else {
+                    if error == nil, self?.currentCall?.callUUID != uuid {
+                        self?.provider.reportCall(with: uuid, endedAt: Date(), reason: .failed)
+                    }
+                    return
+                }
+                resolved = true
+                deadline.cancel()
+                result(error == nil)
+                completion()
             }
-        } catch {
-            DDLogDebug("VoIPManager: \(#function). \(error.localizedDescription)")
-            anotherUpdate.localizedCallerName = bareJid
-        }
-
-        anotherUpdate.remoteHandle = CXHandle(type: .emailAddress, value: bareJid)
-
-        provider.reportNewIncomingCall(with: callUUID, update: anotherUpdate) { error in
-            if let error = error {
-                DDLogDebug(error.localizedDescription)
-            }
-            self.provider.reportCall(with: callUUID, endedAt: nil, reason: .failed)
-
-            let anotherCall = VoIPCall(owner: owner, fullJid: from, callId: callId, callUUID: callUUID, outgoing: false)
-            anotherCall.start(shouldConfirmOnAuthenticate: false)
-            anotherCall.rejectCall(reason: .busy)
-
-            let messageItem = MessageStorageItem()
-            messageItem.configureVoIPCallMessage(
-                opponent: bareJid,
-                owner: owner,
-                date: Date(),
-                isRead: true,
-                callId: callId,
-                archivedId: nil,
-                outgoing: false,
-                duration: 0,
-                callState: .busy,
-                terminationReason: CallTerminationReason.rejectedByCallee.rawValue
-            )
-
-            if !messageItem.isInStorage() {
-                _ = messageItem.save(commitTransaction: true, silentNotifications: true)
-            }
-           
-            self.callsQueue.append(anotherCall)
+            if Thread.isMainThread { handle() } else { DispatchQueue.main.async(execute: handle) }
         }
     }
-   
+
     public final func receiveCall(payload: [AnyHashable: Any], completion: @escaping () -> Void) {
-        self.inCallingProcess = false
-       
-        let callUUID = UUID()
-        self.update = Self.callUpdate()
-       
-        guard let body = payload["body"] as? String else {
-            self.reportFailedIncomingPush(callUUID: callUUID, completion: completion)
-            return
-        }
-       
-        let data = EncryptedPushDate(body)
-       
-        guard let target = payload["target"] as? String,
+        guard let body = payload["body"] as? String,
+              let target = payload["target"] as? String,
               let credentials = try? CredentialsManager.staticGetPushCredentials(for: target),
-              let key = credentials.keyBytes, !credentials.jid.isEmpty else {
-            self.reportFailedIncomingPush(callUUID: callUUID, completion: completion)
-            return
-        }
-       
-        let owner = credentials.jid
-       
-        guard let decrypted = data.payloadStanza(key: key),
+              let key = credentials.keyBytes, !credentials.jid.isEmpty,
+              let decrypted = EncryptedPushDate(body).payloadStanza(key: key),
               case .call? = PushPayloadXML.classify(decrypted),
               let from = decrypted.attributeStringValue(forName: "from"),
-              let fromJid = XMPPJID(string: from),
-              fromJid.isFull,
+              let peer = XMPPJID(string: from), peer.isFull,
               let propose = decrypted.element(forName: "propose", xmlns: VoIPCall.namespace),
               let callId = propose.attributeStringValue(forName: "id") else {
-            self.reportFailedIncomingPush(callUUID: callUUID, completion: completion)
+            reportFailedIncomingPush(callUUID: UUID(), completion: completion)
             return
         }
 
-        if let activeSession = self.currentSession {
-            if activeSession.callId == callId, activeSession.owner == owner {
-                completion()
-                return
-            }
-            self.receiveAnotherCall(payload: payload)
-            completion()
+        handleProposal(decrypted, owner: credentials.jid, peer: peer, callId: callId, pushCompletion: completion)
+    }
+
+    private func handleProposal(_ message: DDXMLElement, owner: String, peer: XMPPJID,
+                                callId: String, pushCompletion: (() -> Void)?) {
+        let completion = pushCompletion ?? {}
+        let keyID = IncomingID(owner: owner, peer: peer.bare, sid: callId)
+        let incoming = Self.callUpdate()
+        incoming.localizedCallerName = peer.bare
+        incoming.remoteHandle = CXHandle(type: .emailAddress, value: peer.bare)
+
+        if let active = currentSession, active.owner == owner, active.callId == callId,
+           XMPPJID(string: active.jid)?.bare == peer.bare {
+            // Every VoIP push needs a report. A duplicate UUID must not create
+            // another session, restart timers or fail the original call.
+            guard pushCompletion != nil else { return }
+            reportPush(uuid: active.callUUID, update: update ?? incoming, completion: completion) { _ in }
             return
         }
-       
-        let bareJid = fromJid.bare
-        let context = self.registerSession(
-            callId: callId,
-            callUUID: callUUID,
-            owner: owner,
-            jid: fromJid.full,
-            outgoing: false,
-            phase: .awaitingConfirmation
-        )
-        self.currentCall = VoIPCall(
-            owner: owner,
-            fullJid: fromJid.full,
-            callId: callId,
-            callUUID: callUUID,
-            outgoing: false
-        )
-        self.currentCall?.delegate = self
-       
-        
-        func processIncomingCall() {
-            
-            do {
-                let realm = try WRealm.safe()
-                if let name = realm.object(ofType: RosterStorageItem.self, forPrimaryKey: [bareJid, owner].prp())?.displayName {
-                    self.update?.localizedCallerName = name
-                } else {
-                    self.update?.localizedCallerName = bareJid
-                }
-            } catch {
-                self.update?.localizedCallerName = bareJid
-            }
-           
-            self.update?.remoteHandle = CXHandle(type: .emailAddress, value: bareJid)
-           
-            let stanzaIdRaw = decrypted
-                .elements(forName: "stanza-id")
-                .first(where: { $0.attributeStringValue(forName: "by") == owner })?
-                .attributeStringValue(forName: "id")
-           
-            let messageItem = MessageStorageItem()
-            messageItem.configureVoIPCallMessage(
-                opponent: bareJid,
-                owner: owner,
-                date: Date(),
-                isRead: true,
-                callId: callId,
-                archivedId: stanzaIdRaw ?? "",
-                outgoing: false,
-                duration: 0,
-                callState: .none
-            )
-           
-            if !messageItem.isInStorage() {
-                do {
-                    let realm = try WRealm.safe()
-                    if realm.isInWriteTransaction { return }
-                    if realm.object(ofType: MessageStorageItem.self, forPrimaryKey: messageItem.primary) == nil {
-                        try realm.write {
-                            _ = messageItem.save(commitTransaction: false, silentNotifications: true)
-                        }
-                    }
-                } catch {
-                    DDLogDebug(error.localizedDescription)
+
+        let now = ProcessInfo.processInfo.systemUptime
+        recentIncoming = recentIncoming.filter { now - $0.value.time < 60 }
+        if let previous = recentIncoming[keyID] {
+            guard pushCompletion != nil else { return }
+            reportPush(uuid: previous.uuid, update: incoming, completion: completion) { [weak self] reported in
+                if reported {
+                    self?.provider.reportCall(with: previous.uuid, endedAt: Date(), reason: .remoteEnded)
                 }
             }
-            context.didReportIncomingCall = true
-            self.currentCall?.start(shouldConfirmOnAuthenticate: true)
-            self.scheduleConfirmationTimeout(for: context)
-            
-            completion()
+            return
         }
-       
-        var nick: String? = nil
-        
-        do {
-            let realm = try WRealm.safe()
-            nick = realm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: bareJid, owner: owner))?.displayName ?? bareJid
-        } catch {
-            DDLogDebug("VoIPManager; \(#function). \(error.localizedDescription)")
+
+        let uuid = UUID()
+        recentIncoming[keyID] = (uuid, now)
+        let call = VoIPCall(owner: owner, fullJid: peer.full, callId: callId, callUUID: uuid, outgoing: false)
+        if currentSession != nil {
+            reportPush(uuid: uuid, update: incoming, completion: completion) { [weak self] reported in
+                guard let self else { return }
+                if reported { self.provider.reportCall(with: uuid, endedAt: Date(), reason: .failed) }
+                self.sendFinalReject(call, reason: .busy)
+                self.saveIncomingHistory(call, peer: peer.bare, stanzaID: nil, busy: true)
+            }
+            return
         }
-        self.update?.localizedCallerName = nick
-       
-        provider.reportNewIncomingCall(with: callUUID, update: update!) { error in
-            if let error = error {
-                DDLogDebug(error.localizedDescription)
-                self.reset()
-                completion()
+
+        update = incoming
+        let context = registerSession(callId: callId, callUUID: uuid, owner: owner, jid: peer.full,
+                                      outgoing: false, phase: .awaitingConfirmation)
+        currentCall = call
+        call.delegate = self
+        let stanzaID = message.elements(forName: "stanza-id")
+            .first { $0.attributeStringValue(forName: "by") == owner }?.attributeStringValue(forName: "id")
+        reportPush(uuid: uuid, update: incoming, completion: completion) { [weak self] reported in
+            guard let self else { return }
+            guard self.currentSession === context, self.currentCall === call else {
+                if reported { self.provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded) }
                 return
             }
-            processIncomingCall()
+            guard reported else {
+                self.recentIncoming.removeValue(forKey: keyID)
+                self.finishCurrentCall(reason: .signalingError, trigger: .confirmationFailure, shouldReportToCallKit: true)
+                return
+            }
+            context.didReportIncomingCall = true
+            self.scheduleConfirmationTimeout(for: context)
+            call.start(shouldConfirmOnAuthenticate: true)
+            self.saveIncomingHistory(call, peer: peer.bare, stanzaID: stanzaID, busy: false)
+        }
+    }
+
+    private func saveIncomingHistory(_ call: VoIPCall, peer: String, stanzaID: String?, busy: Bool) {
+        do {
+            let realm = try WRealm.safe()
+            if !busy, let name = realm.object(ofType: RosterStorageItem.self,
+                                               forPrimaryKey: RosterStorageItem.genPrimary(jid: peer, owner: call.owner))?.displayName {
+                update?.localizedCallerName = name
+                if let update { provider.reportCall(with: call.callUUID, updated: update) }
+            }
+            let item = MessageStorageItem()
+            item.configureVoIPCallMessage(opponent: peer, owner: call.owner, date: Date(), isRead: true,
+                                          callId: call.callId, archivedId: stanzaID, outgoing: false, duration: 0,
+                                          callState: busy ? .busy : .none,
+                                          terminationReason: busy ? CallTerminationReason.rejectedByCallee.rawValue : nil)
+            let save = {
+                if realm.object(ofType: MessageStorageItem.self, forPrimaryKey: item.primary) == nil {
+                    _ = item.save(commitTransaction: false, silentNotifications: true)
+                }
+            }
+            if realm.isInWriteTransaction { save() } else { try realm.write { save() } }
+        } catch {
+            DDLogWarn("VoIPManager: incoming call history unavailable")
         }
     }
 
@@ -1126,28 +1099,34 @@ class VoIPManager: NSObject {
             arguments: [CommonConfigManager.shared.config.app_name]
         )
         failedUpdate.remoteHandle = CXHandle(type: .emailAddress, value: "unknown")
-        provider.reportNewIncomingCall(with: callUUID, update: failedUpdate) { error in
-            if let error {
-                DDLogDebug(error.localizedDescription)
-                completion()
-                return
-            }
-            self.provider.reportCall(with: callUUID, endedAt: Date(), reason: .failed)
-            completion()
+        reportPush(uuid: callUUID, update: failedUpdate, completion: completion) { [weak self] reported in
+            if reported { self?.provider.reportCall(with: callUUID, endedAt: Date(), reason: .failed) }
         }
     }
-   
+
     public final func cancelCall(uuid: String) {
+        guard currentCall?.callUUID == UUID(uuidString: uuid) else { return }
         self.endCall()
     }
-   
-    public final func endCall() {
-        guard let call = self.currentCall,
-              let context = self.currentSession else { return }
-        let callUUID = call.callUUID
+
+    internal func scheduleLocalEnd(for context: CallSessionContext) {
         context.localEndRequested = true
+        context.cancelTimers()
+        context.endDeadline = timeoutScheduler.schedule(after: 5) { [weak self, weak context] in
+            guard let self, let context, self.currentSession === context, let call = self.currentCall else { return }
+            let reason = self.terminationReasonForLocalEnd(call: call, context: context)
+            self.finishCurrentCall(reason: reason, trigger: .endActionTimeout, shouldReportToCallKit: true)
+        }
+    }
+
+    public final func endCall() {
+        guard let call = self.currentCall, let context = self.currentSession,
+              !context.localEndRequested else { return }
+        let callUUID = call.callUUID
+        scheduleLocalEnd(for: context)
         let transaction = CXTransaction(action: CXEndCallAction(call: callUUID))
         self.controller.request(transaction) { error in
+            guard self.currentSession === context, self.currentCall === call else { return }
             if let error {
                 DDLogDebug(error.localizedDescription)
                 let reason = self.terminationReasonForLocalEnd(call: call, context: context)
@@ -1177,10 +1156,12 @@ class VoIPManager: NSObject {
     }
    
     public final func enableAudio() {
+        currentSession?.muted = false
         self.webRTC?.unmuteAudio()
     }
    
     public final func disableAudio() {
+        currentSession?.muted = true
         self.webRTC?.muteAudio()
     }
    
@@ -1219,7 +1200,7 @@ class VoIPManager: NSObject {
         currentCall: VoIPCall?
     ) -> Bool {
         guard let currentCall,
-              !currentCall.outgoing,
+              currentCall.owner == owner, !currentCall.outgoing,
               currentCall.callId == acceptCallId,
               let currentDeviceId,
               currentDeviceId.isNotEmpty,
@@ -1235,7 +1216,19 @@ class VoIPManager: NSObject {
         return fromBare == ownerBare
     }
    
-    public final func onReceiveMessage(_ message: DDXMLElement, owner: String, archivedDate: Date?, commitTransaction: Bool = true, runtime: Bool = false, outgoing: Bool = false, realm activeRealm: Realm? = nil) -> Bool {
+    public final func onReceiveMessage(_ message: DDXMLElement, owner: String, archivedDate: Date?,
+                                       commitTransaction: Bool = true, runtime: Bool = false, outgoing: Bool = false,
+                                       realm activeRealm: Realm? = nil, allowLiveProposal: Bool = false) -> Bool {
+        // Account streams deliver on their own queues. Keep live call mutation
+        // on main and never move the caller's Realm transaction across queues.
+        if runtime, !Thread.isMainThread, Self.isVoIPMessage(message) {
+            guard let copy = message.copy() as? DDXMLElement else { return false }
+            DispatchQueue.main.async {
+                _ = self.onReceiveMessage(copy, owner: owner, archivedDate: archivedDate,
+                                          runtime: true, outgoing: outgoing, allowLiveProposal: allowLiveProposal)
+            }
+            return true
+        }
         do {
             if message.element(forName: "propose", xmlns: VoIPCall.namespace) != nil {
                 guard let fromJidUnwr = message.attributeStringValue(forName: "from"),
@@ -1245,7 +1238,20 @@ class VoIPManager: NSObject {
                     return false
                 }
                
-                if runtime { return true }
+                if runtime {
+                    // Only the authenticated primary stream may supplement PushKit.
+                    // Archive replay, forwarded copies and offline delivery must never ring.
+                    guard allowLiveProposal, !outgoing, archivedDate == nil, toJid == owner, fromJid != owner,
+                          let peer = XMPPJID(string: fromJidUnwr), peer.isFull,
+                          [nil, "chat", "normal"].contains(message.attributeStringValue(forName: "type")),
+                          message.element(forName: "delay", xmlns: "urn:xmpp:delay") == nil,
+                          message.element(forName: "x", xmlns: "jabber:x:delay") == nil,
+                          case .call? = PushPayloadXML.classify(message),
+                          let sid = message.element(forName: "propose", xmlns: VoIPCall.namespace)?
+                            .attributeStringValue(forName: "id") else { return true }
+                    handleProposal(message, owner: owner, peer: peer, callId: sid, pushCompletion: nil)
+                    return true
+                }
                
                 let instance = MessageStorageItem()
                 let isOutgoing = owner == fromJid
@@ -1310,12 +1316,14 @@ class VoIPManager: NSObject {
                 )
                 return true
             } else if let reject = message.element(forName: "reject", xmlns: VoIPCall.namespace) {
-                if self.currentCall?.onReject(XMPPMessage(from: message)) ?? false {
+                if runtime, let call = self.currentCall, call.owner == owner,
+                   call.onReject(XMPPMessage(from: message)) {
                     return true
                 }
                 guard let callId = reject.attributeStringValue(forName: "id") else {
                     return true
                 }
+                let liveContext = runtime && currentSession?.owner == owner ? session(for: callId) : nil
                 let call = reject.element(forName: "call")
                 let duration = call?.attributeDoubleValue(forName: "duration") ?? 0
                 let endReason = call?.attributeStringValue(forName: "end-reason")
@@ -1329,7 +1337,7 @@ class VoIPManager: NSObject {
                     }
                     let instance = MessageStorageItem()
                     let stanzaDirection: Bool = owner == fromJid
-                    let currentCallDirection = self.currentCall?.callId == callId ? self.currentCall?.outgoing : nil
+                    let currentCallDirection = liveContext?.outgoing
                     let originalCallOutgoing = self.callWasOutgoing(
                         callInitiator: callInitiator,
                         owner: owner,
@@ -1342,7 +1350,7 @@ class VoIPManager: NSObject {
                         currentCallDirection: originalCallOutgoing,
                         stanzaDirection: stanzaDirection,
                         duration: duration,
-                        context: self.session(for: callId)
+                        context: liveContext
                     )
 
                     instance.configureVoIPCallMessage(
@@ -1383,7 +1391,7 @@ class VoIPManager: NSObject {
 
                 let stanzaDirection = owner == fromJid
                 let jid = stanzaDirection ? toJid : fromJid
-                let currentCallDirection = self.currentCall?.callId == callId ? self.currentCall?.outgoing : nil
+                let currentCallDirection = liveContext?.outgoing
                 let originalCallOutgoing = self.callWasOutgoing(
                     callInitiator: callInitiator,
                     owner: owner,
@@ -1396,7 +1404,7 @@ class VoIPManager: NSObject {
                     currentCallDirection: originalCallOutgoing,
                     stanzaDirection: stanzaDirection,
                     duration: duration,
-                    context: self.session(for: callId)
+                    context: liveContext
                 )
                 self.updateMessage(
                     callId,
@@ -1441,7 +1449,9 @@ class VoIPManager: NSObject {
         case "accept":
             // The server relays bare local-device accepts through this account's push node.
             // A peer accepting an outgoing call must keep that live call active.
-            guard !currentCall.outgoing else { return false }
+            guard !currentCall.outgoing, let context = currentSession,
+                  !context.localAnswerRequested,
+                  context.phase == .awaitingConfirmation || context.phase == .ringing else { return false }
             currentCall.shouldSendReject = false
             self.finishCurrentCall(reason: .answeredElsewhere, trigger: .remoteEvent, shouldReportToCallKit: true)
         case "reject":

@@ -22,6 +22,7 @@ import UIKit
 import Darwin
 import MapKit
 import CallKit
+import WebRTC
 import RealmSwift
 import RxSwift
 import XMPPFramework
@@ -6664,7 +6665,7 @@ private final class NoOpVoIPTimeoutScheduler: VoIPCallTimeoutScheduling {
     }
 }
 
-private final class CapturingVoIPScheduledTask: VoIPScheduledTask {
+final class CapturingVoIPScheduledTask: VoIPScheduledTask {
     let interval: TimeInterval
     private let block: () -> Void
     private(set) var cancelCount: Int = 0
@@ -6686,7 +6687,7 @@ private final class CapturingVoIPScheduledTask: VoIPScheduledTask {
     }
 }
 
-private final class CapturingVoIPTimeoutScheduler: VoIPCallTimeoutScheduling {
+final class CapturingVoIPTimeoutScheduler: VoIPCallTimeoutScheduling {
     private(set) var tasks: [CapturingVoIPScheduledTask] = []
 
     @discardableResult
@@ -6713,7 +6714,7 @@ private final class WebRTCClientOwnerBox {
     }
 }
 
-private final class CapturingXMPPStream: XMPPStream {
+final class CapturingXMPPStream: XMPPStream {
     private(set) var capturedConnectTimeout: TimeInterval?
     var onSendElement: ((DDXMLElement) -> Void)?
 
@@ -6994,6 +6995,217 @@ final class VoIPCallIQRoutingTests: XCTestCase {
 }
 
 @MainActor
+final class VoIPSignalingReliabilityTests: XCTestCase {
+    private let manager = VoIPManager()
+    private let scheduler = CapturingVoIPTimeoutScheduler()
+
+    private func session(outgoing: Bool = false, phase: CallSessionPhase = .connected) -> (VoIPCall, CallSessionContext) {
+        manager.timeoutScheduler = scheduler
+        let call = VoIPCall(owner: "me@example.invalid", fullJid: "peer@example.invalid/mobile",
+                            callId: "test-sid", callUUID: UUID(), outgoing: outgoing)
+        call.shouldStartSignalingForQueuedReject = false
+        manager.currentCall = call
+        call.delegate = manager
+        let context = manager.registerSession(callId: call.callId, callUUID: call.callUUID, owner: call.owner,
+                                              jid: call.jid, outgoing: outgoing, phase: phase)
+        context.didReportIncomingCall = !outgoing
+        return (call, context)
+    }
+
+    private func drainMain() async {
+        await withCheckedContinuation { resume in
+            DispatchQueue.main.async { resume.resume() }
+        }
+    }
+
+    func testRecoveryDeadlineSurvivesDelayedConnectedNotification() async throws {
+        let (_, context) = session(phase: .connectingMedia)
+        let client = WebRTCClient()
+        manager.webRTC = client
+        manager.webRTCClient(client, didUpdateState: .connected)
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        await drainMain()
+        await drainMain()
+        XCTAssertNotNil(context.recoveryTask)
+        manager.releaseWebRTC()
+    }
+
+    func testMediaDuringXMPPInterruptionWaitsBehindAccept() throws {
+        let (call, _) = session(phase: .creatingLocalOffer)
+        call.isConfirmed = true
+        XCTAssertTrue(call.acceptCall())
+        call.sessionDescription(sessionDescription: RTCSessionDescription(type: .offer, sdp: "v=0"))
+        call.candidate(iceCandidate: RTCIceCandidate(sdp: "candidate:1", sdpMLineIndex: 0, sdpMid: "0"))
+        XCTAssertEqual(call.stanzaQueue.count, 3)
+        XCTAssertNotNil(call.stanzaQueue.first?.element(forName: "accept", xmlns: VoIPCall.namespace))
+    }
+
+    func testWrongPeerCannotConsumeConfirmationOrInjectVideo() throws {
+        let (call, _) = session(phase: .awaitingConfirmation)
+        call.confirmationId = "expected"
+        func iq(_ type: String, _ body: String) throws -> XMPPIQ {
+            let xml = "<iq type='\(type)' from='other@example.invalid/mobile' id='expected'><query xmlns='urn:xmpp:jingle-message:0'>\(body)</query></iq>"
+            return XMPPIQ(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        }
+        XCTAssertFalse(call.onConfirmResponse(try iq("result", "<session id='test-sid'/>")))
+        XCTAssertEqual(call.confirmationId, "expected")
+        XCTAssertFalse(call.onChangeVideoState(try iq("set", "<video id='test-sid' state='enable'/>")))
+    }
+
+    func testDuplicateAcceptDoesNotChangeRemoteResource() throws {
+        let (call, _) = session(outgoing: true)
+        call.state = .connected
+        let xml = "<message from='peer@example.invalid/tablet'><accept xmlns='urn:xmpp:jingle-message:0' id='test-sid'/></message>"
+        let message = XMPPMessage(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        XCTAssertTrue(call.onAccept(message))
+        XCTAssertEqual(call.jid, "peer@example.invalid/mobile")
+        XCTAssertEqual(call.state, .connected)
+    }
+
+    func testCallScreenRestoresOnlyAfterLocalAnswerAndUnlock() {
+        let (_, context) = session(phase: .ringing)
+        XCTAssertFalse(manager.shouldPresentAnsweredCall(isProtected: false))
+        context.localAnswerRequested = true
+        context.phase = .connectingMedia
+        XCTAssertFalse(manager.shouldPresentAnsweredCall(isProtected: true))
+        XCTAssertTrue(manager.shouldPresentAnsweredCall(isProtected: false))
+        manager.callScreenDelegate = TestCallScreenDelegate()
+        XCTAssertFalse(manager.shouldPresentAnsweredCall(isProtected: false))
+    }
+
+    func testEndDeadlineCleansUpIfCallKitNeverPerformsHangup() throws {
+        let (call, context) = session()
+        manager.scheduleLocalEnd(for: context)
+        let deadline = try XCTUnwrap(scheduler.tasks.first)
+        manager.VoIPCallDidChangeState(call, to: .connected)
+        deadline.fire()
+        XCTAssertNil(manager.currentCall)
+        XCTAssertEqual(context.lastTerminationReason, .localHangup)
+        XCTAssertNotNil(call.stanzaQueue.first?.element(forName: "reject", xmlns: VoIPCall.namespace))
+        call.finishQueuedRejectSend()
+    }
+
+    func testConfirmAfterHangupCannotStartOffer() {
+        let (call, context) = session(phase: .awaitingConfirmation)
+        manager.requestIncomingAnswer(call: call, context: context, action: nil)
+        manager.scheduleLocalEnd(for: context)
+        call.isConfirmed = true
+        manager.VoIPCallDidChangeState(call, to: .confirmed)
+        XCTAssertFalse(context.localAnswerRequested)
+        XCTAssertNil(manager.webRTC)
+        XCTAssertTrue(call.stanzaQueue.isEmpty)
+    }
+
+    func testEndDeadlineCannotHangUpReplacement() {
+        let (_, old) = session()
+        manager.scheduleLocalEnd(for: old)
+        let (replacement, _) = session()
+        scheduler.tasks.first?.fire()
+        XCTAssertTrue(manager.currentCall === replacement)
+    }
+
+    func testLateCallKitActionsCannotEndOrMuteNewCall() {
+        let (call, _) = session()
+        let screen = TestCallScreenDelegate()
+        manager.callScreenDelegate = screen
+        manager.provider(manager.provider, perform: CXSetMutedCallAction(call: UUID(), muted: true))
+        manager.provider(manager.provider, perform: CXEndCallAction(call: UUID()))
+        manager.provider(manager.provider, timedOutPerforming: CXAnswerCallAction(call: UUID()))
+        XCTAssertTrue(manager.currentCall === call)
+        XCTAssertTrue(screen.micStates.isEmpty)
+    }
+
+    func testLateCallKitAnswerCannotClaimNewSession() {
+        let (_, context) = session(phase: .awaitingConfirmation)
+        manager.provider(manager.provider, perform: CXAnswerCallAction(call: UUID()))
+        XCTAssertFalse(context.pendingAnswerRequested)
+    }
+
+    func testOldTimerCannotEndNewSessionWithReusedSID() {
+        let (_, old) = session(phase: .ringing)
+        manager.scheduleIncomingTimeout(for: old)
+        let (call, _) = session(phase: .ringing)
+        scheduler.tasks.first?.fire()
+        XCTAssertTrue(manager.currentCall === call)
+    }
+
+    func testRepeatedConfirmationCannotRestartRinging() {
+        let (call, context) = session()
+        manager.VoIPCallDidChangeState(call, to: .confirmed)
+        XCTAssertEqual(context.phase, .connected)
+        XCTAssertTrue(scheduler.tasks.isEmpty)
+    }
+
+    func testRepeatedAcceptDoesNotExtendTimeoutOrRegressConnectedCall() {
+        let (call, context) = session(outgoing: true, phase: .waitingRemoteOffer)
+        manager.VoIPCallDidChangeState(call, to: .accepted)
+        manager.VoIPCallDidAccepted(call)
+        XCTAssertEqual(scheduler.tasks.count, 1)
+        manager.VoIPCallDidChangeState(call, to: .connected)
+        manager.VoIPCallDidAccepted(call)
+        XCTAssertEqual(context.phase, .connected)
+    }
+
+    func testDuplicateAnswerDoesNotTearDownMediaSetup() {
+        let (call, context) = session(phase: .connectingMedia)
+        context.localAnswerRequested = true
+        manager.requestIncomingAnswer(call: call, context: context, action: nil)
+        XCTAssertTrue(manager.currentCall === call)
+    }
+
+    func testLateFailureFromReleasedPeerCannotEndCurrentCall() async {
+        let (call, _) = session()
+        let retired = WebRTCClient()
+        manager.webRTCClient(retired, didFail: WebRTCClientError.failedToCreateAnswer)
+        await drainMain()
+        XCTAssertTrue(manager.currentCall === call)
+        retired.disconnect()
+    }
+
+    func testICEInterruptionExpiresAndRecoveryCancelsDeadline() async throws {
+        let (call, context) = session()
+        let client = WebRTCClient()
+        manager.webRTC = client
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        await drainMain()
+        let deadline = try XCTUnwrap(scheduler.tasks.first)
+        manager.webRTCClient(client, didUpdateState: .connected)
+        await drainMain()
+        XCTAssertTrue(deadline.isCancelled)
+        XCTAssertTrue(manager.currentCall === call)
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        await drainMain()
+        scheduler.tasks.last?.fire()
+        XCTAssertEqual(context.lastTerminationReason, .webRTCFailure)
+        XCTAssertNil(manager.currentCall)
+    }
+
+    func testLateConfirmResponseIsConsumedOnlyOnce() throws {
+        let (call, _) = session(phase: .awaitingConfirmation)
+        call.confirmationId = "confirm-id"
+        let xml = "<iq type='result' id='confirm-id' from='peer@example.invalid/mobile'><query xmlns='urn:xmpp:jingle-message:0'><session id='test-sid'/></query></iq>"
+        let iq = XMPPIQ(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        XCTAssertTrue(call.onConfirmResponse(iq))
+        call.state = .connected
+        XCTAssertFalse(call.onConfirmResponse(iq))
+        XCTAssertEqual(call.state, .connected)
+    }
+
+    func testForeignAndArchivedRejectCannotTerminateLiveCall() throws {
+        let (call, _) = session()
+        let xml = "<message from='peer@example.invalid/mobile' to='me@example.invalid'><reject xmlns='urn:xmpp:jingle-message:0' id='test-sid'/></message>"
+        let message = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        _ = manager.onReceiveMessage(message, owner: "other@example.invalid", archivedDate: nil, runtime: true)
+        _ = manager.onReceiveMessage(message, owner: call.owner, archivedDate: Date(), runtime: false)
+        XCTAssertTrue(call.shouldSendReject)
+        XCTAssertNotEqual(call.state, .ended)
+    }
+}
+
+@MainActor
 final class VoIPTerminationReasonTests: XCTestCase {
 
     private func withInMemoryRealm(_ body: () throws -> Void) rethrows {
@@ -7057,7 +7269,7 @@ final class VoIPTerminationReasonTests: XCTestCase {
             callUUID: UUID(),
             outgoing: true
         )
-        let action = CXSetMutedCallAction(call: UUID(), muted: true)
+        let action = CXSetMutedCallAction(call: manager.currentCall!.callUUID, muted: true)
 
         manager.provider(manager.provider, perform: action)
 

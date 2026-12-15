@@ -34616,7 +34616,7 @@
               "width": null
             }
           ],
-          "line": 1434,
+          "line": 1438,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -34660,7 +34660,7 @@
           "argumentCount": 0,
           "fallback": "SM session not found",
           "formatSignature": [],
-          "line": 1430,
+          "line": 1434,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -92289,7 +92289,7 @@
               "width": null
             }
           ],
-          "line": 1123,
+          "line": 1096,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/voip/VoIPManager/VoIPManager.swift",
           "surfaces": [

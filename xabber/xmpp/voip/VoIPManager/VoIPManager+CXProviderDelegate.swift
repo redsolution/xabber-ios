@@ -32,7 +32,11 @@ extension VoIPManager: CXProviderDelegate {
     }
 
     func providerDidReset(_ provider: CXProvider) {
-        self.reset()
+        if currentSession != nil {
+            finishCurrentCall(reason: .connectionError, trigger: .connectionFailure, shouldReportToCallKit: false)
+        } else {
+            reset()
+        }
     }
 
     func provider(_ provider: CXProvider, execute transaction: CXTransaction) -> Bool {
@@ -40,13 +44,17 @@ extension VoIPManager: CXProviderDelegate {
     }
    
     func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        guard currentSession?.callUUID == action.callUUID, currentCall?.outgoing == true else {
+            action.fail()
+            return
+        }
         SoundManager.configureAudioSession()
         action.fulfill()
     }
    
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         guard let call = self.currentCall,
-              let context = self.currentSession else {
+              let context = self.currentSession, context.callUUID == action.callUUID else {
             action.fulfill(withDateEnded: Date())
             return
         }
@@ -59,22 +67,36 @@ extension VoIPManager: CXProviderDelegate {
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         guard let call = self.currentCall,
               let context = self.currentSession,
-              let jid = XMPPJID(string: call.jid)?.bare else {
+              context.callUUID == action.callUUID, !call.outgoing, !context.localEndRequested,
+              !context.localAnswerRequested, !context.pendingAnswerRequested,
+              XMPPJID(string: call.jid) != nil else {
             action.fail()
-            self.reset()
             return
         }
        
-        let callScreenPresenter = CallScreenPresenter(jid: jid, owner: call.owner, hideAppTabBar: true)
-        if callScreenPresenter.asyncGetPresenter() != nil {
-            self.callScreenDelegate = callScreenPresenter.present(animated: true) {}
-        }
-
-        self.requestIncomingAnswer(call: call, context: context, action: action)
+        requestIncomingAnswer(call: call, context: context, action: action)
+        presentAnsweredCallIfNeeded()
     }
-   
+
+    func shouldPresentAnsweredCall(isProtected: Bool) -> Bool {
+        guard !isProtected, callScreenDelegate == nil, let context = currentSession,
+              currentCall?.callUUID == context.callUUID, !context.outgoing, !context.localEndRequested,
+              context.phase != .ending, context.phase != .ended else { return false }
+        return context.pendingAnswerRequested || context.localAnswerRequested
+    }
+
+    func presentAnsweredCallIfNeeded() {
+        guard shouldPresentAnsweredCall(isProtected: PasscodeLockCoordinator.shared.isProtected),
+              UIApplication.shared.applicationState == .active, let context = currentSession,
+              let jid = XMPPJID(string: context.jid)?.bare else { return }
+        let presenter = CallScreenPresenter(jid: jid, owner: context.owner, hideAppTabBar: true)
+        callScreenDelegate = presenter.present(animated: true, initiallyMuted: context.muted,
+                                               connectedAt: context.connectedAt, completion: nil)
+        if let state = currentCall?.state { callScreenDelegate?.didChangeState(to: state) }
+    }
+
     func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
-        guard self.currentCall != nil else {
+        guard currentCall?.callUUID == action.callUUID else {
             action.fail()
             return
         }
@@ -88,17 +110,25 @@ extension VoIPManager: CXProviderDelegate {
     }
    
     func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+        // A timed-out CXAction is already failed by CallKit.
+        guard let callAction = action as? CXCallAction, let context = currentSession,
+              callAction.callUUID == context.callUUID else { return }
         let trigger: CallTerminationTrigger
         switch action {
         case is CXEndCallAction:
             trigger = .endActionTimeout
         case is CXAnswerCallAction:
+            guard !context.localAnswerRequested else { return }
+            if let pending = context.pendingAnswerAction, pending.uuid != action.uuid { return }
+            context.clearPendingAnswerRequest(failAction: false)
             trigger = .answerActionTimeout
-        default:
+        case is CXStartCallAction:
+            guard context.phase == .startingSignaling else { return }
             trigger = .appAcceptFailure
+        default:
+            return
         }
         self.finishCurrentCall(reason: .signalingError, trigger: trigger, shouldReportToCallKit: true)
-        action.fulfill()
     }
    
     func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {

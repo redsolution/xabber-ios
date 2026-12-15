@@ -25,29 +25,24 @@ import UIKit
 struct CallScreenPresenter {
     let jid: String
     let owner: String
-//    let mediaType: CallManager.CallType
     let hideAppTabBar: Bool
-    
+
     public func asyncGetPresenter() -> UIViewController? {
-        let presenter = UIApplication.getTopMostViewController()
-//        if presenter == nil {
-////            sleep(1)
-//            return asyncGetPresenter()
-//        }
-        return presenter
+        UIApplication.getTopMostViewController()
     }
-    
-    func present(animated: Bool, completion: (()->Void)?) -> CallScreenViewController? {
+
+    func present(animated: Bool, initiallyMuted: Bool = false, connectedAt: Date? = nil,
+                 completion: (() -> Void)?) -> CallScreenViewController? {
+        guard let presenter = asyncGetPresenter(), presenter.viewIfLoaded?.window != nil,
+              !presenter.isBeingDismissed else { return nil }
         let vc = CallScreenViewController()
-        
         vc.owner = owner
         vc.jid = jid
+        vc.micEnabled.accept(!initiallyMuted)
+        vc.startCallDate = connectedAt
         vc.modalPresentationStyle = .fullScreen
         vc.shouldHideAppTabBar = hideAppTabBar
-        let presenter = asyncGetPresenter()
-        presenter?.present(vc, animated: true, completion: nil)
-                
+        presenter.present(vc, animated: animated, completion: completion)
         return vc
     }
 }
-
