@@ -662,6 +662,9 @@ class CallScreenViewController: BaseViewController {
         .disposed(by: bag)
 
         callState.asObservable().debounce(.milliseconds(400), scheduler: MainScheduler.asyncInstance).subscribe { state in
+            #if DEBUG
+            self.refreshRecordingButton()
+            #endif
             print(state, "observable")
             switch state {
             case .initiated:
@@ -923,6 +926,63 @@ class CallScreenViewController: BaseViewController {
         
     }
     
+    #if DEBUG
+    private let recordingButton = UIButton(type: .system)
+    private var recordingExportURL: URL?
+
+    private func refreshRecordingButton() {
+        let recording = VoIPManager.shared.webRTC?.recording.active == true
+        recordingButton.isHidden = !recording && callState.value != .connected
+        recordingButton.setTitle(recording ? "● REC · Stop" : "Record", for: .normal)
+        recordingButton.backgroundColor = recording ? .systemRed : UIColor.black.withAlphaComponent(0.55)
+    }
+
+    @objc private func toggleRecording() {
+        let manager = VoIPManager.shared
+        guard let client = manager.webRTC, let call = manager.currentCall,
+              call.owner == owner,
+              call.jid.split(separator: "/").first == jid.split(separator: "/").first else { return }
+        if client.recording.active {
+            client.recording.stop { [weak self] url in
+                guard let self, self.viewIfLoaded?.window != nil, manager.currentCall === call else {
+                    if let url { try? FileManager.default.removeItem(at: url) }
+                    return
+                }
+                guard let url else {
+                    ToastPresenter().presentError(message: "Recording failed")
+                    return
+                }
+                self.recordingExportURL = url
+                let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+                picker.delegate = self
+                self.present(picker, animated: true)
+            }
+            refreshRecordingButton()
+            return
+        }
+        guard call.state == .connected else { return }
+        let alert = UIAlertController(title: "Record this call?",
+                                      message: "Both voices will be recorded locally. A spoken notice is mixed into your microphone audio. Stop recording before hanging up to save a copy.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Start recording", style: .default) { [weak self, weak client] _ in
+            guard let self, let client, manager.webRTC === client,
+                  manager.currentCall === call, call.state == .connected else { return }
+            guard self.micEnabled.value else {
+                ToastPresenter().presentError(message: "Unmute to announce recording")
+                return
+            }
+            do {
+                try client.recording.start()
+                self.refreshRecordingButton()
+            } catch {
+                ToastPresenter().presentError(message: "Could not start recording")
+            }
+        })
+        present(alert, animated: true)
+    }
+    #endif
+
     private func configureButtonsStack() {
         func createLabel(with text: String) -> UILabel {
             let label = UILabel()
@@ -965,6 +1025,21 @@ class CallScreenViewController: BaseViewController {
         view.addSubview(localVideoView)
         view.addSubview(switchCameraButton)
         view.addSubview(speakerModeSwitchAdd)
+        #if DEBUG
+        recordingButton.accessibilityIdentifier = "call.recording.toggle"
+        recordingButton.tintColor = .white
+        recordingButton.layer.cornerRadius = 12
+        recordingButton.translatesAutoresizingMaskIntoConstraints = false
+        recordingButton.addTarget(self, action: #selector(toggleRecording), for: .touchUpInside)
+        view.addSubview(recordingButton)
+        NSLayoutConstraint.activate([
+            recordingButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            recordingButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            recordingButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 104),
+            recordingButton.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        refreshRecordingButton()
+        #endif
         
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reloadDatasource),
@@ -1259,3 +1334,20 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
         self.micEnabled.accept(enabled)
     }
 }
+
+#if DEBUG
+extension CallScreenViewController: UIDocumentPickerDelegate {
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        removeTemporaryRecording()
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        removeTemporaryRecording()
+    }
+
+    private func removeTemporaryRecording() {
+        if let url = recordingExportURL { try? FileManager.default.removeItem(at: url) }
+        recordingExportURL = nil
+    }
+}
+#endif

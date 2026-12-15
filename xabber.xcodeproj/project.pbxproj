@@ -549,6 +549,7 @@
 		4E3100042F69000000ABC001 /* CallsListCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3100032F69000000ABC001 /* CallsListCoordinator.swift */; };
 		4E3100062F69000000ABC001 /* CallsSectionCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3100052F69000000ABC001 /* CallsSectionCoordinator.swift */; };
 		4E3100082F69000000ABC001 /* CallsCategoriesViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3100072F69000000ABC001 /* CallsCategoriesViewController.swift */; };
+		AABE33CC0000000000000012 /* CallRecordingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABE33CC0000000000000011 /* CallRecordingTests.swift */; };
 		4E31000A2F69000000ABC001 /* CallsListCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */; };
 		4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */; };
 		4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */; };
@@ -1093,6 +1094,7 @@
 		66DA02E326412A45004EC921 /* ContactsViewController+Search.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66DA02E226412A45004EC921 /* ContactsViewController+Search.swift */; };
 		66DA45552297EC5C00F300A7 /* XAccountErrorAlert.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66DA45542297EC5C00F300A7 /* XAccountErrorAlert.swift */; };
 		66DA9F0B2237944400A98A05 /* RTCStates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66DA9F002237944400A98A05 /* RTCStates.swift */; };
+		AABE33CC0000000000000022 /* CallRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABE33CC0000000000000021 /* CallRecording.swift */; };
 		66DA9F0D2237944400A98A05 /* WebRTCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66DA9F022237944400A98A05 /* WebRTCClient.swift */; };
 		A134BC040000000000000003 /* BotKeyboardGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC040000000000000004 /* BotKeyboardGridView.swift */; };
 		A134BC0B0000000000000003 /* BotReplyKeyboardPreviewPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A134BC0B0000000000000004 /* BotReplyKeyboardPreviewPanel.swift */; };
@@ -1909,6 +1911,7 @@
 		4E3100032F69000000ABC001 /* CallsListCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallsListCoordinator.swift; sourceTree = "<group>"; };
 		4E3100052F69000000ABC001 /* CallsSectionCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallsSectionCoordinator.swift; sourceTree = "<group>"; };
 		4E3100072F69000000ABC001 /* CallsCategoriesViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallsCategoriesViewController.swift; sourceTree = "<group>"; };
+		AABE33CC0000000000000011 /* CallRecordingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallRecordingTests.swift; sourceTree = "<group>"; };
 		4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallsListCoordinatorTests.swift; sourceTree = "<group>"; };
 		4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsListAppearanceTests.swift; sourceTree = "<group>"; };
 		4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsListAppearanceTests.swift; sourceTree = "<group>"; };
@@ -2491,6 +2494,7 @@
 		66DA02E226412A45004EC921 /* ContactsViewController+Search.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContactsViewController+Search.swift"; sourceTree = "<group>"; };
 		66DA45542297EC5C00F300A7 /* XAccountErrorAlert.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XAccountErrorAlert.swift; sourceTree = "<group>"; };
 		66DA9F002237944400A98A05 /* RTCStates.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = RTCStates.swift; sourceTree = "<group>"; };
+		AABE33CC0000000000000021 /* CallRecording.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = CallRecording.swift; sourceTree = "<group>"; };
 		66DA9F022237944400A98A05 /* WebRTCClient.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = WebRTCClient.swift; sourceTree = "<group>"; };
 		A134BC040000000000000004 /* BotKeyboardGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotKeyboardGridView.swift; sourceTree = "<group>"; };
 		A134BC0B0000000000000004 /* BotReplyKeyboardPreviewPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotReplyKeyboardPreviewPanel.swift; sourceTree = "<group>"; };
@@ -4982,6 +4986,7 @@
 				D43CA500EEE54DD2A179BA63 /* LeftMenuGlassPremiumTests.swift */,
 				4E5600012F74000000ABC001 /* LeftMenuSelectionPresentationPolicyTests.swift */,
 				4E2000032F67000000ABC001 /* VoiceRecordingInteractionStateMachineTests.swift */,
+				AABE33CC0000000000000011 /* CallRecordingTests.swift */,
 				4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */,
 				4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */,
 				4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */,
@@ -5550,6 +5555,7 @@
 			children = (
 				66DA9F002237944400A98A05 /* RTCStates.swift */,
 				667BC23A226749F600113EB3 /* SoundManager.swift */,
+				AABE33CC0000000000000021 /* CallRecording.swift */,
 				66DA9F022237944400A98A05 /* WebRTCClient.swift */,
 				66EBBE892278270600E9D620 /* IceCandidate+Decoder.swift */,
 			);
@@ -6691,6 +6697,7 @@
 				66022FA623E16ADC00E88473 /* AudioVisualizationView.swift in Sources */,
 				6643F30A21C2650E00333229 /* MessagesViewController.swift in Sources */,
 				669B6CB620E4F84300A12CE9 /* Checkbox.swift in Sources */,
+				AABE33CC0000000000000022 /* CallRecording.swift in Sources */,
 				66DA9F0D2237944400A98A05 /* WebRTCClient.swift in Sources */,
 				666E1F59220430BB00172F55 /* ChatViewController+MessageLabelDelegate.swift in Sources */,
 				66FB3C772BDCFF5E00D4BEEA /* UIViewController+Modal.swift in Sources */,
@@ -7595,6 +7602,7 @@
 				4E1000042F66000000ABC001 /* FloatingBottomBarViewTests.swift in Sources */,
 				4E1200022F66100000ABC001 /* RootBottomBarInsetPolicyTests.swift in Sources */,
 				4E1300022F66200000ABC001 /* RootBottomBarIntegrationTests.swift in Sources */,
+				AABE33CC0000000000000012 /* CallRecordingTests.swift in Sources */,
 				4E31000A2F69000000ABC001 /* CallsListCoordinatorTests.swift in Sources */,
 				4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */,
 				4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */,
