@@ -417,6 +417,71 @@ class CallScreenViewController: BaseViewController {
         self.avatarView.layoutIfNeeded()
     }
     
+    let minimizeButton = UIButton(type: .system)
+    private(set) var audioDock: AudioCallDock?
+    private weak var dockHost: UIViewController?
+    private var dockBounds: NSKeyValueObservation?
+
+    private func updateMinimizeButton() {
+        minimizeButton.isHidden = callState.value != .connected || anyoneVideoEnabled.value
+    }
+
+    @objc private func minimizeAudioCall() {
+        guard callState.value == .connected, !anyoneVideoEnabled.value, audioDock == nil,
+              let host = presentingViewController, presentedViewController == nil,
+              !isBeingPresented, !isBeingDismissed else { return }
+        let dock = AudioCallDock(screen: self)
+        audioDock = dock
+        dockHost = host
+        dock.name.text = usernameLabel.text
+        dock.avatar.image = avatarView.image
+        dock.duration.text = startCallDate.map { Date().timeIntervalSince($0).minuteFormatedString } ?? "00:00"
+        dock.updateMic(enabled: micEnabled.value)
+        dismiss(animated: false) { [weak self, weak host] in
+            guard let self, let host, self.audioDock === dock else { return }
+            host.view.addSubview(dock)
+            dock.reposition()
+            self.dockBounds = host.view.observe(\.bounds, options: [.new]) { [weak dock] _, _ in
+                dock?.reposition()
+            }
+            #if DEBUG
+            self.updateRecordingIndicators()
+            #endif
+        }
+    }
+
+    private func removeDock() {
+        dockBounds = nil
+        audioDock?.removeFromSuperview()
+        audioDock = nil
+        dockHost = nil
+    }
+
+    @objc func restoreAudioCall() {
+        guard audioDock != nil, let host = dockHost, host.viewIfLoaded?.window != nil,
+              host.presentedViewController == nil, !host.isBeingDismissed,
+              !PasscodeLockCoordinator.shared.isProtected else { return }
+        removeDock()
+        host.present(self, animated: false)
+    }
+
+    @objc func toggleDockMic() {
+        guard audioDock != nil, callState.value == .connected else { return }
+        micEnabled.accept(!micEnabled.value)
+    }
+
+    @objc func endDockCall() {
+        guard audioDock != nil else { return }
+        VoIPManager.shared.endCall()
+    }
+
+    private func finishDock() {
+        removeDock()
+        endTimeUpdate()
+        unsubscribeStates()
+        unsubscribeControls()
+    }
+
     private func startTimeUpdate() {
         if callDurationTimer != nil { return }
         callDurationTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { [weak self] timer in
@@ -432,6 +497,11 @@ class CallScreenViewController: BaseViewController {
             }
             if timeString.isNotEmpty {
                 self.statusLabel.text = "\(timeString)"
+            }
+            if let dock = self.audioDock {
+                dock.duration.text = timeString
+                dock.avatar.image = self.avatarView.image
+                dock.reposition()
             }
             self.statusLabel.performLayout(as: self.isCollapsed ? .statusLabelSmall : .statusLabel)
         })
@@ -581,6 +651,7 @@ class CallScreenViewController: BaseViewController {
 
         micEnabled.asObservable()
             .subscribe(onNext: { (value) in
+                self.audioDock?.updateMic(enabled: value)
                 if value {
                     VoIPManager.shared.enableAudio()
                     self.micModeSwitch.setImage(imageLiteral( "mic"), for: .normal)
@@ -631,7 +702,9 @@ class CallScreenViewController: BaseViewController {
         anyoneVideoEnabled
             .asObservable()
             .subscribe(onNext: { (value) in
+                self.updateMinimizeButton()
                 if value {
+                    self.restoreAudioCall()
                     self.previousSpeakerModeState = self.speakerEnabled.value
                     self.speakerEnabled.accept(true)
                 } else {
@@ -1019,8 +1092,14 @@ class CallScreenViewController: BaseViewController {
     @objc private func updateRecordingIndicators() {
         let active = recordingButton.isSelected
         recordingIndicator.isHidden = !active || isCollapsed
-        let dot = collapsedRecordingDot
-        dot.isHidden = !active || !isCollapsed
+        updatePulse(collapsedRecordingDot, visible: active && isCollapsed)
+        if let dock = audioDock {
+            updatePulse(dock.dot, visible: active)
+        }
+    }
+
+    private func updatePulse(_ dot: UIView, visible: Bool) {
+        dot.isHidden = !visible
         dot.accessibilityLabel = recordingIndicator.text
         let key = "recordingPulse"
         if dot.isHidden || UIAccessibility.isReduceMotionEnabled {
@@ -1219,6 +1298,21 @@ class CallScreenViewController: BaseViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         configure()
+        activateConstraints()
+        minimizeButton.accessibilityIdentifier = "call.minimize"
+        minimizeButton.accessibilityLabel = L10n.text("mini_app_minimize", fallback: "Minimize")
+        minimizeButton.setImage(UIImage(systemName: "chevron.down"), for: .normal)
+        minimizeButton.tintColor = .white
+        minimizeButton.translatesAutoresizingMaskIntoConstraints = false
+        minimizeButton.addTarget(self, action: #selector(minimizeAudioCall), for: .touchUpInside)
+        view.addSubview(minimizeButton)
+        NSLayoutConstraint.activate([
+            minimizeButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            minimizeButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            minimizeButton.widthAnchor.constraint(equalToConstant: 44),
+            minimizeButton.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        updateMinimizeButton()
         subscribeStates()
         subscribeControls()
         self.navigationController?.setNavigationBarHidden(true, animated: false)
@@ -1234,7 +1328,6 @@ class CallScreenViewController: BaseViewController {
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        activateConstraints()
         #if DEBUG
         refreshRecordingButton()
         #endif
@@ -1254,6 +1347,7 @@ class CallScreenViewController: BaseViewController {
     
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        guard audioDock == nil else { return }
         unsubscribeStates()
         unsubscribeControls()
     }
@@ -1484,6 +1578,10 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
     }
     
     func didChangeState(to state: VoIPCall.State) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.didChangeState(to: state) }
+            return
+        }
         #if DEBUG
         if state == .ended || state == .disconnected, let hint = recordingHint {
             hint.invalidateRecording()
@@ -1496,9 +1594,17 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
         }
         #endif
         callState.accept(state)
+        updateMinimizeButton()
+        if audioDock != nil, state == .ended || state == .disconnected {
+            finishDock()
+        }
     }
     
     func shouldDismiss() {
+        if audioDock != nil {
+            finishDock()
+            return
+        }
         #if DEBUG
         if let hint = recordingHint, presentedViewController === hint.navigationController,
            let presenter = presentingViewController {

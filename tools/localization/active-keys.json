@@ -13413,7 +13413,7 @@
           "argumentCount": 0,
           "fallback": "Recording failed",
           "formatSignature": [],
-          "line": 1084,
+          "line": 1163,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13463,7 +13463,7 @@
           "argumentCount": 0,
           "fallback": "A copy will be uploaded to your gallery without end-to-end encryption.",
           "formatSignature": [],
-          "line": 1125,
+          "line": 1204,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13507,7 +13507,7 @@
               "width": null
             }
           ],
-          "line": 1049,
+          "line": 1128,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13551,7 +13551,7 @@
           "argumentCount": 0,
           "fallback": "The recording will stay on this device.",
           "formatSignature": [],
-          "line": 1126,
+          "line": 1205,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13587,7 +13587,21 @@
           "argumentCount": 0,
           "fallback": "Microphone",
           "formatSignature": [],
-          "line": 1152,
+          "line": 93,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/alerts/CallScreenPresenter.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "init",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Microphone",
+          "formatSignature": [],
+          "line": 1231,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13731,7 +13745,7 @@
           "argumentCount": 0,
           "fallback": "Call recording requires a Premium subscription.",
           "formatSignature": [],
-          "line": 1069,
+          "line": 1148,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13831,7 +13845,7 @@
           "argumentCount": 0,
           "fallback": "Record",
           "formatSignature": [],
-          "line": 1060,
+          "line": 1139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -14025,7 +14039,7 @@
           "argumentCount": 0,
           "fallback": "Speaker",
           "formatSignature": [],
-          "line": 1151,
+          "line": 1230,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -14061,7 +14075,7 @@
           "argumentCount": 0,
           "fallback": "Start recording",
           "formatSignature": [],
-          "line": 1063,
+          "line": 1142,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -14111,7 +14125,7 @@
           "argumentCount": 0,
           "fallback": "Could not start recording",
           "formatSignature": [],
-          "line": 1115,
+          "line": 1194,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -14161,7 +14175,7 @@
           "argumentCount": 0,
           "fallback": "Stop recording",
           "formatSignature": [],
-          "line": 1062,
+          "line": 1141,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -14247,7 +14261,7 @@
           "argumentCount": 0,
           "fallback": "Unmute to announce recording",
           "formatSignature": [],
-          "line": 1105,
+          "line": 1184,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -26294,7 +26308,7 @@
           "argumentCount": 0,
           "fallback": "Video",
           "formatSignature": [],
-          "line": 1150,
+          "line": 1229,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47948,7 +47962,7 @@
           "argumentCount": 0,
           "fallback": "Calling...",
           "formatSignature": [],
-          "line": 678,
+          "line": 751,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47962,7 +47976,7 @@
           "argumentCount": 0,
           "fallback": "Calling...",
           "formatSignature": [],
-          "line": 684,
+          "line": 757,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47976,7 +47990,7 @@
           "argumentCount": 0,
           "fallback": "Calling...",
           "formatSignature": [],
-          "line": 689,
+          "line": 762,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -48084,7 +48098,7 @@
           "argumentCount": 0,
           "fallback": "Connecting...",
           "formatSignature": [],
-          "line": 697,
+          "line": 770,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -48098,7 +48112,7 @@
           "argumentCount": 0,
           "fallback": "Connecting...",
           "formatSignature": [],
-          "line": 702,
+          "line": 775,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -48134,7 +48148,7 @@
           "argumentCount": 0,
           "fallback": "Disconnected",
           "formatSignature": [],
-          "line": 721,
+          "line": 794,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -48170,7 +48184,7 @@
           "argumentCount": 0,
           "fallback": "Call ended",
           "formatSignature": [],
-          "line": 737,
+          "line": 810,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -48278,7 +48292,7 @@
           "argumentCount": 0,
           "fallback": "Start call",
           "formatSignature": [],
-          "line": 1186,
+          "line": 1265,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -62164,6 +62178,20 @@
           "argumentCount": 0,
           "fallback": "Minimize",
           "formatSignature": [],
+          "line": 1303,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "viewDidLoad",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Minimize",
+          "formatSignature": [],
           "line": 863,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/mini_app/BotMiniAppViewController.swift",
@@ -66789,9 +66817,24 @@
     },
     {
       "apis": [
-        "legacy"
+        "legacy",
+        "text"
       ],
       "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Open",
+          "formatSignature": [],
+          "line": 95,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/alerts/CallScreenPresenter.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "init",
+          "typeSafety": "typed"
+        },
         {
           "api": "legacy",
           "argumentCount": 0,
@@ -87409,7 +87452,21 @@
           "argumentCount": 0,
           "fallback": "Stop",
           "formatSignature": [],
-          "line": 1059,
+          "line": 98,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/alerts/CallScreenPresenter.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "init",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Stop",
+          "formatSignature": [],
+          "line": 1138,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [

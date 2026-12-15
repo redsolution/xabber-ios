@@ -62,6 +62,61 @@ final class CallRecordingTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioDockKeepsCallControlsAndRecordingUntilRestoreOrEnd() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        func settle(_ condition: () -> Bool) async throws {
+            for _ in 0..<100 {
+                if condition() { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTFail("Call presentation did not settle")
+        }
+        let host = UIViewController()
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let screen = CallScreenViewController()
+        screen.owner = "me@example.org"
+        screen.jid = "peer@example.org"
+        screen.modalPresentationStyle = .fullScreen
+        await withCheckedContinuation { continuation in
+            host.present(screen, animated: false) { continuation.resume() }
+        }
+        XCTAssertTrue(screen.minimizeButton.isHidden)
+        screen.didChangeState(to: .connected)
+        XCTAssertFalse(screen.minimizeButton.isHidden)
+        screen.minimizeButton.sendActions(for: .touchUpInside)
+        try await settle { screen.audioDock?.superview != nil }
+        XCTAssertNil(host.presentedViewController)
+        let dock = try XCTUnwrap(screen.audioDock)
+        XCTAssertTrue(dock.isDescendant(of: host.view))
+        XCTAssertTrue(host.view.bounds.contains(dock.frame))
+        dock.move(by: CGPoint(x: -999, y: 999))
+        XCTAssertTrue(host.view.bounds.contains(dock.frame))
+        let frame = dock.frame
+        screen.renderRecording(connected: true, elapsed: 10)
+        XCTAssertFalse(dock.dot.isHidden)
+        screen.renderRecording(connected: true, elapsed: nil)
+        XCTAssertTrue(dock.dot.isHidden)
+        XCTAssertEqual(dock.frame, frame)
+        dock.mic.sendActions(for: .touchUpInside)
+        XCTAssertFalse(screen.micEnabled.value)
+        dock.restore.sendActions(for: .touchUpInside)
+        try await settle { screen.view.window != nil && !screen.isBeingPresented }
+        XCTAssertTrue(host.presentedViewController === screen)
+        XCTAssertNil(dock.superview)
+        XCTAssertFalse(screen.micEnabled.value)
+        screen.minimizeButton.sendActions(for: .touchUpInside)
+        try await settle { screen.audioDock?.superview != nil }
+        let second = try XCTUnwrap(screen.audioDock)
+        screen.didChangeState(to: .ended)
+        XCTAssertNil(second.superview)
+        XCTAssertNil(screen.audioDock)
+        XCTAssertNil(host.presentedViewController)
+    }
+
+    @MainActor
     func testCollapsedRecordingDotFollowsRecordingWithoutMovingStatusOrButtons() throws {
         let screen = CallScreenViewController()
         screen.owner = "me@example.org"
