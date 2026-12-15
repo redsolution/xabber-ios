@@ -803,10 +803,8 @@ extension Account: XMPPStreamDelegate {
                 ?? getCarbonForwardedMessageContainer(message) ?? message
             if MUCMessagePolicy.shouldIgnore(message) || MUCMessagePolicy.shouldIgnore(leaf) { return }
         }
-        #if DEBUG
         if !isArchivedMessage(message), sender === xmppStream, sender.isAuthenticated,
            sender.myJID?.bare == jid, receiveRecordingSignal(message, tracked: false) { return }
-        #endif
         //pass delayed message from offline storage, cos it doesnt have unique stanza id
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
             if sender === self.xmppStream && sender.isAuthenticated,
@@ -846,13 +844,11 @@ extension Account: XMPPStreamDelegate {
             didIntentionallyConsumeArchiveResult = true
             return
         }
-        #if DEBUG
         if didObserveArchiveResult, sender === xmppStream, sender.isAuthenticated,
            sender.myJID?.bare == jid, receiveRecordingSignal(message, tracked: true) {
             didIntentionallyConsumeArchiveResult = true
             return
         }
-        #endif
         let context: OMEMOReceiveContext = isArchivedMessage(message) ? .archive :
             ((isCarbonCopy(message) || isCarbonForwarded(message)) ? .carbon : .live)
         let authenticatedScheduleDelivery = sender === self.xmppStream && sender.isAuthenticated &&
@@ -1483,7 +1479,6 @@ extension Account: XMPPStreamManagementDelegate {
     }
 }
 
-#if DEBUG
 extension Account {
     private func receiveRecordingSignal(_ message: XMPPMessage, tracked: Bool) -> Bool {
         let config = AccountGalleryConfiguration(owner: jid)
@@ -1493,4 +1488,3 @@ extension Account {
         return true
     }
 }
-#endif

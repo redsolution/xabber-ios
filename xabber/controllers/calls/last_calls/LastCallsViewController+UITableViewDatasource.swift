@@ -46,9 +46,7 @@ extension LastCallsViewController: UITableViewDataSource {
         )
         cell.setMask()
         cell.applyPlainGroupedSystemBackground()
-        #if DEBUG
         cell.bindRecording(owner: item.owner, jid: item.jid, primary: item.messagePrimary)
-        #endif
         return cell
     }
     

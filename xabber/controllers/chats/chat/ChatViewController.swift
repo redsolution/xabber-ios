@@ -9094,15 +9094,12 @@ class ChatViewController: MessagesViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         self.configure()
-        #if DEBUG
         NotificationCenter.default.addObserver(self, selector: #selector(recordingChanged(_:)),
             name: CallRecordingIndex.changed, object: nil)
-        #endif
         NotificationCenter.default.addObserver(self, selector: #selector(dataStorageDownloadPolicyChanged), name: .dataStorageDownloadPolicyDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(dataStorageCacheAvailabilityChanged), name: .dataStorageCacheAvailabilityDidChange, object: nil)
     }
 
-    #if DEBUG
     @objc private func recordingChanged(_ note: Notification) {
         guard note.userInfo?["owner"] as? String == owner,
               let primary = note.userInfo?["primary"] as? String,
@@ -9111,7 +9108,6 @@ class ChatViewController: MessagesViewController {
         guard datasourceSnapshot.primaryIndex[primary] != nil || datasourceSnapshot.primaryIndex[event] != nil else { return }
         prepareAndApplyCurrentDatasourceLayouts()
     }
-    #endif
 
     @objc private func dataStorageDownloadPolicyChanged() {
         collectionPrefetchCoordinator.cancelAll()
@@ -9302,14 +9298,12 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        #if DEBUG
         if datasource.contains(where: { row in
             if case .call = row.kind { return row.callRecording == nil }
             return false
         }) {
             AccountManager.shared.find(for: owner)?.cloudStorage.reconcileRecordings()
         }
-        #endif
         self.scheduleArchiveAutomaticRecoveryIfNeeded()
         ChatComposerFirstFocusDiagnostics.shared.noteChatViewDidAppear()
         if self.isHandlingCancelledInteractiveReappearance {

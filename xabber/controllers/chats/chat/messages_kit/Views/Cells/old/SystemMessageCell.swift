@@ -23,9 +23,7 @@ import UIKit
 import MaterialComponents.MDCPalettes
 
 class SystemMessageCell: MessageContentCell {
-    #if DEBUG
     private var recordingPlayer: CallRecordingPlayerView?
-    #endif
     let warningLabel = MessageContentCell.makeMessageWarningLabel()
     /// The `MessageCellDelegate` for the cell.
     override weak var delegate: MessageCellDelegate? {
@@ -52,13 +50,11 @@ class SystemMessageCell: MessageContentCell {
                 messageLabel.center = CGPoint(x: messageContainerView.bounds.midX,
                     y: attributes.textInlineViewSize.height / 2)
             }
-            #if DEBUG
             if attributes.messageContainerSize.height > attributes.textInlineViewSize.height,
                attributes.warningInlineViewSize == .zero {
                 messageLabel.center.y = attributes.textInlineViewSize.height / 2
             }
             layoutRecordingPlayer()
-            #endif
             warningLabel.frame = CGRect(
                 origin: CGPoint(x: (messageContainerView.bounds.width - attributes.warningInlineViewSize.width) / 2,
                     y: attributes.textInlineViewSize.height),
@@ -70,9 +66,7 @@ class SystemMessageCell: MessageContentCell {
     
     override func prepareForReuse() {
         super.prepareForReuse()
-        #if DEBUG
         recordingPlayer?.bind(nil)
-        #endif
         messageLabel.attributedText = nil
         messageLabel.backgroundColor = .clear
         warningLabel.text = nil
@@ -165,16 +159,13 @@ class SystemMessageCell: MessageContentCell {
         updateWarning(with: message)
     }
 
-    #if DEBUG
     private func layoutRecordingPlayer() {
         let width = min(300, max(0, messageContainerView.bounds.width - 32))
         recordingPlayer?.frame = CGRect(x: (messageContainerView.bounds.width - width) / 2,
             y: messageLabel.frame.maxY + 2, width: width, height: 44)
     }
-    #endif
 
     private func updateWarning(with message: MessageType) {
-        #if DEBUG
         let link = message.callRecording
         if link != nil && recordingPlayer == nil {
             let player = CallRecordingPlayerView()
@@ -183,7 +174,6 @@ class SystemMessageCell: MessageContentCell {
         }
         recordingPlayer?.bind(link)
         layoutRecordingPlayer()
-        #endif
         if case .system = message.kind { warningLabel.text = message.messageWarningText }
         else { warningLabel.text = nil }
         warningLabel.isHidden = warningLabel.text == nil
@@ -240,7 +230,6 @@ class SystemMessageCell: MessageContentCell {
     }
 }
 
-#if DEBUG
 final class CallRecordingPlayerView: UIView {
     private let button = UIButton(type: .system)
     private lazy var waveform = AudioVisualizationView(frame: .zero)
@@ -382,4 +371,3 @@ final class CallRecordingPlayerView: UIView {
         _ = coordinator.seek(referencePrimary: descriptor.referencePrimary, percentage: slider.value)
     }
 }
-#endif

@@ -407,7 +407,6 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         XCTAssertNotNil(cache.layout(forPrimary: "new-127"))
     }
 
-    #if DEBUG
     func testLateCallRecordingChangesLayoutKeyAndReservesSpaceOnlyForItsEvent() {
         let owner = UUID().uuidString
         let peer = "romeo@example.com"
@@ -431,7 +430,6 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         message.owner = "other"
         XCTAssertEqual(ChatMessageLayoutCalculator.measure(message, layoutContext).cellSize, before.cellSize)
     }
-    #endif
 
     func testEmptyHistoricalTextKeepsTimeMarkerInsideMessageContainer() {
         let message = makeDatasource(primary: "empty-historical", text: "")

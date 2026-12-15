@@ -194,7 +194,6 @@ class PrivacySettingsViewController: SimpleBaseViewController {
             )
         ]
         
-        #if DEBUG
         let owners = recordingOwners.filter { !$0.isEmpty }
         if CommonConfigManager.shared.config.support_calls, !owners.isEmpty {
             let title = RecordingSettingsViewController.sectionTitle
@@ -205,7 +204,6 @@ class PrivacySettingsViewController: SimpleBaseViewController {
             datasource.append(Datasource(section: .recording, valueType: .recording,
                 title: owners.count == 1 ? "" : title, key: "", footerLabel: "", childs: rows))
         }
-        #endif
         self.selectedValue = SettingManager.shared.getString(for: "privacy_level") ?? CommonConfigManager.shared.config.default_privacy_level
     }
     
@@ -309,7 +307,6 @@ extension PrivacySettingsViewController: UITableViewDataSource {
 extension PrivacySettingsViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let item = datasource[indexPath.section]
-        #if DEBUG
         if item.section == .recording {
             tableView.deselectRow(at: indexPath, animated: true)
             guard let next = recordingDestination(owner: item.childs[indexPath.row].key) else {
@@ -319,7 +316,6 @@ extension PrivacySettingsViewController: UITableViewDelegate {
             navigationController?.pushViewController(next, animated: true)
             return
         }
-        #endif
         if item.section == .privacy {
             self.selectedValue = item.childs[indexPath.row].key
             tableView.reloadSections(IndexSet([indexPath.section]), with: .none)
@@ -364,7 +360,6 @@ private final class PrivacyPushChoiceCell: UITableViewCell {
 }
 
 
-#if DEBUG
 extension PrivacySettingsViewController {
     func recordingDestination(owner: String) -> UIViewController? {
         guard !owner.isEmpty else { return nil }
@@ -491,4 +486,3 @@ final class RecordingSettingsViewController: UITableViewController {
             : L10n.text("calls__recording__announce_help", fallback: "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute.")
     }
 }
-#endif

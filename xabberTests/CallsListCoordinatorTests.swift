@@ -39,7 +39,6 @@ final class CallsListCoordinatorTests: XCTestCase {
         XCTAssertEqual(CallsListCoordinator.filter(for: .noanswer, outgoing: true), .declined)
     }
 
-    #if DEBUG
     func testContactCallsExcludeOtherAccountsDeletedCallsAndOtherPeersBeforeLimiting() throws {
         let realm = try WRealm.safe()
         let peer = "peer@example.com"
@@ -76,7 +75,6 @@ final class CallsListCoordinatorTests: XCTestCase {
         XCTAssertTrue(player.isHidden)
         XCTAssertNil(player.time.text)
     }
-    #endif
 
     func testFilteredDatasourceReturnsMatchingCallsOnly() throws {
         let realm = try WRealm.safe()

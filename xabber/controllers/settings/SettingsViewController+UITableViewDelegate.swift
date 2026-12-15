@@ -170,11 +170,9 @@ extension SettingsViewController: UITableViewDelegate {
         
         if let viewController = menuItem.viewController {
             let controller = viewController.init()
-            #if DEBUG
             if let privacy = controller as? PrivacySettingsViewController {
                 privacy.recordingOwners = accounts?.filter("enabled == true").map(\.jid) ?? [jid]
             }
-            #endif
             if let tableVC = controller as? SimpleTableViewController {
                 tableVC.datasource = menuItem
                 tableVC.jid = self.jid

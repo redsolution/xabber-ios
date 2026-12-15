@@ -99,9 +99,7 @@ class CallScreenViewController: BaseViewController {
     
     internal var isCollapsed: Bool = false {
         didSet {
-            #if DEBUG
             if oldValue != isCollapsed { updateRecordingIndicators() }
-            #endif
         }
     }
     
@@ -444,9 +442,7 @@ class CallScreenViewController: BaseViewController {
             self.dockBounds = host.view.observe(\.bounds, options: [.new]) { [weak dock] _, _ in
                 dock?.reposition()
             }
-            #if DEBUG
             self.updateRecordingIndicators()
-            #endif
         }
     }
 
@@ -486,9 +482,7 @@ class CallScreenViewController: BaseViewController {
         if callDurationTimer != nil { return }
         callDurationTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { [weak self] timer in
             guard let self else { timer.invalidate(); return }
-            #if DEBUG
             self.refreshRecordingButton()
-            #endif
             let timeString: String
             if let date = self.startCallDate {
                 timeString = Date().timeIntervalSince(date).minuteFormatedString
@@ -740,9 +734,7 @@ class CallScreenViewController: BaseViewController {
         .disposed(by: bag)
 
         callState.asObservable().debounce(.milliseconds(400), scheduler: MainScheduler.asyncInstance).subscribe { state in
-            #if DEBUG
             self.refreshRecordingButton()
-            #endif
             print(state, "observable")
             switch state {
             case .initiated:
@@ -933,11 +925,6 @@ class CallScreenViewController: BaseViewController {
         avatarView.widthAnchor.constraint(equalToConstant: initialAvatarSize.width).isActive = true
         avatarView.heightAnchor.constraint(equalToConstant: initialAvatarSize.height).isActive = true
         
-        #if !DEBUG
-        videoSwitchStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
-        speakerSwitchStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
-        micSwitchStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
-        #endif
     }
     
     private func updateLocalVideoView(hide: Bool) {
@@ -991,9 +978,7 @@ class CallScreenViewController: BaseViewController {
         
         self.statusStack.spacing = reverse ? 6 : 4
         [videoSwitchStack, speakerSwitchStack, micSwitchStack].forEach { findLabel(in: $0)?.isHidden = !reverse }
-        #if DEBUG
         recordingCaption.isHidden = !reverse
-        #endif
         self.speakerModeSwitch.isHidden = !reverse
         self.cameraModeSwitch.isHidden = reverse
 //        speakerModeSwitch.collapse(animate: true, reverse: reverse)
@@ -1009,7 +994,6 @@ class CallScreenViewController: BaseViewController {
         
     }
     
-    #if DEBUG
     let recordingButton = UIButton(type: .custom)
     let recordingControls = UIStackView()
     let recordingIndicator = UILabel()
@@ -1214,7 +1198,6 @@ class CallScreenViewController: BaseViewController {
         recordingHint = hint
         present(navigation, animated: true)
     }
-    #endif
 
     private func configureButtonsStack() {
         videoSwitchStack.addArrangedSubview(videoModeSwitch)
@@ -1222,7 +1205,6 @@ class CallScreenViewController: BaseViewController {
         speakerSwitchStack.addArrangedSubview(cameraModeSwitch)
         micSwitchStack.addArrangedSubview(micModeSwitch)
         endCallSwitchStack.addArrangedSubview(endCallButton)
-        #if DEBUG
         let video = UILabel()
         let speaker = UILabel()
         let mic = UILabel()
@@ -1244,12 +1226,6 @@ class CallScreenViewController: BaseViewController {
             stack.addArrangedSubview(label)
             buttonsStack.addArrangedSubview(stack)
         }
-        #else
-        buttonsStack.addArrangedSubview(micSwitchStack)
-        buttonsStack.addArrangedSubview(videoSwitchStack)
-        buttonsStack.addArrangedSubview(speakerSwitchStack)
-        buttonsStack.addArrangedSubview(endCallSwitchStack)
-        #endif
         cameraModeSwitch.setActive(true)
     }
     
@@ -1270,17 +1246,13 @@ class CallScreenViewController: BaseViewController {
 //        centralStack.addArrangedSubview(buttonsStack)
         jidLabel.text = jid
         bottomStack.addArrangedSubview(buttonsStack)
-        #if DEBUG
         bottomStack.addArrangedSubview(endCallSwitchStack)
-        #endif
         [topStack, centralStack, bottomStack].forEach { mainStack.addArrangedSubview($0) }
         updateLocalVideoView(hide: true)
         view.addSubview(localVideoView)
         view.addSubview(switchCameraButton)
         view.addSubview(speakerModeSwitchAdd)
-        #if DEBUG
         configureRecordingControls()
-        #endif
         
         NotificationCenter.default.addObserver(self,
                                                selector: #selector(reloadDatasource),
@@ -1328,9 +1300,7 @@ class CallScreenViewController: BaseViewController {
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        #if DEBUG
         refreshRecordingButton()
-        #endif
         backgroundView.jid = jid
         backgroundView.owner = owner
         loadLabels()
@@ -1582,7 +1552,6 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
             DispatchQueue.main.async { self.didChangeState(to: state) }
             return
         }
-        #if DEBUG
         if state == .ended || state == .disconnected, let hint = recordingHint {
             hint.invalidateRecording()
             // The session may dismiss the whole call in the same turn.
@@ -1592,7 +1561,6 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
                 hint.dismiss(animated: true)
             }
         }
-        #endif
         callState.accept(state)
         updateMinimizeButton()
         if audioDock != nil, state == .ended || state == .disconnected {
@@ -1605,14 +1573,12 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
             finishDock()
             return
         }
-        #if DEBUG
         if let hint = recordingHint, presentedViewController === hint.navigationController,
            let presenter = presentingViewController {
             hint.invalidateRecording()
             presenter.dismiss(animated: true)
             return
         }
-        #endif
         self.dismiss(animated: true, completion: nil)
     }
     

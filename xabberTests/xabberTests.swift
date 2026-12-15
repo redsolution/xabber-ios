@@ -7018,7 +7018,6 @@ final class VoIPSignalingReliabilityTests: XCTestCase {
         }
     }
 
-    #if DEBUG
     func testAutomaticRecordingStartsOnceWithoutCallScreenAndStaysStoppedAfterICERecovery() async throws {
         let (call, _) = session(phase: .connectingMedia)
         let client = WebRTCClient()
@@ -7052,7 +7051,6 @@ final class VoIPSignalingReliabilityTests: XCTestCase {
         await drainMain()
         XCTAssertFalse(client.recording.active)
     }
-    #endif
 
     func testRecoveryDeadlineSurvivesDelayedConnectedNotification() async throws {
         let (_, context) = session(phase: .connectingMedia)

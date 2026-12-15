@@ -275,12 +275,10 @@ enum ChatMessageLayoutCalculator {
             layout.messageContainerSize = CGSize(width: context.normalizedWidth, height: textSize.height)
             layout.messageLabelInsets = insets
             layout.textInlineViewSize = textSize
-            #if DEBUG
             if message.callRecording != nil {
                 layout.messageContainerSize.height += 50
                 layout.cellSize.height += 50
             }
-            #endif
             if case .system = message.kind {
                 let warningSize = warningLabelSize(text: message.messageWarningText,
                     maxWidth: messageContainerMaxWidth())

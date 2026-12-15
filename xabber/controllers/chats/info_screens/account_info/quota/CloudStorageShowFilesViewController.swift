@@ -550,9 +550,7 @@ class CloudStorageShowFilesViewController: BaseViewController {
         var senderName: String? = nil
         var messageId: String? = nil
         var fileId: Int? = nil
-        #if DEBUG
         var recording: CallRecordingLink?
-        #endif
     }
     
     var totalPages: Int

@@ -260,11 +260,9 @@ class VoIPManager: NSObject {
    
     internal var currentCall: VoIPCall? = nil {
         didSet {
-            #if DEBUG
             if currentCall != nil {
                 DispatchQueue.main.async { VoiceMessagePlaybackCoordinator.shared.interruptRecordingPlayback() }
             }
-            #endif
         }
     }
 

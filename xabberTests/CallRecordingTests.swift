@@ -1,4 +1,3 @@
-#if DEBUG
 import XCTest
 import UserNotifications
 import MediaPlayer
@@ -564,4 +563,3 @@ final class CallRecordingTests: XCTestCase {
         XCTAssertEqual(notice.process(10, rate: 48000, muted: false), 10)
     }
 }
-#endif

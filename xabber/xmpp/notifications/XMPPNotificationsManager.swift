@@ -1836,7 +1836,6 @@ class XMPPNotificationsManager: AbstractXMPPManager {
     }
 }
 
-#if DEBUG
 struct RecordingSignal: Equatable {
     static let namespace = "xabber:call:recording:0"
     let sid: String
@@ -1958,4 +1957,3 @@ struct RecordingSignal: Equatable {
         }
     }
 }
-#endif

@@ -1307,7 +1307,6 @@ final class AlamofireCloudStorageQuotaAPIClient: CloudStorageQuotaAPIClient {
         }
     }
 
-    #if DEBUG
     static func appendRecording(to form: MultipartFormData, audio: URL, size: Int,
                                 filename: String, metadata: Data, asFile: Bool) {
         form.append(Data(String(size).utf8), withName: "size")
@@ -1330,7 +1329,6 @@ final class AlamofireCloudStorageQuotaAPIClient: CloudStorageQuotaAPIClient {
         headers: authHeaders(context.token, traceID: UUID().uuidString))
             .validate().responseJSON { complete($0, completion: completion) }
     }
-    #endif
 
     func uploadFile(baseURL: URL, token: String, data: Data, filename: String, fileMimeType: String, galleryMediaType: String, metadata: [String: String]?, context: String, traceID: String, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) {
         guard let url = Self.apiURL(baseURL: baseURL, path: "v1/files/upload/"),
@@ -2151,12 +2149,10 @@ class XabberUploadManager: AbstractXMPPManager {
 
     private func publishAvailability(_ state: CloudStorageAvailabilityState) {
         availabilityPublisher.publish(state)
-        #if DEBUG
         if case .ready = state {
             CallRecordingOutbox.resume(owner: owner)
             reconcileRecordings()
         }
-        #endif
     }
 
     private static func diagnosticName(for state: CloudStorageAvailabilityState) -> String {
@@ -2719,7 +2715,6 @@ class XabberUploadManager: AbstractXMPPManager {
         return nil
     }
 
-    #if DEBUG
     private var recordingScan: String?
     private var lastRecordingScan: (identity: String, date: Date)?
 
@@ -2845,7 +2840,6 @@ class XabberUploadManager: AbstractXMPPManager {
         }
         if retry { reconcile(.calls, page: 1) } else { requestSlot() }
     }
-    #endif
 
     func uploadMedia(
         data: Data,

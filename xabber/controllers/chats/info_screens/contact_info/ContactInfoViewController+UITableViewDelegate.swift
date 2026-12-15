@@ -86,7 +86,6 @@ extension ContactInfoViewController: UITableViewDelegate {
                     onStartEncryptedChat()
                 case "report_user":
                     reportUser()
-                #if DEBUG
                 case "calls":
                     guard let realm = try? WRealm.safe() else { return }
                     let calls = CallsListCoordinator.contactCalls(in: realm, owner: owner, jid: jid)
@@ -95,7 +94,6 @@ extension ContactInfoViewController: UITableViewDelegate {
                     history.calls = calls
                     AccountManager.shared.find(for: owner)?.cloudStorage.reconcileRecordings()
                     navigationController?.pushViewController(history, animated: true)
-                #endif
                 case "images":
                     let vc = PhotoGalleryForChatViewController()
                     vc.owner = self.owner
@@ -129,7 +127,6 @@ extension ContactInfoViewController: UITableViewDelegate {
     }
 }
 
-#if DEBUG
 private final class ContactCallsViewController: UITableViewController {
     var calls: Results<MessageStorageItem>?
     private var token: NotificationToken?
@@ -155,4 +152,3 @@ private final class ContactCallsViewController: UITableViewController {
         LastCallsViewController.historyCell(in: tableView, at: indexPath, item: items[indexPath.row])
     }
 }
-#endif

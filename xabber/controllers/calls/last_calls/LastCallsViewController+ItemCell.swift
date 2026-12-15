@@ -251,7 +251,6 @@ extension LastCallsViewController {
             super.awakeFromNib()
         }
         
-        #if DEBUG
         private(set) var recordingPlayer: CallRecordingPlayerView?
         private var recordingObserver: NSObjectProtocol?
 
@@ -287,12 +286,9 @@ extension LastCallsViewController {
             recordingObserver = nil
             recordingPlayer?.bind(nil)
         }
-        #endif
 
         override func prepareForReuse() {
-            #if DEBUG
             clearRecording()
-            #endif
             super.prepareForReuse()
             avatarUrl = "-1"
             avatarView.image = nil

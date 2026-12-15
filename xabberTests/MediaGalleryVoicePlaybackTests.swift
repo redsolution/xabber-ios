@@ -5,7 +5,6 @@ import XCTest
 
 @MainActor
 final class MediaGalleryVoicePlaybackTests: XCTestCase {
-    #if DEBUG
     func testGalleryRecordingUsesWebMetadataAndDoesNotBindForeignHosts() throws {
         let base = try XCTUnwrap(URL(string: "https://gallery.example.org"))
         let item: NSDictionary = ["file": "https://gallery.example.org/test.ogg", "id": 7,
@@ -57,7 +56,6 @@ final class MediaGalleryVoicePlaybackTests: XCTestCase {
         banner.render(snapshot: coordinator.currentPlaybackSnapshot)
         XCTAssertTrue(banner.isHidden)
     }
-    #endif
 
     func testLocalWipeDiscardsPlaybackAndQueuedVoiceData() {
         let coordinator = VoiceMessagePlaybackCoordinator(downloader: GalleryFakeVoiceDownloader(), player: GalleryFakeVoicePlayer())

@@ -1,4 +1,3 @@
-#if DEBUG
 import UIKit
 import UserNotifications
 import CryptoKit
@@ -750,4 +749,3 @@ final class CallRecordingCapture {
         writer.enqueue(samples, local: local)
     }
 }
-#endif

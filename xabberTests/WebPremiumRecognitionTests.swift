@@ -22,7 +22,6 @@ final class WebPremiumRecognitionTests: XCTestCase {
         super.tearDown()
     }
 
-    #if DEBUG
     func testFirstRecordingStartsOnceWithChosenNoticeAndPersistsBothOptions() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -206,7 +205,6 @@ final class WebPremiumRecognitionTests: XCTestCase {
         XCTAssertFalse(capture.active)
         wait(for: [stopped], timeout: 5)
     }
-    #endif
 
     func testOwnedAndSharedWebPlansEnableNativePremiumForTheRequestedOwner() {
         let manager = SubscribtionsManager.shared

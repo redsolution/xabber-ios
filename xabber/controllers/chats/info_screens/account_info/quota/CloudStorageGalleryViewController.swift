@@ -335,9 +335,7 @@ class CloudStorageGalleryViewController: CloudStorageShowFilesViewController {
         view.register(PhotosMediaCollectionCell.self, forCellWithReuseIdentifier: PhotosMediaCollectionCell.cellName)
         view.register(VideosMediaCollectionCell.self, forCellWithReuseIdentifier: VideosMediaCollectionCell.cellName)
         view.register(FilesMediaCollectionCell.self, forCellWithReuseIdentifier: FilesMediaCollectionCell.cellName)
-        #if DEBUG
         view.register(CloudRecordingCell.self, forCellWithReuseIdentifier: CloudRecordingCell.identifier)
-        #endif
         view.register(VoiceMediaCollectionCell.self, forCellWithReuseIdentifier: VoiceMediaCollectionCell.cellName)
         view.register(NoFilesMediaCollectionCell.self, forCellWithReuseIdentifier: NoFilesMediaCollectionCell.cellName)
         view.register(
@@ -461,17 +459,13 @@ class CloudStorageGalleryViewController: CloudStorageShowFilesViewController {
     }
     
     func configureCollections() {
-        #if DEBUG
         let gallery = category == .calls ? AccountGalleryConfiguration(owner: owner).currentGalleryURL : nil
-        #endif
         datasource = items.compactMap { payload in
             var row = CloudStorageItemPresentation.make(from: payload, preferredType: selectedType)
-            #if DEBUG
             if let gallery, let capturedGalleryIdentity {
                 row?.recording = CallRecordingLink.gallery(payload, owner: owner,
                     identity: capturedGalleryIdentity, base: gallery)
             }
-            #endif
             return row
         }
         datasource.sort { ($0.dateFormatted ?? .distantPast) > ($1.dateFormatted ?? .distantPast) }
@@ -636,7 +630,6 @@ extension CloudStorageGalleryViewController: UICollectionViewDataSource {
             }
             return cell
         case .audio:
-            #if DEBUG
             if !collectionView.isEditing, let link = item.recording {
                 let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CloudRecordingCell.identifier,
                                                                for: indexPath) as! CloudRecordingCell
@@ -648,7 +641,6 @@ extension CloudStorageGalleryViewController: UICollectionViewDataSource {
                 }
                 return cell
             }
-            #endif
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: VoiceMediaCollectionCell.cellName, for: indexPath) as! VoiceMediaCollectionCell
             let meters = item.meters?
                 .split(separator: " ")
@@ -767,12 +759,10 @@ extension CloudStorageGalleryViewController: UICollectionViewDelegateFlowLayout 
                 height: CloudStorageCategoryLayoutPolicy.listItemHeight
             )
         }
-        #if DEBUG
         if datasource[indexPath.item].recording != nil, !collectionView.isEditing {
             return CGSize(width: CloudStorageCategoryLayoutPolicy.listItemWidth(containerWidth: collectionView.bounds.width),
                           height: CloudRecordingCell.height)
         }
-        #endif
         switch selectedType {
         case .image, .video, .avatar:
             let layout = collectionViewLayout as! UICollectionViewFlowLayout
@@ -836,12 +826,10 @@ extension CloudStorageGalleryViewController: UICollectionViewDelegateFlowLayout 
             }
         }
         collectionView.deselectItem(at: indexPath, animated: false)
-        #if DEBUG
         if let cell = collectionView.cellForItem(at: indexPath) as? CloudRecordingCell {
             cell.player.toggle()
             return
         }
-        #endif
         switch selectedType {
         case .image, .avatar:
             let imageUrls: [URL] = datasource.compactMap { $0.uri.flatMap(URL.init(string:)) }
@@ -968,7 +956,6 @@ extension CloudStorageGalleryViewController: InfoVCDelegate {
     }
 }
 
-#if DEBUG
 extension CallRecordingLink {
     static func gallery(_ item: NSDictionary, owner: String, identity: String, base: URL) -> CallRecordingLink? {
         guard let file = item["file"] as? String else { return nil }
@@ -1039,4 +1026,3 @@ final class CloudRecordingCell: UICollectionViewCell {
         details.text = nil
     }
 }
-#endif
