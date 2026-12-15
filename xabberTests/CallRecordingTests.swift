@@ -212,15 +212,23 @@ final class CallRecordingTests: XCTestCase {
             if case .playing = change.state { started.fulfill() }
             if case .failed(let reason) = change.state { XCTFail(reason) }
         }
-        coordinator.handleTap(descriptor)
+        let link = try XCTUnwrap(CallRecordingIndex.shared.link(owner: job.owner, primary: key))
+        let rows = (0..<2).map { _ in CallRecordingPlayerView(compact: true, coordinator: coordinator) }
+        let buttons = try rows.map { row -> UIButton in
+            row.bind(link)
+            return try XCTUnwrap(row.subviews.first { $0.accessibilityIdentifier == "callRecording.play" } as? UIButton)
+        }
+        buttons[0].sendActions(for: .touchUpInside)
         wait(for: [started], timeout: 5)
         coordinator.removeObserver(observer)
         XCTAssertGreaterThan(player.duration, 0)
-        coordinator.handleTap(descriptor)
+        XCTAssertEqual(buttons[1].accessibilityLabel, "Pause recording")
+        buttons[1].sendActions(for: .touchUpInside)
         XCTAssertFalse(player.isPlaying)
+        XCTAssertEqual(buttons[0].accessibilityLabel, "Resume recording")
         let position = coordinator.seek(referencePrimary: descriptor.referencePrimary, percentage: 0.5)
         XCTAssertEqual(position, player.duration / 2, accuracy: 0.01)
-        coordinator.handleTap(descriptor)
+        buttons[0].sendActions(for: .touchUpInside)
         XCTAssertTrue(coordinator.hasActivePlayback)
         coordinator.interruptRecordingPlayback()
         XCTAssertFalse(coordinator.hasActivePlayback)

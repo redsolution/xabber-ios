@@ -589,6 +589,17 @@ class ContactInfoViewController: BaseViewController {
                         Datasource(.button, title: L10n.text("voice", fallback: "Voice messages"), subtitle: String(audiosCount), key: "voice")
                     ]))
 
+                    #if DEBUG
+                    if CommonConfigManager.shared.config.support_calls {
+                        let count = CallsListCoordinator.contactCalls(in: realm, owner: self.owner, jid: self.jid).count
+                        if count > 0 {
+                            newDatasource.last?.childs.append(Datasource(.button,
+                                title: "Calls".localizeString(id: "chat_calls_title", arguments: []),
+                                subtitle: String(count), key: "calls"))
+                        }
+                    }
+                    #endif
+
                     newDatasource.append(Datasource(.text, title: "Safety".localizeString(id: "report_safety_section", arguments: []), key: ContactInfoBlockedSectionPolicy.safetySectionKey, childs: [
                         Datasource(.button, icon: "exclamationmark.circle", title: "Report User".localizeString(id: "report_user_action", arguments: []), key: "report_user")
                     ]))

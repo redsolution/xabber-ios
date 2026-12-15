@@ -243,21 +243,29 @@ class SystemMessageCell: MessageContentCell {
 #if DEBUG
 final class CallRecordingPlayerView: UIView {
     private let button = UIButton(type: .system)
-    private let waveform = AudioVisualizationView(frame: .zero)
-    private let slider = UISlider()
+    private lazy var waveform = AudioVisualizationView(frame: .zero)
+    private lazy var slider = UISlider()
     let time = UILabel()
     private var descriptor: VoiceMessageDescriptor?
     private var observer: UUID?
-    private let coordinator = VoiceMessagePlaybackCoordinator.shared
+    private let coordinator: VoiceMessagePlaybackCoordinator
 
-    init() {
+    private let compact: Bool
+
+    init(compact: Bool = false, coordinator: VoiceMessagePlaybackCoordinator = .shared) {
+        self.coordinator = coordinator
+        self.compact = compact
         super.init(frame: .zero)
         backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.96)
         layer.cornerRadius = 22
         button.accessibilityIdentifier = "callRecording.play"
+        button.addTarget(self, action: #selector(toggle), for: .touchUpInside)
+        if compact {
+            addSubview(button)
+            return
+        }
         slider.accessibilityIdentifier = "callRecording.seek"
         slider.accessibilityLabel = L10n.text("calls__recording__position", fallback: "Recording position")
-        button.addTarget(self, action: #selector(toggle), for: .touchUpInside)
         slider.addTarget(self, action: #selector(seek), for: .valueChanged)
         slider.isContinuous = false
         waveform.isUserInteractionEnabled = false
@@ -282,6 +290,7 @@ final class CallRecordingPlayerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         button.frame = CGRect(x: 0, y: 0, width: 44, height: bounds.height)
+        guard !compact else { return }
         slider.frame = CGRect(x: 46, y: 0, width: max(0, bounds.width - 116), height: bounds.height)
         waveform.frame = slider.frame.insetBy(dx: 2, dy: 8)
         time.frame = CGRect(x: bounds.width - 66, y: 0, width: 60, height: bounds.height)
@@ -293,19 +302,26 @@ final class CallRecordingPlayerView: UIView {
         descriptor = link?.descriptor
         isHidden = descriptor == nil
         time.text = nil
+        guard let descriptor else {
+            if !compact { waveform.reset() }
+            return
+        }
+        if !compact { configureWaveform(descriptor) }
+        observer = coordinator.addObserver { [weak self] change in
+            guard change.referencePrimary == descriptor.referencePrimary else { return }
+            self?.render(change.state)
+        }
+        render(coordinator.state(for: descriptor))
+    }
+
+    private func configureWaveform(_ descriptor: VoiceMessageDescriptor) {
         waveform.reset()
-        guard let descriptor else { return }
         let hasWaveform = !descriptor.pcm.isEmpty
         waveform.isHidden = !hasWaveform
         slider.minimumTrackTintColor = hasWaveform ? .clear : .systemBlue
         slider.maximumTrackTintColor = hasWaveform ? .clear : .tertiaryLabel
         slider.setThumbImage(hasWaveform ? UIImage() : nil, for: .normal)
         waveform.configureStaticWaveform(levels: descriptor.pcm, revision: descriptor.referencePrimary)
-        observer = coordinator.addObserver { [weak self] change in
-            guard change.referencePrimary == descriptor.referencePrimary else { return }
-            self?.render(change.state)
-        }
-        render(coordinator.state(for: descriptor))
     }
 
     private func render(_ state: VoiceMessagePlaybackState) {
@@ -334,9 +350,11 @@ final class CallRecordingPlayerView: UIView {
         }
         button.setImage(UIImage(systemName: icon), for: .normal)
         button.accessibilityLabel = label
-        slider.isEnabled = state.isActivePlayback
-        if !slider.isTracking { slider.value = Float(state.playbackProgress) }
-        waveform.setProgress(slider.value)
+        if !compact {
+            slider.isEnabled = state.isActivePlayback
+            if !slider.isTracking { slider.value = Float(state.playbackProgress) }
+            waveform.setProgress(slider.value)
+        }
         time.text = String(format: "%02d:%02d", Int(seconds) / 60, Int(seconds) % 60)
     }
 

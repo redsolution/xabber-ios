@@ -251,7 +251,48 @@ extension LastCallsViewController {
             super.awakeFromNib()
         }
         
+        #if DEBUG
+        private(set) var recordingPlayer: CallRecordingPlayerView?
+        private var recordingObserver: NSObjectProtocol?
+
+        deinit {
+            if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
+        }
+
+        func bindRecording(owner: String, jid: String, primary: String) {
+            clearRecording()
+            func update(_ cell: ItemCell) {
+                let link = CallRecordingIndex.shared.link(owner: owner, primary: primary, peer: jid)
+                if link != nil, cell.recordingPlayer == nil {
+                    let player = CallRecordingPlayerView(compact: true)
+                    cell.stack.insertArrangedSubview(player, at: 2)
+                    let width = player.widthAnchor.constraint(equalToConstant: 44)
+                    width.priority = .defaultHigh
+                    NSLayoutConstraint.activate([width, player.heightAnchor.constraint(equalToConstant: 44)])
+                    cell.recordingPlayer = player
+                }
+                cell.recordingPlayer?.bind(link)
+            }
+            update(self)
+            recordingObserver = NotificationCenter.default.addObserver(
+                forName: CallRecordingIndex.changed, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let self, note.userInfo?["owner"] as? String == owner else { return }
+                update(self)
+            }
+        }
+
+        private func clearRecording() {
+            if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
+            recordingObserver = nil
+            recordingPlayer?.bind(nil)
+        }
+        #endif
+
         override func prepareForReuse() {
+            #if DEBUG
+            clearRecording()
+            #endif
             super.prepareForReuse()
             avatarUrl = "-1"
             avatarView.image = nil

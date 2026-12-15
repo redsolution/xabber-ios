@@ -39,6 +39,45 @@ final class CallsListCoordinatorTests: XCTestCase {
         XCTAssertEqual(CallsListCoordinator.filter(for: .noanswer, outgoing: true), .declined)
     }
 
+    #if DEBUG
+    func testContactCallsExcludeOtherAccountsDeletedCallsAndOtherPeersBeforeLimiting() throws {
+        let realm = try WRealm.safe()
+        let peer = "peer@example.com"
+        try realm.write {
+            addCall(to: realm, jid: peer, callState: .made, outgoing: true, dateOffset: 1)
+            addCall(to: realm, jid: peer, callState: .received, outgoing: false, dateOffset: 2)
+            addCall(to: realm, jid: peer, callState: .missed, outgoing: false, dateOffset: 3, isDeleted: true)
+            addCall(to: realm, owner: "second@example.com", jid: peer, callState: .made, outgoing: true, dateOffset: 4)
+            for i in 5...60 {
+                addCall(to: realm, jid: "other@example.com", callState: .made, outgoing: true, dateOffset: Double(i))
+            }
+        }
+        let calls = CallsListCoordinator.contactCalls(in: realm, owner: owner, jid: peer)
+        XCTAssertEqual(calls.map { $0.date.timeIntervalSince1970 }, [2, 1])
+    }
+
+    @MainActor
+    func testCallRowBindsLateRecordingAndClearsItOnReuse() throws {
+        let job = CallRecordingUpload(owner: UUID().uuidString, gallery: "", sid: "test_sid",
+                                      peer: "peer@example.com", outgoing: false, started: 1, duration: 65)
+        defer { CallRecordingIndex.shared.remove(owner: job.owner) }
+        let key = CallRecordingLink(job: job).primary
+        let cell = LastCallsViewController.ItemCell(style: .default, reuseIdentifier: nil)
+        cell.bindRecording(owner: job.owner, jid: job.peer, primary: key)
+        XCTAssertNil(cell.recordingPlayer)
+        CallRecordingIndex.shared.store(job, remote: URL(string: "https://example.com/call.ogg"))
+        XCTAssertNotNil(CallRecordingIndex.shared.link(owner: job.owner, primary: key))
+        NotificationCenter.default.post(name: CallRecordingIndex.changed, object: nil, userInfo: ["owner": job.owner])
+        let player = try XCTUnwrap(cell.recordingPlayer)
+        XCTAssertFalse(player.isHidden)
+        XCTAssertEqual(player.time.text, "01:05")
+        cell.prepareForReuse()
+        NotificationCenter.default.post(name: CallRecordingIndex.changed, object: nil, userInfo: ["owner": job.owner])
+        XCTAssertTrue(player.isHidden)
+        XCTAssertNil(player.time.text)
+    }
+    #endif
+
     func testFilteredDatasourceReturnsMatchingCallsOnly() throws {
         let realm = try WRealm.safe()
         try realm.write {
