@@ -19,6 +19,8 @@ final class CallRecordingTests: XCTestCase {
 
         screen.renderRecording(connected: true, elapsed: nil)
         screen.view.layoutIfNeeded()
+        XCTAssertTrue(screen.centralStack.arrangedSubviews.first === screen.avatarView)
+        XCTAssertLessThanOrEqual(screen.avatarView.frame.maxY, screen.statusStack.frame.minY)
         XCTAssertTrue(screen.buttonsStack.arrangedSubviews.last === screen.recordingControls)
         XCTAssertFalse(screen.recordingControls.isHidden)
         XCTAssertTrue(screen.recordingControls.arrangedSubviews.first === screen.recordingButton)
@@ -30,6 +32,17 @@ final class CallRecordingTests: XCTestCase {
         XCTAssertLessThanOrEqual(frame.maxX, 320)
         XCTAssertFalse(frame.intersects(screen.endCallButton.convert(screen.endCallButton.bounds, to: screen.view)))
 
+        func positions() -> [CGRect] {
+            screen.view.layoutIfNeeded()
+            let controls: [UIView] = [screen.avatarView, screen.usernameLabel, screen.statusLabel,
+                                      screen.recordingButton, screen.endCallButton, screen.buttonsStack]
+            return controls.map { $0.convert($0.bounds, to: screen.view) }
+        }
+        let idle = positions()
+        screen.renderRecording(connected: true, elapsed: 16)
+        XCTAssertEqual(positions(), idle)
+        screen.renderRecording(connected: true, elapsed: nil)
+        XCTAssertEqual(positions(), idle)
         screen.renderRecording(connected: true, elapsed: 16)
         XCTAssertTrue(screen.recordingButton.isSelected)
         XCTAssertFalse(screen.recordingIndicator.isHidden)
@@ -40,9 +53,11 @@ final class CallRecordingTests: XCTestCase {
         XCTAssertEqual(screen.bottomStack.axis, .horizontal)
         XCTAssertFalse(screen.recordingIndicator.isHidden)
         XCTAssertLessThanOrEqual(screen.endCallButton.convert(screen.endCallButton.bounds, to: screen.view).maxX, 568)
+        let landscape = positions()
         screen.renderRecording(connected: true, elapsed: 3661)
         XCTAssertTrue(try XCTUnwrap(screen.recordingIndicator.text).contains("01:01:01"))
         screen.renderRecording(connected: true, elapsed: nil)
+        XCTAssertEqual(positions(), landscape)
         XCTAssertTrue(screen.recordingIndicator.isHidden)
         XCTAssertFalse(screen.recordingButton.isSelected)
         screen.renderRecording(connected: false, elapsed: nil)

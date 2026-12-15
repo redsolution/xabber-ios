@@ -977,7 +977,11 @@ class CallScreenViewController: BaseViewController {
         height.priority = .defaultHigh
         height.isActive = true
         recordingIndicator.widthAnchor.constraint(greaterThanOrEqualToConstant: 134).isActive = true
-        statusStack.addArrangedSubview(recordingIndicator)
+        // Keep the timer's space when the recording indicator is hidden.
+        let recordingSlot = UIView()
+        recordingSlot.addSubview(recordingIndicator)
+        recordingIndicator.fillSuperview()
+        statusStack.addArrangedSubview(recordingSlot)
         refreshRecordingButton()
     }
 
@@ -1131,8 +1135,8 @@ class CallScreenViewController: BaseViewController {
         statusLabel.text = "Start call".localizeString(id: "dialog_jingle_message__status_start_call", arguments: [])
         statusLabel.performLayout(as: .statusLabel)
         [usernameLabel, statusLabel].forEach { statusStack.addArrangedSubview($0) }
-        centralStack.addArrangedSubview(statusStack)
         centralStack.addArrangedSubview(avatarView)
+        centralStack.addArrangedSubview(statusStack)
 //        centralStack.addArrangedSubview(buttonsStack)
         jidLabel.text = jid
         bottomStack.addArrangedSubview(buttonsStack)
