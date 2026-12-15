@@ -1,8 +1,68 @@
 #if DEBUG
 import XCTest
+import Alamofire
 @testable import xabber
 
 final class CallRecordingTests: XCTestCase {
+    func testGalleryMetadataUsesWebTypesAndPinsAccount() throws {
+        let job = CallRecordingUpload(owner: "a", gallery: "one", sid: "123", peer: "b/resource",
+                                      outgoing: true, started: 123000)
+        XCTAssertTrue(job.matches(owner: "a", gallery: "one", encrypted: false))
+        XCTAssertFalse(job.matches(owner: "b", gallery: "one", encrypted: false))
+        XCTAssertFalse(job.matches(owner: "a", gallery: "two", encrypted: false))
+        XCTAssertFalse(job.matches(owner: "a", gallery: "one", encrypted: true))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: job.metadata) as? [String: Any])
+        XCTAssertEqual(json["type"] as? String, "call-recording")
+        XCTAssertEqual(json["callSid"] as? String, "123")
+        XCTAssertEqual(json["peer"] as? String, "b")
+        XCTAssertEqual(json["direction"] as? String, "outgoing")
+        XCTAssertEqual(json["ts"] as? Int, 123000)
+        XCTAssertEqual(json["v"] as? Int, 1)
+        XCTAssertNotNil(json["duration"] as? Double)
+        XCTAssertNil(json["owner"])
+    }
+
+    func testRetryMatchesOnlySameAttemptInBothMetadataFormats() throws {
+        let job = CallRecordingUpload(owner: "a", gallery: "one", sid: "123", peer: "b",
+                                      outgoing: false, started: 123000)
+        let metadata = try job.metadata
+        XCTAssertTrue(job.identifies(["metadata": try JSONSerialization.jsonObject(with: metadata)]))
+        XCTAssertTrue(job.identifies(["metadata": String(decoding: metadata, as: UTF8.self)]))
+        XCTAssertFalse(job.identifies(["metadata": ["type": "call-recording", "callSid": "123", "ts": 124000]]))
+        XCTAssertFalse(job.identifies(["metadata": "bad json"]))
+    }
+
+    func testMultipartIncludesOggAndOmitsContextOnlyForFallback() throws {
+        let audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: audio) }
+        try Data("OggS".utf8).write(to: audio)
+        for fallback in [false, true] {
+            let form = MultipartFormData()
+            AlamofireCloudStorageQuotaAPIClient.appendRecording(to: form, audio: audio, size: 4,
+                filename: "call.ogg", metadata: Data("{}".utf8), asFile: fallback)
+            let body = String(decoding: try form.encode(), as: UTF8.self)
+            XCTAssertTrue(body.contains("Content-Type: audio/ogg"))
+            XCTAssertTrue(body.contains("name=\"media_type\"\r\n\r\naudio/ogg"))
+            XCTAssertTrue(body.contains("name=\"size\"\r\n\r\n4"))
+            XCTAssertTrue(body.contains("name=\"metadata\"\r\n\r\n{}"))
+            XCTAssertEqual(body.contains("name=\"context\""), !fallback)
+            if !fallback { XCTAssertTrue(body.contains("\r\n\r\ncall\r\n")) }
+            XCTAssertFalse(body.contains("+voice"))
+        }
+    }
+
+    func testGalleryResponseRequiresFileAndLimitsFallback() {
+        for code in [400, 422] {
+            XCTAssertTrue(CallRecordingUpload.retryAsFile(.failure(statusCode: code, error: nil)))
+        }
+        for code in [401, 403, 409, 413, 429, 500] {
+            XCTAssertFalse(CallRecordingUpload.retryAsFile(.failure(statusCode: code, error: nil)))
+        }
+        XCTAssertFalse(CallRecordingUpload.saved(.failure(statusCode: nil, error: URLError(.notConnectedToInternet))))
+        XCTAssertFalse(CallRecordingUpload.saved(.response(statusCode: 200, value: [:])))
+        XCTAssertTrue(CallRecordingUpload.saved(.response(statusCode: 201, value: ["file": "https://gallery.test/f"])))
+    }
+
     func testHangupSavesOnceEvenAfterCaptureIsReleased() throws {
         let writer = try CallRecordingWriter()
         let finished = expectation(description: "Saved after hangup")

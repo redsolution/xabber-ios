@@ -1,5 +1,6 @@
 #if DEBUG
 import UIKit
+import CryptoKit
 import WebRTC
 import SwiftOGG
 
@@ -47,7 +48,148 @@ final class CallRecordingNotice {
     }
 }
 
+struct CallRecordingUpload: Codable {
+    let owner: String
+    let gallery: String
+    let sid: String
+    let peer: String
+    let outgoing: Bool
+    var started: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    var duration = 0.0
+
+    func matches(owner: String, gallery: String, encrypted: Bool) -> Bool {
+        !encrypted && self.owner == owner && self.gallery == gallery && !sid.isEmpty
+    }
+
+    var metadata: Data {
+        get throws {
+            try JSONSerialization.data(withJSONObject: [
+                "type": "call-recording", "v": 1, "callSid": sid,
+                "peer": String(peer.prefix { $0 != "/" }),
+                "direction": outgoing ? "outgoing" : "incoming",
+                "duration": duration, "ts": started
+            ] as [String: Any])
+        }
+    }
+
+    func identifies(_ item: NSDictionary) -> Bool {
+        let raw = item["metadata"]
+        let value: Any?
+        if let string = raw as? String {
+            value = try? JSONSerialization.jsonObject(with: Data(string.utf8))
+        } else {
+            value = raw
+        }
+        guard let fields = value as? [String: Any],
+              fields["type"] as? String == "call-recording",
+              fields["callSid"] as? String == sid else { return false }
+        return (fields["ts"] as? NSNumber)?.int64Value == started
+    }
+
+    static func retryAsFile(_ response: CloudStorageQuotaAPIResponse) -> Bool {
+        guard case .failure(let status, _, _) = response else { return false }
+        return status == 400 || status == 422
+    }
+
+    static func saved(_ response: CloudStorageQuotaAPIResponse) -> Bool {
+        guard case .response(let status?, let value, _) = response, (200..<300).contains(status),
+              let file = (value as? [String: Any])?["file"] as? String,
+              let url = URL(string: file), url.host != nil else { return false }
+        return url.scheme == "https" || url.scheme == "http"
+    }
+}
+
+// Only private snapshots made before export may be uploaded. Files in Documents
+// can be replaced by the user or a file provider between attempts.
+enum CallRecordingOutbox {
+    private static let queue = DispatchQueue(label: "com.xabber.call.outbox", qos: .utility)
+    private static var active = Set<URL>()
+    private static var root: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PendingCallRecordings", isDirectory: true)
+    }
+
+    static func stage(_ job: CallRecordingUpload, from source: URL) throws {
+        let fm = FileManager.default
+        var directory = root
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        let audio = directory.appendingPathComponent(source.lastPathComponent)
+        try fm.copyItem(at: source, to: audio)
+        do {
+            try JSONEncoder().encode(job).write(to: audio.appendingPathExtension("json"),
+                                                options: [.atomic, .completeFileProtectionUnlessOpen])
+        } catch {
+            try? fm.removeItem(at: audio)
+            throw error
+        }
+    }
+
+    static func resume(owner: String) { process(owner: owner, remove: false) }
+    static func discard(owner: String) { process(owner: owner, remove: true) }
+
+    private static func process(owner: String, remove: Bool) {
+        queue.async {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+            for manifest in files where manifest.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: manifest),
+                      let job = try? JSONDecoder().decode(CallRecordingUpload.self, from: data),
+                      job.owner == owner else { continue }
+                let audio = manifest.deletingPathExtension()
+                let marker = audio.appendingPathExtension("attempt")
+                if remove {
+                    try? fm.removeItem(at: marker)
+                    try? fm.removeItem(at: manifest)
+                    try? fm.removeItem(at: audio)
+                    continue
+                }
+                guard active.insert(manifest).inserted else { continue }
+                let finish: (Bool) -> Void = { saved in
+                    queue.async {
+                        active.remove(manifest)
+                        if saved {
+                            try? fm.removeItem(at: marker)
+                            try? fm.removeItem(at: manifest)
+                            try? fm.removeItem(at: audio)
+                        }
+                    }
+                }
+                do {
+                    let handle = try FileHandle(forReadingFrom: audio)
+                    defer { try? handle.close() }
+                    var digest = CryptoKit.SHA256()
+                    var size = 0
+                    while let chunk = try handle.read(upToCount: 65536), !chunk.isEmpty {
+                        digest.update(data: chunk)
+                        size += chunk.count
+                    }
+                    let hash = Data(digest.finalize()).hexEncodedString()
+                    let byteCount = size
+                    let retry = fm.fileExists(atPath: marker.path)
+                    DispatchQueue.main.async {
+                        guard let account = AccountManager.shared.find(for: owner) else { return finish(false) }
+                        account.cloudStorage.uploadRecording(job, audio: audio, size: byteCount, hash: hash,
+                            retry: retry, beforeSend: { ready in
+                                queue.async {
+                                    let marked = (try? Data().write(to: marker)) != nil
+                                    DispatchQueue.main.async { ready(marked) }
+                                }
+                            }, completion: finish)
+                    }
+                } catch {
+                    finish(false)
+                }
+            }
+        }
+    }
+}
+
 final class CallRecordingWriter {
+    private var upload: CallRecordingUpload?
+    private var sampleCount = 0
     let callbacks = DispatchGroup()
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ogg")
     private let destination: URL
@@ -61,7 +203,8 @@ final class CallRecordingWriter {
     private let queue = DispatchQueue(label: "com.xabber.call.recording")
     private let capacity = DispatchSemaphore(value: 32)
 
-    init() throws {
+    init(upload: CallRecordingUpload? = nil) throws {
+        self.upload = upload
         // Xabber Web CC0 spoken notice converted to mono 48 kHz signed 16-bit PCM.
         guard let data = NSDataAsset(name: "CallRecordingNotice")?.data, !data.isEmpty else {
             throw CocoaError(.fileReadNoSuchFile)
@@ -104,6 +247,7 @@ final class CallRecordingWriter {
         do {
             if count > 0 {
                 try remainder.withUnsafeBytes { try encoder.encode(pcm: Data($0.prefix(count * 2))) }
+                sampleCount += count
                 encodedAudio = true
                 remainder.removeFirst(count)
             }
@@ -120,6 +264,17 @@ final class CallRecordingWriter {
             do { try file.close() } catch { failed = true }
             let result: URL?
             if encodedAudio && !failed {
+                if var job = upload {
+                    job.duration = Double(sampleCount) / 48000
+                    do {
+                        try CallRecordingOutbox.stage(job, from: url)
+                        CallRecordingOutbox.resume(owner: job.owner)
+                    } catch {
+                        DispatchQueue.main.async {
+                            ToastPresenter().presentError(message: "Could not queue recording for upload")
+                        }
+                    }
+                }
                 do {
                     try FileManager.default.moveItem(at: url, to: destination)
                     result = destination
@@ -180,9 +335,9 @@ final class CallRecordingCapture {
         lock.unlock()
     }
 
-    func start() throws {
+    func start(upload: CallRecordingUpload?) throws {
         guard !active else { return }
-        let next = try CallRecordingWriter()
+        let next = try CallRecordingWriter(upload: upload)
         lock.lock()
         writer = next
         lock.unlock()

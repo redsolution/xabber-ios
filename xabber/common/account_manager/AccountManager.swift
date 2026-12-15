@@ -1257,6 +1257,9 @@ public class AccountManager: NSObject {
     private func performPostRealmAccountDeletionCleanup(jid: String) throws {
         SubscribtionsManager.removeUnboundSubscriptionOwners(for: jid)
         removeAccountFromMemory(jid: jid)
+        #if DEBUG
+        CallRecordingOutbox.discard(owner: jid)
+        #endif
         MiniAppOriginBindings().removeAccount(jid)
         try ScheduledMessageActionJournal.shared.invalidate(forOwner: jid)
         try ScheduledOMEMO2.removePreviews(owner: jid)

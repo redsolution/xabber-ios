@@ -1307,6 +1307,31 @@ final class AlamofireCloudStorageQuotaAPIClient: CloudStorageQuotaAPIClient {
         }
     }
 
+    #if DEBUG
+    static func appendRecording(to form: MultipartFormData, audio: URL, size: Int,
+                                filename: String, metadata: Data, asFile: Bool) {
+        form.append(Data(String(size).utf8), withName: "size")
+        form.append(audio, withName: "file", fileName: filename, mimeType: "audio/ogg")
+        form.append(Data("audio/ogg".utf8), withName: "media_type")
+        if !asFile { form.append(Data("call".utf8), withName: "context") }
+        form.append(metadata, withName: "metadata")
+    }
+
+    static func uploadRecording(context: CloudStorageGalleryRequestContext, audio: URL, size: Int,
+                                filename: String, metadata: Data, asFile: Bool,
+                                completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) {
+        guard let url = apiURL(baseURL: context.baseURL, path: "v1/files/upload/") else {
+            return completion(.failure(statusCode: nil, error: nil))
+        }
+        AF.upload(multipartFormData: { form in
+            appendRecording(to: form, audio: audio, size: size, filename: filename,
+                            metadata: metadata, asFile: asFile)
+        }, to: url, usingThreshold: 0, method: .post,
+        headers: authHeaders(context.token, traceID: UUID().uuidString))
+            .validate().responseJSON { complete($0, completion: completion) }
+    }
+    #endif
+
     func uploadFile(baseURL: URL, token: String, data: Data, filename: String, fileMimeType: String, galleryMediaType: String, metadata: [String: String]?, context: String, traceID: String, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) {
         guard let url = Self.apiURL(baseURL: baseURL, path: "v1/files/upload/"),
               let mediaTypeData = galleryMediaType.data(using: .utf8),
@@ -2126,6 +2151,9 @@ class XabberUploadManager: AbstractXMPPManager {
 
     private func publishAvailability(_ state: CloudStorageAvailabilityState) {
         availabilityPublisher.publish(state)
+        #if DEBUG
+        if case .ready = state { CallRecordingOutbox.resume(owner: owner) }
+        #endif
     }
 
     private static func diagnosticName(for state: CloudStorageAvailabilityState) -> String {
@@ -2687,6 +2715,71 @@ class XabberUploadManager: AbstractXMPPManager {
         }
         return nil
     }
+
+    #if DEBUG
+    func uploadRecording(_ job: CallRecordingUpload, audio: URL, size: Int, hash: String,
+                         retry: Bool, beforeSend: @escaping (@escaping (Bool) -> Void) -> Void,
+                         completion: @escaping (Bool) -> Void) {
+        guard let context = currentGalleryRequestContext(),
+              let metadata = try? job.metadata else { return completion(false) }
+        func allowed() -> Bool {
+            job.matches(owner: self.owner, gallery: context.identity,
+                        encrypted: SettingManager.shared.encryptRegularChatAttachments(for: self.owner))
+                && self.currentGalleryRequestContext() == context
+                && AccountManager.shared.find(for: self.owner)?.cloudStorage === self
+        }
+        guard allowed() else { return completion(false) }
+        let name = "call-\(job.started).ogg"
+        func send(asFile: Bool) {
+            guard allowed() else { return completion(false) }
+            AlamofireCloudStorageQuotaAPIClient.uploadRecording(context: context, audio: audio, size: size,
+                filename: name, metadata: metadata, asFile: asFile) { response in
+                if !asFile && CallRecordingUpload.retryAsFile(response) {
+                    return send(asFile: true)
+                }
+                let saved = CallRecordingUpload.saved(response)
+                if saved {
+                    self.postCloudStorageContentDidChange(context)
+                    self.refreshQuotaIfCurrent(context, reason: .uploadCompleted, force: true)
+                } else if case .failure(let code, _, _) = response {
+                    if code == 401 { self.tokenWasExpired(context) }
+                    if code == 403 { self.refreshQuotaIfCurrent(context, reason: .uploadQuotaExceeded, force: true) }
+                }
+                completion(saved)
+            }
+        }
+        func requestSlot() {
+            guard allowed() else { return completion(false) }
+            self.preflightUploadSlot(size: size, hash: hash, filename: name, context: context,
+                                     errorCallback: { _ in }) { accepted in
+                guard accepted else { return completion(false) }
+                beforeSend { marked in
+                    guard marked else { return completion(false) }
+                    send(asFile: false)
+                }
+            }
+        }
+        // A lost POST response is ambiguous. Check recent calls and legacy files
+        // before retrying, limiting background requests on large galleries.
+        func reconcile(_ filter: CloudStorageFileFilter, page: Int) {
+            guard allowed() else { return completion(false) }
+            self.getFilesPage(filter: filter, page: page) { result in
+                guard case .success(let list) = result else { return completion(false) }
+                if list.items.contains(where: job.identifies) {
+                    self.postCloudStorageContentDidChange(context)
+                    completion(true)
+                } else if page < min(3, list.totalPages) {
+                    reconcile(filter, page: page + 1)
+                } else if filter == .calls {
+                    reconcile(.files, page: 1)
+                } else {
+                    requestSlot()
+                }
+            }
+        }
+        if retry { reconcile(.calls, page: 1) } else { requestSlot() }
+    }
+    #endif
 
     func uploadMedia(
         data: Data,
@@ -3610,30 +3703,39 @@ class XabberUploadManager: AbstractXMPPManager {
         errorCallback: @escaping ((Int?) -> Void),
         completion: @escaping (Bool) -> Void
     ) {
+        preflightUploadSlot(size: data.count, hash: preparedHash ?? data.sha256Data.hexEncodedString(),
+                            filename: filename, context: providedContext, traceContext: traceContext,
+                            traceDetails: traceDetails, errorCallback: errorCallback, completion: completion)
+    }
+
+    private func preflightUploadSlot(
+        size: Int, hash: String, filename: String, context providedContext: CloudStorageGalleryRequestContext?,
+        traceContext: MediaUploadDiagnosticContext? = nil, traceDetails: [(String, Any?)] = [],
+        errorCallback: @escaping ((Int?) -> Void), completion: @escaping (Bool) -> Void
+    ) {
         guard let context = providedContext ?? currentGalleryRequestContext() else {
             logMediaUploadTrace("gallery_slot_preflight_skipped", details: mediaUploadTraceDetails(context: traceContext, extra: traceDetails + [
                 ("filename", filename),
-                ("fileSize", data.count),
+                ("fileSize", size),
                 ("reason", "missingGalleryContext")
             ]))
             logMediaUploadTrace("gallery_slot_queue_skipped", details: mediaUploadTraceDetails(context: traceContext, extra: traceDetails + [
                 ("filename", filename),
-                ("fileSize", data.count),
+                ("fileSize", size),
                 ("reason", "missingGalleryContext")
             ]))
             completion(true)
             return
         }
 
-        let hash = preparedHash ?? data.sha256Data.hexEncodedString()
         let request = CloudStorageUploadSlotRequest(
-            size: data.count,
+            size: size,
             name: filename,
             hash: hash
         )
         let slotTraceDetails = traceDetails + [
             ("filename", filename),
-            ("fileSize", data.count),
+            ("fileSize", size),
             ("hashPrefix", String(hash.prefix(12))),
             ("galleryHost", context.baseURL.host)
         ]

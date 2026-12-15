@@ -957,8 +957,15 @@ class CallScreenViewController: BaseViewController {
             return
         }
         guard call.state == .connected else { return }
+        let gallery = AccountGalleryConfiguration(owner: call.owner)
+        let upload = gallery.currentGalleryURL != nil &&
+            !SettingManager.shared.encryptRegularChatAttachments(for: call.owner)
+        let identity = gallery.currentGalleryIdentity
+        let destination = upload
+            ? "A copy will upload automatically to your gallery without end-to-end encryption."
+            : "This recording will stay on this device."
         let alert = UIAlertController(title: "Record this call?",
-                                      message: "Both voices will be recorded locally. A spoken notice is mixed into your microphone audio. Recordings are saved automatically in Files under Call Recordings when you stop recording or the call ends.",
+                                      message: "Both voices will be saved in Files under Call Recordings. A spoken notice is mixed into your microphone audio. \(destination)",
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Start recording", style: .default) { [weak self, weak client] _ in
@@ -969,7 +976,9 @@ class CallScreenViewController: BaseViewController {
                 return
             }
             do {
-                try client.recording.start()
+                let job = upload ? CallRecordingUpload(owner: call.owner, gallery: identity, sid: call.callId,
+                                                       peer: call.jid, outgoing: call.outgoing) : nil
+                try client.recording.start(upload: job)
                 self.refreshRecordingButton()
             } catch {
                 ToastPresenter().presentError(message: "Could not start recording")

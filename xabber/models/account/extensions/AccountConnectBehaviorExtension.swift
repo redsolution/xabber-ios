@@ -42,6 +42,9 @@ extension Account {
         if restoredSMCheckpoint {
             self.recoverCanonicalGroupRuntimeAfterFullAuthentication()
         }
+        #if DEBUG
+        CallRecordingOutbox.resume(owner: jid)
+        #endif
         registerRegularPushForAccount()
         registerVoIPPushForAccount()
         self.configureBase()
