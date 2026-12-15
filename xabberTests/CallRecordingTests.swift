@@ -62,6 +62,47 @@ final class CallRecordingTests: XCTestCase {
     }
 
     @MainActor
+    func testCollapsedRecordingDotFollowsRecordingWithoutMovingStatusOrButtons() throws {
+        let screen = CallScreenViewController()
+        screen.owner = "me@example.org"
+        screen.jid = "peer@example.org"
+        screen.loadViewIfNeeded()
+        screen.view.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
+        screen.viewWillAppear(false)
+        defer { screen.viewDidDisappear(false) }
+        screen.statusLabel.text = "02:37"
+        screen.renderRecording(connected: true, elapsed: 16)
+        let dot = screen.collapsedRecordingDot
+        XCTAssertTrue(dot.isHidden)
+        screen.isCollapsed = true
+        XCTAssertFalse(dot.isHidden)
+        XCTAssertTrue(screen.recordingIndicator.isHidden)
+        XCTAssertFalse(try XCTUnwrap(dot.accessibilityLabel).isEmpty)
+        func positions() -> [CGRect] {
+            screen.view.layoutIfNeeded()
+            return [screen.usernameLabel, screen.statusLabel, screen.recordingButton, screen.endCallButton]
+                .map { $0.convert($0.bounds, to: screen.view) }
+        }
+        let frames = positions()
+        let dotFrame = dot.convert(dot.bounds, to: screen.view)
+        XCTAssertGreaterThan(dotFrame.width, 0)
+        XCTAssertTrue(screen.view.bounds.contains(dotFrame))
+        XCTAssertFalse(dotFrame.intersects(frames[1]))
+        XCTAssertEqual(dotFrame.midY, frames[1].midY, accuracy: 1)
+        screen.renderRecording(connected: true, elapsed: nil)
+        XCTAssertTrue(dot.isHidden)
+        XCTAssertTrue(dot.layer.animationKeys()?.isEmpty ?? true)
+        XCTAssertEqual(positions(), frames)
+        screen.renderRecording(connected: true, elapsed: 42)
+        XCTAssertFalse(dot.isHidden)
+        XCTAssertEqual(positions(), frames)
+        screen.isCollapsed = false
+        XCTAssertTrue(dot.isHidden)
+        XCTAssertFalse(screen.recordingIndicator.isHidden)
+        XCTAssertTrue(try XCTUnwrap(screen.recordingIndicator.text).contains("00:42"))
+    }
+
+    @MainActor
     func testCallScreenRecordingControlAndTimer() throws {
         let screen = CallScreenViewController()
         screen.owner = "me@example.org"

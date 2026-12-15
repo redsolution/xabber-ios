@@ -97,7 +97,13 @@ class CallScreenViewController: BaseViewController {
     
     internal var bag: DisposeBag = DisposeBag()
     
-    internal var isCollapsed: Bool = false
+    internal var isCollapsed: Bool = false {
+        didSet {
+            #if DEBUG
+            if oldValue != isCollapsed { updateRecordingIndicators() }
+            #endif
+        }
+    }
     
     internal var sid: String? = nil
     
@@ -934,6 +940,7 @@ class CallScreenViewController: BaseViewController {
     let recordingButton = UIButton(type: .custom)
     let recordingControls = UIStackView()
     let recordingIndicator = UILabel()
+    let collapsedRecordingDot = UIView()
     private let recordingCaption = UILabel()
 
     override func viewWillLayoutSubviews() {
@@ -960,6 +967,27 @@ class CallScreenViewController: BaseViewController {
         let width = recordingButton.widthAnchor.constraint(equalToConstant: 64)
         width.priority = .defaultHigh
         NSLayoutConstraint.activate([width, recordingButton.heightAnchor.constraint(equalToConstant: 64)])
+
+        // Overlay the dot so it cannot change the centered timer or stack geometry.
+        let dot = collapsedRecordingDot
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.accessibilityIdentifier = "call.recording.collapsed"
+        dot.isAccessibilityElement = true
+        dot.isUserInteractionEnabled = false
+        dot.isHidden = true
+        dot.backgroundColor = .systemRed
+        dot.layer.cornerRadius = 5
+        dot.layer.borderColor = UIColor.white.cgColor
+        dot.layer.borderWidth = 1.5
+        statusStack.addSubview(dot)
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 10),
+            dot.heightAnchor.constraint(equalTo: dot.widthAnchor),
+            dot.trailingAnchor.constraint(equalTo: statusLabel.leadingAnchor, constant: -5),
+            dot.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor)
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(updateRecordingIndicators),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
 
         recordingIndicator.accessibilityIdentifier = "call.recording.indicator"
         recordingIndicator.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
@@ -988,11 +1016,31 @@ class CallScreenViewController: BaseViewController {
                         elapsed: matches ? manager.webRTC?.recording.elapsed : nil)
     }
 
+    @objc private func updateRecordingIndicators() {
+        let active = recordingButton.isSelected
+        recordingIndicator.isHidden = !active || isCollapsed
+        let dot = collapsedRecordingDot
+        dot.isHidden = !active || !isCollapsed
+        dot.accessibilityLabel = recordingIndicator.text
+        let key = "recordingPulse"
+        if dot.isHidden || UIAccessibility.isReduceMotionEnabled {
+            dot.layer.removeAnimation(forKey: key)
+        } else if dot.layer.animation(forKey: key) == nil {
+            let pulse = CABasicAnimation(keyPath: "opacity")
+            pulse.fromValue = 1
+            pulse.toValue = 0.45
+            pulse.duration = 0.8
+            pulse.autoreverses = true
+            pulse.repeatCount = .infinity
+            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            dot.layer.add(pulse, forKey: key)
+        }
+    }
+
     func renderRecording(connected: Bool, elapsed: TimeInterval?) {
         let active = elapsed != nil
         let hidden = !connected && !active
         if recordingControls.isHidden != hidden { recordingControls.isHidden = hidden }
-        if recordingIndicator.isHidden == active { recordingIndicator.isHidden = !active }
         if let elapsed {
             let seconds = max(0, Int(elapsed))
             let clock = seconds >= 3600
@@ -1002,8 +1050,10 @@ class CallScreenViewController: BaseViewController {
         } else {
             recordingIndicator.text = nil
         }
-        guard recordingButton.isSelected != active || recordingCaption.text == nil else { return }
+        let needsButtonUpdate = recordingButton.isSelected != active || recordingCaption.text == nil
         recordingButton.isSelected = active
+        updateRecordingIndicators()
+        guard needsButtonUpdate else { return }
         recordingButton.backgroundColor = active ? .white : UIColor.white.withAlphaComponent(0.2)
         recordingButton.tintColor = active ? .systemRed : .white
         recordingCaption.text = active ? L10n.text("stop", fallback: "Stop")
