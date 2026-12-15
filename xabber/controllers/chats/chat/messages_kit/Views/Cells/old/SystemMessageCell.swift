@@ -256,7 +256,7 @@ final class CallRecordingPlayerView: UIView {
         layer.cornerRadius = 22
         button.accessibilityIdentifier = "callRecording.play"
         slider.accessibilityIdentifier = "callRecording.seek"
-        slider.accessibilityLabel = "Recording position"
+        slider.accessibilityLabel = L10n.text("calls__recording__position", fallback: "Recording position")
         button.addTarget(self, action: #selector(toggle), for: .touchUpInside)
         slider.addTarget(self, action: #selector(seek), for: .valueChanged)
         slider.isContinuous = false

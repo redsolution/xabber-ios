@@ -418,7 +418,11 @@ class CallScreenViewController: BaseViewController {
     
     private func startTimeUpdate() {
         if callDurationTimer != nil { return }
-        callDurationTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { (_) in
+        callDurationTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true, block: { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            #if DEBUG
+            self.refreshRecordingButton()
+            #endif
             let timeString: String
             if let date = self.startCallDate {
                 timeString = Date().timeIntervalSince(date).minuteFormatedString
@@ -855,9 +859,11 @@ class CallScreenViewController: BaseViewController {
         avatarView.widthAnchor.constraint(equalToConstant: initialAvatarSize.width).isActive = true
         avatarView.heightAnchor.constraint(equalToConstant: initialAvatarSize.height).isActive = true
         
+        #if !DEBUG
         videoSwitchStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
         speakerSwitchStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
         micSwitchStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 82).isActive = true
+        #endif
     }
     
     private func updateLocalVideoView(hide: Bool) {
@@ -911,6 +917,9 @@ class CallScreenViewController: BaseViewController {
         
         self.statusStack.spacing = reverse ? 6 : 4
         [videoSwitchStack, speakerSwitchStack, micSwitchStack].forEach { findLabel(in: $0)?.isHidden = !reverse }
+        #if DEBUG
+        recordingCaption.isHidden = !reverse
+        #endif
         self.speakerModeSwitch.isHidden = !reverse
         self.cameraModeSwitch.isHidden = reverse
 //        speakerModeSwitch.collapse(animate: true, reverse: reverse)
@@ -927,13 +936,82 @@ class CallScreenViewController: BaseViewController {
     }
     
     #if DEBUG
-    private let recordingButton = UIButton(type: .system)
+    let recordingButton = UIButton(type: .custom)
+    let recordingControls = UIStackView()
+    let recordingIndicator = UILabel()
+    private let recordingCaption = UILabel()
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let compact = view.bounds.height < 500 && view.bounds.width >= 420
+        let axis: NSLayoutConstraint.Axis = compact ? .horizontal : .vertical
+        guard bottomStack.axis != axis else { return }
+        bottomStack.axis = axis
+        bottomStack.alignment = compact ? .top : .center
+        centralStack.axis = axis
+        centralStack.spacing = compact ? 12 : 32
+    }
+
+    private func configureRecordingControls() {
+        recordingControls.axis = .vertical
+        recordingControls.alignment = .center
+        recordingControls.insertArrangedSubview(recordingButton, at: 0)
+        recordingButton.accessibilityIdentifier = "call.recording.toggle"
+        recordingButton.layer.cornerRadius = 32
+        recordingButton.addTarget(self, action: #selector(toggleRecording), for: .touchUpInside)
+        let size = UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)
+        recordingButton.setImage(UIImage(systemName: "record.circle", withConfiguration: size), for: .normal)
+        recordingButton.setImage(UIImage(systemName: "stop.fill", withConfiguration: size), for: .selected)
+        let width = recordingButton.widthAnchor.constraint(equalToConstant: 64)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([width, recordingButton.heightAnchor.constraint(equalToConstant: 64)])
+
+        recordingIndicator.accessibilityIdentifier = "call.recording.indicator"
+        recordingIndicator.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        recordingIndicator.textColor = .white
+        recordingIndicator.textAlignment = .center
+        recordingIndicator.backgroundColor = UIColor(red: 0.62, green: 0.05, blue: 0.10, alpha: 0.95)
+        recordingIndicator.layer.cornerRadius = 14
+        recordingIndicator.clipsToBounds = true
+        let height = recordingIndicator.heightAnchor.constraint(equalToConstant: 28)
+        height.priority = .defaultHigh
+        height.isActive = true
+        recordingIndicator.widthAnchor.constraint(greaterThanOrEqualToConstant: 134).isActive = true
+        statusStack.addArrangedSubview(recordingIndicator)
+        refreshRecordingButton()
+    }
 
     private func refreshRecordingButton() {
-        let recording = VoIPManager.shared.webRTC?.recording.active == true
-        recordingButton.isHidden = !recording && callState.value != .connected
-        recordingButton.setTitle(recording ? "● REC · Stop" : "Record", for: .normal)
-        recordingButton.backgroundColor = recording ? .systemRed : UIColor.black.withAlphaComponent(0.55)
+        let manager = VoIPManager.shared
+        let current = manager.currentCall
+        let matches = current?.owner == owner && current?.jid.split(separator: "/").first == jid.split(separator: "/").first
+        renderRecording(connected: callState.value == .connected,
+                        elapsed: matches ? manager.webRTC?.recording.elapsed : nil)
+    }
+
+    func renderRecording(connected: Bool, elapsed: TimeInterval?) {
+        let active = elapsed != nil
+        let hidden = !connected && !active
+        if recordingControls.isHidden != hidden { recordingControls.isHidden = hidden }
+        if recordingIndicator.isHidden == active { recordingIndicator.isHidden = !active }
+        if let elapsed {
+            let seconds = max(0, Int(elapsed))
+            let clock = seconds >= 3600
+                ? String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+                : String(format: "%02d:%02d", seconds / 60, seconds % 60)
+            recordingIndicator.text = L10n.format("calls__recording__indicator", fallback: "● REC  %@", arguments: [clock])
+        } else {
+            recordingIndicator.text = nil
+        }
+        guard recordingButton.isSelected != active || recordingCaption.text == nil else { return }
+        recordingButton.isSelected = active
+        recordingButton.backgroundColor = active ? .white : UIColor.white.withAlphaComponent(0.2)
+        recordingButton.tintColor = active ? .systemRed : .white
+        recordingCaption.text = active ? L10n.text("stop", fallback: "Stop")
+            : L10n.text("calls__recording__record", fallback: "Record")
+        recordingButton.accessibilityLabel = active
+            ? L10n.text("calls__recording__stop", fallback: "Stop recording")
+            : L10n.text("calls__recording__start", fallback: "Start recording")
     }
 
     private func showRecordingPremiumToast() {
@@ -952,7 +1030,7 @@ class CallScreenViewController: BaseViewController {
                     return
                 }
                 guard let url else {
-                    ToastPresenter().presentError(message: "Recording failed")
+                    ToastPresenter().presentError(message: L10n.text("calls__recording__failed", fallback: "Recording failed"))
                     return
                 }
                 let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
@@ -971,17 +1049,22 @@ class CallScreenViewController: BaseViewController {
             !SettingManager.shared.encryptRegularChatAttachments(for: call.owner)
         let identity = gallery.currentGalleryIdentity
         let destination = upload
-            ? "A copy will upload automatically to your gallery without end-to-end encryption."
-            : "This recording will stay on this device."
-        let alert = UIAlertController(title: "Record this call?",
-                                      message: "Both voices will be saved in Files under Call Recordings. A spoken notice is mixed into your microphone audio. \(destination)",
-                                      preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Start recording", style: .default) { [weak self, weak client] _ in
+            ? L10n.text("calls__recording__gallery", fallback: "A copy will be uploaded to your gallery without end-to-end encryption.")
+            : L10n.text("calls__recording__local", fallback: "The recording will stay on this device.")
+        let notice = L10n.text("calls__recording__notice", fallback: "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.")
+        let alert = UIAlertController(
+            title: L10n.text("calls__recording__confirm", fallback: "Record this call?"),
+            message: [notice, destination].joined(separator: "\n\n"),
+            preferredStyle: .actionSheet)
+        alert.popoverPresentationController?.sourceView = recordingButton
+        alert.popoverPresentationController?.sourceRect = recordingButton.bounds
+        alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
+        let start = L10n.text("calls__recording__start", fallback: "Start recording")
+        alert.addAction(UIAlertAction(title: start, style: .default) { [weak self, weak client] _ in
             guard let self, let client, manager.webRTC === client,
                   manager.currentCall === call, call.state == .connected else { return }
             guard self.micEnabled.value else {
-                ToastPresenter().presentError(message: "Unmute to announce recording")
+                ToastPresenter().presentError(message: L10n.text("calls__recording__unmute", fallback: "Unmute to announce recording"))
                 return
             }
             do {
@@ -992,7 +1075,7 @@ class CallScreenViewController: BaseViewController {
             } catch CallRecordingCapture.StartError.premiumRequired {
                 self.showRecordingPremiumToast()
             } catch {
-                ToastPresenter().presentError(message: "Could not start recording")
+                ToastPresenter().presentError(message: L10n.text("calls__recording__start_failed", fallback: "Could not start recording"))
             }
         })
         present(alert, animated: true)
@@ -1000,22 +1083,39 @@ class CallScreenViewController: BaseViewController {
     #endif
 
     private func configureButtonsStack() {
-        func createLabel(with text: String) -> UILabel {
-            let label = UILabel()
-            label.text = text
-            label.performLayout(as: .buttonsLabel)
-            return label
-        }
-        
         videoSwitchStack.addArrangedSubview(videoModeSwitch)
         speakerSwitchStack.addArrangedSubview(speakerModeSwitch)
         speakerSwitchStack.addArrangedSubview(cameraModeSwitch)
         micSwitchStack.addArrangedSubview(micModeSwitch)
         endCallSwitchStack.addArrangedSubview(endCallButton)
+        #if DEBUG
+        let video = UILabel()
+        let speaker = UILabel()
+        let mic = UILabel()
+        video.text = L10n.text("chat_message_video", fallback: "Video")
+        speaker.text = L10n.text("calls__recording__speaker", fallback: "Speaker")
+        mic.text = L10n.text("calls__recording__microphone", fallback: "Microphone")
+        buttonsStack.spacing = 8
+        bottomStack.axis = .vertical
+        bottomStack.alignment = .center
+        bottomStack.spacing = 20
+        for (stack, label) in [(videoSwitchStack, video), (speakerSwitchStack, speaker),
+                               (micSwitchStack, mic), (recordingControls, recordingCaption)] {
+            stack.spacing = 6
+            label.textColor = .white
+            label.font = .systemFont(ofSize: 12, weight: .medium)
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.75
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: 64).isActive = true
+            stack.addArrangedSubview(label)
+            buttonsStack.addArrangedSubview(stack)
+        }
+        #else
         buttonsStack.addArrangedSubview(micSwitchStack)
         buttonsStack.addArrangedSubview(videoSwitchStack)
         buttonsStack.addArrangedSubview(speakerSwitchStack)
         buttonsStack.addArrangedSubview(endCallSwitchStack)
+        #endif
         cameraModeSwitch.setActive(true)
     }
     
@@ -1036,25 +1136,16 @@ class CallScreenViewController: BaseViewController {
 //        centralStack.addArrangedSubview(buttonsStack)
         jidLabel.text = jid
         bottomStack.addArrangedSubview(buttonsStack)
+        #if DEBUG
+        bottomStack.addArrangedSubview(endCallSwitchStack)
+        #endif
         [topStack, centralStack, bottomStack].forEach { mainStack.addArrangedSubview($0) }
         updateLocalVideoView(hide: true)
         view.addSubview(localVideoView)
         view.addSubview(switchCameraButton)
         view.addSubview(speakerModeSwitchAdd)
         #if DEBUG
-        recordingButton.accessibilityIdentifier = "call.recording.toggle"
-        recordingButton.tintColor = .white
-        recordingButton.layer.cornerRadius = 12
-        recordingButton.translatesAutoresizingMaskIntoConstraints = false
-        recordingButton.addTarget(self, action: #selector(toggleRecording), for: .touchUpInside)
-        view.addSubview(recordingButton)
-        NSLayoutConstraint.activate([
-            recordingButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            recordingButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            recordingButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 104),
-            recordingButton.heightAnchor.constraint(equalToConstant: 44)
-        ])
-        refreshRecordingButton()
+        configureRecordingControls()
         #endif
         
         NotificationCenter.default.addObserver(self,
@@ -1089,6 +1180,9 @@ class CallScreenViewController: BaseViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         activateConstraints()
+        #if DEBUG
+        refreshRecordingButton()
+        #endif
         backgroundView.jid = jid
         backgroundView.owner = owner
         loadLabels()

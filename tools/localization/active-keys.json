@@ -903,7 +903,7 @@
           "argumentCount": 0,
           "fallback": "Incorrect username or password",
           "formatSignature": [],
-          "line": 203,
+          "line": 207,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -1003,7 +1003,7 @@
           "argumentCount": 0,
           "fallback": "Subscription expired",
           "formatSignature": [],
-          "line": 189,
+          "line": 193,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -5384,7 +5384,7 @@
           "argumentCount": 0,
           "fallback": "Offline",
           "formatSignature": [],
-          "line": 211,
+          "line": 215,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -5420,7 +5420,7 @@
           "argumentCount": 0,
           "fallback": "Synchronization",
           "formatSignature": [],
-          "line": 91,
+          "line": 95,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -5434,7 +5434,7 @@
           "argumentCount": 0,
           "fallback": "Synchronization",
           "formatSignature": [],
-          "line": 99,
+          "line": 103,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -5448,7 +5448,7 @@
           "argumentCount": 0,
           "fallback": "Synchronization",
           "formatSignature": [],
-          "line": 348,
+          "line": 352,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -13089,7 +13089,7 @@
           "argumentCount": 0,
           "fallback": "Subscription not confirmed. Reconnect and tap Start to retry.",
           "formatSignature": [],
-          "line": 10553,
+          "line": 10576,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -13231,9 +13231,327 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Record this call?",
+          "formatSignature": [],
+          "line": 1056,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Record this call?"
+      },
+      "fallbacks": [
+        "Record this call?"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__confirm",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Recording failed",
+          "formatSignature": [],
+          "line": 1033,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Recording failed",
+          "formatSignature": [],
+          "line": 468,
+          "origin": "sourceLiteral",
+          "path": "xabber/xmpp/voip/WebRTC/WebRTCClient.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "disconnect",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Recording failed"
+      },
+      "fallbacks": [
+        "Recording failed"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__failed",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "A copy will be uploaded to your gallery without end-to-end encryption.",
+          "formatSignature": [],
+          "line": 1052,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "A copy will be uploaded to your gallery without end-to-end encryption."
+      },
+      "fallbacks": [
+        "A copy will be uploaded to your gallery without end-to-end encryption."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__gallery",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "format"
+      ],
+      "callsites": [
+        {
+          "api": "format",
+          "argumentCount": 1,
+          "fallback": "● REC  %@",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
+          "line": 1002,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "renderRecording",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "● REC  %@"
+      },
+      "fallbacks": [
+        "● REC  %@"
+      ],
+      "formatSignature": [
+        {
+          "argument": 1,
+          "conversion": "@",
+          "flags": "",
+          "precision": null,
+          "width": null
+        }
+      ],
+      "key": "calls__recording__indicator",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "The recording will stay on this device.",
+          "formatSignature": [],
+          "line": 1053,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "The recording will stay on this device."
+      },
+      "fallbacks": [
+        "The recording will stay on this device."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__local",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Microphone",
+          "formatSignature": [],
+          "line": 1097,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "configureButtonsStack",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Microphone"
+      },
+      "fallbacks": [
+        "Microphone"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__microphone",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.",
+          "formatSignature": [],
+          "line": 1054,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first."
+      },
+      "fallbacks": [
+        "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__notice",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Recording position",
+          "formatSignature": [],
+          "line": 259,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/old/SystemMessageCell.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "init",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Recording position"
+      },
+      "fallbacks": [
+        "Recording position"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__position",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Call recording requires a Premium subscription.",
           "formatSignature": [],
-          "line": 940,
+          "line": 1018,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13252,6 +13570,272 @@
       ],
       "formatSignature": [],
       "key": "calls__recording__premium_required",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Could not queue recording for upload",
+          "formatSignature": [],
+          "line": 449,
+          "origin": "sourceLiteral",
+          "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "finish",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Could not queue recording for upload"
+      },
+      "fallbacks": [
+        "Could not queue recording for upload"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__queue_failed",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Record",
+          "formatSignature": [],
+          "line": 1011,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "renderRecording",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Record"
+      },
+      "fallbacks": [
+        "Record"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__record",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Speaker",
+          "formatSignature": [],
+          "line": 1096,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "configureButtonsStack",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Speaker"
+      },
+      "fallbacks": [
+        "Speaker"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__speaker",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Start recording",
+          "formatSignature": [],
+          "line": 1014,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "renderRecording",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Start recording",
+          "formatSignature": [],
+          "line": 1062,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Start recording"
+      },
+      "fallbacks": [
+        "Start recording"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__start",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Could not start recording",
+          "formatSignature": [],
+          "line": 1078,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Could not start recording"
+      },
+      "fallbacks": [
+        "Could not start recording"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__start_failed",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Stop recording",
+          "formatSignature": [],
+          "line": 1013,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "renderRecording",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Stop recording"
+      },
+      "fallbacks": [
+        "Stop recording"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__stop",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Unmute to announce recording",
+          "formatSignature": [],
+          "line": 1067,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Unmute to announce recording"
+      },
+      "fallbacks": [
+        "Unmute to announce recording"
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__unmute",
       "origins": [
         "sourceLiteral"
       ],
@@ -24382,7 +24966,7 @@
           "argumentCount": 0,
           "fallback": "Incoming call",
           "formatSignature": [],
-          "line": 105,
+          "line": 118,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/old/SystemMessageCell.swift",
           "surfaces": [
@@ -24446,7 +25030,7 @@
           "argumentCount": 0,
           "fallback": "Missed call",
           "formatSignature": [],
-          "line": 100,
+          "line": 113,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/old/SystemMessageCell.swift",
           "surfaces": [
@@ -24510,7 +25094,7 @@
           "argumentCount": 0,
           "fallback": "Outgoing call",
           "formatSignature": [],
-          "line": 112,
+          "line": 125,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/old/SystemMessageCell.swift",
           "surfaces": [
@@ -24524,7 +25108,7 @@
           "argumentCount": 0,
           "fallback": "Outgoing call",
           "formatSignature": [],
-          "line": 117,
+          "line": 130,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/old/SystemMessageCell.swift",
           "surfaces": [
@@ -25223,6 +25807,20 @@
             "push"
           ],
           "symbol": "string",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Video",
+          "formatSignature": [],
+          "line": 1095,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "configureButtonsStack",
           "typeSafety": "typed"
         },
         {
@@ -31078,6 +31676,20 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
+          "line": 1061,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRecordingPremiumToast",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Cancel",
+          "formatSignature": [],
           "line": 139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatStickerPackSettingsViewController.swift",
@@ -34056,7 +34668,7 @@
               "width": null
             }
           ],
-          "line": 1423,
+          "line": 1434,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -34100,7 +34712,7 @@
           "argumentCount": 0,
           "fallback": "SM session not found",
           "formatSignature": [],
-          "line": 1419,
+          "line": 1430,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -34136,7 +34748,7 @@
           "argumentCount": 0,
           "fallback": "Session resumed",
           "formatSignature": [],
-          "line": 70,
+          "line": 74,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/extensions/AccountConnectBehaviorExtension.swift",
           "surfaces": [
@@ -46922,7 +47534,7 @@
           "argumentCount": 0,
           "fallback": "Calling...",
           "formatSignature": [],
-          "line": 670,
+          "line": 677,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -46936,7 +47548,7 @@
           "argumentCount": 0,
           "fallback": "Calling...",
           "formatSignature": [],
-          "line": 676,
+          "line": 683,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -46950,7 +47562,7 @@
           "argumentCount": 0,
           "fallback": "Calling...",
           "formatSignature": [],
-          "line": 681,
+          "line": 688,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47058,7 +47670,7 @@
           "argumentCount": 0,
           "fallback": "Connecting...",
           "formatSignature": [],
-          "line": 689,
+          "line": 696,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47072,7 +47684,7 @@
           "argumentCount": 0,
           "fallback": "Connecting...",
           "formatSignature": [],
-          "line": 694,
+          "line": 701,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47108,7 +47720,7 @@
           "argumentCount": 0,
           "fallback": "Disconnected",
           "formatSignature": [],
-          "line": 713,
+          "line": 720,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47144,7 +47756,7 @@
           "argumentCount": 0,
           "fallback": "Call ended",
           "formatSignature": [],
-          "line": 729,
+          "line": 736,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -47252,7 +47864,7 @@
           "argumentCount": 0,
           "fallback": "Start call",
           "formatSignature": [],
-          "line": 955,
+          "line": 1131,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -66232,7 +66844,7 @@
           "argumentCount": 0,
           "fallback": "Too many unlock attempts. A local data wipe was started.",
           "formatSignature": [],
-          "line": 1308,
+          "line": 1312,
           "origin": "sourceLiteral",
           "path": "xabber/common/account_manager/AccountManager.swift",
           "surfaces": [
@@ -86375,6 +86987,42 @@
     },
     {
       "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Stop",
+          "formatSignature": [],
+          "line": 1010,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "renderRecording",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Stop"
+      },
+      "fallbacks": [
+        "Stop"
+      ],
+      "formatSignature": [],
+      "key": "stop",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
         "legacy"
       ],
       "callsites": [
@@ -88626,7 +89274,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10485,
+          "line": 10508,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -88640,7 +89288,7 @@
           "argumentCount": 0,
           "fallback": "Unexpected error",
           "formatSignature": [],
-          "line": 10555,
+          "line": 10578,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/ChatViewController.swift",
           "surfaces": [
@@ -88805,7 +89453,7 @@
           "argumentCount": 0,
           "fallback": "Bad gateway: server error (502)",
           "formatSignature": [],
-          "line": 3297,
+          "line": 3456,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -88841,7 +89489,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be encrypted. Please try again.",
           "formatSignature": [],
-          "line": 3139,
+          "line": 3298,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -88855,7 +89503,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be encrypted. Please try again.",
           "formatSignature": [],
-          "line": 3151,
+          "line": 3310,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -88891,7 +89539,7 @@
           "argumentCount": 0,
           "fallback": "File upload failed. Please try again.",
           "formatSignature": [],
-          "line": 3187,
+          "line": 3346,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -88905,7 +89553,7 @@
           "argumentCount": 0,
           "fallback": "File upload failed. Please try again.",
           "formatSignature": [],
-          "line": 3240,
+          "line": 3399,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -88941,7 +89589,7 @@
           "argumentCount": 0,
           "fallback": "File is too large",
           "formatSignature": [],
-          "line": 3296,
+          "line": 3455,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -88977,7 +89625,7 @@
           "argumentCount": 0,
           "fallback": "Incorrect token: unauthorized by server",
           "formatSignature": [],
-          "line": 3294,
+          "line": 3453,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89013,7 +89661,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3113,
+          "line": 3272,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89027,7 +89675,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3163,
+          "line": 3322,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89041,7 +89689,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3261,
+          "line": 3420,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89077,7 +89725,7 @@
           "argumentCount": 0,
           "fallback": "Selected file has unsupported media metadata. Please choose it again.",
           "formatSignature": [],
-          "line": 3083,
+          "line": 3242,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89113,7 +89761,7 @@
           "argumentCount": 0,
           "fallback": "No file attached",
           "formatSignature": [],
-          "line": 3293,
+          "line": 3452,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89149,7 +89797,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3031,
+          "line": 3190,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89163,7 +89811,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3075,
+          "line": 3234,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89177,7 +89825,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3266,
+          "line": 3425,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89213,7 +89861,7 @@
           "argumentCount": 0,
           "fallback": "Quota exceeded",
           "formatSignature": [],
-          "line": 3295,
+          "line": 3454,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89249,7 +89897,7 @@
           "argumentCount": 0,
           "fallback": "Server unavailable",
           "formatSignature": [],
-          "line": 3298,
+          "line": 3457,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89285,7 +89933,7 @@
           "argumentCount": 0,
           "fallback": "Upload finished, but the message could not be updated. Please try again.",
           "formatSignature": [],
-          "line": 3228,
+          "line": 3387,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89321,7 +89969,7 @@
           "argumentCount": 0,
           "fallback": "Undefined upload error",
           "formatSignature": [],
-          "line": 3291,
+          "line": 3450,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89335,7 +89983,7 @@
           "argumentCount": 0,
           "fallback": "Undefined upload error",
           "formatSignature": [],
-          "line": 3299,
+          "line": 3458,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -91693,7 +92341,7 @@
               "width": null
             }
           ],
-          "line": 1115,
+          "line": 1123,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/voip/VoIPManager/VoIPManager.swift",
           "surfaces": [
@@ -92129,7 +92777,7 @@
           "argumentCount": 0,
           "fallback": "Audio file is unavailable",
           "formatSignature": [],
-          "line": 551,
+          "line": 580,
           "origin": "sourceLiteral",
           "path": "xabber/common/audio_manager/VoiceMessagePlaybackCoordinator.swift",
           "surfaces": [
@@ -99034,10 +99682,6 @@
     },
     {
       "classification": "reviewCandidate",
-      "key": "stop"
-    },
-    {
-      "classification": "reviewCandidate",
       "key": "subscription_request_message"
     },
     {
@@ -102575,10 +103219,10 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 1997,
+    "activeKeys": 2013,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3555,
-    "catalogOnlyKeys": 1558,
+    "catalogKeys": 3570,
+    "catalogOnlyKeys": 1557,
     "computedFallbacks": 12,
     "directLookups": 0,
     "domainReservedKeys": 9,

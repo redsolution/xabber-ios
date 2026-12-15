@@ -1869,9 +1869,9 @@ struct RecordingSignal: Equatable {
 
     static func galleryItem(_ item: NSDictionary, gallery: URL) -> Self? {
         let metadata: Any?
-        if let text = item["metadata"] as? String {
-            guard text.utf8.count <= 16384 else { return nil }
-            metadata = try? JSONSerialization.jsonObject(with: Data(text.utf8))
+        if let json = item["metadata"] as? String {
+            guard json.utf8.count <= 16384 else { return nil }
+            metadata = try? JSONSerialization.jsonObject(with: Data(json.utf8))
         } else {
             metadata = item["metadata"]
         }
@@ -1945,7 +1945,8 @@ struct RecordingSignal: Equatable {
         return [owner, node].compactMap { target -> XMPPMessage? in
             guard let target, let jid = XMPPJID(string: target), jid.resource == nil else { return nil }
             let hint = target == owner
-            let message = XMPPMessage(type: hint ? nil : "chat", to: jid, elementID: UUID().uuidString)
+            let stanzaType: String? = hint ? nil : "chat"
+            let message = XMPPMessage(type: stanzaType, to: jid, elementID: UUID().uuidString)
             let payload = DDXMLElement(name: "call-recording", xmlns: Self.namespace)
             for (name, value) in ["sid": sid, "url": url.absoluteString, "file-id": fileID,
                                   "duration": String(duration), "meters": meters] {

@@ -446,7 +446,7 @@ final class CallRecordingWriter {
                         }
                     } catch {
                         DispatchQueue.main.async {
-                            ToastPresenter().presentError(message: "Could not queue recording for upload")
+                            ToastPresenter().presentError(message: L10n.text("calls__recording__queue_failed", fallback: "Could not queue recording for upload"))
                         }
                     }
                 }
@@ -488,6 +488,13 @@ final class CallRecordingCapture {
     private let peer = Input(local: false)
     private let lock = NSLock()
     private var writer: CallRecordingWriter?
+    private var startedAt: TimeInterval?
+
+    var elapsed: TimeInterval? {
+        lock.lock()
+        defer { lock.unlock() }
+        return startedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+    }
     private var muted = false
     let module: RTCDefaultAudioProcessingModule
 
@@ -525,6 +532,7 @@ final class CallRecordingCapture {
         let next = try CallRecordingWriter(upload: upload)
         lock.lock()
         writer = next
+        startedAt = ProcessInfo.processInfo.systemUptime
         lock.unlock()
     }
 
@@ -532,6 +540,7 @@ final class CallRecordingCapture {
         lock.lock()
         let current = writer
         writer = nil
+        startedAt = nil
         lock.unlock()
         guard let current else { return }
         let task = UIApplication.shared.beginBackgroundTask(withName: "Finish call recording")

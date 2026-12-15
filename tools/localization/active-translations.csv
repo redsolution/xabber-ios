@@ -311,7 +311,22 @@ bot_start_subscription_unconfirmed,Subscription not confirmed. Reconnect and tap
 call,Call,Вызов,Appeler,Llamar,اتصال,呼叫
 calls__empty_state__under_construction,Under construction,В разработке,En cours de développement,En desarrollo,قيد التطوير,正在开发
 calls__last_calls__missed_calls_filter,Missed calls filter,Фильтр пропущенных вызовов,Filtre des appels manqués,Filtro de llamadas perdidas,عامل تصفية المكالمات الفائتة,未接来电筛选器
+calls__recording__confirm,Record this call?,Записать звонок?,Enregistrer cet appel ?,¿Grabar esta llamada?,هل تريد تسجيل المكالمة؟,要录制此通话吗？
+calls__recording__failed,Recording failed,Не удалось сохранить запись,Échec de l’enregistrement,Error al grabar,تعذّر التسجيل,录音失败
+calls__recording__gallery,A copy will be uploaded to your gallery without end-to-end encryption.,Копия загрузится в вашу галерею без сквозного шифрования.,Une copie sera envoyée dans votre galerie sans chiffrement de bout en bout.,Se subirá una copia a tu galería sin cifrado de extremo a extremo.,ستُرفع نسخة إلى معرضك دون تشفير من طرف إلى طرف.,副本将上传到你的图库，不使用端到端加密。
+calls__recording__indicator,● REC  %@,● REC  %@,● REC  %@,● REC  %@,● REC  %@,● REC  %@
+calls__recording__local,The recording will stay on this device.,Запись останется на этом устройстве.,L’enregistrement restera sur cet appareil.,La grabación se quedará en este dispositivo.,سيبقى التسجيل على هذا الجهاز.,录音将仅保留在此设备上。
+calls__recording__microphone,Microphone,Микрофон,Micro,Micrófono,الميكروفون,麦克风
+calls__recording__notice,Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.,Оба голоса сохранятся в «Файлах». Собеседник услышит предупреждение о записи. Сначала получите его согласие.,Les deux voix seront enregistrées dans Fichiers. Votre interlocuteur entendra une annonce. Demandez d’abord son accord.,Se guardarán ambas voces en Archivos. La otra persona oirá un aviso de grabación. Pide su consentimiento antes de empezar.,سيُحفظ صوت الطرفين في تطبيق الملفات. سيسمع الطرف الآخر تنبيهًا بالتسجيل. اطلب موافقته أولًا.,双方的声音将保存在“文件”中。对方会听到录音提示。请先征得对方同意。
+calls__recording__position,Recording position,Позиция в записи,Position de lecture,Posición de la grabación,موضع التسجيل,录音播放位置
 calls__recording__premium_required,Call recording requires a Premium subscription.,Запись звонков доступна только с подпиской Premium.,Un abonnement Premium est nécessaire pour enregistrer les appels.,Para grabar llamadas necesitas una suscripción Premium.,يتطلب تسجيل المكالمات اشتراك Premium.,录制通话需要订阅 Premium。
+calls__recording__queue_failed,Could not queue recording for upload,Не удалось добавить запись в очередь загрузки,Impossible de mettre l’enregistrement en attente d’envoi,No se pudo añadir la grabación a la cola de subida,تعذّرت إضافة التسجيل إلى قائمة الرفع,无法将录音加入上传队列
+calls__recording__record,Record,Запись,Enregistrer,Grabar,تسجيل,录音
+calls__recording__speaker,Speaker,Динамик,Haut-parleur,Altavoz,مكبر الصوت,扬声器
+calls__recording__start,Start recording,Начать запись,Démarrer l’enregistrement,Iniciar grabación,بدء التسجيل,开始录音
+calls__recording__start_failed,Could not start recording,Не удалось начать запись,Impossible de démarrer l’enregistrement,No se pudo iniciar la grabación,تعذّر بدء التسجيل,无法开始录音
+calls__recording__stop,Stop recording,Остановить запись,Arrêter l’enregistrement,Detener grabación,إيقاف التسجيل,停止录音
+calls__recording__unmute,Unmute to announce recording,Включите микрофон для предупреждения о записи,Activez le micro pour annoncer l’enregistrement,Activa el micrófono para avisar de la grabación,فعّل الميكروفون للإعلان عن التسجيل,请打开麦克风以播放录音提示
 calls_categories_intro_subtitle,Manage VoIP calls and settings,Управляйте вызовами VoIP и их настройками,Gérez les appels VoIP et leurs paramètres,Gestiona las llamadas VoIP y sus ajustes,إدارة مكالمات VoIP وإعداداتها,管理 VoIP 通话和设置
 calls_empty_add_contact,Add Contact,Добавить контакт,Ajouter un contact,Añadir Contacto,إضافة جهة اتصال,添加联系人
 calls_empty_add_contact_subtitle,Add your first contact before starting a call.,"Добавьте первый контакт, прежде чем совершать вызов.",Ajoutez votre premier contact avant de passer un appel.,Añade tu primer contacto antes de iniciar una llamada.,أضف أول جهة اتصال قبل بدء مكالمة.,发起通话前，请先添加第一个联系人。
@@ -4421,6 +4436,7 @@ square_mask_name,Square,Квадрат,Carré,Cuadrado,مربع,方形
 star_mask_name,Star,Звезда,Étoile,Estrella,نجمة,星形
 status_editor,Set status,Установить статус,Définir le statut,Establecer estado,تحديد الحالة,设置状态
 status_message,Status message,Статус-сообщение,Message de statut,Mensaje de estado,رسالة الحالة,状态消息
+stop,Stop,Стоп,Arrêter,Parar,إيقاف,停止
 stream_was_disconnected_error,Stream was disconnected,Соединение разорвано,Le flux a été déconnecté,Se desconectó el flujo,انقطع تدفق الاتصال,流已断开
 subscription,Subscription,Подписка,Abonnement,Suscripción,الاشتراك,订阅
 subscription_requests__action__add_contact,Add contact,Добавить контакт,Ajouter un contact,Añadir contacto,إضافة جهة اتصال,添加联系人

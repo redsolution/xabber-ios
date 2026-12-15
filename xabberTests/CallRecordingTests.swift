@@ -5,6 +5,50 @@ import Alamofire
 @testable import xabber
 
 final class CallRecordingTests: XCTestCase {
+    @MainActor
+    func testCallScreenRecordingControlAndTimer() throws {
+        let screen = CallScreenViewController()
+        screen.owner = "me@example.org"
+        screen.jid = "peer@example.org"
+        screen.loadViewIfNeeded()
+        screen.view.frame = CGRect(x: 0, y: 0, width: 320, height: 568)
+        screen.viewWillAppear(false)
+        defer { screen.viewDidDisappear(false) }
+        XCTAssertTrue(screen.recordingControls.isHidden)
+        XCTAssertTrue(screen.recordingIndicator.isHidden)
+
+        screen.renderRecording(connected: true, elapsed: nil)
+        screen.view.layoutIfNeeded()
+        XCTAssertTrue(screen.buttonsStack.arrangedSubviews.last === screen.recordingControls)
+        XCTAssertFalse(screen.recordingControls.isHidden)
+        XCTAssertTrue(screen.recordingControls.arrangedSubviews.first === screen.recordingButton)
+        XCTAssertEqual(screen.bottomStack.axis, .vertical)
+        XCTAssertFalse(screen.recordingButton.isSelected)
+        XCTAssertEqual(screen.recordingButton.accessibilityIdentifier, "call.recording.toggle")
+        let frame = screen.recordingButton.convert(screen.recordingButton.bounds, to: screen.view)
+        XCTAssertGreaterThanOrEqual(frame.width, 44)
+        XCTAssertLessThanOrEqual(frame.maxX, 320)
+        XCTAssertFalse(frame.intersects(screen.endCallButton.convert(screen.endCallButton.bounds, to: screen.view)))
+
+        screen.renderRecording(connected: true, elapsed: 16)
+        XCTAssertTrue(screen.recordingButton.isSelected)
+        XCTAssertFalse(screen.recordingIndicator.isHidden)
+        XCTAssertTrue(try XCTUnwrap(screen.recordingIndicator.text).contains("00:16"))
+        screen.view.frame = CGRect(x: 0, y: 0, width: 568, height: 320)
+        screen.view.setNeedsLayout()
+        screen.view.layoutIfNeeded()
+        XCTAssertEqual(screen.bottomStack.axis, .horizontal)
+        XCTAssertFalse(screen.recordingIndicator.isHidden)
+        XCTAssertLessThanOrEqual(screen.endCallButton.convert(screen.endCallButton.bounds, to: screen.view).maxX, 568)
+        screen.renderRecording(connected: true, elapsed: 3661)
+        XCTAssertTrue(try XCTUnwrap(screen.recordingIndicator.text).contains("01:01:01"))
+        screen.renderRecording(connected: true, elapsed: nil)
+        XCTAssertTrue(screen.recordingIndicator.isHidden)
+        XCTAssertFalse(screen.recordingButton.isSelected)
+        screen.renderRecording(connected: false, elapsed: nil)
+        XCTAssertTrue(screen.recordingControls.isHidden)
+    }
+
     private let owner = "me@example.org"
     private let node = "notify.example.org"
     private let gallery = URL(string: "https://gallery.example.org/")!
