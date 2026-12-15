@@ -1013,6 +1013,8 @@ class CallScreenViewController: BaseViewController {
             : L10n.text("calls__recording__start", fallback: "Start recording")
     }
 
+    private weak var recordingHint: RecordingSettingsViewController?
+
     private func showRecordingPremiumToast() {
         view.makeToast(L10n.text("calls__recording__premium_required",
                                  fallback: "Call recording requires a Premium subscription."))
@@ -1044,38 +1046,44 @@ class CallScreenViewController: BaseViewController {
             return
         }
         let job = CallRecordingUpload.forCall(owner: call.owner, sid: call.callId, peer: call.jid, outgoing: call.outgoing)
-        let destination = !job.gallery.isEmpty
-            ? L10n.text("calls__recording__gallery", fallback: "A copy will be uploaded to your gallery without end-to-end encryption.")
-            : L10n.text("calls__recording__local", fallback: "The recording will stay on this device.")
-        let announce = client.recording.willAnnounce(owner: call.owner)
-        let notice = announce
-            ? L10n.text("calls__recording__notice", fallback: "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.")
-            : L10n.text("calls__recording__silent", fallback: "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording.")
-        let alert = UIAlertController(
-            title: L10n.text("calls__recording__confirm", fallback: "Record this call?"),
-            message: [notice, destination].joined(separator: "\n\n"),
-            preferredStyle: .actionSheet)
-        alert.popoverPresentationController?.sourceView = recordingButton
-        alert.popoverPresentationController?.sourceRect = recordingButton.bounds
-        alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
-        let start = L10n.text("calls__recording__start", fallback: "Start recording")
-        alert.addAction(UIAlertAction(title: start, style: .default) { [weak self, weak client] _ in
-            guard let self, let client, manager.webRTC === client,
-                  manager.currentCall === call, call.state == .connected else { return }
+        let preferences = RecordingPreferences(owner: call.owner)
+        let start: (Bool) -> Bool = { [weak self, weak client, weak call] announce in
+            guard let self, let client, let call, manager.webRTC === client,
+                  manager.currentCall === call, call.state == .connected,
+                  !client.recording.active else { return false }
             guard !announce || self.micEnabled.value else {
                 ToastPresenter().presentError(message: L10n.text("calls__recording__unmute", fallback: "Unmute to announce recording"))
-                return
+                return false
             }
             do {
-                try client.recording.start(upload: job)
+                try client.recording.start(upload: job, announce: announce)
                 self.refreshRecordingButton()
+                return true
             } catch CallRecordingCapture.StartError.premiumRequired {
                 self.showRecordingPremiumToast()
             } catch {
                 ToastPresenter().presentError(message: L10n.text("calls__recording__start_failed", fallback: "Could not start recording"))
             }
-        })
-        present(alert, animated: true)
+            return false
+        }
+        guard preferences.needsHint else {
+            _ = start(client.recording.willAnnounce(owner: call.owner))
+            return
+        }
+        guard presentedViewController == nil else { return }
+        let destination = !job.gallery.isEmpty
+            ? L10n.text("calls__recording__gallery", fallback: "A copy will be uploaded to your gallery without end-to-end encryption.")
+            : L10n.text("calls__recording__local", fallback: "The recording will stay on this device.")
+        let hint = RecordingSettingsViewController(preferences: preferences, destination: destination, start: start)
+        let navigation = UINavigationController(rootViewController: hint)
+        navigation.modalPresentationStyle = .formSheet
+        navigation.preferredContentSize = CGSize(width: 440, height: 420)
+        if let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        recordingHint = hint
+        present(navigation, animated: true)
     }
     #endif
 
@@ -1426,10 +1434,29 @@ extension CallScreenViewController: VoIPCallManagerDelegate {
     }
     
     func didChangeState(to state: VoIPCall.State) {
+        #if DEBUG
+        if state == .ended || state == .disconnected, let hint = recordingHint {
+            hint.invalidateRecording()
+            // The session may dismiss the whole call in the same turn.
+            DispatchQueue.main.async { [weak self, weak hint] in
+                guard let self, let hint, !self.isBeingDismissed,
+                      self.presentedViewController === hint.navigationController else { return }
+                hint.dismiss(animated: true)
+            }
+        }
+        #endif
         callState.accept(state)
     }
     
     func shouldDismiss() {
+        #if DEBUG
+        if let hint = recordingHint, presentedViewController === hint.navigationController,
+           let presenter = presentingViewController {
+            hint.invalidateRecording()
+            presenter.dismiss(animated: true)
+            return
+        }
+        #endif
         self.dismiss(animated: true, completion: nil)
     }
     

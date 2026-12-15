@@ -22433,6 +22433,48 @@
         }
       }
     },
+    "calls__recording__responsibility": {
+      "comment": "First recording consent reminder.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "أنت مسؤول عن الالتزام بالقوانين المحلية المتعلقة بتسجيل المكالمات."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You are responsible for following local laws on call recording."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Es tu responsabilidad cumplir la normativa local sobre la grabación de llamadas."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vous êtes responsable du respect des lois locales sur l’enregistrement des appels."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы отвечаете за соблюдение местных законов о записи звонков."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您有责任遵守当地有关通话录音的法律。"
+          }
+        }
+      }
+    },
     "calls__recording__silent": {
       "comment": "Call recording privacy and consent settings.",
       "extractionState": "manual",

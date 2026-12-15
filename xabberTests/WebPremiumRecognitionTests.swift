@@ -23,6 +23,65 @@ final class WebPremiumRecognitionTests: XCTestCase {
     }
 
     #if DEBUG
+    func testFirstRecordingStartsOnceWithChosenNoticeAndPersistsBothOptions() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let config = CommonConfigManager.shared
+        let previous = config.config
+        defer { config.config = previous }
+        config.config.premium_features = []
+        let preferences = RecordingPreferences(owner: owner, defaults: defaults)
+        XCTAssertTrue(preferences.needsHint)
+        var requests: [Bool] = []
+        let hint = RecordingSettingsViewController(preferences: preferences, destination: "Gallery") { announce in
+            requests.append(announce)
+            return true
+        }
+        hint.loadViewIfNeeded()
+        for section in 0...1 {
+            let cell = hint.tableView(hint.tableView, cellForRowAt: IndexPath(row: 0, section: section))
+            let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
+            toggle.isOn = true
+            toggle.sendActions(for: .valueChanged)
+        }
+        XCTAssertFalse(preferences.automatic)
+        XCTAssertFalse(preferences.announce)
+        XCTAssertTrue(requests.isEmpty)
+        hint.confirmRecording()
+        hint.confirmRecording()
+        XCTAssertEqual(requests, [true])
+        let reopened = RecordingPreferences(owner: owner, defaults: defaults)
+        XCTAssertTrue(reopened.automatic)
+        XCTAssertTrue(reopened.announce)
+        XCTAssertFalse(reopened.needsHint)
+        XCTAssertTrue(RecordingPreferences(owner: "other", defaults: defaults).needsHint)
+    }
+
+    func testCancelledOrFailedHintDoesNotStartLaterOrSuppressNextPrompt() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = RecordingPreferences(owner: owner, defaults: defaults)
+        let cancelled = RecordingSettingsViewController(preferences: prefs, destination: "Local") { _ in
+            XCTFail("Cancelled call must not start")
+            return true
+        }
+        cancelled.cancelRecording()
+        cancelled.confirmRecording()
+        let failed = RecordingSettingsViewController(preferences: prefs, destination: "Local") { _ in false }
+        failed.confirmRecording()
+        XCTAssertTrue(prefs.needsHint)
+        let accepted = RecordingSettingsViewController(preferences: prefs, destination: "Local") { announce in
+            XCTAssertFalse(announce)
+            return true
+        }
+        accepted.confirmRecording()
+        XCTAssertFalse(prefs.needsHint)
+        XCTAssertFalse(prefs.automatic)
+        XCTAssertFalse(prefs.announce)
+    }
+
     func testRecordingPrivacyRoutesAccountToConfiguredFeatureOnlyWhenRequired() throws {
         let manager = CommonConfigManager.shared
         let previous = manager.config
@@ -72,6 +131,7 @@ final class WebPremiumRecognitionTests: XCTestCase {
             toggle.isOn = true
             toggle.sendActions(for: .valueChanged)
             XCTAssertTrue(preferences.automatic)
+            XCTAssertFalse(preferences.needsHint)
             XCTAssertEqual(preferences.announce, section == 1)
         }
         XCTAssertTrue(RecordingPreferences(owner: owner, defaults: defaults).announce)

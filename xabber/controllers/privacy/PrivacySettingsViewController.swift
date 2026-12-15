@@ -386,10 +386,49 @@ final class RecordingSettingsViewController: UITableViewController {
     }
     private let preferences: RecordingPreferences
 
-    init(preferences: RecordingPreferences) {
+    private let destination: String?
+    private var start: ((Bool) -> Bool)?
+    private var automaticChoice: Bool
+    private var announcementChoice: Bool
+
+    init(preferences: RecordingPreferences, destination: String? = nil, start: ((Bool) -> Bool)? = nil) {
         self.preferences = preferences
+        self.destination = destination
+        self.start = start
+        automaticChoice = preferences.automatic
+        announcementChoice = preferences.announce
         super.init(style: .insetGrouped)
         title = Self.sectionTitle
+        if destination != nil {
+            navigationItem.largeTitleDisplayMode = .never
+            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel,
+                target: self, action: #selector(cancelRecording))
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: L10n.text("calls__recording__record", fallback: "Record"), style: .done,
+                target: self, action: #selector(confirmRecording))
+            navigationItem.leftBarButtonItem?.accessibilityIdentifier = "callRecording.hint.cancel"
+            navigationItem.rightBarButtonItem?.accessibilityIdentifier = "callRecording.hint.start"
+            navigationItem.rightBarButtonItem?.accessibilityLabel = L10n.text("calls__recording__start", fallback: "Start recording")
+        }
+    }
+
+    func invalidateRecording() {
+        start = nil
+    }
+
+    @objc func cancelRecording() {
+        invalidateRecording()
+        dismiss(animated: true)
+    }
+
+    @objc func confirmRecording() {
+        guard let start else { return }
+        self.start = nil
+        if start(announcementChoice) {
+            preferences.automatic = automaticChoice
+            preferences.announce = announcementChoice
+        }
+        dismiss(animated: true)
     }
 
     required init?(coder: NSCoder) { fatalError("Programmatic view") }
@@ -406,7 +445,7 @@ final class RecordingSettingsViewController: UITableViewController {
         let toggle = UISwitch()
         toggle.accessibilityLabel = label
         toggle.accessibilityIdentifier = automatic ? "callRecording.automatic" : "callRecording.announce"
-        toggle.isOn = automatic ? preferences.automatic : preferences.announce
+        toggle.isOn = automatic ? automaticChoice : announcementChoice
         toggle.addAction(UIAction { [weak self, weak toggle] _ in
             guard let self, let toggle else { return }
             if toggle.isOn && !CallRecordingCapture.canStart(owner: self.preferences.owner) {
@@ -414,8 +453,14 @@ final class RecordingSettingsViewController: UITableViewController {
                 self.view.makeToast(L10n.text("calls__recording__premium_required", fallback: "Call recording requires a Premium subscription."))
                 return
             }
-            if automatic { self.preferences.automatic = toggle.isOn }
-            else { self.preferences.announce = toggle.isOn }
+            if automatic { self.automaticChoice = toggle.isOn }
+            else { self.announcementChoice = toggle.isOn }
+            if self.destination == nil {
+                if automatic { self.preferences.automatic = toggle.isOn }
+                else { self.preferences.announce = toggle.isOn }
+            } else if !automatic {
+                self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+            }
         }, for: .valueChanged)
         cell.textLabel?.numberOfLines = 0
         cell.textLabel?.text = label
@@ -424,8 +469,24 @@ final class RecordingSettingsViewController: UITableViewController {
         return cell
     }
 
+    private var notice: String {
+        announcementChoice
+            ? L10n.text("calls__recording__notice", fallback: "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.")
+            : L10n.text("calls__recording__silent", fallback: "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording.")
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        guard destination != nil, section == 0 else { return nil }
+        return L10n.text("calls__recording__confirm", fallback: "Record this call?")
+    }
+
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        section == 0
+        if let destination {
+            if section == 0 { return destination }
+            let warning = L10n.text("calls__recording__responsibility", fallback: "You are responsible for following local laws on call recording.")
+            return [notice, warning].joined(separator: "\n\n")
+        }
+        return section == 0
             ? L10n.text("calls__recording__automatic_help", fallback: "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording.")
             : L10n.text("calls__recording__announce_help", fallback: "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute.")
     }

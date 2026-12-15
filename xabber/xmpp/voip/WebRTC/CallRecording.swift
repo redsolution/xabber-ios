@@ -219,13 +219,21 @@ struct RecordingPreferences {
     }
 
     private var prefix: String { "callRecording." + owner.sha256Data.hexEncodedString() + "." }
+    // Previously enabled settings already represent an informed choice on this device.
+    var needsHint: Bool { !defaults.bool(forKey: prefix + "hintSeen") && !automatic && !announce }
+
+    private func update(_ value: Bool, key: String) {
+        defaults.set(value, forKey: prefix + key)
+        defaults.set(true, forKey: prefix + "hintSeen")
+    }
+
     var automatic: Bool {
         get { defaults.bool(forKey: prefix + "automatic") }
-        nonmutating set { defaults.set(newValue, forKey: prefix + "automatic") }
+        nonmutating set { update(newValue, key: "automatic") }
     }
     var announce: Bool {
         get { defaults.bool(forKey: prefix + "announce") }
-        nonmutating set { defaults.set(newValue, forKey: prefix + "announce") }
+        nonmutating set { update(newValue, key: "announce") }
     }
     var shouldAutoStart: Bool { automatic && CallRecordingCapture.canStart(owner: owner) }
 }
@@ -564,10 +572,10 @@ final class CallRecordingCapture {
         !announcementStarted && RecordingPreferences(owner: owner).announce
     }
 
-    func start(upload: CallRecordingUpload) throws {
+    func start(upload: CallRecordingUpload, announce requestedNotice: Bool? = nil) throws {
         guard !active else { return }
         guard Self.canStart(owner: upload.owner) else { throw StartError.premiumRequired }
-        let announce = willAnnounce(owner: upload.owner)
+        let announce = !announcementStarted && (requestedNotice ?? RecordingPreferences(owner: upload.owner).announce)
         let next = try CallRecordingWriter(upload: upload, announce: announce)
         if announce { announcementStarted = true }
         lock.lock()

@@ -13233,7 +13233,7 @@
           "argumentCount": 0,
           "fallback": "Announce recording to the other party",
           "formatSignature": [],
-          "line": 405,
+          "line": 444,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13269,7 +13269,7 @@
           "argumentCount": 0,
           "fallback": "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute.",
           "formatSignature": [],
-          "line": 430,
+          "line": 491,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13305,7 +13305,7 @@
           "argumentCount": 0,
           "fallback": "Record all calls automatically",
           "formatSignature": [],
-          "line": 404,
+          "line": 443,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13341,7 +13341,7 @@
           "argumentCount": 0,
           "fallback": "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording.",
           "formatSignature": [],
-          "line": 429,
+          "line": 490,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13377,13 +13377,13 @@
           "argumentCount": 0,
           "fallback": "Record this call?",
           "formatSignature": [],
-          "line": 1055,
+          "line": 480,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "showRecordingPremiumToast",
+          "symbol": "tableView",
           "typeSafety": "typed"
         }
       ],
@@ -13413,7 +13413,7 @@
           "argumentCount": 0,
           "fallback": "Recording failed",
           "formatSignature": [],
-          "line": 1032,
+          "line": 1034,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13463,7 +13463,7 @@
           "argumentCount": 0,
           "fallback": "A copy will be uploaded to your gallery without end-to-end encryption.",
           "formatSignature": [],
-          "line": 1048,
+          "line": 1075,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13551,7 +13551,7 @@
           "argumentCount": 0,
           "fallback": "The recording will stay on this device.",
           "formatSignature": [],
-          "line": 1049,
+          "line": 1076,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13587,7 +13587,7 @@
           "argumentCount": 0,
           "fallback": "Microphone",
           "formatSignature": [],
-          "line": 1094,
+          "line": 1102,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13623,13 +13623,13 @@
           "argumentCount": 0,
           "fallback": "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.",
           "formatSignature": [],
-          "line": 1052,
+          "line": 474,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "showRecordingPremiumToast",
+          "symbol": "tableView",
           "typeSafety": "typed"
         }
       ],
@@ -13731,7 +13731,7 @@
           "argumentCount": 0,
           "fallback": "Call recording requires a Premium subscription.",
           "formatSignature": [],
-          "line": 1017,
+          "line": 1019,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13759,7 +13759,7 @@
           "argumentCount": 0,
           "fallback": "Call recording requires a Premium subscription.",
           "formatSignature": [],
-          "line": 414,
+          "line": 453,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13795,7 +13795,7 @@
           "argumentCount": 0,
           "fallback": "Could not queue recording for upload",
           "formatSignature": [],
-          "line": 481,
+          "line": 489,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/voip/WebRTC/CallRecording.swift",
           "surfaces": [
@@ -13839,6 +13839,20 @@
           ],
           "symbol": "renderRecording",
           "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Record",
+          "formatSignature": [],
+          "line": 407,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "init",
+          "typeSafety": "typed"
         }
       ],
       "english": {
@@ -13865,15 +13879,51 @@
         {
           "api": "text",
           "argumentCount": 0,
-          "fallback": "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording.",
+          "fallback": "You are responsible for following local laws on call recording.",
           "formatSignature": [],
-          "line": 1053,
+          "line": 486,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "showRecordingPremiumToast",
+          "symbol": "tableView",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "You are responsible for following local laws on call recording."
+      },
+      "fallbacks": [
+        "You are responsible for following local laws on call recording."
+      ],
+      "formatSignature": [],
+      "key": "calls__recording__responsibility",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording.",
+          "formatSignature": [],
+          "line": 475,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "tableView",
           "typeSafety": "typed"
         }
       ],
@@ -13903,7 +13953,7 @@
           "argumentCount": 0,
           "fallback": "Speaker",
           "formatSignature": [],
-          "line": 1093,
+          "line": 1101,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -13953,13 +14003,13 @@
           "argumentCount": 0,
           "fallback": "Start recording",
           "formatSignature": [],
-          "line": 1061,
+          "line": 411,
           "origin": "sourceLiteral",
-          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
+          "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "showRecordingPremiumToast",
+          "symbol": "init",
           "typeSafety": "typed"
         }
       ],
@@ -13989,7 +14039,7 @@
           "argumentCount": 0,
           "fallback": "Could not start recording",
           "formatSignature": [],
-          "line": 1075,
+          "line": 1065,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -14111,7 +14161,7 @@
           "argumentCount": 0,
           "fallback": "Unmute to announce recording",
           "formatSignature": [],
-          "line": 1066,
+          "line": 1055,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -26122,7 +26172,7 @@
           "argumentCount": 0,
           "fallback": "Video",
           "formatSignature": [],
-          "line": 1092,
+          "line": 1100,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -31925,20 +31975,6 @@
             "app"
           ],
           "symbol": "present",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Cancel",
-          "formatSignature": [],
-          "line": 1060,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "showRecordingPremiumToast",
           "typeSafety": "typed"
         },
         {
@@ -48120,7 +48156,7 @@
           "argumentCount": 0,
           "fallback": "Start call",
           "formatSignature": [],
-          "line": 1128,
+          "line": 1136,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/calls/call/CallScreenViewController.swift",
           "surfaces": [
@@ -103479,9 +103515,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 2019,
+    "activeKeys": 2020,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3577,
+    "catalogKeys": 3578,
     "catalogOnlyKeys": 1558,
     "computedFallbacks": 12,
     "directLookups": 0,
