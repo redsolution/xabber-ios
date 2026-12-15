@@ -1094,11 +1094,7 @@ extension Account: XMPPStreamDelegate {
                 if self.chatMarkers.read(withMessage: message) {
                     return
                 }
-                if VoIPManager.shared.onReceiveMessage(
-                    message, owner: self.jid, archivedDate: nil, runtime: true,
-                    allowLiveProposal: context == .live && sender === self.xmppStream &&
-                        sender.isAuthenticated && sender.myJID?.bare == self.jid
-                ) {
+                if VoIPManager.shared.onReceiveMessage(message, owner: self.jid, archivedDate: nil, runtime: true) {
                     return
                 }
                 if self.deliveryReceipts.read(withMessage: message) {

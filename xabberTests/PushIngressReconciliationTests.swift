@@ -276,22 +276,23 @@ final class PushIngressReconciliationTests: XCTestCase {
     }
 
     @MainActor
-    func testLiveProposalWithoutPushStartsOnceAndMergesLaterPush() throws {
+    func testOnlyPushKitStartsCallEvenWhenLiveProposalArrivesFirst() throws {
         let manager = IncomingManager()
         let message = try liveProposal()
-        for _ in 0..<2 {
-            XCTAssertTrue(manager.onReceiveMessage(message, owner: owner, archivedDate: nil, runtime: true, allowLiveProposal: true))
-        }
-        let call = try XCTUnwrap(manager.currentCall)
-        XCTAssertEqual(manager.reports.count, 1)
-        XCTAssertEqual(manager.currentSession?.phase, .awaitingConfirmation)
+        XCTAssertTrue(manager.onReceiveMessage(message, owner: owner, archivedDate: nil, runtime: true))
+        XCTAssertNil(manager.currentCall)
+        XCTAssertNil(manager.currentSession)
+        XCTAssertTrue(manager.reports.isEmpty)
+
         var completed = 0
         manager.receiveCall(payload: try proposal()) { completed += 1 }
-        XCTAssertEqual(manager.reports.map { $0.0 }, [call.callUUID, call.callUUID])
-        manager.reports.last?.1(NSError(domain: "duplicate", code: 1))
-        XCTAssertEqual(completed, 1)
+        let call = try XCTUnwrap(manager.currentCall)
+        XCTAssertEqual(manager.currentSession?.phase, .awaitingConfirmation)
+        XCTAssertTrue(manager.onReceiveMessage(message, owner: owner, archivedDate: nil, runtime: true))
         XCTAssertTrue(manager.currentCall === call)
+        XCTAssertEqual(manager.reports.map { $0.0 }, [call.callUUID])
         manager.reports.first?.1(NSError(domain: "cancelled", code: 1))
+        XCTAssertEqual(completed, 1)
     }
 
     @MainActor
@@ -299,10 +300,10 @@ final class PushIngressReconciliationTests: XCTestCase {
         let manager = IncomingManager()
         let message = try liveProposal()
         _ = manager.onReceiveMessage(message, owner: owner, archivedDate: nil, runtime: true, outgoing: true)
-        _ = manager.onReceiveMessage(message, owner: owner, archivedDate: Date(), runtime: true, allowLiveProposal: true)
-        _ = manager.onReceiveMessage(message, owner: "other@example.invalid", archivedDate: nil, runtime: true, allowLiveProposal: true)
+        _ = manager.onReceiveMessage(message, owner: owner, archivedDate: Date(), runtime: true)
+        _ = manager.onReceiveMessage(message, owner: "other@example.invalid", archivedDate: nil, runtime: true)
         let delayed = try liveProposal(extra: "<delay xmlns='urn:xmpp:delay' stamp='2025-01-01T00:00:00Z'/>")
-        _ = manager.onReceiveMessage(delayed, owner: owner, archivedDate: nil, runtime: true, allowLiveProposal: true)
+        _ = manager.onReceiveMessage(delayed, owner: owner, archivedDate: nil, runtime: true)
         XCTAssertNil(manager.currentSession)
         XCTAssertTrue(manager.reports.isEmpty)
     }

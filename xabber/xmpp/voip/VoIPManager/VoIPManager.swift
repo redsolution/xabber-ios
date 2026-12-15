@@ -997,12 +997,7 @@ class VoIPManager: NSObject {
             return
         }
 
-        handleProposal(decrypted, owner: credentials.jid, peer: peer, callId: callId, pushCompletion: completion)
-    }
-
-    private func handleProposal(_ message: DDXMLElement, owner: String, peer: XMPPJID,
-                                callId: String, pushCompletion: (() -> Void)?) {
-        let completion = pushCompletion ?? {}
+        let owner = credentials.jid
         let keyID = IncomingID(owner: owner, peer: peer.bare, sid: callId)
         let incoming = Self.callUpdate()
         incoming.localizedCallerName = peer.bare
@@ -1012,7 +1007,6 @@ class VoIPManager: NSObject {
            XMPPJID(string: active.jid)?.bare == peer.bare {
             // Every VoIP push needs a report. A duplicate UUID must not create
             // another session, restart timers or fail the original call.
-            guard pushCompletion != nil else { return }
             reportPush(uuid: active.callUUID, update: update ?? incoming, completion: completion) { _ in }
             return
         }
@@ -1020,7 +1014,6 @@ class VoIPManager: NSObject {
         let now = ProcessInfo.processInfo.systemUptime
         recentIncoming = recentIncoming.filter { now - $0.value.time < 60 }
         if let previous = recentIncoming[keyID] {
-            guard pushCompletion != nil else { return }
             reportPush(uuid: previous.uuid, update: incoming, completion: completion) { [weak self] reported in
                 if reported {
                     self?.provider.reportCall(with: previous.uuid, endedAt: Date(), reason: .remoteEnded)
@@ -1047,7 +1040,7 @@ class VoIPManager: NSObject {
                                       outgoing: false, phase: .awaitingConfirmation)
         currentCall = call
         call.delegate = self
-        let stanzaID = message.elements(forName: "stanza-id")
+        let stanzaID = decrypted.elements(forName: "stanza-id")
             .first { $0.attributeStringValue(forName: "by") == owner }?.attributeStringValue(forName: "id")
         reportPush(uuid: uuid, update: incoming, completion: completion) { [weak self] reported in
             guard let self else { return }
@@ -1218,14 +1211,18 @@ class VoIPManager: NSObject {
    
     public final func onReceiveMessage(_ message: DDXMLElement, owner: String, archivedDate: Date?,
                                        commitTransaction: Bool = true, runtime: Bool = false, outgoing: Bool = false,
-                                       realm activeRealm: Realm? = nil, allowLiveProposal: Bool = false) -> Bool {
+                                       realm activeRealm: Realm? = nil) -> Bool {
+        // Only PushKit starts incoming calls. Keep archived proposals for history.
+        if runtime, message.element(forName: "propose", xmlns: VoIPCall.namespace) != nil {
+            return true
+        }
         // Account streams deliver on their own queues. Keep live call mutation
         // on main and never move the caller's Realm transaction across queues.
         if runtime, !Thread.isMainThread, Self.isVoIPMessage(message) {
             guard let copy = message.copy() as? DDXMLElement else { return false }
             DispatchQueue.main.async {
                 _ = self.onReceiveMessage(copy, owner: owner, archivedDate: archivedDate,
-                                          runtime: true, outgoing: outgoing, allowLiveProposal: allowLiveProposal)
+                                          runtime: true, outgoing: outgoing)
             }
             return true
         }
@@ -1236,21 +1233,6 @@ class VoIPManager: NSObject {
                       let toJidUnwr = message.attributeStringValue(forName: "to"),
                       let toJid = XMPPJID(string: toJidUnwr)?.bare else {
                     return false
-                }
-               
-                if runtime {
-                    // Only the authenticated primary stream may supplement PushKit.
-                    // Archive replay, forwarded copies and offline delivery must never ring.
-                    guard allowLiveProposal, !outgoing, archivedDate == nil, toJid == owner, fromJid != owner,
-                          let peer = XMPPJID(string: fromJidUnwr), peer.isFull,
-                          [nil, "chat", "normal"].contains(message.attributeStringValue(forName: "type")),
-                          message.element(forName: "delay", xmlns: "urn:xmpp:delay") == nil,
-                          message.element(forName: "x", xmlns: "jabber:x:delay") == nil,
-                          case .call? = PushPayloadXML.classify(message),
-                          let sid = message.element(forName: "propose", xmlns: VoIPCall.namespace)?
-                            .attributeStringValue(forName: "id") else { return true }
-                    handleProposal(message, owner: owner, peer: peer, callId: sid, pushCompletion: nil)
-                    return true
                 }
                
                 let instance = MessageStorageItem()
