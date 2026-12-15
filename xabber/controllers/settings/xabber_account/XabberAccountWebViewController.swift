@@ -45,8 +45,13 @@ class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDele
         case .screenLock, .callRecording:
             guard var cabinet = URLComponents(string: config.xabber_account_url),
                   XabberAccountCabinetOrigin(url: cabinet.url) != nil else { return nil }
-            if !cabinet.percentEncodedPath.hasSuffix("/") { cabinet.percentEncodedPath += "/" }
-            cabinet.fragment = destination == .callRecording ? config.callRecordingFeaturePath : "/feature/screen-lock/"
+            if destination == .callRecording {
+                cabinet.path = config.callRecordingFeaturePath
+                cabinet.fragment = nil
+            } else {
+                if !cabinet.percentEncodedPath.hasSuffix("/") { cabinet.percentEncodedPath += "/" }
+                cabinet.fragment = "/feature/screen-lock/"
+            }
             return cabinet.url?.appendingXabberAccountPlatform()
         }
     }

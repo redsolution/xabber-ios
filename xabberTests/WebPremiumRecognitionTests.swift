@@ -98,11 +98,15 @@ final class WebPremiumRecognitionTests: XCTestCase {
         let cabinet = try XCTUnwrap(privacy.recordingDestination(owner: owner) as? XabberAccountWebViewController)
         XCTAssertEqual(cabinet.owner, owner)
         XCTAssertEqual(cabinet.initialURL?.absoluteString,
-                       "https://account.example.test:8443/cabinet/?theme=dark&platform=ios#/feature/call-recording/")
+                       "https://account.example.test:8443/feature/call-recording/?theme=dark&platform=ios")
         manager.config.xabber_account_call_recording_path = "/feature/custom/"
-        XCTAssertEqual(cabinet.initialURL?.fragment, "/feature/custom/")
+        XCTAssertEqual(cabinet.initialURL?.absoluteString,
+                       "https://account.example.test:8443/feature/custom/?theme=dark&platform=ios")
+        manager.config.xabber_account_url = "https://testrun.xabber.com:8084/#/storage/"
         manager.config.xabber_account_call_recording_path = "//foreign.example"
-        XCTAssertEqual(cabinet.initialURL?.fragment, "/feature/call-recording/")
+        XCTAssertEqual(cabinet.initialURL?.absoluteString,
+                       "https://testrun.xabber.com:8084/feature/call-recording/?platform=ios")
+        XCTAssertNil(cabinet.initialURL?.fragment)
         XCTAssertEqual(SubscribtionsManager.shared.reconcileAccountProductsRefresh([plan(id: "premium")], for: owner), true)
         XCTAssertTrue(privacy.recordingDestination(owner: owner) is RecordingSettingsViewController)
         XCTAssertTrue(privacy.recordingDestination(owner: "other@example.invalid") is XabberAccountWebViewController)
