@@ -4,9 +4,8 @@ import RealmSwift
 
 final class ChatArchiveEnginePresentationTests: XCTestCase {
     @MainActor
-    func testScrollDownVisibilityChangesBeforeScrollingStops() {
-        let controller = ChatViewController()
-        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 500))
+    func testScrollDownVisibilityChangesBeforeScrollingStops() throws {
+        let controller = try controllerWithCommittedMessage()
         let collection = controller.messagesCollectionView
         collection.frame = controller.view.bounds
         collection.contentSize = CGSize(width: 390, height: 2_000)
@@ -20,7 +19,29 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertFalse(controller.shouldShowScrollDownButton.value)
     }
 
-    func testOnlyKnownDirtyLatestOpeningCanShowFullSkeleton() {
+    func testOpeningRequiresOnlyMissingVisibleContext() {
+        XCTAssertEqual(ChatOpeningWindowPolicy.missingSide(before: 100, after: 140,
+            height: 600, reachesStart: false, reachesEnd: true, alignment: .top), .older)
+        XCTAssertNil(ChatOpeningWindowPolicy.missingSide(before: 100, after: 140,
+            height: 600, reachesStart: true, reachesEnd: true, alignment: .top))
+        XCTAssertNil(ChatOpeningWindowPolicy.missingSide(before: 0, after: 700,
+            height: 600, reachesStart: false, reachesEnd: false, alignment: .top))
+        XCTAssertEqual(ChatOpeningWindowPolicy.missingSide(before: 700, after: 140,
+            height: 600, reachesStart: true, reachesEnd: false, alignment: .top), .newer)
+    }
+
+    func testUnverifiedOpeningIncludesFirstUnreadExactAndContextGaps() throws {
+        let cursor = try XCTUnwrap(ArchiveCursor(rawValue: "opaque:α"))
+        for target in [ArchiveWindowLocator.firstUnread(after: cursor), .archiveID(cursor), .latest] {
+            let state = ArchiveWindowState.skeleton(reason: .boundaryGap, target: target)
+            XCTAssertTrue(ChatArchiveWindowPresentationPolicy.shouldPresentOpeningSkeleton(
+                state: state, hasDirtyLatest: false, isAlreadyPresenting: false, isSuppressed: false))
+            XCTAssertFalse(ChatArchiveWindowPresentationPolicy.shouldPresentOpeningSkeleton(
+                state: state, hasDirtyLatest: true, isAlreadyPresenting: true, isSuppressed: true))
+        }
+    }
+
+    func testOpeningSkeletonRequiresPendingWindowOrDirtyLatest() {
         let opening = ArchiveWindowState.skeleton(reason: .opening, target: .latest)
         func shows(_ state: ArchiveWindowState, dirty: Bool = true,
                    alreadyPresenting: Bool = false, suppressed: Bool = false) -> Bool {
@@ -36,7 +57,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertFalse(shows(.skeleton(reason: .loadingTarget, target: .latest)))
         XCTAssertFalse(shows(.skeleton(reason: .offline, target: .latest)))
         XCTAssertTrue(shows(.skeleton(reason: .offline, target: .latest), alreadyPresenting: true))
-        XCTAssertFalse(shows(.skeleton(reason: .boundaryGap, target: .latest)))
+        XCTAssertTrue(shows(.skeleton(reason: .boundaryGap, target: .latest)))
         let terminal = ArchiveRetryableFailure(message: "terminal", retryCount: 4, canRetry: false)
         XCTAssertFalse(shows(.retryableFailure(terminal, target: .latest), alreadyPresenting: true))
         let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: "empty")
@@ -685,7 +706,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             let item = controller.datasource[path.section]
             guard !item.isFakeMessage else { return nil }
             switch item.kind {
-            case .date(_), .unread(_), .initial(_), .skeleton(_): return nil
+            case .date(_), .unread(_), .initial(_): return nil
             default: break
             }
             let visibleRect = cell.convert(cell.bounds, to: window).intersection(viewport)
@@ -3631,9 +3652,16 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         if hasSyncHead {
             chat.archiveSyncHead = .init(stanzaID: newest.archivedId, messageID: newest.messageId, awaitsFirstPage: false)
         }
+        let segment = try XCTUnwrap(ArchiveCoverageSegment(
+            orderedArchiveIDs: rows.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) },
+            reachesArchiveStart: true, reachesLiveEdge: true, fingerprint: "session:1", isVerified: true))
         try realm.write {
             realm.add(rows)
             realm.add(chat)
+            let storage = ConversationArchiveCoverageStorageItem.ensure(key: conversation, in: realm)
+            storage.archiveFreshnessFingerprint = segment.fingerprint
+            storage.coverageGeneration = 1
+            storage.segments = [segment]
         }
 
         let controller = ChatViewController()
@@ -3730,6 +3758,94 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testSkeletonTracksConsecutiveWidthsBeforeRemappingFinishes() throws {
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = .group
+        controller.loadViewIfNeeded()
+        controller.stopArchiveEnginePresentationSubscription()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "resize-test")
+        controller.pendingOpenMessageRequest = request
+        controller.archiveWindowState = .skeleton(reason: .boundaryGap, target: .firstUnread(after: nil))
+        let ready = expectation(description: "Initial skeleton installed")
+        controller.isPreparingStackedNavigationPresentation = true
+        controller.initialTargetFirstFrameContext = .init(request: request) { ready.fulfill() }
+        controller.setSkeletonVisible(true)
+        XCTAssertTrue(controller.commitArchiveEngineOpeningSkeletonSynchronously())
+        wait(for: [ready], timeout: 5)
+
+        let overlay = controller.skeletonView
+        let generation = overlay.generation
+        let trailing = overlay.bounds.width - (try XCTUnwrap(overlay.shapes.first { $0.tone == .outgoing })).frame.maxX
+        let leading = try XCTUnwrap(overlay.shapes.first { $0.avatar == .message }).frame.minX
+        // Do not yield the main queue between changes. No completed remap can
+        // replace the visible mask until after all these assertions.
+        for width: CGFloat in [350, 768, 320] {
+            let previous = try XCTUnwrap(controller.skeletonPreparation)
+            controller.view.frame.size.width = width
+            controller.view.layoutIfNeeded()
+            controller.refreshOpeningSkeletonLayout()
+            XCTAssertTrue(previous.token.isCancelled)
+            XCTAssertFalse(controller.hasPreparedOpeningSkeleton)
+            XCTAssertEqual(overlay.generation, generation)
+            XCTAssertEqual(overlay.frame.width, width)
+            let outgoing = try XCTUnwrap(overlay.shapes.first { $0.tone == .outgoing })
+            XCTAssertEqual(width - outgoing.frame.maxX, trailing, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(overlay.shapes.first { $0.avatar == .message }).frame.minX,
+                           leading, accuracy: 0.5)
+            XCTAssertTrue(overlay.shapes.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= width })
+            XCTAssertFalse(controller.messagesCollectionView.isScrollEnabled)
+        }
+
+        let remapped = expectation(description: "Only the final layout releases navigation")
+        controller.isPreparingStackedNavigationPresentation = true
+        controller.initialTargetFirstFrameContext = .init(request: request) { remapped.fulfill() }
+        wait(for: [remapped], timeout: 5)
+        XCTAssertTrue(controller.hasPreparedOpeningSkeleton)
+        XCTAssertEqual(overlay.bounds.width, 320)
+        XCTAssertEqual(overlay.generation, generation)
+    }
+
+    @MainActor
+    func testUnreadGapReleasesNavigationWithInstalledOverlayButRetainsTarget() throws {
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.loadViewIfNeeded()
+        controller.stopArchiveEnginePresentationSubscription()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "unread-gap-test")
+        let locator = ArchiveWindowLocator.firstUnread(after: try XCTUnwrap(ArchiveCursor(rawValue: "mam:α")))
+        controller.archiveWindowIntent = .init(conversation: conversation, locator: locator,
+            contextBefore: 30, contextAfter: 30, priority: .target)
+        controller.pendingOpenMessageRequest = request
+        controller.archiveWindowTargetOpenRequest = request
+        controller.isPreparingStackedNavigationPresentation = true
+        controller.archiveWindowState = .skeleton(reason: .boundaryGap, target: locator)
+        let ready = expectation(description: "Installed unread skeleton")
+        controller.initialTargetFirstFrameContext = .init(request: request) {
+            XCTAssertTrue(controller.hasPreparedOpeningSkeleton)
+            XCTAssertFalse(controller.messagesCollectionView.isScrollEnabled)
+            XCTAssertTrue(controller.datasource.isEmpty)
+            ready.fulfill()
+        }
+        controller.setSkeletonVisible(true)
+        XCTAssertTrue(controller.commitArchiveEngineOpeningSkeletonSynchronously())
+        wait(for: [ready], timeout: 5)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertFalse(controller.initialTargetFirstFrameContext?.isAwaitingPreparationCompletion ?? true)
+        controller.dismissOpeningSkeleton()
+        XCTAssertFalse(controller.skeletonView.isInstalled)
+    }
+
+    @MainActor
     func testDirtyLatestStackedPreparationCommitsSkeletonBeforeCompletionAndDoesNotExpire() throws {
         let previous = Realm.Configuration.defaultConfiguration
         let previousAccounts = AccountManager.shared.users
@@ -3757,61 +3873,85 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         controller.loadViewIfNeeded()
         defer { controller.performTerminalChatResourceTeardownForTesting() }
 
-        var publishedDatasourceCounts: [Int] = []
-        var didPublishCompleteSkeleton = false
-        controller.datasourceDidSetForTests = { items in
-            publishedDatasourceCounts.append(items.count)
-            didPublishCompleteSkeleton =
-                items.count == 30 &&
-                items.allSatisfy { item in
-                    guard item.isFakeMessage else { return false }
-                    if case .skeleton = item.kind { return true }
-                    return false
-                }
-        }
-
-        var completionCallCount = 0
+        let ready = expectation(description: "Measured skeleton before navigation")
+        let archived = message(primary: "cached", archiveID: "41")
+        archived.body = "Local history"
+        archived.outgoing = true
+        let hidden = message(primary: "hidden", archiveID: "42")
+        hidden.isLocallyHiddenByReport = true
+        let expired = message(primary: "expired", archiveID: "43")
+        expired.autoDeleteExpiresAt = 1
+        let deleted = message(primary: "deleted", archiveID: "44")
+        deleted.isDeleted = true
+        try realm.write { realm.add([archived, hidden, expired, deleted]) }
+        let started = ProcessInfo.processInfo.systemUptime
         controller.prepareForStackedNavigationPresentation(
             targetBounds: CGRect(x: 0, y: 0, width: 390, height: 844)
         ) {
-            completionCallCount += 1
-            XCTAssertTrue(
-                didPublishCompleteSkeleton,
-                "Stacked navigation completion must follow the logical 30-row skeleton publication"
-            )
-            XCTAssertEqual(controller.datasource.count, 30)
-            XCTAssertEqual(controller.datasourceSnapshot.items.count, 30)
-            XCTAssertEqual(controller.messagesCollectionView.numberOfSections, 30)
+            XCTAssertTrue(controller.skeletonView.isInstalled)
+            XCTAssertFalse(controller.messagesCollectionView.isScrollEnabled)
+            XCTAssertTrue(controller.datasource.isEmpty)
+            XCTAssertTrue(controller.datasourceSnapshot.items.isEmpty)
+            XCTAssertEqual(controller.messagesCollectionView.numberOfSections, 0)
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            print("Chat skeleton first frame in milliseconds = \(elapsed * 1_000)")
+            let bubbles = controller.skeletonPreparation?.composition?.local.filter { $0.kind == .bubble }
+            XCTAssertEqual(bubbles?.count, 1, "Only the visible archived message belongs to the measured suffix")
+            let overlay = controller.skeletonView
+            XCTAssertLessThanOrEqual(overlay.shapes.map(\.frame.minY).min() ?? .infinity, 8,
+                                     "Short histories must cover the viewport up to the header")
+            let local = ChatSkeletonRow.shapes(rows: controller.skeletonPreparation?.composition?.local ?? [],
+                                                size: overlay.bounds.size, section: .zero)
+            XCTAssertGreaterThan(overlay.shapes.count, local.count)
+            XCTAssertEqual(Array(overlay.shapes.prefix(local.count)).map(\.frame), local.map(\.frame))
+            for (visible, measured) in zip(overlay.shapes, local) {
+                XCTAssertEqual(visible.path, measured.path)
+            }
+            XCTAssertEqual(bubbles?.first?.side, .right)
+            XCTAssertEqual(overlay.shapes.first?.tone, .outgoing)
+            ready.fulfill()
         }
-
-        XCTAssertEqual(
-            completionCallCount,
-            1,
-            "The engine-native skeleton commit must finish synchronously before compact navigation pushes"
-        )
-        XCTAssertEqual(ChatSkeletonTemplate.descriptors.count, 30)
-        XCTAssertFalse(
-            publishedDatasourceCounts.contains(0),
-            "Opening may not publish an empty datasource between navigation intent and skeleton"
-        )
-        XCTAssertEqual(controller.datasource.count, 30)
-        XCTAssertEqual(
-            controller.datasource.map(\.primary),
-            ChatSkeletonTemplate.descriptors.map(\.primary),
-            "The committed opening skeleton must use the stable engine-native row identities"
-        )
+        wait(for: [ready], timeout: 3)
         XCTAssertTrue(controller.showSkeletonObserver.value)
         XCTAssertNil(controller.archiveOpeningWaitToken)
         controller.expireArchiveOpeningWaitForTesting()
-        XCTAssertTrue(controller.showSkeletonObserver.value)
+        XCTAssertTrue(controller.skeletonView.isInstalled)
         XCTAssertFalse(controller.shouldShowInitialMessage.value)
-        for item in controller.datasource {
-            XCTAssertTrue(item.isFakeMessage)
-            guard case .skeleton = item.kind else {
-                XCTFail("Opening skeleton datasource contains a non-skeleton row")
-                continue
-            }
+    }
+
+    func testOpeningSkeletonOnlyReadsLocalHistoryWithoutSubmittingArchiveWork() throws {
+        let preparation = try sourceMethod(named: "private func prepareOpeningSkeletonIfNeeded()",
+                                           in: chatDatasetSource())
+        XCTAssertTrue(preparation.contains(".initialLatestWindow(limit: limit)"))
+        for operation in ["submit(", "submitArchiveEngine", "attachArchiveEnginePresentationDemand(",
+                          "markAsRead(", "applyChatDatasource(", "realm.write"] {
+            XCTAssertFalse(preparation.contains(operation), operation)
         }
+    }
+
+    @MainActor
+    func testCancelledOpeningCannotInstallLateLocalGeometry() throws {
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.loadViewIfNeeded()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        controller.archiveWindowState = .skeleton(reason: .opening, target: .latest)
+        controller.archiveSkeletonBeganAt = Date()
+        controller.showSkeletonObserver.accept(true)
+        controller.messagesCollectionView.frame = .zero
+        controller.commitArchiveEngineOpeningSkeletonSynchronously()
+        XCTAssertNil(controller.skeletonPreparation)
+        controller.messagesCollectionView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.refreshOpeningSkeletonLayout()
+        let job = try XCTUnwrap(controller.skeletonPreparation)
+        controller.cancelStackedNavigationPresentationPreparation()
+        XCTAssertTrue(job.token.isCancelled)
+        XCTAssertNil(controller.skeletonPreparation)
+        controller.refreshOpeningSkeletonLayout()
+        XCTAssertNil(controller.skeletonPreparation)
+        XCTAssertFalse(controller.skeletonView.isInstalled)
     }
 
     func testOpeningOwnsInteractiveLaneAndReplacementTargetsCommitPresentationBeforeArchiveSubmit() throws {
@@ -4575,7 +4715,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         let commit = try sourceMethod(named: "internal func commitArchiveEngineOpeningSkeletonSynchronously()", in: source)
         let expiryGuard = try XCTUnwrap(commit.range(of: "if archiveOpeningWaitExpired,"))
         let neutral = try XCTUnwrap(commit.range(of: "showNeutralArchivePendingStateIfNeeded(allowPendingRequest: true)"))
-        let mapping = try XCTUnwrap(commit.range(of: "makeArchiveEngineOpeningSkeletonMappingResult()"))
+        let mapping = try XCTUnwrap(commit.range(of: "prepareOpeningSkeletonIfNeeded()"))
         XCTAssertLessThan(expiryGuard.lowerBound, neutral.lowerBound)
         XCTAssertLessThan(neutral.lowerBound, mapping.lowerBound)
         XCTAssertTrue(commit.contains("archiveOpeningWaitDescriptor == archiveWindowIntent?.semanticDescriptor"))

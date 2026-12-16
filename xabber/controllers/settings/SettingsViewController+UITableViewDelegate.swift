@@ -77,7 +77,19 @@ extension SettingsViewController: UITableViewDelegate {
                 case .securitySettings:
                     let owners = accounts?.filter("enabled == true").map(\.jid) ?? [jid]
                     let controller = SecuritySettingsViewController(owners: owners)
+                    controller.jid = jid
+                    controller.onYubikeyPressed = { [weak self] in self?.showYubikey() }
                     navigationController?.pushViewController(controller, animated: true)
+                    return
+                case .privacyProxy:
+                    let controller = SecuritySettingsViewController(owners: [jid], mode: .privacyProxy)
+                    navigationController?.pushViewController(controller, animated: true)
+                    return
+                case .dataStorage:
+                    navigationController?.pushViewController(DataStorageSettingsViewController(), animated: true)
+                    return
+                case .aboutPage:
+                    navigationController?.pushViewController(SettingsAboutWebViewController(), animated: true)
                     return
                 case .accountSessions:
                     let vc = DevicesListViewController()
@@ -137,44 +149,15 @@ extension SettingsViewController: UITableViewDelegate {
                     return
                 
                 case .yubikey:
-                    if SignatureManager.shared.certificate != nil {
-                        let vc = YubikeySetupViewController()
-                        vc.isFromOnboarding = false
-                        vc.isModal = true
-                        vc.owner = AccountManager.shared.users.first?.jid ?? ""
-                        self.navigationController?.pushViewController(vc, animated: true)
-                    } else {
-                        SignatureManager.shared.delegate = self
-                        FeedbackManager.shared.tap()
-                        if YubiKitDeviceCapabilities.supportsISO7816NFCTags {
-                            YubiKitExternalLocalization.nfcScanAlertMessage = L10n.text("last_calls__nfc_scan_alert_message__register_yubikey_for_account", fallback: "Register Yubikey for account")
-                            YubiKitManager.shared.startNFCConnection()
-                            YubiKitManager.shared.delegate = SignatureManager.shared
-                            SignatureManager.shared.currentAction = .certificate
-                        }
-                    }
+                    showYubikey()
                     return
-                
+
                 case .passcode:
                     switch PasscodeLockPolicy.accessForCurrentState(jid: self.jid) {
                     case .available:
-                        if !CredentialsManager.shared.isPincodeSetted() {
-                            let vc = PasscodeViewController(mode: .createNew)
-                            navigationController?.pushViewController(vc, animated: true)
-                            return
-                        }
-                        let vc = SimpleTableViewController()
-                        vc.datasource = menuItem
-                        vc.jid = self.jid
-                        vc.resources = self.resources
-                        vc.currentResource = self.currentResource
-                        navigationController?.pushViewController(vc, animated: true)
-                        return
+                        navigationController?.pushViewController(ScreenLockViewController(), animated: true)
                     case .premiumRequired:
-                        let vc = PremiumSubscribtionViewController()
-                        vc.owner = self.jid
-                        vc.jid = self.jid
-                        navigationController?.pushViewController(vc, animated: true)
+                        openScreenLockFeature(owner: self.jid)
                         return
                     case .disabledByConfig:
                         self.view.makeToast(L10n.text("settings__toast__passcode_lock_is_unavailable", fallback: "Passcode Lock is unavailable"))
@@ -186,7 +169,11 @@ extension SettingsViewController: UITableViewDelegate {
         }
         
         if let viewController = menuItem.viewController {
-            if let tableVC = viewController.init() as? SimpleTableViewController {
+            let controller = viewController.init()
+            if let privacy = controller as? PrivacySettingsViewController {
+                privacy.recordingOwners = accounts?.filter("enabled == true").map(\.jid) ?? [jid]
+            }
+            if let tableVC = controller as? SimpleTableViewController {
                 tableVC.datasource = menuItem
                 tableVC.jid = self.jid
                 tableVC.resources = self.resources
@@ -194,7 +181,7 @@ extension SettingsViewController: UITableViewDelegate {
                 navigationController?.pushViewController(tableVC, animated: true)
                 return
             } else {
-                navigationController?.pushViewController(viewController.init(), animated: true)
+                navigationController?.pushViewController(controller, animated: true)
             }
             return
         }
@@ -211,6 +198,25 @@ extension SettingsViewController: UITableViewDelegate {
         }
     }
     
+    private func showYubikey() {
+        if SignatureManager.shared.certificate != nil {
+            let vc = YubikeySetupViewController()
+            vc.isFromOnboarding = false
+            vc.isModal = true
+            vc.owner = AccountManager.shared.users.first?.jid ?? ""
+            navigationController?.pushViewController(vc, animated: true)
+        } else {
+            SignatureManager.shared.delegate = self
+            FeedbackManager.shared.tap()
+            if YubiKitDeviceCapabilities.supportsISO7816NFCTags {
+                YubiKitExternalLocalization.nfcScanAlertMessage = L10n.text("last_calls__nfc_scan_alert_message__register_yubikey_for_account", fallback: "Register Yubikey for account")
+                YubiKitManager.shared.startNFCConnection()
+                YubiKitManager.shared.delegate = SignatureManager.shared
+                SignatureManager.shared.currentAction = .certificate
+            }
+        }
+    }
+
     func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
         switch editingStyle {
         case .none:

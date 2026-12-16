@@ -315,6 +315,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             return true
         }
 
+        // Maintain local media caches without touching account or key storage.
+        ChatEncryptedAttachmentReceiver.shared.applyCachePolicy()
         NotifyManager.shared.setLastChats(displayed: true)
         
         pushRegistry = PKPushRegistry(queue: nil)
@@ -607,7 +609,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) {
 //        return
-        DDLogDebug("PAYLOAD USER INFO: \(userInfo)")
         _ = Self.processRemoteNotification(
             userInfo: userInfo,
             voipHandler: { VoIPManager.shared.onReceivePushUpdate($0) },
@@ -624,7 +625,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        DDLogDebug("USER INFO: \(userInfo)")
         Self.processRemoteNotification(
             userInfo: userInfo,
             voipHandler: { VoIPManager.shared.onReceivePushUpdate($0) },

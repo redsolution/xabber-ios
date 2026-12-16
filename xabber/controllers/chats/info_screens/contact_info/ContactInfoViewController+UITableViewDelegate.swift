@@ -20,6 +20,7 @@
 
 import Foundation
 import UIKit
+import RealmSwift
 import XMPPFramework
 
 extension ContactInfoViewController: UITableViewDelegate {
@@ -85,6 +86,14 @@ extension ContactInfoViewController: UITableViewDelegate {
                     onStartEncryptedChat()
                 case "report_user":
                     reportUser()
+                case "calls":
+                    guard let realm = try? WRealm.safe() else { return }
+                    let calls = CallsListCoordinator.contactCalls(in: realm, owner: owner, jid: jid)
+                    let history = ContactCallsViewController(style: .insetGrouped)
+                    history.title = item.title
+                    history.calls = calls
+                    AccountManager.shared.find(for: owner)?.cloudStorage.reconcileRecordings()
+                    navigationController?.pushViewController(history, animated: true)
                 case "images":
                     let vc = PhotoGalleryForChatViewController()
                     vc.owner = self.owner
@@ -115,5 +124,31 @@ extension ContactInfoViewController: UITableViewDelegate {
                 default: break
             }
         }
+    }
+}
+
+private final class ContactCallsViewController: UITableViewController {
+    var calls: Results<MessageStorageItem>?
+    private var token: NotificationToken?
+    private var items: [LastCallsViewController.Datasource] = []
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.register(LastCallsViewController.ItemCell.self,
+                           forCellReuseIdentifier: LastCallsViewController.ItemCell.cellName)
+        tableView.allowsSelection = false
+        token = calls?.observe { [weak self] change in
+            guard let self, let calls = self.calls, let realm = calls.realm else { return }
+            self.items = CallsListCoordinator.mapDatasource(items: Array(calls), realm: realm)
+            self.tableView.reloadData()
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        items.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        LastCallsViewController.historyCell(in: tableView, at: indexPath, item: items[indexPath.row])
     }
 }

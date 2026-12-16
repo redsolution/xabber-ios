@@ -897,7 +897,7 @@ final class VCardSingleFlightSourceContractTests: XCTestCase {
         XCTAssertTrue(source.contains("scheduleRequest(jid: jid, priority: .foreground"))
     }
 
-    func testVisibleChatRowsSubmitForegroundVCardDemandAndPreserveSkeletonAnimation() throws {
+    func testVisibleChatRowsSubmitForegroundVCardDemandAndExcludePlaceholders() throws {
         let root = sourceRoot()
         let datasource = try String(
             contentsOf: root.appendingPathComponent(
@@ -911,7 +911,7 @@ final class VCardSingleFlightSourceContractTests: XCTestCase {
         )
 
         XCTAssertTrue(datasource.contains("requestVisibleVCard"))
-        XCTAssertTrue(datasource.contains("(cell as? SkeletonCell)?.animate()"))
+        XCTAssertTrue(datasource.contains("!datasourceShowsSkeleton"))
         XCTAssertTrue(manager.contains("scheduleRequest(jid: jid, priority: .foreground"))
     }
 

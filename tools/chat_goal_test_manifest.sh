@@ -190,7 +190,7 @@ xabberTests/ChatArchiveEnginePresentationTests
 xabberTests/ChatVirtualTimelineEngineTests
 xabberTests/ChatArchiveEngineUIContractTests
 xabberTests/ChatImmediateNavigationControlsTests
-xabberTests/LastChatsSkeletonCellLayoutTests
+xabberTests/ChatSkeletonViewTests
 SELECTORS
       ;;
     G17A) cat <<'SELECTORS'
@@ -314,7 +314,7 @@ xabberTests/ChatAttachmentGeolocationSourceTests
 xabberTests/ChatWaveformRenderingTests
 xabberTests/MediaGalleryVoiceListTests
 xabberTests/MediaGalleryVoicePlaybackTests
-xabberTests/LastChatsSkeletonCellLayoutTests
+xabberTests/ChatSkeletonViewTests
 xabberTests/LastChatsSearchPipelineTests
 xabberTests/ChatInChatSearchQueryLifecycleTests
 xabberTests/LastChatsSearchProvenanceRouteTests

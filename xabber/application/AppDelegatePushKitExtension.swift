@@ -27,18 +27,17 @@ import CallKit
 extension AppDelegate: PKPushRegistryDelegate {
     
     func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
+        guard type == .voIP else { return }
         let token = pushCredentials.token.map { data -> String in
             return String(format: "%02.2hhx", data)
             }.joined()
-//        print("voip \(token)")
-//        print("********* TOKEN VOIP\(token)")
         APNSManager.shared.receive(voipToken: token)
         
     }
     
     func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
-//        print("pushkit receive invalid token")
-        registry.pushToken(for: type)
+        guard type == .voIP else { return }
+        APNSManager.shared.voipToken = nil
         
     }
     
@@ -47,11 +46,8 @@ extension AppDelegate: PKPushRegistryDelegate {
             completion()
             return
         }
-        DDLogDebug("pushkit push payload \(payload.dictionaryPayload)")
         self.isPushKit = true
-//        print("receive push for completion \(payload.dictionaryPayload)")
         VoIPManager.shared.receiveCall(payload: payload.dictionaryPayload, completion: completion)
-//        completion()
     }
 }
 

@@ -62,6 +62,7 @@ class WebRTCClient: NSObject {
     }
 
     private let factory: RTCPeerConnectionFactory
+    let recording = CallRecordingCapture()
     let peerConnection: RTCPeerConnection
     weak var delegate: WebRTCClientDelegate?
     var localCandidates = [RTCIceCandidate]()
@@ -85,7 +86,11 @@ class WebRTCClient: NSObject {
     override init() {
         let videoEncoderFactory = RTCDefaultVideoEncoderFactory()
         let videoDecoderFactory = RTCDefaultVideoDecoderFactory()
-        self.factory = RTCPeerConnectionFactory(encoderFactory: videoEncoderFactory, decoderFactory: videoDecoderFactory)
+        self.factory = RTCPeerConnectionFactory(audioDeviceModuleType: .platformDefault,
+                                                bypassVoiceProcessing: false,
+                                                encoderFactory: videoEncoderFactory,
+                                                decoderFactory: videoDecoderFactory,
+                                                audioProcessingModule: recording.module)
         
         let constraints = RTCMediaConstraints(
             mandatoryConstraints: nil,
@@ -426,6 +431,7 @@ class WebRTCClient: NSObject {
     }
     
     private func setAudioEnabled(_ isEnabled: Bool) {
+        recording.setMuted(!isEnabled)
         self.peerConnection
             .senders
             .compactMap { return $0.track as? RTCAudioTrack }
@@ -449,6 +455,9 @@ class WebRTCClient: NSObject {
         }
         guard !didDisconnect else { return }
         didDisconnect = true
+        recording.stop { url in
+            if url == nil { ToastPresenter().presentError(message: L10n.text("calls__recording__failed", fallback: "Recording failed")) }
+        }
         peerConnection.delegate = nil
         pendingRemoteCandidates.removeAll()
         pendingRemoteCandidateKeys.removeAll()

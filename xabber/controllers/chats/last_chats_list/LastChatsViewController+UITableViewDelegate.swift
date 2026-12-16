@@ -285,11 +285,7 @@ extension LastChatsViewController: UITableViewDelegate {
         if isShowingSearchResults {
             return 84
         }
-        guard let item = self.item(at: indexPath) else { return 0 }
-        switch item.specialMessageKind {
-            case .none: return 84
-            default: return 48
-        }
+        return item(at: indexPath) == nil ? 0 : 84
     }
     
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -298,31 +294,20 @@ extension LastChatsViewController: UITableViewDelegate {
             openSearchResult(item)
             return
         }
-        if self.showSkeleton.value || tableView.cellForRow(at: indexPath) is SkeletonCell {
+        if self.showSkeleton.value || datasourceShowsSkeleton {
             return
         }
         guard let item = self.item(at: indexPath) else {
             return
         }
-        switch item.specialMessageKind {
-            case .contact:
-                self.leftMenuSelectRootCategoryDelegate?.selectRootScreenAndCategory(screen: "contacts", category: "show_all_contacts")
-            case .invite:
-                self.leftMenuSelectRootCategoryDelegate?.selectRootScreenAndCategory(screen: "groups", category: "show_all_invites")
-            case .none:
 #if DEBUG || CHAT_PERFORMANCE_LAB
-                self.performanceChatRowSelectionObserver?(
-                    item,
-                    indexPath,
-                    nil
-                )
+        self.performanceChatRowSelectionObserver?(item, indexPath, nil)
 #endif
-                self.stackNewChat(
-                    owner: item.owner,
-                    jid: item.jid,
-                    conversationType: item.conversationType
-                )
-        }
+        self.stackNewChat(
+            owner: item.owner,
+            jid: item.jid,
+            conversationType: item.conversationType
+        )
     }
     
     private func chatNavigationDestination(
@@ -1472,7 +1457,7 @@ extension LastChatsViewController: UITableViewDelegate {
                         )
                         if acknowledgement {
                             clearChatOpenIntentOwnership(destination: destination)
-                        } else if navigationSource == .notification {
+                        } else if navigationSource == .notification && hasActiveTransition {
                             let transitionOwner: UIViewController? =
                                 destination.transitionCoordinator != nil
                                     ? destination
@@ -1783,9 +1768,24 @@ extension LastChatsViewController: UITableViewDelegate {
 protocol LastChatsDisplayDelegate: AnyObject {
     func shouldMakeDialogSelected(jid: String, owner: String, conversationType: ClientSynchronizationManager.ConversationType)
     func didCloseSplitChat(_ chat: ChatViewController)
+    func openForwardedChat(from chat: ChatViewController, owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType, messages: [String]) -> Bool
 }
 
 extension LastChatsViewController: LastChatsDisplayDelegate {
+    func openForwardedChat(from chat: ChatViewController, owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType, messages: [String]) -> Bool {
+        guard let split = chat.splitViewController, !split.isCollapsed,
+              split === splitViewController,
+              chatNavigationRouteResolver(self) == .splitDetailReplacement,
+              let navigation = chat.navigationController,
+              split.viewController(for: .secondary) === navigation,
+              navigation.topViewController === chat else { return false }
+
+        stackNewChat(owner: owner, jid: jid, conversationType: conversationType) { destination in
+            destination?.setComposerForwardSelection(messages, intent: .forward)
+        }
+        return true
+    }
+
     func didCloseSplitChat(_ chat: ChatViewController) {
         guard let split = chat.splitViewController, !split.isCollapsed,
               let navigation = chat.navigationController else { return }

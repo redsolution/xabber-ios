@@ -70,7 +70,6 @@ class MessagesCollectionView: UICollectionView {
         register(StickerMessageCell.self)
 //        register(QuoteMessageCell.self)
         register(InitialMessageCell.self)
-        register(SkeletonMessageCell.self)
         register(AtivityIndicatorCell.self)
         register(MessageReusableView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader)
         register(MessageReusableView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter)

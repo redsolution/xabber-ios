@@ -187,10 +187,6 @@ UICollectionViewDelegateFlowLayout, UICollectionViewDataSource {
                 let cell = messagesCollectionView.dequeueReusableCell(InitialMessageCell.self, for: indexPath)
                 cell.configure(with: message, at: indexPath, and: messagesCollectionView)
                 return cell
-            case .skeleton(_):
-                let cell = messagesCollectionView.dequeueReusableCell(SkeletonMessageCell.self, for: indexPath)
-                cell.configure(with: message, at: indexPath, and: messagesCollectionView)
-                return cell
         }
     }
 

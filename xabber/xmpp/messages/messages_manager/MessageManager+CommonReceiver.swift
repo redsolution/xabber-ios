@@ -1501,6 +1501,7 @@ extension MessageManager {
 //    }
     
     public func receiveClientSyncRaw(_ message: XMPPMessage, groupchatUserCard: DDXMLElement?, isRead: Bool, state: MessageStorageItem.MessageSendingState, date: Date, readDate: Date? = nil, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) -> MessageQueueItem? {
+        guard !MUCMessagePolicy.shouldIgnore(message) else { return nil }
         return MessageQueueItem(
             message,
             messageId: getOriginId(message),
@@ -1521,6 +1522,7 @@ extension MessageManager {
     }
     
     public func receiveClientSync(_ message: XMPPMessage, isRead: Bool, state: MessageStorageItem.MessageSendingState, date: Date, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) {
+        guard !MUCMessagePolicy.shouldIgnore(message) else { return }
         enqueue(MessageQueueItem(message,
                                  messageId: getOriginId(message),
                                  archivedFrom: message.from?.bare,
@@ -1538,8 +1540,10 @@ extension MessageManager {
     }
     
     public func receiveTemporary(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil) -> MessageQueueItem? {
-        if let date = getDelayedDate(message),
-            let messageBare = getArchivedMessageContainer(message) {
+        if !MUCMessagePolicy.shouldIgnore(message),
+            let date = getDelayedDate(message),
+            let messageBare = getArchivedMessageContainer(message),
+            !MUCMessagePolicy.shouldIgnore(messageBare) {
              return MessageQueueItem(messageBare,
                                      messageId: getOriginId(messageBare),
                                      archivedFrom: message.from?.bare,
@@ -1623,11 +1627,13 @@ extension MessageManager {
         ])
         let delayedDate = getDelayedDate(message)
         let archivedMessage = getArchivedMessageContainer(message)
+        let isMUC = MUCMessagePolicy.shouldIgnore(message) ||
+            archivedMessage.map(MUCMessagePolicy.shouldIgnore) == true
         let isUnverifiedOMEMO = archivedMessage.map {
             SCEReceivePolicy.hasOMEMO2($0) && !encryption.isAuthenticated
         } ?? false
         let canonicalGroupRouting: Account.CanonicalGroupMessageRouting =
-            isUnverifiedOMEMO ? .notGroup : routeCanonicalGroupMessage(message)
+            (isUnverifiedOMEMO || isMUC) ? .notGroup : routeCanonicalGroupMessage(message)
 
         // Received/classified/queued accounting is one serialized ingress
         // operation. Concurrent OMEMO/plaintext callbacks cannot let the
@@ -1655,6 +1661,12 @@ extension MessageManager {
             }
             guard let delayedDate,
                   let archivedMessage else {
+                self.updateArchivePersistenceSummary(for: queryId) { summary in
+                    summary.skipped += 1
+                }
+                return
+            }
+            if isMUC {
                 self.updateArchivePersistenceSummary(for: queryId) { summary in
                     summary.skipped += 1
                 }
@@ -1703,7 +1715,9 @@ extension MessageManager {
         authenticatedSender: OMEMOAuthenticatedSender? = nil,
         authenticatedScheduleDelivery: Bool = false
     ) {
+        guard !MUCMessagePolicy.shouldIgnore(message) else { return }
         if let messageBare = getCarbonCopyMessageContainer(message) {
+            guard !MUCMessagePolicy.shouldIgnore(messageBare) else { return }
             if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(messageBare)),
                routeCanonicalGroupMessage(message) == .consumed { return }
             guard let receivedDate = getReceivedMessageDate(message, owner: owner) else { return }
@@ -1754,7 +1768,9 @@ extension MessageManager {
     }
     
     public func receiveCarbonForwarded(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, liveIncomingConnectionGeneration: UInt64? = nil) {
+        guard !MUCMessagePolicy.shouldIgnore(message) else { return }
         if let messageBare = getCarbonForwardedMessageContainer(message) {
+            guard !MUCMessagePolicy.shouldIgnore(messageBare) else { return }
             if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(messageBare)),
                routeCanonicalGroupMessage(message) == .consumed { return }
             guard let receivedDate = getReceivedMessageDate(message, owner: owner) else { return }
@@ -1774,6 +1790,7 @@ extension MessageManager {
     }
     
     public func receiveRuntime(_ message: XMPPMessage, encryption: MessageEncryptionProvenance = .plaintext, authenticatedSender: OMEMOAuthenticatedSender? = nil, liveIncomingConnectionGeneration: UInt64? = nil) {
+        guard !MUCMessagePolicy.shouldIgnore(message) else { return }
         if (encryption.isAuthenticated || !SCEReceivePolicy.hasOMEMO2(message)),
            routeCanonicalGroupMessage(message) == .consumed {
             return

@@ -49,11 +49,13 @@ class PushNotificationsManager: AbstractXMPPManager {
         var cancelTimeout: (() -> Void)?
         var keyBytes: [UInt8]?
         var payloadMode: PushPayloadMode?
+        var forceHTTPArchiveRefresh: Bool
         var hasBeenSent = false
         var didObserveSend = false
 
         init(id: String, owner: String, node: String, service: String, jid: XMPPJID,
-             epoch: UInt64, wasEnabled: Bool, stream: XMPPStream, callback: @escaping (Bool) -> Void) {
+             epoch: UInt64, wasEnabled: Bool, forceHTTPArchiveRefresh: Bool,
+             stream: XMPPStream, callback: @escaping (Bool) -> Void) {
             self.id = id
             self.diagnosticID = UUID(uuidString: id) ?? UUID()
             self.owner = owner
@@ -63,6 +65,7 @@ class PushNotificationsManager: AbstractXMPPManager {
             self.domain = jid.domain
             self.epoch = epoch
             self.wasEnabled = wasEnabled
+            self.forceHTTPArchiveRefresh = forceHTTPArchiveRefresh
             self.stream = stream
             self.callbacks = [callback]
         }
@@ -95,6 +98,12 @@ class PushNotificationsManager: AbstractXMPPManager {
     private enum RegistrationError: Error {
         case invalidCredentials
         case randomGenerationFailed
+    }
+
+    private enum HTTPArchiveReadiness {
+        case ready
+        case needsProvisioning
+        case unavailable
     }
 
     private let stateLock = NSRecursiveLock()
@@ -264,24 +273,37 @@ class PushNotificationsManager: AbstractXMPPManager {
     var httpPreviewReady: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
+        return httpArchiveReadinessLocked() == .ready
+    }
+
+    private func httpArchiveReadinessLocked() -> HTTPArchiveReadiness {
         guard let credentials = try? credentialReader(configuredNode),
               credentials.jid == owner,
               credentials.host == XMPPJID(string: owner)?.domain,
-              credentials.keyBytes != nil, let grant = credentials.httpArchive,
-              grant.isUsable(forAccount: owner, host: credentials.host, now: httpArchiveNow()),
-              credentials.tokenExpiresAt.map({ $0 > httpArchiveNow() }) == true,
-              let store = tokenInvalidationStore,
-              (try? store.contains(node: configuredNode, generation: credentials.tokenGeneration)) == false else {
-            return false
+              credentials.keyBytes != nil else {
+            return .unavailable
         }
-        return true
+        guard let grant = credentials.httpArchive else { return .needsProvisioning }
+        let now = httpArchiveNow()
+        guard grant.isUsable(forAccount: owner, host: credentials.host, now: now),
+              credentials.tokenExpiresAt.map({ $0 > now }) == true else {
+            return .needsProvisioning
+        }
+        // An unreadable marker does not prove that the existing grant was
+        // rejected. Keep previews fail-closed without rotating that grant.
+        guard let store = tokenInvalidationStore,
+              let invalid = try? store.contains(node: configuredNode, generation: credentials.tokenGeneration) else {
+            return .unavailable
+        }
+        return invalid ? .needsProvisioning : .ready
     }
 
     var needsHTTPArchive: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         let isProvisioning = httpArchiveRequest.map(isCurrentHTTPArchiveRequestLocked) ?? false
-        return payloadModeProvider() == .summary && !httpPreviewReady && !isProvisioning
+        return payloadModeProvider() == .summary &&
+            httpArchiveReadinessLocked() == .needsProvisioning && !isProvisioning
     }
 
     func awaitCustomPushSupport() {
@@ -365,6 +387,7 @@ class PushNotificationsManager: AbstractXMPPManager {
                 callback(false)
                 return
             }
+            request.forceHTTPArchiveRefresh = request.forceHTTPArchiveRefresh || refresh
             request.callbacks.append(callback)
             stateLock.unlock()
             return
@@ -375,19 +398,24 @@ class PushNotificationsManager: AbstractXMPPManager {
             callback(true)
             return
         }
-        let callbacks = startRegistrationLocked(xmppStream: xmppStream, jid: jid, callbacks: [callback])
+        let callbacks = startRegistrationLocked(
+            xmppStream: xmppStream, jid: jid,
+            forceHTTPArchiveRefresh: refresh, callbacks: [callback]
+        )
         stateLock.unlock()
         callbacks.forEach { $0(false) }
     }
 
     private func startRegistrationLocked(
-        xmppStream: XMPPStream, jid: XMPPJID, callbacks: [(Bool) -> Void]
+        xmppStream: XMPPStream, jid: XMPPJID,
+        forceHTTPArchiveRefresh: Bool, callbacks: [(Bool) -> Void]
     ) -> [(Bool) -> Void] {
         cancelHTTPArchiveRequestLocked()
         let request = RegistrationRequest(
             id: xmppStream.generateUUID, owner: owner, node: configuredNode,
             service: configuredService, jid: jid, epoch: configurationEpoch,
-            wasEnabled: registrationState == .enabled, stream: xmppStream,
+            wasEnabled: registrationState == .enabled,
+            forceHTTPArchiveRefresh: forceHTTPArchiveRefresh, stream: xmppStream,
             callback: callbacks.first ?? { _ in }
         )
         request.callbacks = callbacks
@@ -593,7 +621,11 @@ class PushNotificationsManager: AbstractXMPPManager {
               jid.full == request.streamJID else {
             return (callbacks, success)
         }
-        let failures = startRegistrationLocked(xmppStream: stream, jid: jid, callbacks: callbacks)
+        let failures = startRegistrationLocked(
+            xmppStream: stream, jid: jid,
+            forceHTTPArchiveRefresh: request.forceHTTPArchiveRefresh,
+            callbacks: callbacks
+        )
         return (failures, false)
     }
 
@@ -617,6 +649,7 @@ class PushNotificationsManager: AbstractXMPPManager {
         }
         let completion = finishRequestAndReconcileModeLocked(request, success: success)
         if success, registrationRequest == nil, request.payloadMode == .summary,
+           (request.forceHTTPArchiveRefresh || needsHTTPArchive),
            let stream = request.stream {
             startHTTPArchiveRequestLocked(stream)
         }

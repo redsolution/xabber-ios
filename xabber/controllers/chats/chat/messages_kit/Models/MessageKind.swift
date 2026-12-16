@@ -28,7 +28,6 @@ enum MessageKind {
     case call(CallAttachment)
     case system(NSAttributedString)
     case initial(NSAttributedString)
-    case skeleton(NSAttributedString)
     case date(NSAttributedString)
     case unread(NSAttributedString)
 }

@@ -26,7 +26,7 @@ import CocoaLumberjack
 extension VoIPManager: VoIPCallDelegate {
     private func activeContext(for call: VoIPCall) -> CallSessionContext? {
         guard self.currentCall === call,
-              self.currentSession?.callId == call.callId else {
+              self.currentSession?.callUUID == call.callUUID else {
             return nil
         }
         return self.session(for: call.callId)
@@ -107,38 +107,31 @@ extension VoIPManager: VoIPCallDelegate {
     }
     
     func VoIPCallDidChangeState(_ call: VoIPCall, to state: VoIPCall.State) {
-        guard let context = activeContext(for: call) else { return }
-
-        DispatchQueue.main.async {
-            self.callScreenDelegate?.didChangeState(to: state)
-        }
+        guard let context = activeContext(for: call), !context.localEndRequested else { return }
 
         switch state {
         case .confirmed:
-            context.confirmationTimeoutTask?.cancel()
-            context.confirmationTimeoutTask = nil
-            if !call.outgoing && context.didReportIncomingCall {
+            if !call.outgoing {
+                guard context.phase == .awaitingConfirmation, context.didReportIncomingCall else { return }
+                context.confirmationTimeoutTask?.cancel()
+                context.confirmationTimeoutTask = nil
                 context.phase = .ringing
                 if context.pendingAnswerRequested {
-                    self.startConfirmedIncomingAnswer(call: call, context: context, action: context.pendingAnswerAction)
-                } else {
-                    self.scheduleIncomingTimeout(for: context)
+                    startConfirmedIncomingAnswer(call: call, context: context, action: context.pendingAnswerAction)
+                    return
                 }
+                scheduleIncomingTimeout(for: context)
+            } else if context.remoteAcceptReceived {
+                return
             }
         case .accepted:
-            if call.outgoing {
-                context.remoteAcceptReceived = true
-                context.outgoingTimeoutTask?.cancel()
-                context.outgoingTimeoutTask = nil
-                context.phase = .waitingRemoteOffer
-                self.scheduleMediaSetupTimeout(for: context)
-            }
+            if call.outgoing { VoIPCallDidAccepted(call) }
         case .connecting:
             if context.phase != .connected {
                 context.phase = .connectingMedia
             }
         case .connected:
-            context.cancelTimers()
+            if context.phase != .connected { context.cancelTimers() }
             context.phase = .connected
         case .ended:
             if context.phase == .ending {
@@ -147,10 +140,14 @@ extension VoIPManager: VoIPCallDelegate {
         default:
             break
         }
+        callScreenDelegate?.didChangeState(to: state)
     }
    
     func VoIPCallDidAccepted(_ call: VoIPCall) {
-        guard let context = activeContext(for: call), call.outgoing else { return }
+        guard let context = activeContext(for: call), call.outgoing, !context.localEndRequested, !context.remoteAcceptReceived,
+              context.phase == .startingSignaling || context.phase == .waitingRemoteOffer else { return }
+        context.proposeSendTimeoutTask?.cancel()
+        context.proposeSendTimeoutTask = nil
         context.remoteAcceptReceived = true
         context.outgoingTimeoutTask?.cancel()
         context.outgoingTimeoutTask = nil
@@ -172,7 +169,7 @@ extension VoIPManager: VoIPCallDelegate {
     }
    
     func VoIPCallDidExpired(_ call: VoIPCall) {
-        guard activeContext(for: call) != nil else { return }
+        guard activeContext(for: call)?.phase == .awaitingConfirmation else { return }
         self.finishCurrentCall(reason: .signalingError, trigger: .confirmationFailure, shouldReportToCallKit: true)
     }
    
@@ -183,22 +180,19 @@ extension VoIPManager: VoIPCallDelegate {
         let reason = terminationReasonFor(error: error)
         self.finishCurrentCall(reason: reason, trigger: .connectionFailure, shouldReportToCallKit: true)
 
-        if byActiveStream {
-            DispatchQueue.main.async {
-                self.callScreenDelegate?.didChangeState(to: .ended)
-            }
-        }
     }
-   
+
     func VoIPCallDidReceive(_ call: VoIPCall, sessionDescription: RTCSessionDescription) {
         guard let context = activeContext(for: call) else { return }
 
+        guard !context.localEndRequested, context.phase != .connected else { return }
         switch sessionDescription.type {
         case .offer:
             guard call.outgoing, context.remoteAcceptReceived else {
                 self.finishCurrentCall(reason: .signalingError, trigger: .confirmationFailure, shouldReportToCallKit: true)
                 return
             }
+            guard !context.remoteOfferReceived else { return }
             context.remoteOfferReceived = true
             self.webRTC?.set(remoteSdp: sessionDescription) { [weak self, weak call, weak context] error in
                 guard let self, let call, let context,
@@ -222,7 +216,7 @@ extension VoIPManager: VoIPCallDelegate {
                         self.finishCurrentCall(reason: .webRTCFailure, trigger: .mediaFailure, shouldReportToCallKit: true)
                         return
                     }
-                    context.phase = .connectingMedia
+                    if context.phase != .connected { context.phase = .connectingMedia }
                     call.sessionDescription(sessionDescription: sdp)
                     self.scheduleMediaSetupTimeout(for: context)
                 }
@@ -239,10 +233,12 @@ extension VoIPManager: VoIPCallDelegate {
             }
                
         case .answer:
-            guard !call.outgoing, context.localAnswerRequested else {
+            guard !call.outgoing, context.localAnswerRequested, context.localOfferSent else {
                 self.finishCurrentCall(reason: .signalingError, trigger: .confirmationFailure, shouldReportToCallKit: true)
                 return
             }
+            guard !context.applyingRemoteAnswer, !context.remoteAnswerReceived else { return }
+            context.applyingRemoteAnswer = true
             self.webRTC?.set(remoteSdp: sessionDescription) { [weak self, weak call, weak context] error in
                 guard let self, let call, let context,
                       let activeContext = self.activeContext(for: call),
@@ -252,8 +248,9 @@ extension VoIPManager: VoIPCallDelegate {
                     self.finishCurrentCall(reason: .webRTCFailure, trigger: .mediaFailure, shouldReportToCallKit: true)
                     return
                 }
+                context.applyingRemoteAnswer = false
                 context.remoteAnswerReceived = true
-                context.phase = .connectingMedia
+                if context.phase != .connected { context.phase = .connectingMedia }
                 self.scheduleMediaSetupTimeout(for: context)
             }
         default:
@@ -267,10 +264,12 @@ extension VoIPManager: VoIPCallDelegate {
     }
    
     func VoIPCallDidChangeVideoState(_ call: VoIPCall, to state: VoIPCall.VideoState, myself: Bool) {
-        guard activeContext(for: call) != nil else { return }
+        guard let context = activeContext(for: call) else { return }
         if myself {
             self.callScreenDelegate?.didChangeMyVideoMode(to: state)
         } else {
+            guard context.remoteVideoState != state else { return }
+            context.remoteVideoState = state
             self.callScreenDelegate?.didChangeOpponentVideoMode(to: state)
         }
     }
@@ -279,7 +278,7 @@ extension VoIPManager: VoIPCallDelegate {
         guard let context = activeContext(for: call) else { return }
         context.jid = call.jid
         DispatchQueue.main.async {
-            if self.shouldChangeVideoModeAfterConnecting {
+            if self.currentCall === call, self.shouldChangeVideoModeAfterConnecting {
                 _ = call.changeVideoState(to: self.isVideoEnabled ? .enabled : .disabled)
                 self.shouldChangeVideoModeAfterConnecting = false
             }
@@ -309,7 +308,8 @@ extension VoIPManager: VoIPCallDelegate {
         }
 
         switch action {
-        case "session-initiate":
+        case "session-initiate" where context.phase != .connected,
+             "session-accept" where context.phase != .connected:
             self.finishCurrentCall(reason: .signalingError, trigger: .mediaFailure, shouldReportToCallKit: true)
         case "session-info" where context.phase != .connected:
             self.finishCurrentCall(reason: .signalingError, trigger: .mediaFailure, shouldReportToCallKit: true)

@@ -1,5 +1,29 @@
 import Foundation
 
+/// A second pass on an already measured opening. Archive demand and terminal
+/// ownership stay on the original locator, including firstUnread.
+struct ArchiveOpeningExpansion: Sendable {
+    let snapshot: ArchiveWindowSnapshot
+    let window: ArchiveWindowIntent
+    let older: Bool
+
+    static func repairLocator(segment: ArchiveCoverageSegment, older: Bool,
+                              segments: [ArchiveCoverageSegment]) -> ArchiveWindowLocator {
+        // Only opposite proved edges establish order between disjoint ledgers.
+        let peers = segments.filter { $0 != segment && $0.isVerified && $0.fingerprint == segment.fingerprint }
+        if peers.count == 1, let peer = peers.first,
+           !segment.reachesArchiveStart || !segment.reachesLiveEdge {
+            let left = older ? peer : segment
+            let right = older ? segment : peer
+            if left.reachesArchiveStart, !left.reachesLiveEdge, right.reachesLiveEdge,
+               !right.reachesArchiveStart, !left.contains(right.oldest), !right.contains(left.newest) {
+                return .gap(olderBoundary: left.newest, newerBoundary: right.oldest)
+            }
+        }
+        return older ? .older(before: segment.oldest) : .newer(after: segment.newest)
+    }
+}
+
 struct ArchiveRetryClock: @unchecked Sendable {
     let sleep: @Sendable (TimeInterval) async -> Void
     let jitter: @Sendable (TimeInterval) -> TimeInterval
@@ -1096,10 +1120,19 @@ actor AccountArchiveEngine {
         }
     }
 
+    func expandOpening(_ expansion: ArchiveOpeningExpansion) {
+        let key = expansion.window.conversation
+        guard let intent = latestIntentByConversation[key], intent.id == expansion.window.id,
+              states[key] == .verified(expansion.snapshot), hasPresentationDemand(for: key),
+              connection?.generation == expansion.snapshot.freshnessToken.connectionGeneration else { return }
+        startOrJoin(intent, skeletonReason: .boundaryGap, expansion: expansion)
+    }
+
     private func startOrJoin(
         _ intent: ArchiveWindowIntent,
         skeletonReason: ArchiveSkeletonReason,
-        diagnosticCode: UInt64? = nil
+        diagnosticCode: UInt64? = nil,
+        expansion: ArchiveOpeningExpansion? = nil
     ) {
         let descriptor = intent.semanticDescriptor
         if var active = activeByDescriptor[descriptor] {
@@ -1130,7 +1163,7 @@ actor AccountArchiveEngine {
             }
             return
         }
-        if !preservesVerifiedPresentation(for: intent) {
+        if expansion == nil, !preservesVerifiedPresentation(for: intent) {
             publish(
                 .skeleton(reason: skeletonReason, target: intent.locator),
                 for: intent.conversation
@@ -1148,14 +1181,14 @@ actor AccountArchiveEngine {
         Task { [weak self] in
             await self?.execute(
                 descriptor: descriptor,
-                executionID: execution.id
+                executionID: execution.id, expansion: expansion
             )
         }
     }
 
     private func execute(
         descriptor: ArchiveIntentDescriptor,
-        executionID: UUID
+        executionID: UUID, expansion: ArchiveOpeningExpansion? = nil
     ) async {
         guard let execution = activeByDescriptor[descriptor],
               execution.id == executionID,
@@ -1300,71 +1333,104 @@ actor AccountArchiveEngine {
             connectionGeneration: connection.generation,
             queryID: "archive.engine.admission.\(connection.generation)"
         )
-        do {
-            let currentAdmission = try await repository.verifiedAdmission(
-                for: intent,
-                freshnessToken: admissionToken
-            )
-            let synchronizedToken: ArchiveFreshnessToken?
-            if currentAdmission == nil {
-                synchronizedToken = try await repository.synchronizedHeadFreshness(
-                    for: intent, connectionGeneration: connection.generation
-                )
-            } else {
-                synchronizedToken = nil
-            }
-            let admission: ArchiveRepositoryAdmission?
-            if let currentAdmission {
-                admission = currentAdmission
-            } else if let synchronizedToken {
-                admission = try await repository.verifiedAdmission(for: intent, freshnessToken: synchronizedToken)
-            } else {
-                admission = nil
-            }
-            let synchronizedHeadIsCurrent: Bool
-            if case .synchronizedHead(_, let revision, _) = synchronizedToken {
-                let claim = try await repository.firstPageSyncClaim(for: intent.conversation)
-                synchronizedHeadIsCurrent = claim.revision == revision && !claim.awaitsFirstPage
-            } else {
-                synchronizedHeadIsCurrent = true
-            }
-            if let admission, synchronizedHeadIsCurrent, isCurrentPresentation(
-                executionID,
-                descriptor: descriptor,
-                intent: intent,
-                generation: connection.generation
-            ) {
-                switch admission {
-                case .verified(let snapshot):
-                    diagnose(.localVerified, intent: intent, executionCode: execution.diagnosticCode)
-                    publish(.verified(snapshot), for: intent.conversation)
-                case .authoritativeEmpty:
-                    diagnose(.localEmpty, intent: intent, executionCode: execution.diagnosticCode)
-                    publish(
-                        .authoritativeEmpty(
-                            target: intent.locator,
-                            freshnessToken: admissionToken
-                        ),
-                        for: intent.conversation
-                    )
-                }
-                finish(
-                    executionID,
-                    descriptor: descriptor,
-                    result: .succeeded
-                )
+        var repair: ArchiveWindowLocator?
+        if let expansion {
+            let token = expansion.snapshot.freshnessToken
+            if case .verified(let expanded)? = try? await repository.verifiedAdmission(
+                for: expansion.window, freshnessToken: token),
+               expanded.messagePrimaryIDs.count > expansion.snapshot.messagePrimaryIDs.count,
+               (expansion.older
+                    ? expanded.messagePrimaryIDs.first != expansion.snapshot.messagePrimaryIDs.first
+                    : expanded.messagePrimaryIDs.last != expansion.snapshot.messagePrimaryIDs.last),
+               expanded.verifiedSegment.containsSegment(expansion.snapshot.verifiedSegment),
+               isCurrentPresentation(executionID, descriptor: descriptor, intent: intent, generation: connection.generation) {
+                publish(.verified(retarget(expanded, to: intent.locator)), for: intent.conversation)
+                finish(executionID, descriptor: descriptor, result: .succeeded)
                 return
             }
-            diagnose(.localAdmissionMiss, intent: intent, executionCode: execution.diagnosticCode)
-        } catch {
-            diagnose(.localAdmissionFailed, intent: intent,
-                executionCode: execution.diagnosticCode,
-                failureDomainCode: diagnosticErrorDomainCode(error),
-                failureReasonCode: diagnosticErrorReasonCode(error))
-            // Without a current-session admission the transport request is
-            // still the only proof that may make the window visible.
+            // Prior-session ledgers cannot be extended by a new connection.
+            // Rebuild that window from the original target instead.
+            if case .sessionMAM = token {
+                repair = try? await repository.openingRepairLocator(for: expansion)
+            }
+        } else {
+            do {
+                let currentAdmission = try await repository.verifiedAdmission(
+                    for: intent,
+                    freshnessToken: admissionToken
+                )
+                let synchronizedToken: ArchiveFreshnessToken?
+                if currentAdmission == nil {
+                    synchronizedToken = try await repository.synchronizedHeadFreshness(
+                        for: intent, connectionGeneration: connection.generation
+                    )
+                } else {
+                    synchronizedToken = nil
+                }
+                let admission: ArchiveRepositoryAdmission?
+                if let currentAdmission {
+                    admission = currentAdmission
+                } else if let synchronizedToken {
+                    admission = try await repository.verifiedAdmission(for: intent, freshnessToken: synchronizedToken)
+                } else {
+                    admission = nil
+                }
+                let synchronizedHeadIsCurrent: Bool
+                if case .synchronizedHead(_, let revision, _) = synchronizedToken {
+                    let claim = try await repository.firstPageSyncClaim(for: intent.conversation)
+                    synchronizedHeadIsCurrent = claim.revision == revision && !claim.awaitsFirstPage
+                } else {
+                    synchronizedHeadIsCurrent = true
+                }
+                if let admission, synchronizedHeadIsCurrent, isCurrentPresentation(
+                    executionID,
+                    descriptor: descriptor,
+                    intent: intent,
+                    generation: connection.generation
+                ) {
+                    switch admission {
+                    case .verified(let snapshot):
+                        diagnose(.localVerified, intent: intent, executionCode: execution.diagnosticCode)
+                        publish(.verified(snapshot), for: intent.conversation)
+                    case .authoritativeEmpty:
+                        diagnose(.localEmpty, intent: intent, executionCode: execution.diagnosticCode)
+                        publish(
+                            .authoritativeEmpty(
+                                target: intent.locator,
+                                freshnessToken: admissionToken
+                            ),
+                            for: intent.conversation
+                        )
+                    }
+                    finish(
+                        executionID,
+                        descriptor: descriptor,
+                        result: .succeeded
+                    )
+                    return
+                }
+                diagnose(.localAdmissionMiss, intent: intent, executionCode: execution.diagnosticCode)
+            } catch {
+                diagnose(.localAdmissionFailed, intent: intent,
+                    executionCode: execution.diagnosticCode,
+                    failureDomainCode: diagnosticErrorDomainCode(error),
+                    failureReasonCode: diagnosticErrorReasonCode(error))
+                // Without a current-session admission the transport request is
+                // still the only proof that may make the window visible.
+            }
         }
-
+        // Only a failed local admission, never the start of the lookup, requires
+        // a loading surface. The UI keeps already displayed history untouched.
+        guard isCurrentPresentation(executionID, descriptor: descriptor, intent: intent,
+                                    generation: connection.generation) else {
+            finish(executionID, descriptor: descriptor)
+            return
+        }
+        switch intent.locator {
+        case .firstUnread, .latest, .archiveID, .timestamp:
+            publish(.skeleton(reason: .boundaryGap, target: intent.locator), for: intent.conversation)
+        default: break
+        }
         var failureCount = retryBudgets[ArchiveRetryBudgetKey(descriptor)]?.failureCount ?? 0
         var nextGapBoundary: ArchiveCursor?
         var visitedGapBoundaries = Set<ArchiveCursor>()
@@ -1394,7 +1460,7 @@ actor AccountArchiveEngine {
                     contextAfter: intent.contextAfter,
                     priority: intent.priority
                 )
-            } else if case .gap(let olderBoundary, _) = intent.locator,
+            } else if case .gap(let olderBoundary, _) = repair ?? intent.locator,
                let nextGapBoundary {
                 requestIntent = ArchiveWindowIntent(
                     id: intent.id,
@@ -1407,6 +1473,10 @@ actor AccountArchiveEngine {
                     contextAfter: intent.contextAfter,
                     priority: intent.priority
                 )
+            } else if let repair {
+                requestIntent = ArchiveWindowIntent(id: intent.id, conversation: intent.conversation,
+                    locator: repair, contextBefore: ArchivePageSizing.history, contextAfter: ArchivePageSizing.history,
+                    priority: intent.priority)
             } else {
                 requestIntent = intent
             }
@@ -1417,7 +1487,7 @@ actor AccountArchiveEngine {
                 proofFingerprint: proofFingerprint
             )
             do {
-                switch intent.locator {
+                switch repair ?? intent.locator {
                 case .latest, .firstUnread(.none):
                     if firstPageClaim == nil {
                         firstPageClaim = try await repository.firstPageSyncClaim(for: intent.conversation)
@@ -1494,6 +1564,16 @@ actor AccountArchiveEngine {
                 )
                 switch commit {
                 case .verified(let snapshot):
+                    if let expansion, repair != nil {
+                        guard ownsPresentation, case .verified(let window)? = try await repository.verifiedAdmission(
+                            for: expansion.window, freshnessToken: freshnessToken),
+                            window.verifiedSegment.containsSegment(expansion.snapshot.verifiedSegment),
+                            isCurrentPresentation(executionID, descriptor: descriptor, intent: intent,
+                                generation: connection.generation) else { throw ArchiveTransportError.disconnected }
+                        publish(.verified(retarget(window, to: intent.locator)), for: intent.conversation)
+                        finish(executionID, descriptor: descriptor, result: .succeeded)
+                        return
+                    }
                     let supportsConsumedOnlyContinuation: Bool
                     switch intent.locator {
                     case .latest:
@@ -2687,7 +2767,9 @@ actor AccountArchiveEngine {
                !searchExecutions.values.contains(where: \.isLoading) {
                 return
             }
-            await Task.yield()
+            // Yielding alone can exhaust the loop before a lower-priority
+            // archive task receives its first timeslice on a busy simulator.
+            try? await Task.sleep(nanoseconds: 1_000_000)
         }
     }
 #endif

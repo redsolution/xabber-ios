@@ -30,6 +30,23 @@ final class ArchiveCoverageRepositoryTests: XCTestCase {
     }
 
 
+    func testOpeningGapNeedsOrderedEdgesAndMatchingProof() throws {
+        func segment(_ id: String, start: Bool = false, end: Bool = false,
+                     fingerprint: String = "current") throws -> ArchiveCoverageSegment {
+            try XCTUnwrap(ArchiveCoverageSegment(orderedArchiveIDs: [ArchiveCursor(rawValue: id)!],
+                reachesArchiveStart: start, reachesLiveEdge: end, fingerprint: fingerprint, isVerified: true))
+        }
+        let older = try segment("z", start: true)
+        let newer = try segment("a", end: true)
+        let gap = ArchiveWindowLocator.gap(olderBoundary: older.newest, newerBoundary: newer.oldest)
+        XCTAssertEqual(ArchiveOpeningExpansion.repairLocator(segment: older, older: false, segments: [newer, older]), gap)
+        XCTAssertEqual(ArchiveOpeningExpansion.repairLocator(segment: newer, older: true, segments: [older, newer]), gap)
+        XCTAssertEqual(ArchiveOpeningExpansion.repairLocator(segment: older, older: false,
+            segments: [older, try segment("a", end: true, fingerprint: "old")]), .newer(after: older.newest))
+        XCTAssertEqual(ArchiveOpeningExpansion.repairLocator(segment: older, older: false,
+            segments: [older, try segment("a")]), .newer(after: older.newest))
+    }
+
     func testOpaquePagePersistsServerOrderAndMembershipWithoutDateOrIDSorting() async throws {
         let repository = makeRepository()
         var request = makeRequest(queryID: "opaque-order")

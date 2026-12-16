@@ -90,6 +90,7 @@ extension LastChatsViewController {
     }
 
     internal func bottomSearchPresentationStateDidChange() {
+        updatePinnedNotificationBanners()
         refreshEmptyStateVisibility(isSearchActive: bottomSearchHostView.isExpanded)
         updateFloatingToolbarFilterButtonState()
         updateTableInsetsForFloatingToolbar()
@@ -110,6 +111,7 @@ extension LastChatsViewController {
     internal func reloadInPlaceSearchResultsIfNeeded() {
         guard isViewLoaded else { return }
         UIView.performWithoutAnimation {
+            updateRecentsSkeleton()
             tableView.reloadData()
         }
     }
@@ -118,6 +120,7 @@ extension LastChatsViewController {
         chatSearchResultsController.reset()
         guard isViewLoaded else { return }
         UIView.performWithoutAnimation {
+            updateRecentsSkeleton()
             tableView.reloadData()
         }
     }

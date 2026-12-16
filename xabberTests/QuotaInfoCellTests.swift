@@ -82,12 +82,12 @@ final class QuotaInfoCellTests: XCTestCase {
         item.filesBytes = 5
         item.avatarsBytes = 6
 
-        let usage = QuotaInfoCellPresentation.usageBytes(from: item)
+        let usage = QuotaInfoCellPresentation.usageBytes(from: item, recordingBytes: 1)
 
         XCTAssertEqual(usage[.images], 1)
         XCTAssertEqual(usage[.videos], 2)
         XCTAssertEqual(usage[.voice], 3)
-        XCTAssertEqual(usage[.calls], 4)
+        XCTAssertEqual(usage[.calls], 1)
         XCTAssertEqual(usage[.files], 5)
         XCTAssertEqual(usage[.avatars], 6)
     }

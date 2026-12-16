@@ -342,7 +342,6 @@ final class LocalizationCatalogTests: XCTestCase {
             "about_extension_protocols",
             "about_xabber",
             "account_settings_terminate_description",
-            "chat_xabber_call_hint",
             "device_detail__screen__encryption_key_verified_by_certificate_issued_by_clandestino_for",
             "dialog_jingle_message__message_sign_up",
             "intro_saved_messages_link",
@@ -365,6 +364,7 @@ final class LocalizationCatalogTests: XCTestCase {
             "signin_quick_synchronization_error",
             "signin_tokens_error",
             "simple__alert_message__enter_your_password_to_permanently_delete_value_from_clandestino_this_action_can",
+            "voice_call_message",
             "xabber_developers",
             "xabber_translators",
         ]
@@ -778,7 +778,7 @@ final class LocalizationCatalogTests: XCTestCase {
     func testPasscodeOptionValuesStayIndependentFromLocalizedTitles() {
         XCTAssertEqual(
             PasscodeSettingsOptionLocalization.autoLockSeconds,
-            [0, 60, 120, 300, 600]
+            [0, 60, 300, 3600, 18000]
         )
         XCTAssertEqual(
             PasscodeSettingsOptionLocalization.attemptLimits,

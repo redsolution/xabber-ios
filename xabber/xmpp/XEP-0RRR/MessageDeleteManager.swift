@@ -216,18 +216,15 @@ class MessageDeleteManager: AbstractXMPPManager {
                             self.storedRewriteSource(for: row, in: realm)
                                 .flatMap { RewriteV3.target(in: $0, by: archive) }?.id == target.id
                         }
-                    guard candidates.count <= 1 else {
-                        refill = keys
-                        invalidateCoverage(keys, in: realm)
-                        applied = true
-                        break
-                    }
+                    // Ambiguous targets are not an archive invalidation.
+                    // Do not advance this replay until the event is resolved.
+                    guard candidates.count <= 1 else { return }
                     if event.kind == .retractMessage {
                         recordRetraction(target, conversation: peer, version: event.version, in: realm)
                     }
                     guard let row = candidates.first else {
-                        refill = keys
-                        invalidateCoverage(keys, in: realm)
+                        // A missing local target needs no archive reset. A
+                        // retraction still records its tombstone above.
                         applied = true
                         break
                     }
@@ -246,7 +243,11 @@ class MessageDeleteManager: AbstractXMPPManager {
                     }
                     affected.insert(key)
                     applied = true
-                case .invalidate, .retractAll, .retractArchive:
+                case .retractArchive:
+                    // This event alone is not permission to clear or reset
+                    // local history; await an explicit invalidate/retract-all.
+                    applied = true
+                case .invalidate, .retractAll:
                     if group && event.kind == .retractAll && (type != .group || event.sender == nil) {
                         return
                     }
@@ -266,7 +267,7 @@ class MessageDeleteManager: AbstractXMPPManager {
                             return true
                         }
                         if key.conversationType == .regular,
-                           event.kind == .retractArchive || (event.kind == .retractAll && event.sender == nil) {
+                           event.kind == .retractAll && event.sender == nil {
                             reconcileBotStartAfterRetractAll(message, conversation: key.jid,
                                 rawType: key.conversationType.rawValue, version: event.version, messages: rows,
                                 chat: chat(for: key, in: realm), in: realm)
@@ -1318,7 +1319,6 @@ class MessageDeleteManager: AbstractXMPPManager {
 
         do {
             let realm = try WRealm.safe()
-            var refill = Set<ArchiveConversationKey>()
             var verifySeed = false
             try realm.write {
                 let checkpoint = ensureCheckpoint(for: archive, in: realm)
@@ -1330,35 +1330,21 @@ class MessageDeleteManager: AbstractXMPPManager {
                 }
                 if let seed, hasCachedArchive, !hasV3Evidence,
                    replay.requestedVersion == nil || replay.provisionalSeed {
-                    // Both wire generations return a seed. Only a V3
-                    // replay barrier (or V3 metadata/event) proves it is
-                    // safe to discard an already populated archive cache.
+                    // Both wire generations return a seed; keep it
+                    // provisional until a V3 replay barrier confirms it.
                     checkpoint.cursor = seed
                     checkpoint.unknown = true
                     verifySeed = replay.requestedVersion == nil
                     return
                 }
-                let requiresRefill = replay.provisionalSeed ||
-                    (seed != nil && (hasCachedArchive || replay.requestedVersion != nil))
-                if requiresRefill {
-                    for key in keys {
-                        let stale = Array(storedMessages(for: key, in: realm)
-                            .filter("isDeleted == false AND (archivedId != '' OR mamArchiveId != '')"))
-                        if !stale.isEmpty || replay.requestedVersion != nil {
-                            refill.insert(key)
-                            removeCachedRows(stale, from: key, in: realm)
-                        }
-                    }
-                    invalidateCoverage(refill, in: realm)
-                }
+                // A version response is not an invalidate event. It may
+                // advance the checkpoint but cannot reset cached history,
+                // coverage, previews, or schedule archive refill on its own.
                 checkpoint.cursor = seed ?? replay.lastEventVersion ?? replay.requestedVersion
                 checkpoint.unknown = false
             }
             replayRetryCounts.removeValue(forKey: archive)
             reconciledHints[archive] = replay.hints
-            invalidatePreviews(for: refill)
-            publishHistoryChange(affected: refill, invalidated: refill)
-            scheduleRefill(refill)
             if verifySeed || (seed != nil && replay.lastEventVersion != nil)
                 || observedHints[archive, default: [:]] != replay.hints {
                 _ = startReplay(for: archive, on: stream, maxItems: nil)

@@ -57,8 +57,11 @@ final class OMEMO2NormativeEditedSyncTests: XCTestCase {
                 XCTAssertFalse(projection.isAttachment, route)
                 let realm = try WRealm.safe()
                 let primary = LastChatsStorageItem.genPrimary(jid: f.sender.owner, owner: f.receiver.owner, conversationType: .omemo)
-                XCTAssertEqual(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary)?.messageDate, replacementDate.addingTimeInterval(-3600), route)
-                XCTAssertTrue(realm.objects(MessageStorageItem.self).filter("owner == %@", f.receiver.owner).isEmpty, route)
+                let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary))
+                XCTAssertEqual(chat.messageDate, replacementDate.addingTimeInterval(-3600), route)
+                XCTAssertEqual(chat.lastMessage?.body, "verified sync edit", route)
+                XCTAssertEqual(chat.lastMessage?.messageId, "edited-id", route)
+                XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", f.receiver.owner).count, 1, route)
             }
         }
     }
@@ -91,6 +94,7 @@ final class OMEMO2NormativeEditedSyncTests: XCTestCase {
                     XCTAssertEqual(projection.text, "Failed to decrypt", "\(route) \(spoof)")
                     XCTAssertFalse(projection.isAttachment)
                     XCTAssertEqual(f.memory.records[f.receiver.owner], before)
+                    XCTAssertNil(try WRealm.safe().object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary(f))?.lastMessage)
                 }
             }
         }
@@ -168,7 +172,9 @@ final class OMEMO2NormativeEditedSyncTests: XCTestCase {
 
             XCTAssertEqual(try preview(f, id: "previous-id").text, "previous preview")
             XCTAssertNil(LastChatListSyncPreviewStore.shared.projection(owner: f.receiver.owner, conversationPrimary: primary(f), expectedLastMessageID: "control-id"))
-            XCTAssertTrue(try WRealm.safe().objects(MessageStorageItem.self).filter("owner == %@", f.receiver.owner).isEmpty)
+            let realm = try WRealm.safe()
+            XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", f.receiver.owner).count, 1)
+            XCTAssertEqual(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary(f))?.lastMessage?.body, "previous preview")
         }
     }
 
@@ -183,7 +189,9 @@ final class OMEMO2NormativeEditedSyncTests: XCTestCase {
             try receive("push", manager: manager, fixture: f, wire: wire)
 
             XCTAssertEqual(try preview(f, id: "edited-id"), before)
-            XCTAssertTrue(try WRealm.safe().objects(MessageStorageItem.self).filter("owner == %@", f.receiver.owner).isEmpty)
+            let realm = try WRealm.safe()
+            XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", f.receiver.owner).count, 1)
+            XCTAssertEqual(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary(f))?.lastMessage?.body, "verified sync edit")
         }
     }
 

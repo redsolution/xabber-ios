@@ -11,6 +11,20 @@ import UIKit
 import CocoaLumberjack
 import WebKit
 
+extension URL {
+    /// Appends the `platform=ios` query item expected by the Xabber Account web app.
+    /// The item is inserted before any URL fragment so fragment-based routing (`#/storage/`)
+    /// keeps working and the parameter stays visible in `location.search`.
+    func appendingXabberAccountPlatform() -> URL {
+        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return self }
+        var items = components.queryItems ?? []
+        guard !items.contains(where: { $0.name == "platform" }) else { return self }
+        items.append(URLQueryItem(name: "platform", value: "ios"))
+        components.queryItems = items
+        return components.url ?? self
+    }
+}
+
 class XabberAccountWebViewController: SimpleBaseViewController, WKNavigationDelegate {
     /// The cabinet page to open (#89402: a path under the configured base).
     var destination: XabberAccountCabinetPath = .account

@@ -776,6 +776,11 @@ final class AppRootCoordinator: NSObject {
             }
             return
         }
+        if accountPresence == .hasAccounts, ApplicationStateManager.shared.requireScreenLockSetupIfNeeded() {
+            needsRootRebuild = true
+            pendingRebuildUserInfo = userInfo
+            return
+        }
         needsRootRebuild = false
         pendingRebuildUserInfo = nil
         LocalizationUIKitDirection.apply(
@@ -847,6 +852,7 @@ final class AppRootCoordinator: NSObject {
         if let pendingRoute, route(pendingRoute) {
             self.pendingRoute = nil
         }
+        VoIPManager.shared.presentAnsweredCallIfNeeded()
         retryPendingMessageNotificationChatRouteIfPossible()
         retryPendingNotificationRequestListIfPossible()
     }
@@ -1005,6 +1011,7 @@ final class AppRootCoordinator: NSObject {
         )
         ApplicationStateManager.shared.sceneDidBecomeActive()
         removeBlurredScreen()
+        VoIPManager.shared.presentAnsweredCallIfNeeded()
         retryPendingMessageNotificationChatRouteIfPossible()
         retryPendingNotificationRequestListIfPossible()
     }
@@ -1223,7 +1230,7 @@ final class AppRootCoordinator: NSObject {
     }
 
     func addBlurredScreen() {
-        guard appDelegate?.excludeBlur != true else { return }
+        guard ScreenLockPreferences.blurEnabled, appDelegate?.excludeBlur != true else { return }
         guard blurEffectView == nil,
               !PasscodeLockCoordinator.shared.isProtected,
               !ApplicationStateManager.shared.isPincodeShowed else {
@@ -1891,6 +1898,9 @@ final class MinimizedBotAppBarHost {
         }
         if let container = controller as? MinimizedBotAppRootContainer {
             return visibleController(from: container.content)
+        }
+        if let background = controller as? BackgroundRootContainerViewController {
+            return visibleController(from: background.contentViewController)
         }
         if let split = controller as? UISplitViewController {
             let columns: [UISplitViewController.Column] = split.isCollapsed

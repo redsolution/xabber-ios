@@ -33,6 +33,7 @@ class InlineImagesGridView: InlineAttachmentView {
             case ready
             case unavailable
             case awaitingConsent
+            case awaitingDownload
         }
         
         var primary: String {
@@ -57,6 +58,7 @@ class InlineImagesGridView: InlineAttachmentView {
         private(set) var consentURL: URL?
         private(set) var lastThumbnailError: ChatThumbnailPipelineError?
         var onRequestConsent: (() -> Void)?
+        var manuallyRequested = false
         private var didAttemptFullSourceFallback = false
         private var retainedPreviewExtent: Double?
 
@@ -160,6 +162,23 @@ class InlineImagesGridView: InlineAttachmentView {
             updateSensitiveAppearance()
         }
 
+        func showDownloadPlaceholder(action: @escaping () -> Void) {
+            clearConsent()
+            thumbnailPresentationState = .awaitingDownload
+            if retainedPreviewExtent == nil {
+                image = UIImage(systemName: "arrow.down.circle")
+                contentMode = .center
+                backgroundColor = .secondarySystemBackground
+            }
+            consentLabel.text = L10n.text("settings__data_storage__tap_to_download", fallback: "Tap to download")
+            consentLabel.isHidden = false
+            isAccessibilityElement = true
+            accessibilityLabel = consentLabel.text
+            accessibilityTraits.insert(.button)
+            onRequestConsent = action
+            bringSubviewToFront(consentLabel)
+        }
+
         func showConsentPlaceholder(for url: URL) {
             if thumbnailPresentationState != .ready {
                 contentMode = .center
@@ -240,6 +259,7 @@ class InlineImagesGridView: InlineAttachmentView {
             preferredThumbnailURL = preferredURL
             url = preferredURL
             didAttemptFullSourceFallback = false
+            manuallyRequested = false
             showLoadingPlaceholder()
         }
 
@@ -289,6 +309,7 @@ class InlineImagesGridView: InlineAttachmentView {
     
     var views: [InlineMessageImageView] = []
     var thumbnailPipeline: ChatThumbnailServing = ChatMediaThumbnailPipeline.shared
+    var allowsAutomaticPhotos = true
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -518,7 +539,8 @@ class InlineImagesGridView: InlineAttachmentView {
                 traitStyle: style,
                 encryptedAttachment: url == view.sourceURL && url != view.localUploadPreviewURL
                     ? view.encryptedAttachment : nil,
-                owner: mediaOwner
+                owner: mediaOwner,
+                cacheOnly: !DataStorageMediaPolicy.automaticallyLoadPhotos(enabled: allowsAutomaticPhotos, outgoing: false, local: url.isFileURL || url.scheme?.lowercased() == "data") && !view.manuallyRequested
             )
             let consumer = ChatThumbnailConsumer(
                 identity: ChatCollectionPrefetchIdentity(
@@ -557,7 +579,7 @@ class InlineImagesGridView: InlineAttachmentView {
                         self.refreshThumbnailBindings()
                         return
                     }
-                    if url != view.localUploadPreviewURL,
+                    if !request.cacheOnly, url != view.localUploadPreviewURL,
                        let sourceURL = view.sourceURL, sourceURL != url,
                        PrivacyProxyMediaRouter.shared.imageRequiresConsent(sourceURL, owner: request.owner) {
                         self.showConsentPlaceholder(in: view, for: sourceURL)
@@ -567,6 +589,15 @@ class InlineImagesGridView: InlineAttachmentView {
                         view.showUnavailablePlaceholder(error: error)
                     } else if view.beginFullSourceFallback() {
                         self.refreshThumbnailBindings()
+                    } else if request.cacheOnly {
+                        view.showDownloadPlaceholder { [weak self, weak view] in
+                            guard let self, let view else { return }
+                            view.manuallyRequested = true
+                            DataStorageManualPhotoPermissions.shared.allow(view.primary)
+                            SensitiveMediaAnalysisService.shared.checkIsSensitive(messageReferencePrimaryKey: view.primary)
+                            view.cancelThumbnailBinding()
+                            self.refreshThumbnailBindings()
+                        }
                     } else if error == .loadFailed,
                               PrivacyProxyMediaRouter.shared.canRequestDirectImage(url, owner: request.owner) {
                         self.showConsentPlaceholder(in: view, for: url)
@@ -618,6 +649,10 @@ class InlineImagesGridView: InlineAttachmentView {
     
     func handleTouch(at point: CGPoint, callback: (([URL], URL, String, Bool) -> Void)?) -> Bool {
         guard let item = views.first(where: { $0.frame.contains(point) }) else { return false }
+        if item.thumbnailPresentationState == .awaitingDownload {
+            item.onRequestConsent?()
+            return true
+        }
         if let consentURL = item.consentURL,
            PrivacyProxyMediaRouter.shared.canRequestDirectImage(consentURL, owner: mediaOwner) {
             requestDirectImage(consentURL, in: item)
@@ -625,6 +660,10 @@ class InlineImagesGridView: InlineAttachmentView {
         }
         guard let url = item.sourceURL else { return false }
         guard item.lastThumbnailError != .authenticationFailed else { return true }
+        if !allowsAutomaticPhotos {
+            DataStorageManualPhotoPermissions.shared.allow(item.primary)
+            SensitiveMediaAnalysisService.shared.checkIsSensitive(messageReferencePrimaryKey: item.primary)
+        }
         if item.url != url || item.thumbnailPresentationState != .ready,
            PrivacyProxyMediaRouter.shared.imageRequiresConsent(url, owner: mediaOwner) {
             requestDirectImage(url, in: item)

@@ -2286,7 +2286,7 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         let targetIndexPath = IndexPath(item: 0, section: 0)
         layout.frames[targetIndexPath] = CGRect(x: 0, y: 95, width: 320, height: 80)
         layout.invalidateLayout()
-        controller.viewDidLayoutSubviews()
+        synchronizeDetachedReadLayout(controller)
         releaseClaimedPermit.signal()
         wait(for: [staleClaimRejected], timeout: 2)
 
@@ -2346,7 +2346,7 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
 
         layout.frames[targetIndexPath] = CGRect(x: 0, y: 20, width: 320, height: 80)
         layout.invalidateLayout()
-        controller.viewDidLayoutSubviews()
+        synchronizeDetachedReadLayout(controller)
         controller.retryPendingVisibleUnreadMentionReconciliation()
         wait(for: [visibleRetryCommitted], timeout: 2)
 
@@ -2474,7 +2474,7 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         let targetIndexPath = IndexPath(item: 0, section: 0)
         layout.frames[targetIndexPath] = CGRect(x: 0, y: 10, width: 320, height: 90)
         layout.invalidateLayout()
-        controller.viewDidLayoutSubviews()
+        synchronizeDetachedReadLayout(controller)
         releaseFirstPermit.signal()
         wait(
             for: [revokedWorkerFinished, stableLayoutCommitted],
@@ -2576,7 +2576,10 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
             firstPersistentMutationCount += 1
             observationLock.unlock()
         }
-        controller.visibleMentionReadMessageWillExecuteForTests = { _ in
+        // Both the ordinary resample and the mention can own the read
+        // after a structural commit. Count the durable effect across both.
+        account.messages.readMessageDurableMutationObserverForTests = { event in
+            guard event.primary == "mention-message", event.phase == .committed else { return }
             observationLock.lock()
             linkedReadMessageCount += 1
             observationLock.unlock()
@@ -2604,7 +2607,7 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
         let targetIndexPath = IndexPath(item: 0, section: 0)
         layout.frames[targetIndexPath] = CGRect(x: 0, y: 10, width: 320, height: 90)
         layout.invalidateLayout()
-        controller.viewDidLayoutSubviews()
+        synchronizeDetachedReadLayout(controller)
         XCTAssertNil(
             controller.readVisibleStableLayoutRetryWorkItem,
             "a structurally blocked layout must not schedule a retry"
@@ -3773,6 +3776,16 @@ final class ChatViewportReadBoundaryTests: XCTestCase {
             layout?.layoutAttributesForItem(at: indexPath)?.frame
         }
         return layout
+    }
+
+    /// Deliver the same geometry change as viewDidLayoutSubviews without
+    /// applying the full-screen composer insets to the detached 100 pt viewport.
+    private func synchronizeDetachedReadLayout(_ controller: ChatViewController) {
+        let collection = controller.messagesCollectionView
+        collection.layoutIfNeeded()
+        XCTAssertEqual(collection.bounds.inset(by: collection.adjustedContentInset),
+                       CGRect(x: 0, y: 0, width: 320, height: 100))
+        controller.synchronizeReadVisibleGeometryEpoch()
     }
 
     private func authorizeReadVisiblePresentation(_ controller: ChatViewController) {

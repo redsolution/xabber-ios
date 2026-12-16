@@ -64,7 +64,7 @@ final class CloudStorageManagementTests: XCTestCase {
             "photo.fill", "film.fill", "mic.fill", "phone.fill", "doc.fill", "camera.fill"
         ])
         XCTAssertEqual(categories.map { $0.fileFilter?.rawValue }, [
-            "image", "video", "voice", "audio", "file", nil
+            "image", "video", "voice", "call", "file", nil
         ])
     }
 
@@ -88,11 +88,10 @@ final class CloudStorageManagementTests: XCTestCase {
         XCTAssertEqual(rows["images"], .init(count: 2, bytes: 1_024))
         XCTAssertEqual(rows["videos"], .init(count: 3, bytes: 2_048))
         XCTAssertEqual(rows["voice"], .init(count: 5, bytes: 4_096))
-        XCTAssertEqual(rows["calls"], .init(count: 99, bytes: 99_999))
+        XCTAssertNil(rows["calls"])
         XCTAssertEqual(rows["files"], .init(count: 4, bytes: 3_072))
         XCTAssertEqual(rows["avatars"], .init(count: 6, bytes: 5_120))
         XCTAssertEqual(rows["voice"]?.detailText, "5 \u{00b7} 4.00 KiB")
-        XCTAssertEqual(rows["calls"]?.sizeText, "97.66 KiB")
     }
 
     func testCategoryGridShowsSixVisibleSquareIconTilesAndRoutesSelection() throws {

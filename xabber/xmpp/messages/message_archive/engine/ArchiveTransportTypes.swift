@@ -483,6 +483,7 @@ enum ArchiveRepositoryAdmission: Hashable, Sendable {
 }
 
 protocol ArchiveCoverageRepository: Sendable {
+    func openingRepairLocator(for expansion: ArchiveOpeningExpansion) async throws -> ArchiveWindowLocator
     func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
         connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken?
     func firstPageSyncClaim(for conversation: ArchiveConversationKey) async throws -> ArchiveFirstPageSyncClaim
@@ -521,6 +522,11 @@ protocol ArchiveCoverageRepository: Sendable {
 }
 
 extension ArchiveCoverageRepository {
+    func openingRepairLocator(for expansion: ArchiveOpeningExpansion) async throws -> ArchiveWindowLocator {
+        ArchiveOpeningExpansion.repairLocator(segment: expansion.snapshot.verifiedSegment,
+            older: expansion.older, segments: [])
+    }
+
     func synchronizedHeadFreshness(for intent: ArchiveWindowIntent,
         connectionGeneration: UInt64) async throws -> ArchiveFreshnessToken? {
         nil

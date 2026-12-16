@@ -738,6 +738,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
     static public let primaryNamespace = "https://xabber.com/protocol/synchronization"
     private static let lastRecognizedEventStampKey = "last_recognized_event_stamp"
     private static let lastCompletedSnapshotStampKey = "last_completed_snapshot_stamp"
+    private static let lastMessageMigrationCompletedKey = "last_message_migration_completed_v3"
     private static let snapshotBootstrapInProgressKey = "snapshot_bootstrap_in_progress"
     private static let snapshotBootstrapRequestedStampKey = "snapshot_bootstrap_requested_stamp"
     private static let snapshotBootstrapLastAfterKey = "snapshot_bootstrap_last_after"
@@ -896,6 +897,12 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 return persistedSnapshotBootstrapRequestedStampMode
             }
         }
+        // Older list-only sync versions left durable chat rows without their
+        // last message. A single full snapshot restores those rows without
+        // clearing either previously recognized synchronization cursor.
+        if after == nil, needsLegacyLastMessageRecovery() {
+            return .absent
+        }
         // Presentation-cache misses never invalidate a processed sync cursor.
         // A first synchronization is full; completed state always catches up
         // from its latest event, including after a process restart.
@@ -916,6 +923,17 @@ class ClientSynchronizationManager: AbstractXMPPManager {
             return .value(version)
         }
         return nil
+    }
+
+    internal func needsLegacyLastMessageRecovery() -> Bool {
+        guard isAvailable,
+              Self.normalizedSyncString(lastCompletedSnapshotStamp) != nil,
+              SettingManager.shared.getKeyBool(for: owner, scope: .clientSynchronization,
+                  key: Self.lastMessageMigrationCompletedKey) != true,
+              let realm = try? WRealm.safe() else { return false }
+        return !realm.objects(LastChatsStorageItem.self).filter(
+            "owner == %@ AND isArchived == false AND lastMessage == nil AND lastMessageId != '' AND NOT (conversationType_ IN %@)",
+            owner, [ConversationType.notifications, .omemo, .omemo1, .axolotl].map(\.rawValue)).isEmpty
     }
 
     private func canStartSync(after: String?) -> Bool {
@@ -1187,6 +1205,9 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         let fingerprints = Dictionary(uniqueKeysWithValues: materializedConversations.map {
             (ObjectIdentifier($0), authorityPrefix + Self.syncFingerprint($0.xmlString))
         })
+        let preparedByFingerprint = Dictionary(zip(materializedConversations, conversations).map {
+            (authorityPrefix + Self.syncFingerprint($0.0.xmlString), $0.1)
+        }, uniquingKeysWith: { _, latest in latest })
         let encryptedPrimaries = Set(zip(materializedConversations, conversations).compactMap { element, value -> String? in
             guard value.containsEncryptedWire || Self.isEncryptedSyncConversation(element) || value.lastMessageEncryption != .plaintext else { return nil }
             return syncConversationPrimary(element)
@@ -1227,9 +1248,13 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 return true
             },
             applyConversationState: { conversation, realm in
-                self.applyListConversationState(conversation, realm: realm, isAccountServer: isAccountServer) { key in
+                let applied = self.applyListConversationState(conversation, realm: realm, isAccountServer: isAccountServer) { key in
                     changedArchiveHeads.insert(key)
                 }
+                if applied, let value = preparedByFingerprint[authorityPrefix + Self.syncFingerprint(conversation.xmlString)] {
+                    self.persistSyncLastMessage(conversation, prepared: value, isAccountServer: isAccountServer, in: realm)
+                }
+                return applied
             },
             commitTransaction: { realm in
                 try self.commitSyncPageTransaction(
@@ -1619,6 +1644,14 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         let messages = SCEReceivePolicy.children(of: last, named: "message", xmlns: "jabber:client")
         guard messages.count == 1, !SCEReceivePolicy.hasRewriteControl(messages[0]) else { return nil }
         return messages[0]
+    }
+
+    private static func isUnsupportedMUCConversation(_ conversation: DDXMLElement) -> Bool {
+        // A deletion remains authoritative even if it carries an old preview.
+        guard conversation.attributeStringValue(forName: "status") != ConversationStatus.deleted.rawValue,
+              conversation.element(forName: "deleted") == nil,
+              let message = syncLastMessage(from: syncMetadata(from: conversation)) else { return false }
+        return MUCMessagePolicy.shouldIgnore(message)
     }
 
     private func isHiddenRewritePreview(_ element: DDXMLElement, jid: String,
@@ -2121,6 +2154,107 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         return true
     }
     
+    /// Persist the complete accepted sync message together with its chat row.
+    /// This does not claim MAM coverage or run the live-message side effects.
+    private func persistSyncLastMessage(
+        _ conversation: DDXMLElement,
+        prepared: ClientSyncConversationValue,
+        isAccountServer: Bool,
+        in realm: Realm
+    ) {
+        guard isAccountServer, !prepared.lastMessageWasConsumed,
+              let jid = conversation.attributeStringValue(forName: "jid"), jid.isNotEmpty,
+              let element = Self.syncLastMessage(from: Self.syncMetadata(from: conversation)) else { return }
+        let type = Self.effectiveConversationType(from: conversation)
+        guard type != .notifications,
+              !isHiddenRewritePreview(element, jid: jid, type: type, isAccountServer: isAccountServer, in: realm),
+              let chat = realm.object(ofType: LastChatsStorageItem.self,
+                  forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: type)),
+              chat.lastMessageId.isNotEmpty else { return }
+
+        let message = XMPPMessage(from: element)
+        guard let from = message.from?.bare, let to = message.to?.bare,
+              (from == owner && to == jid) || (from == jid && to == owner) ||
+                (type == .group && from == jid && to == jid),
+              !isVoIPMessage(message),
+              !(prepared.lastMessageEncryption.isEncrypted && !prepared.lastMessageEncryption.isAuthenticated),
+              !(SCEReceivePolicy.hasOMEMO2(message) && !prepared.lastMessageEncryption.isAuthenticated) else { return }
+
+        func attach(_ existing: MessageStorageItem) {
+            // Sync may carry a newer version of the same message. Keep the
+            // existing identity and state while applying only a newer edit.
+            if type != .saved, existing.displayAs != .system,
+               (!type.isEncrypted || prepared.lastMessageEncryption.isAuthenticated),
+               let editDate = SCEReceivePolicy.children(of: message, named: "replaced", xmlns: RewriteV3.namespace)
+                    .first?.attributeStringValue(forName: "stamp")?.xmppDate,
+               existing.editDate.map({ $0 < editDate }) ?? true {
+                let attachments = existing.editMessage(message, editDate: editDate)
+                existing.incomingEncryption = prepared.lastMessageEncryption
+                existing.applyIncomingSenderTrust(prepared.lastMessageAuthenticatedSender, encryption: prepared.lastMessageEncryption)
+                existing.storeStanza(in: realm)
+                MessageStorageItem.persistPendingMediaAttachments(attachments, forMessagePrimary: existing.primary, in: realm)
+            }
+            chat.lastMessage = existing
+        }
+
+        // A linked local message may carry richer, already authenticated state.
+        if let linked = chat.lastMessage, !linked.isDeleted, !linked.isLocallyHiddenByReport,
+           linked.owner == owner, linked.opponent == jid, linked.conversationType == type,
+           linked.messageId == chat.lastMessageId || linked.archivedId == chat.lastMessageId {
+            attach(linked)
+            return
+        }
+        let candidates = realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND (messageId == %@ OR archivedId == %@)",
+            owner, jid, type.rawValue, chat.lastMessageId, chat.lastMessageId)
+        if let existing = candidates.first(where: { !$0.isDeleted && !$0.isLocallyHiddenByReport }) {
+            attach(existing)
+            return
+        }
+
+        let messageID = getUniqueMessageId(message, owner: owner)
+        guard messageID.isNotEmpty, messageID == chat.lastMessageId else { return }
+        let primary = MessageStorageItem.genPrimary(messageId: messageID, owner: owner)
+        // Message primary keys are owner-scoped; never overwrite another chat.
+        guard realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) == nil else { return }
+
+        if type == .saved {
+            let favorites = AccountManager.shared.find(for: owner)?.favorites ?? XMPPFavoritesManager(withOwner: owner)
+            _ = try? favorites.receiveSaved(message: message, realm: realm, commitTransaction: false,
+                favoritesNodeOverride: jid, encryption: prepared.lastMessageEncryption,
+                authenticatedSender: prepared.lastMessageAuthenticatedSender)
+            return
+        }
+
+        let date = Self.archivedMessageDate(from: element, owner: owner) ?? Date(timeIntervalSince1970: 0)
+        let stored = MessageStorageItem()
+        if type == .group, parseSystemMessageMetadata(message, source: .mam) != nil {
+            stored.configureSystemMessage(message, owner: owner, opponent: jid, date: date, source: .mam)
+        } else {
+            stored.configureIncomingMessage(message, owner: owner, opponent: jid, outgoing: from == owner,
+                isRead: from == owner || chat.unread == 0, date: date, isEncrypted: prepared.lastMessageEncryption.isEncrypted)
+        }
+        stored.conversationType = type
+        stored.incomingEncryption = prepared.lastMessageEncryption
+        stored.applyIncomingSenderTrust(prepared.lastMessageAuthenticatedSender, encryption: prepared.lastMessageEncryption)
+        if stored.displayAs == .system {
+            stored.state = .none
+        } else if stored.archivedId.isNotEmpty && chat.displayedId == stored.archivedId {
+            stored.state = .read
+        } else if stored.archivedId.isNotEmpty && chat.deliveredId == stored.archivedId {
+            stored.state = .deliver
+        } else {
+            stored.state = .sended
+        }
+        stored.trustedSource = false
+        guard stored.primary == primary, !stored.isDeleted else { return }
+        let attachments = stored.pendingMediaAttachmentsIncludingInlineForwards()
+        realm.add(stored)
+        stored.storeStanza(in: realm)
+        MessageStorageItem.persistPendingMediaAttachments(attachments, forMessagePrimary: stored.primary, in: realm)
+        chat.lastMessage = stored
+    }
+
     private final func applyListConversationState(
         _ conversation: DDXMLElement,
         realm: Realm,
@@ -2623,7 +2757,13 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                             return false
                         }
                         self.clearSnapshotBootstrapInProgress()
-                        self.lastCompletedSnapshotStamp = page.stamp
+                        self.lastCompletedSnapshotStamp = request?.stamp == nil
+                            ? ClientSyncEventVersion.newest(self.lastCompletedSnapshotStamp, page.stamp)
+                            : page.stamp
+                        if request?.stamp == nil && serverContext == .accountServer {
+                            SettingManager.shared.saveItem(for: self.owner, scope: .clientSynchronization,
+                                key: Self.lastMessageMigrationCompletedKey, value: true)
+                        }
                         self.markLastRecognizedEventStamp(
                             ClientSyncEventVersion.newest(actions.recognizedEventStamp, page.stamp)
                         )
@@ -2754,7 +2894,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         _ query: DDXMLElement,
         serverContext: OMEMOReceiveServerContext = .unverified
     ) -> [ClientSyncConversationValue] {
-        let source = query.elements(forName: "conversation")
+        let source = query.elements(forName: "conversation").filter { !Self.isUnsupportedMUCConversation($0) }
         let generation = currentSyncSessionGeneration()
         let context = serverContext == .accountServer ? "server:" : "unverified:"
         let keys = source.map { context + Self.syncFingerprint($0.xmlString) }
@@ -2790,7 +2930,10 @@ class ClientSynchronizationManager: AbstractXMPPManager {
                 }
             }
         }
-        return keys.compactMap { prepared[$0] }
+        return keys.compactMap { prepared[$0] }.filter { value in
+            guard let element = value.materializedElement() else { return true }
+            return !Self.isUnsupportedMUCConversation(element)
+        }
     }
     
     internal func readError(_ iq: XMPPIQ) -> Bool {
@@ -2930,6 +3073,7 @@ class ClientSynchronizationManager: AbstractXMPPManager {
         SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization, key: "version", value: "")
         SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization, key: ClientSynchronizationManager.lastRecognizedEventStampKey, value: "")
         SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization, key: ClientSynchronizationManager.lastCompletedSnapshotStampKey, value: "")
+        SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization, key: ClientSynchronizationManager.lastMessageMigrationCompletedKey, value: false)
         SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization, key: ClientSynchronizationManager.snapshotBootstrapInProgressKey, value: false)
         SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization, key: ClientSynchronizationManager.snapshotBootstrapRequestedStampKey, value: "")
         SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization, key: ClientSynchronizationManager.snapshotBootstrapLastAfterKey, value: "")

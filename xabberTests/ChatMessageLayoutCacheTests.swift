@@ -407,6 +407,30 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         XCTAssertNotNil(cache.layout(forPrimary: "new-127"))
     }
 
+    func testLateCallRecordingChangesLayoutKeyAndReservesSpaceOnlyForItsEvent() {
+        let owner = UUID().uuidString
+        let peer = "romeo@example.com"
+        let primary = MessageStorageItem.messageIdForVoIPCall(owner: owner, jid: peer, callId: "sid")
+        var message = makeDatasource(primary: primary)
+        message.owner = owner
+        message.kind = .call(CallAttachment(primary: primary, incoming: true, missed: false))
+        let layoutContext = context(width: 320)
+        let before = ChatMessageLayoutCalculator.measure(message, layoutContext)
+        let key = ChatMessageLayoutKey(message: message, context: layoutContext)
+        let job = CallRecordingUpload(owner: owner, gallery: "", sid: "sid", peer: peer, outgoing: false)
+        defer { CallRecordingIndex.shared.remove(owner: owner) }
+        CallRecordingIndex.shared.store(job, filename: "test.ogg")
+
+        let after = ChatMessageLayoutCalculator.measure(message, layoutContext)
+        XCTAssertNotEqual(key, ChatMessageLayoutKey(message: message, context: layoutContext))
+        XCTAssertEqual(after.cellSize.height, before.cellSize.height + 50)
+        XCTAssertEqual(after.messageContainerSize.height, after.cellSize.height)
+        XCTAssertEqual(after.textInlineViewSize, before.textInlineViewSize)
+        XCTAssertTrue(message.audios.isEmpty)
+        message.owner = "other"
+        XCTAssertEqual(ChatMessageLayoutCalculator.measure(message, layoutContext).cellSize, before.cellSize)
+    }
+
     func testEmptyHistoricalTextKeepsTimeMarkerInsideMessageContainer() {
         let message = makeDatasource(primary: "empty-historical", text: "")
         let layout = ChatMessageLayoutCalculator.measure(
@@ -570,7 +594,7 @@ private extension MessageKind {
     var textLength: Int {
         switch self {
         case .attributedText(let text), .system(let text), .initial(let text),
-                .skeleton(let text), .date(let text), .unread(let text):
+                .date(let text), .unread(let text):
             return text.length
         case .emoji(let text):
             return text.count

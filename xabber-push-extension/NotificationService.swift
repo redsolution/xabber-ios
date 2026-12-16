@@ -478,6 +478,10 @@ class NotificationService: UNNotificationServiceExtension {
                 suppressCurrentNotification()
                 return
             }
+            guard !PushNotificationArchiveParser.isUnsupportedMUCMessage(message) else {
+                suppressCurrentNotification()
+                return
+            }
             notificationType = .message
             applySoundPreference(for: .message)
             guard let preview = PushNotificationArchiveParser.parseArchivedMessage(message, owner: owner) else {
@@ -726,6 +730,11 @@ class NotificationService: UNNotificationServiceExtension {
 }
 
 extension NotificationService: PushPayloadDelegate {
+    func networkManagerDidIgnoreMUCMessage(_ manager: NetworkManager) {
+        guard let generation = generation(for: manager) else { return }
+        Self.$handlingGeneration.withValue(generation) { suppressCurrentNotification() }
+    }
+
     func didReceiveSync(stanza: String) {
         trace("sync_received", "\n\(stanza)")
         let defaults  = UserDefaults.init(suiteName: CredentialsManager.uniqueAccessGroup())

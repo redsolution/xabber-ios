@@ -22,6 +22,7 @@ import UIKit
 import Darwin
 import MapKit
 import CallKit
+import WebRTC
 import RealmSwift
 import RxSwift
 import XMPPFramework
@@ -6664,7 +6665,7 @@ private final class NoOpVoIPTimeoutScheduler: VoIPCallTimeoutScheduling {
     }
 }
 
-private final class CapturingVoIPScheduledTask: VoIPScheduledTask {
+final class CapturingVoIPScheduledTask: VoIPScheduledTask {
     let interval: TimeInterval
     private let block: () -> Void
     private(set) var cancelCount: Int = 0
@@ -6686,7 +6687,7 @@ private final class CapturingVoIPScheduledTask: VoIPScheduledTask {
     }
 }
 
-private final class CapturingVoIPTimeoutScheduler: VoIPCallTimeoutScheduling {
+final class CapturingVoIPTimeoutScheduler: VoIPCallTimeoutScheduling {
     private(set) var tasks: [CapturingVoIPScheduledTask] = []
 
     @discardableResult
@@ -6713,7 +6714,7 @@ private final class WebRTCClientOwnerBox {
     }
 }
 
-private final class CapturingXMPPStream: XMPPStream {
+final class CapturingXMPPStream: XMPPStream {
     private(set) var capturedConnectTimeout: TimeInterval?
     var onSendElement: ((DDXMLElement) -> Void)?
 
@@ -6994,6 +6995,251 @@ final class VoIPCallIQRoutingTests: XCTestCase {
 }
 
 @MainActor
+final class VoIPSignalingReliabilityTests: XCTestCase {
+    private let manager = VoIPManager()
+    private let scheduler = CapturingVoIPTimeoutScheduler()
+
+    private func session(outgoing: Bool = false, phase: CallSessionPhase = .connected) -> (VoIPCall, CallSessionContext) {
+        manager.timeoutScheduler = scheduler
+        let call = VoIPCall(owner: "me@example.invalid", fullJid: "peer@example.invalid/mobile",
+                            callId: "test-sid", callUUID: UUID(), outgoing: outgoing)
+        call.shouldStartSignalingForQueuedReject = false
+        manager.currentCall = call
+        call.delegate = manager
+        let context = manager.registerSession(callId: call.callId, callUUID: call.callUUID, owner: call.owner,
+                                              jid: call.jid, outgoing: outgoing, phase: phase)
+        context.didReportIncomingCall = !outgoing
+        return (call, context)
+    }
+
+    private func drainMain() async {
+        await withCheckedContinuation { resume in
+            DispatchQueue.main.async { resume.resume() }
+        }
+    }
+
+    func testAutomaticRecordingStartsOnceWithoutCallScreenAndStaysStoppedAfterICERecovery() async throws {
+        let (call, _) = session(phase: .connectingMedia)
+        let client = WebRTCClient()
+        manager.webRTC = client
+        let config = CommonConfigManager.shared
+        let previous = config.config
+        let settings = RecordingPreferences(owner: call.owner)
+        let previousAuto = settings.automatic
+        let previousNotice = settings.announce
+        defer {
+            manager.releaseWebRTC()
+            config.config = previous
+            settings.automatic = previousAuto
+            settings.announce = previousNotice
+        }
+        config.config.premium_features = []
+        settings.automatic = true
+        settings.announce = true
+        XCTAssertFalse(client.recording.active)
+        XCTAssertTrue(client.recording.willAnnounce(owner: call.owner))
+        manager.webRTCClient(client, didUpdateState: .connected)
+        await drainMain()
+        XCTAssertTrue(client.recording.active)
+        XCTAssertFalse(client.recording.willAnnounce(owner: call.owner))
+        let stopped = expectation(description: "Stopped without media")
+        client.recording.stop { _ in stopped.fulfill() }
+        await fulfillment(of: [stopped], timeout: 5)
+        manager.webRTCClient(client, didUpdateState: .completed)
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        manager.webRTCClient(client, didUpdateState: .connected)
+        await drainMain()
+        XCTAssertFalse(client.recording.active)
+    }
+
+    func testRecoveryDeadlineSurvivesDelayedConnectedNotification() async throws {
+        let (_, context) = session(phase: .connectingMedia)
+        let client = WebRTCClient()
+        manager.webRTC = client
+        manager.webRTCClient(client, didUpdateState: .connected)
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        await drainMain()
+        await drainMain()
+        XCTAssertNotNil(context.recoveryTask)
+        manager.releaseWebRTC()
+    }
+
+    func testMediaDuringXMPPInterruptionWaitsBehindAccept() throws {
+        let (call, _) = session(phase: .creatingLocalOffer)
+        call.isConfirmed = true
+        XCTAssertTrue(call.acceptCall())
+        call.sessionDescription(sessionDescription: RTCSessionDescription(type: .offer, sdp: "v=0"))
+        call.candidate(iceCandidate: RTCIceCandidate(sdp: "candidate:1", sdpMLineIndex: 0, sdpMid: "0"))
+        XCTAssertEqual(call.stanzaQueue.count, 3)
+        XCTAssertNotNil(call.stanzaQueue.first?.element(forName: "accept", xmlns: VoIPCall.namespace))
+    }
+
+    func testWrongPeerCannotConsumeConfirmationOrInjectVideo() throws {
+        let (call, _) = session(phase: .awaitingConfirmation)
+        call.confirmationId = "expected"
+        func iq(_ type: String, _ body: String) throws -> XMPPIQ {
+            let xml = "<iq type='\(type)' from='other@example.invalid/mobile' id='expected'><query xmlns='urn:xmpp:jingle-message:0'>\(body)</query></iq>"
+            return XMPPIQ(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        }
+        XCTAssertFalse(call.onConfirmResponse(try iq("result", "<session id='test-sid'/>")))
+        XCTAssertEqual(call.confirmationId, "expected")
+        XCTAssertFalse(call.onChangeVideoState(try iq("set", "<video id='test-sid' state='enable'/>")))
+    }
+
+    func testDuplicateAcceptDoesNotChangeRemoteResource() throws {
+        let (call, _) = session(outgoing: true)
+        call.state = .connected
+        let xml = "<message from='peer@example.invalid/tablet'><accept xmlns='urn:xmpp:jingle-message:0' id='test-sid'/></message>"
+        let message = XMPPMessage(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        XCTAssertTrue(call.onAccept(message))
+        XCTAssertEqual(call.jid, "peer@example.invalid/mobile")
+        XCTAssertEqual(call.state, .connected)
+    }
+
+    func testCallScreenRestoresOnlyAfterLocalAnswerAndUnlock() {
+        let (_, context) = session(phase: .ringing)
+        XCTAssertFalse(manager.shouldPresentAnsweredCall(isProtected: false))
+        context.localAnswerRequested = true
+        context.phase = .connectingMedia
+        XCTAssertFalse(manager.shouldPresentAnsweredCall(isProtected: true))
+        XCTAssertTrue(manager.shouldPresentAnsweredCall(isProtected: false))
+        manager.callScreenDelegate = TestCallScreenDelegate()
+        XCTAssertFalse(manager.shouldPresentAnsweredCall(isProtected: false))
+    }
+
+    func testEndDeadlineCleansUpIfCallKitNeverPerformsHangup() throws {
+        let (call, context) = session()
+        manager.scheduleLocalEnd(for: context)
+        let deadline = try XCTUnwrap(scheduler.tasks.first)
+        manager.VoIPCallDidChangeState(call, to: .connected)
+        deadline.fire()
+        XCTAssertNil(manager.currentCall)
+        XCTAssertEqual(context.lastTerminationReason, .localHangup)
+        XCTAssertNotNil(call.stanzaQueue.first?.element(forName: "reject", xmlns: VoIPCall.namespace))
+        call.finishQueuedRejectSend()
+    }
+
+    func testConfirmAfterHangupCannotStartOffer() {
+        let (call, context) = session(phase: .awaitingConfirmation)
+        manager.requestIncomingAnswer(call: call, context: context, action: nil)
+        manager.scheduleLocalEnd(for: context)
+        call.isConfirmed = true
+        manager.VoIPCallDidChangeState(call, to: .confirmed)
+        XCTAssertFalse(context.localAnswerRequested)
+        XCTAssertNil(manager.webRTC)
+        XCTAssertTrue(call.stanzaQueue.isEmpty)
+    }
+
+    func testEndDeadlineCannotHangUpReplacement() {
+        let (_, old) = session()
+        manager.scheduleLocalEnd(for: old)
+        let (replacement, _) = session()
+        scheduler.tasks.first?.fire()
+        XCTAssertTrue(manager.currentCall === replacement)
+    }
+
+    func testLateCallKitActionsCannotEndOrMuteNewCall() {
+        let (call, _) = session()
+        let screen = TestCallScreenDelegate()
+        manager.callScreenDelegate = screen
+        manager.provider(manager.provider, perform: CXSetMutedCallAction(call: UUID(), muted: true))
+        manager.provider(manager.provider, perform: CXEndCallAction(call: UUID()))
+        manager.provider(manager.provider, timedOutPerforming: CXAnswerCallAction(call: UUID()))
+        XCTAssertTrue(manager.currentCall === call)
+        XCTAssertTrue(screen.micStates.isEmpty)
+    }
+
+    func testLateCallKitAnswerCannotClaimNewSession() {
+        let (_, context) = session(phase: .awaitingConfirmation)
+        manager.provider(manager.provider, perform: CXAnswerCallAction(call: UUID()))
+        XCTAssertFalse(context.pendingAnswerRequested)
+    }
+
+    func testOldTimerCannotEndNewSessionWithReusedSID() {
+        let (_, old) = session(phase: .ringing)
+        manager.scheduleIncomingTimeout(for: old)
+        let (call, _) = session(phase: .ringing)
+        scheduler.tasks.first?.fire()
+        XCTAssertTrue(manager.currentCall === call)
+    }
+
+    func testRepeatedConfirmationCannotRestartRinging() {
+        let (call, context) = session()
+        manager.VoIPCallDidChangeState(call, to: .confirmed)
+        XCTAssertEqual(context.phase, .connected)
+        XCTAssertTrue(scheduler.tasks.isEmpty)
+    }
+
+    func testRepeatedAcceptDoesNotExtendTimeoutOrRegressConnectedCall() {
+        let (call, context) = session(outgoing: true, phase: .waitingRemoteOffer)
+        manager.VoIPCallDidChangeState(call, to: .accepted)
+        manager.VoIPCallDidAccepted(call)
+        XCTAssertEqual(scheduler.tasks.count, 1)
+        manager.VoIPCallDidChangeState(call, to: .connected)
+        manager.VoIPCallDidAccepted(call)
+        XCTAssertEqual(context.phase, .connected)
+    }
+
+    func testDuplicateAnswerDoesNotTearDownMediaSetup() {
+        let (call, context) = session(phase: .connectingMedia)
+        context.localAnswerRequested = true
+        manager.requestIncomingAnswer(call: call, context: context, action: nil)
+        XCTAssertTrue(manager.currentCall === call)
+    }
+
+    func testLateFailureFromReleasedPeerCannotEndCurrentCall() async {
+        let (call, _) = session()
+        let retired = WebRTCClient()
+        manager.webRTCClient(retired, didFail: WebRTCClientError.failedToCreateAnswer)
+        await drainMain()
+        XCTAssertTrue(manager.currentCall === call)
+        retired.disconnect()
+    }
+
+    func testICEInterruptionExpiresAndRecoveryCancelsDeadline() async throws {
+        let (call, context) = session()
+        let client = WebRTCClient()
+        manager.webRTC = client
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        await drainMain()
+        let deadline = try XCTUnwrap(scheduler.tasks.first)
+        manager.webRTCClient(client, didUpdateState: .connected)
+        await drainMain()
+        XCTAssertTrue(deadline.isCancelled)
+        XCTAssertTrue(manager.currentCall === call)
+        manager.webRTCClient(client, didUpdateState: .disconnected)
+        await drainMain()
+        scheduler.tasks.last?.fire()
+        XCTAssertEqual(context.lastTerminationReason, .webRTCFailure)
+        XCTAssertNil(manager.currentCall)
+    }
+
+    func testLateConfirmResponseIsConsumedOnlyOnce() throws {
+        let (call, _) = session(phase: .awaitingConfirmation)
+        call.confirmationId = "confirm-id"
+        let xml = "<iq type='result' id='confirm-id' from='peer@example.invalid/mobile'><query xmlns='urn:xmpp:jingle-message:0'><session id='test-sid'/></query></iq>"
+        let iq = XMPPIQ(from: try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement()))
+        XCTAssertTrue(call.onConfirmResponse(iq))
+        call.state = .connected
+        XCTAssertFalse(call.onConfirmResponse(iq))
+        XCTAssertEqual(call.state, .connected)
+    }
+
+    func testForeignAndArchivedRejectCannotTerminateLiveCall() throws {
+        let (call, _) = session()
+        let xml = "<message from='peer@example.invalid/mobile' to='me@example.invalid'><reject xmlns='urn:xmpp:jingle-message:0' id='test-sid'/></message>"
+        let message = try XCTUnwrap(DDXMLDocument(xmlString: xml, options: 0).rootElement())
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        _ = manager.onReceiveMessage(message, owner: "other@example.invalid", archivedDate: nil, runtime: true)
+        _ = manager.onReceiveMessage(message, owner: call.owner, archivedDate: Date(), runtime: false)
+        XCTAssertTrue(call.shouldSendReject)
+        XCTAssertNotEqual(call.state, .ended)
+    }
+}
+
+@MainActor
 final class VoIPTerminationReasonTests: XCTestCase {
 
     private func withInMemoryRealm(_ body: () throws -> Void) rethrows {
@@ -7057,7 +7303,7 @@ final class VoIPTerminationReasonTests: XCTestCase {
             callUUID: UUID(),
             outgoing: true
         )
-        let action = CXSetMutedCallAction(call: UUID(), muted: true)
+        let action = CXSetMutedCallAction(call: manager.currentCall!.callUUID, muted: true)
 
         manager.provider(manager.provider, perform: action)
 
@@ -8554,6 +8800,91 @@ final class AccountConnectionResilienceCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(harness.recorder.forceCloseCauses.isEmpty)
         XCTAssertTrue(harness.recorder.reconnectTriggers.isEmpty)
+    }
+
+    func testRedmine50393MissingSMResponseClosesAndRequestsReconnect() {
+        let harness = makeHarness(canResume: true)
+        var ackRequests = 0
+        let ackCoordinator = AccountPrimaryStreamAckRequestCoordinator(
+            scheduler: harness.scheduler,
+            requestAck: { ackRequests += 1 },
+            onAckRequestNotSent: { XCTFail("The SM request must be sent") },
+            onAckResponseTimeout: { harness.coordinator.noteStreamManagementAckTimeout() }
+        )
+        harness.coordinator.setForegroundActive(true)
+        harness.coordinator.streamDidReachOnline(resumed: false)
+
+        XCTAssertTrue(ackCoordinator.requestAckForLiveness())
+        XCTAssertEqual(ackRequests, 1)
+        ackCoordinator.noteAckRequestSent()
+        harness.scheduler.advance(by: 29.9)
+        XCTAssertTrue(harness.recorder.forceCloseCauses.isEmpty)
+        XCTAssertTrue(harness.recorder.reconnectTriggers.isEmpty)
+
+        harness.scheduler.advance(by: 0.1)
+        XCTAssertEqual(harness.recorder.forceCloseCauses, [.streamManagementAckTimeout])
+        XCTAssertEqual(harness.recorder.reconnectTriggers, [.resilienceRetry])
+        XCTAssertEqual(harness.recorder.staleReasons, [.streamManagementAckTimeout])
+    }
+
+    func testRedmine50393MessagesPersistOnceAfterSimulatedResume() throws {
+        let previousConfiguration = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = Realm.Configuration(inMemoryIdentifier: "Redmine50393-\(UUID())")
+        let realm = try WRealm.safe()
+        let owner = "issue50393@example.org"
+        let peer = "contact@example.org"
+        let account = Account(jid: owner, queue: .main)
+        account.messages.unsubscribeReceiver()
+        AccountManager.shared.users.append(account)
+        defer {
+            account.messages.unsubscribeReceiver()
+            AccountManager.shared.users.removeAll { $0 === account }
+            Realm.Configuration.defaultConfiguration = previousConfiguration
+        }
+        let harness = makeHarness(canResume: true)
+        harness.coordinator.setForegroundActive(true)
+        harness.coordinator.streamDidReachOnline(resumed: false)
+        harness.coordinator.streamDidDisconnect(cause: .accidentalSocket)
+        harness.scheduler.advance(by: 0)
+        harness.coordinator.streamManagementResumeCompleted(didResume: true, responseName: "resumed")
+        harness.scheduler.advance(by: 0)
+        XCTAssertEqual(harness.recorder.skipFullSetupCount, 1)
+
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let incoming = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(peer)/phone' to='\(owner)/ios' type='chat' id='50393-in'>
+          <origin-id xmlns='urn:xmpp:sid:0' id='50393-in'/>
+          <time xmlns='https://xabber.com/protocol/delivery' stamp='\(timestamp)'/>
+          <body>Incoming after resume</body>
+        </message>
+        """)
+        let carbon = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(owner)/laptop' to='\(owner)/ios' type='chat'>
+          <sent xmlns='urn:xmpp:carbons:2'><forwarded xmlns='urn:xmpp:forward:0'>
+            <delay xmlns='urn:xmpp:delay' stamp='\(timestamp)'/>
+            <message xmlns='jabber:client' from='\(owner)/laptop' to='\(peer)/phone' type='chat' id='50393-sent'>
+              <origin-id xmlns='urn:xmpp:sid:0' id='50393-sent'/>
+              <body>Sent after resume</body>
+            </message>
+          </forwarded></sent>
+        </message>
+        """)
+        for _ in 0..<2 {
+            account.xmppStream(account.xmppStream, didReceive: incoming)
+            account.xmppStream(account.xmppStream, didReceive: carbon)
+            _ = account.messages.storeMessagesNow()
+        }
+        realm.refresh()
+        let rows = realm.objects(MessageStorageItem.self).filter("owner == %@", owner)
+        XCTAssertEqual(rows.count, 2)
+        let received = try XCTUnwrap(rows.first(where: { $0.messageId == "50393-in" }))
+        let sent = try XCTUnwrap(rows.first(where: { $0.messageId == "50393-sent" }))
+        XCTAssertEqual(received.opponent, peer)
+        XCTAssertEqual(received.body, "Incoming after resume")
+        XCTAssertFalse(received.outgoing)
+        XCTAssertEqual(sent.opponent, peer)
+        XCTAssertEqual(sent.body, "Sent after resume")
+        XCTAssertTrue(sent.outgoing)
     }
 
     func testStreamManagementAckTimeoutClosesEstablishedStream() {
@@ -18407,6 +18738,33 @@ final class SensitiveMediaAnalysisServiceTests: XCTestCase {
         XCTAssertEqual(reference.sensitivitySource, SensitiveMediaAnalysisService.sourceAppleSCA)
     }
 
+    func testDisabledPhotoDownloadAlsoStopsBackgroundSensitiveMediaFetchUntilManualRequest() async throws {
+        let key = "data-storage.v1.photos.privateChat"
+        let defaults = UserDefaults.standard
+        let original = defaults.object(forKey: key)
+        defer {
+            if let original { defaults.set(original, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+        DataStoragePreferences.shared.setPhotos(false, for: .privateChat)
+        let url = try XCTUnwrap(URL(string: "https://outside.example.org/manual-photo.jpg"))
+        let primary = try insertMediaReference(primary: UUID().uuidString, mimeType: "image/jpeg", mediaType: "image", fileExtension: "jpg", remoteURL: url)
+        let setupRealm = try WRealm.safe()
+        let setupReference = try XCTUnwrap(setupRealm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: primary))
+        try setupRealm.write { setupReference.metadata?["localFileUri"] = "https://example.test/not-a-local-file" }
+        let analyzer = FakeSensitiveMediaAnalyzer()
+        let attempted = expectation(description: "Manual request permits analysis")
+        let service = SensitiveMediaAnalysisService(analyzer: analyzer, downloadAutomaticImage: { _, _ in
+            attempted.fulfill()
+            throw PrivacyProxyMediaRouter.RoutingError.imageConsentRequired
+        })
+        await service.analyzeMessageReference(primaryKey: primary)
+        let reference = try XCTUnwrap(WRealm.safe().object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: primary))
+        XCTAssertNil(reference.sensitivityAnalysisFailedAt)
+        DataStorageManualPhotoPermissions.shared.allow(primary)
+        await service.analyzeMessageReference(primaryKey: primary)
+        await fulfillment(of: [attempted], timeout: 1)
+    }
+
     func testExternalImageAwaitingConsentRemainsEligibleForAnalysis() async throws {
         let url = try XCTUnwrap(URL(string: "https://outside.example.org/photo.jpg"))
         let primary = try insertMediaReference(
@@ -20569,6 +20927,48 @@ final class LastChatUnreadCounterTests: XCTestCase {
         XCTAssertEqual(live.unreadCounterBucket, .none)
     }
 
+    func testReadBeforeSnapshotWithSameMillisecondPreservesUnreadUntilExactEdge() throws {
+        let chat = try insertChat()
+        let realm = try WRealm.safe()
+        let target = makeMessage(
+            primary: "z-target", archivedId: "target-id",
+            date: 1_711_283_200.000_001
+        )
+        let edge = makeMessage(
+            primary: "a-snapshot", archivedId: "snapshot-id",
+            date: 1_711_283_200.000_010
+        )
+        XCTAssertLessThan(target.date, edge.date)
+        XCTAssertGreaterThan(
+            MessageHistoryOrderKey(message: target),
+            MessageHistoryOrderKey(message: edge),
+            "the test must exercise the arbitrary same-millisecond identity tie-break"
+        )
+
+        try realm.write {
+            realm.add([target, edge], update: .modified)
+            LastChatUnreadCounter.applySynchronizationSnapshot(
+                to: chat, count: 1, afterId: "previous-id",
+                snapshotLastArchiveId: edge.archivedId, in: realm
+            )
+            LastChatUnreadCounter.markRead(
+                through: target, in: chat, clearWholeDialog: false, realm: realm
+            )
+        }
+        XCTAssertEqual(chat.syncUnreadCount, 1)
+        XCTAssertEqual(chat.unread, 1)
+        XCTAssertEqual(chat.syncUnreadAfterId, "previous-id")
+
+        try realm.write {
+            LastChatUnreadCounter.markRead(
+                through: edge, in: chat, clearWholeDialog: false, realm: realm
+            )
+        }
+        XCTAssertEqual(chat.syncUnreadCount, 0)
+        XCTAssertEqual(chat.unread, 0)
+        XCTAssertEqual(chat.syncUnreadAfterId, edge.archivedId)
+    }
+
     func testReadMarkerDoesNotRecountLocalGapMessages() throws {
         let chat = try insertChat()
         let realm = try WRealm.safe()
@@ -21539,10 +21939,10 @@ final class ChatOpenMessageRequestHandlingPolicyTests: XCTestCase {
         XCTAssertTrue(ChatOpenMessageRequestHandlingPolicy.shouldRestoreSavedFirstFramePosition())
     }
 
-    func testScrollDownUnreadBoundaryTargetIsNormalizedToLatest() {
+    func testScrollDownUnreadBoundaryIsPreserved() {
         XCTAssertEqual(
             ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(.unreadBoundary("300")),
-            .latest
+            .unreadBoundary("300")
         )
         XCTAssertEqual(
             ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(.latest),
@@ -22384,7 +22784,7 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
             primary: "selected-fake",
             archivedId: "archived-fake",
             messageId: "message-fake",
-            kind: .skeleton(NSAttributedString(string: "")),
+            kind: .date(NSAttributedString(string: "")),
             isFakeMessage: true
         )
         let visibleRow = makeDatasource(primary: "visible", archivedId: "archived-visible", messageId: "message-visible")
@@ -22423,7 +22823,7 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
             primary: "edited-message",
             archivedId: "archived-fake",
             messageId: "message-fake",
-            kind: .skeleton(NSAttributedString(string: "")),
+            kind: .date(NSAttributedString(string: "")),
             isFakeMessage: true
         )
         let visibleRow = makeDatasource(primary: "visible", archivedId: "archived-visible", messageId: "message-visible")
@@ -28973,122 +29373,159 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
 }
 
 @MainActor
-final class LastChatsSkeletonCellLayoutTests: XCTestCase {
-    func testSkeletonContentStaysInsideNarrowSidebarWidth() {
-        let cell = makeCell(width: 260)
-
-        assertSkeletonViewsAreHostedByContentView(cell)
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-        XCTAssertTrue(cell.contentView.clipsToBounds)
-    }
-
-    func testSkeletonContentStaysInsideRegularPhoneWidth() {
-        let cell = makeCell(width: 390)
-
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-    }
-
-    func testSkeletonContentStaysInsideWideSidebarWidth() {
-        let cell = makeCell(width: 512)
-
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-    }
-
-    func testSkeletonLayoutUpdatesAfterWidthChange() {
-        let cell = makeCell(width: 512)
-
-        cell.frame = CGRect(x: 0, y: 0, width: 280, height: 84)
-        layout(cell)
-
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-    }
-
-    func testPrepareForReuseStopsAnimationsAndAllowsRestart() {
-        let cell = makeCell(width: 390)
-
-        cell.animate()
-        XCTAssertTrue(cell.isAnimationsStart)
-        XCTAssertNotNil(cell.avatarView.gradientLayer)
-        XCTAssertFalse(cell.avatarView.gradientLayer?.animationKeys()?.isEmpty ?? true)
-
-        cell.prepareForReuse()
-
-        XCTAssertFalse(cell.isAnimationsStart)
-        XCTAssertNil(cell.avatarView.gradientLayer)
-        XCTAssertNil(cell.usernameView.gradientLayer)
-        XCTAssertNil(cell.messageView.gradientLayer)
-
-        cell.animate()
-
-        XCTAssertTrue(cell.isAnimationsStart)
-        XCTAssertNotNil(cell.avatarView.gradientLayer)
-    }
-
-    private func makeCell(width: CGFloat) -> LastChatsViewController.SkeletonCell {
-        let cell = LastChatsViewController.SkeletonCell(
-            style: .default,
-            reuseIdentifier: LastChatsViewController.SkeletonCell.cellName
-        )
-        cell.frame = CGRect(x: 0, y: 0, width: width, height: 84)
-        layout(cell)
-        return cell
-    }
-
-    private func layout(_ cell: LastChatsViewController.SkeletonCell) {
-        cell.setNeedsLayout()
-        cell.layoutIfNeeded()
-        cell.contentView.setNeedsLayout()
-        cell.contentView.layoutIfNeeded()
-    }
-
-    private func assertSkeletonViewsAreHostedByContentView(
-        _ cell: LastChatsViewController.SkeletonCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        XCTAssertTrue(cell.userImageView.isDescendant(of: cell.contentView), file: file, line: line)
-        XCTAssertTrue(cell.avatarView.isDescendant(of: cell.contentView), file: file, line: line)
-        XCTAssertTrue(cell.usernameView.isDescendant(of: cell.contentView), file: file, line: line)
-        XCTAssertTrue(cell.messageView.isDescendant(of: cell.contentView), file: file, line: line)
-    }
-
-    private func assertSkeletonFramesStayInsideContentView(
-        _ cell: LastChatsViewController.SkeletonCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let allowedBounds = cell.contentView.bounds.insetBy(dx: -0.5, dy: -0.5)
-        [
-            ("avatar container", cell.userImageView),
-            ("avatar", cell.avatarView),
-            ("title bar", cell.usernameView),
-            ("subtitle bar", cell.messageView)
-        ].forEach { name, view in
-            let frame = view.convert(view.bounds, to: cell.contentView)
-            XCTAssertTrue(
-                allowedBounds.contains(frame),
-                "Expected \(name) frame \(frame) to stay inside contentView bounds \(cell.contentView.bounds)",
-                file: file,
-                line: line
-            )
+final class ChatSkeletonViewTests: XCTestCase {
+    func testRecentsFitSidebarAndResizeWithViewport() {
+        for width: CGFloat in [260, 390, 512, 280] {
+            let size = CGSize(width: width, height: 900)
+            let shapes = ChatSkeletonView.recents(size: size)
+            XCTAssertEqual(shapes.filter { $0.avatar == .recents }.count, 11)
+            XCTAssertEqual(shapes.first?.frame, CGRect(x: 16, y: 10, width: 64, height: 64))
+            XCTAssertTrue(shapes.allSatisfy { $0.frame.minX >= 16 && $0.frame.maxX <= width - 16 })
+            XCTAssertEqual(shapes.map(\.frame), ChatSkeletonView.recents(size: size).map(\.frame))
         }
     }
 
-    private func assertTextBarsRespectTrailingLayoutMargin(
-        _ cell: LastChatsViewController.SkeletonCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let trailing = cell.contentView.layoutMarginsGuide.layoutFrame.maxX
-        [cell.usernameView, cell.messageView].forEach { view in
-            let frame = view.convert(view.bounds, to: cell.contentView)
-            XCTAssertLessThanOrEqual(frame.maxX, trailing + 0.5, file: file, line: line)
-            XCTAssertGreaterThan(frame.width, 0, file: file, line: line)
+    func testFallbackGeometryMatchesEveryBubbleStyleAndRespectsAvatarMode() throws {
+        let controller = ChatViewController()
+        controller.owner = "me@example.org"
+        controller.jid = "test@example.org"
+        controller.conversationType = .group
+        controller.loadViewIfNeeded()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        for name in MessageStyleConfig.MessageBubbleContainer.verboseNames() {
+            controller.messageCorner = MessageStyleConfig.MessageBubbleContainer.nameFromVerbose(name)
+            for mode in ["top", "bottom"] {
+                controller.avatarVerticalPosition = mode
+                let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 390)
+                let rows = ChatSkeletonRow.sample(context: context, height: 640)
+                let shapes = ChatSkeletonRow.shapes(rows: rows, size: CGSize(width: 390, height: 640), section: .zero)
+                XCTAssertEqual(rows.last?.tail, controller.messageCorner.rawValue)
+                XCTAssertTrue(shapes.contains { $0.avatar == .message })
+                XCTAssertEqual(shapes.first?.frame.maxY ?? 0, 636, accuracy: 0.5)
+                let first = try XCTUnwrap(shapes.first)
+                let row = try XCTUnwrap(rows.last)
+                let bubble = ModernMessageContainerView(frame: first.frame)
+                let radius = ChatMessageBubbleGeometry.radius(tail: row.tail, cornerRadius: row.radius, isImageMessage: false)
+                bubble.configure(tail: row.tail, side: row.side, radiusLU: radius.leftUpper,
+                    radiusRU: radius.rightUpper, radiusRB: radius.rightBottom, radiusLB: radius.leftBottom,
+                    padding: ChatMessageBubbleGeometry.tailPadding, topCorner: mode == "top")
+                let mask = try XCTUnwrap(bubble.bubble.layer.mask as? CAShapeLayer)
+                var transform = bubble.bubble.transform
+                transform.ty = mode == "top" ? first.frame.height : 0
+                XCTAssertEqual(first.path, mask.path?.copy(using: &transform))
+            }
         }
+    }
+
+    func testLoadingColorsUseResolvedBubblesAndKeepWallpaperVisible() {
+        let document = AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let palette = AppearanceResolver.resolve(document: document, traitStyle: style).palette
+            let incoming = ChatSkeletonView.Tone.incoming.color(in: palette)
+            let outgoing = ChatSkeletonView.Tone.outgoing.color(in: palette)
+            XCTAssertEqual(incoming, palette.incomingBubble.uiColor)
+            XCTAssertEqual(outgoing, palette.outgoingBubble.uiColor)
+            XCTAssertNotEqual(incoming, outgoing)
+        }
+    }
+
+    func testLightAndDarkSkeletonRendering() throws {
+        let controller = ChatViewController()
+        controller.owner = "me@example.org"
+        controller.jid = "room@example.org"
+        controller.conversationType = .group
+        controller.loadViewIfNeeded()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        controller.messageCorner = .smooth
+        let size = CGSize(width: 390, height: 640)
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: size.width)
+        let message = MessageStorageItem()
+        message.owner = controller.owner
+        message.opponent = controller.jid
+        message.conversationType = .group
+        message.primary = "one-local-row"
+        message.body = "Local message with a short second line for layout"
+        message.legacyBody = message.body
+        let mapped = controller.mapDataset(dataset: [message], context: context)
+        let local = ChatSkeletonRow.local(mapped)
+        let composition = ChatSkeletonComposition(local: local, context: context, height: size.height, section: .zero)
+        XCTAssertEqual(local.filter { $0.kind == .bubble }.count, 1)
+        XCTAssertGreaterThan(composition.rows.count, local.count)
+        let chat = ChatSkeletonRow.shapes(rows: composition.rows, size: size, section: .zero)
+        let date = try XCTUnwrap(local.first { $0.kind == .service })
+        let outgoing = try XCTUnwrap(composition.rows.first { $0.kind == .bubble && $0.side == .right })
+        let dateShape = try XCTUnwrap(ChatSkeletonRow.shapes(rows: [date], size: size, section: .zero).first)
+        let bubble = try XCTUnwrap(ChatSkeletonRow.shapes(rows: [outgoing], size: size, section: .zero).first)
+        XCTAssertEqual(bubble.tone, .outgoing)
+        XCTAssertEqual(dateShape.tone, bubble.tone, "The date must share the outgoing tint and opacity")
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = style
+            let parent = UIView(frame: CGRect(origin: .zero, size: size))
+            window.addSubview(parent)
+            defer { parent.removeFromSuperview() }
+            let backdrop = ChatBackgroundBackdropView(frame: parent.bounds)
+            parent.addSubview(backdrop)
+            backdrop.configure(document: AppearanceSettingsDocument(profile: .default(accent: .systemBlue)))
+            backdrop.layoutIfNeeded()
+            let scroll = UIScrollView(frame: parent.bounds)
+            scroll.backgroundColor = .clear
+            parent.addSubview(scroll)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let original = renderer.image { parent.layer.render(in: $0.cgContext) }
+            let originalCG = try XCTUnwrap(original.cgImage)
+            let overlay = ChatSkeletonView()
+            overlay.overrideUserInterfaceStyle = style
+            for (name, shapes) in [("recents", ChatSkeletonView.recents(size: size)), ("chat", chat)] {
+                overlay.show(over: scroll, frame: parent.bounds, shapes: shapes)
+                XCTAssertFalse(overlay.isOpaque)
+                XCTAssertEqual(overlay.backgroundColor, .clear)
+                XCTAssertEqual(overlay.traitCollection.userInterfaceStyle, style)
+                let image = renderer.image { parent.layer.render(in: $0.cgContext) }
+                let sampleRect = try XCTUnwrap(shapes.first?.frame)
+                let cgImage = try XCTUnwrap(image.cgImage)
+                let scale = image.scale
+                let region = CGRect(x: sampleRect.midX * scale, y: sampleRect.midY * scale, width: 1, height: 1)
+                let samplePixel = try XCTUnwrap(cgImage.cropping(to: region))
+                let originalPixel = try XCTUnwrap(originalCG.cropping(to: region))
+                XCTAssertNotEqual(UIImage(cgImage: samplePixel).pngData(), UIImage(cgImage: originalPixel).pngData())
+                let edge = CGRect(x: 0, y: 0, width: 1, height: CGFloat(cgImage.height))
+                let background = try XCTUnwrap(originalCG.cropping(to: edge))
+                let visible = try XCTUnwrap(cgImage.cropping(to: edge))
+                XCTAssertEqual(UIImage(cgImage: background).pngData(), UIImage(cgImage: visible).pngData())
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "\(name)-\(style.rawValue)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                XCTAssertTrue(overlay.isInstalled)
+                overlay.hide()
+            }
+        }
+    }
+
+    func testOverlayPreservesScrollSettingsAndStopsShimmer() {
+        let parent = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
+        let scroll = UIScrollView(frame: parent.bounds)
+        scroll.isScrollEnabled = false
+        scroll.contentSize.height = 2000
+        parent.addSubview(scroll)
+        let overlay = ChatSkeletonView()
+        overlay.show(over: scroll, frame: parent.bounds, shapes: ChatSkeletonView.recents(size: parent.bounds.size))
+        let frames = overlay.shapes.map(\.frame)
+        scroll.contentOffset.y = 420
+        XCTAssertEqual(overlay.frame, parent.bounds)
+        XCTAssertEqual(overlay.shapes.map(\.frame), frames)
+        XCTAssertFalse(scroll.isUserInteractionEnabled)
+        overlay.updateAnimation(active: true, reduceMotion: false)
+        overlay.updateAnimation(active: true, reduceMotion: false)
+        XCTAssertEqual(overlay.animationCount, 1)
+        overlay.updateAnimation(active: true, reduceMotion: true)
+        XCTAssertEqual(overlay.animationCount, 0)
+        overlay.hide()
+        XCTAssertFalse(scroll.isScrollEnabled)
+        XCTAssertTrue(scroll.isUserInteractionEnabled)
+        XCTAssertFalse(overlay.isInstalled)
     }
 }
 
@@ -29099,121 +29536,34 @@ final class LastChatsSectionModelTests: XCTestCase {
         let secondChat = makeDatasource(jid: "b@example.com")
 
         let sections = LastChatsViewController.makeDatasourceSections(
-            from: [firstChat, secondChat],
-            showsSkeleton: false
+            from: [firstChat, secondChat]
         )
 
         XCTAssertEqual(sections.map(\.kind), [.chats])
         XCTAssertEqual(sections.first?.rows.map(\.jid), ["a@example.com", "b@example.com"])
     }
 
-    func testSpecialRowsProduceFirstSectionBeforeChats() {
+    func testChangingNotificationBannersLeavesTheChatTableUnchanged() {
+        let chat = makeDatasource(jid: "chat@example.com")
         let contact = makeDatasource(jid: "contact@example.com", specialMessageKind: .contact)
         let invite = makeDatasource(jid: "invite@example.com", specialMessageKind: .invite)
-        let firstChat = makeDatasource(jid: "a@example.com")
-        let secondChat = makeDatasource(jid: "b@example.com")
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [chat])
+        let newSections = LastChatsViewController.makeDatasourceSections(from: [contact, invite, chat])
 
-        let sections = LastChatsViewController.makeDatasourceSections(
-            from: [contact, invite, firstChat, secondChat],
-            showsSkeleton: false
-        )
+        let changes = LastChatsViewController.sectionedChanges(oldSections: oldSections, newSections: newSections)
 
-        XCTAssertEqual(sections.map(\.kind), [.specialMessages, .chats])
-        XCTAssertEqual(sections[0].rows.map(\.specialMessageKind), [.contact, .invite])
-        XCTAssertEqual(sections[1].rows.map(\.jid), ["a@example.com", "b@example.com"])
-        XCTAssertTrue(sections[0].rows.allSatisfy { $0.specialMessageKind != .none })
-        XCTAssertTrue(sections[1].rows.allSatisfy { $0.specialMessageKind == .none })
-    }
-
-    func testContactOnlyAndInviteOnlySpecialSectionsAreVisible() {
-        let contactSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .contact)],
-            showsSkeleton: false
-        )
-        let inviteSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .invite)],
-            showsSkeleton: false
-        )
-
-        XCTAssertEqual(contactSections.map(\.kind), [.specialMessages, .chats])
-        XCTAssertEqual(contactSections[0].rows.map(\.specialMessageKind), [.contact])
-        XCTAssertEqual(inviteSections.map(\.kind), [.specialMessages, .chats])
-        XCTAssertEqual(inviteSections[0].rows.map(\.specialMessageKind), [.invite])
-    }
-
-    func testSkeletonStateSuppressesSpecialSection() {
-        let sections = LastChatsViewController.makeDatasourceSections(
-            from: [
-                makeDatasource(specialMessageKind: .contact),
-                makeDatasource(jid: "a@example.com")
-            ],
-            showsSkeleton: true
-        )
-
-        XCTAssertEqual(sections.map(\.kind), [.chats])
-        XCTAssertEqual(sections.first?.rows.map(\.specialMessageKind), [.none])
-    }
-
-    func testFirstSpecialRowAppearanceInsertsSpecialSection() {
-        let chat = makeDatasource(jid: "a@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [chat], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .contact), chat],
-            showsSkeleton: false
-        )
-
-        let changes = LastChatsViewController.sectionedChanges(
-            oldSections: oldSections,
-            newSections: newSections
-        )
-
-        XCTAssertEqual(changes.insertedSections, IndexSet(integer: 0))
-        XCTAssertTrue(changes.deletedSections.isEmpty)
-        XCTAssertTrue(LastChatsViewController.hasStructuralTableChanges(changes))
-    }
-
-    func testLastSpecialRowRemovalDeletesSpecialSection() {
-        let chat = makeDatasource(jid: "a@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(specialMessageKind: .contact), chat],
-            showsSkeleton: false
-        )
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [chat], showsSkeleton: false)
-
-        let changes = LastChatsViewController.sectionedChanges(
-            oldSections: oldSections,
-            newSections: newSections
-        )
-
-        XCTAssertEqual(changes.deletedSections, IndexSet(integer: 0))
-        XCTAssertTrue(changes.insertedSections.isEmpty)
-        XCTAssertTrue(LastChatsViewController.hasStructuralTableChanges(changes))
-    }
-
-    func testSecondSpecialRowAppearanceInsertsRowInsideSpecialSection() {
-        let contact = makeDatasource(jid: "contact@example.com", specialMessageKind: .contact)
-        let invite = makeDatasource(jid: "invite@example.com", specialMessageKind: .invite)
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [contact], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [contact, invite], showsSkeleton: false)
-
-        let changes = LastChatsViewController.sectionedChanges(
-            oldSections: oldSections,
-            newSections: newSections
-        )
-
-        XCTAssertTrue(changes.insertedSections.isEmpty)
-        XCTAssertEqual(changes.inserts, [IndexPath(row: 1, section: 0)])
-        XCTAssertTrue(LastChatsViewController.hasStructuralTableChanges(changes))
+        XCTAssertEqual(newSections.map(\.kind), [.chats])
+        XCTAssertEqual(newSections.first?.rows.map(\.jid), [chat.jid])
+        XCTAssertFalse(LastChatsViewController.hasStructuralTableChanges(changes))
+        XCTAssertTrue(changes.replaces.isEmpty)
     }
 
     func testChatContentUpdateIsReplacementOnly() {
         let oldSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(jid: "a@example.com", message: "Old")],
-            showsSkeleton: false
+            from: [makeDatasource(jid: "a@example.com", message: "Old")]
         )
         let newSections = LastChatsViewController.makeDatasourceSections(
-            from: [makeDatasource(jid: "a@example.com", message: "New")],
-            showsSkeleton: false
+            from: [makeDatasource(jid: "a@example.com", message: "New")]
         )
 
         let changes = LastChatsViewController.sectionedChanges(
@@ -30891,59 +31241,6 @@ final class LastChatsSeparatorAppearanceTests: XCTestCase {
                 shouldIndentWhileEditingRowAt: IndexPath(row: 0, section: 0)
             )
         )
-    }
-
-    func testSpecialMessageCellDoesNotInstallTopHairlineAcrossReuse() {
-        let cell = SpecialMessageTableViewCell(
-            style: .default,
-            reuseIdentifier: SpecialMessageTableViewCell.cellName
-        )
-        cell.frame = CGRect(x: 0, y: 0, width: 320, height: 48)
-        cell.contentView.frame = cell.bounds
-
-        cell.configure(
-            title: "New contact request",
-            subtitle: "New contact request from Romeo",
-            avatars: [],
-            owner: "owner@example.com",
-            key: "contact"
-        )
-        assertNoVisibleTopHairline(in: cell)
-
-        cell.prepareForReuse()
-        assertNoVisibleTopHairline(in: cell)
-
-        cell.configure(
-            title: "New invitations",
-            subtitle: "Join Capulet Hall",
-            avatars: [],
-            owner: "owner@example.com",
-            key: "invite"
-        )
-        assertNoVisibleTopHairline(in: cell)
-    }
-
-    private func assertNoVisibleTopHairline(
-        in cell: SpecialMessageTableViewCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let maxHairlineHeight = (1.0 / UIScreen.main.scale) + 0.5
-        let visibleTopHairlines = cell.contentView.subviews.filter { view in
-            guard view !== cell.contentStack,
-                  view !== cell.avatarStackContainer,
-                  !view.isHidden,
-                  view.alpha > 0,
-                  view.backgroundColor != nil else {
-                return false
-            }
-
-            return abs(view.frame.minY) <= 0.5
-                && view.frame.height > 0
-                && view.frame.height <= maxHairlineHeight
-        }
-
-        XCTAssertTrue(visibleTopHairlines.isEmpty, file: file, line: line)
     }
 
     private func assertNoSelectionOutline(
@@ -36816,15 +37113,15 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         )
     }
 
-    func testVisibilityPolicyShowsOnlyBeyondFortyFourWhenNotNearBottomOrSearch() {
-        XCTAssertFalse(
+    func testVisibilityPolicyWorksAtTopWhenNotNearBottomOrSearch() {
+        XCTAssertTrue(
             ChatScrollDownButtonVisibilityPolicy.shouldShow(
                 contentOffsetY: 43.99,
                 isNearBottom: false,
                 isSearchMode: false
             )
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             ChatScrollDownButtonVisibilityPolicy.shouldShow(
                 contentOffsetY: 44,
                 isNearBottom: false,
@@ -36866,7 +37163,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         XCTAssertEqual(target, .unreadBoundary("300"))
     }
 
-    func testEffectiveTargetSuppressesUnreadBoundaryWhileMessageAnchorsAreDisabled() {
+    func testEffectiveTargetPreservesServerUnreadBoundary() {
         let target = ChatScrollDownTargetPolicy.target(
             chat: chatState(syncUnreadAfterId: "300"),
             visibleMessages: [
@@ -36876,7 +37173,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         )
 
         XCTAssertEqual(target, .unreadBoundary("300"))
-        XCTAssertEqual(ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(target), .latest)
+        XCTAssertEqual(ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(target), .unreadBoundary("300"))
     }
 
     func testTargetPolicyFallsBackToLatestWhenBoundaryIsOlderOrEqualToVisibleRealMessage() {
@@ -36890,7 +37187,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         XCTAssertEqual(
             ChatScrollDownTargetPolicy.target(
                 chat: chatState(syncUnreadAfterId: "300"),
-                visibleMessages: [visibleMessage(archivedId: "301")]
+                visibleMessages: [visibleMessage(archivedId: "301")], firstUnreadIsAtOrAboveViewport: true
             ),
             .latest
         )
@@ -36920,7 +37217,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
     }
 
     func testTargetPolicyFallsBackToLatestForInvalidBoundary() {
-        let invalidBoundaries: [String?] = [nil, "", "   ", "abc", "0", "-1"]
+        let invalidBoundaries: [String?] = [nil, "", "   "]
 
         for boundary in invalidBoundaries {
             XCTAssertEqual(
@@ -36934,13 +37231,13 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         }
     }
 
-    func testTargetPolicyFallsBackToLastReadIdWhenSyncUnreadAfterIdIsMissing() {
+    func testTargetPolicyRejectsLastReadIdWhenSyncUnreadAfterIdIsMissing() {
         let target = ChatScrollDownTargetPolicy.target(
             chat: chatState(syncUnreadAfterId: nil, lastReadId: "300"),
             visibleMessages: [visibleMessage(archivedId: "100")]
         )
 
-        XCTAssertEqual(target, .unreadBoundary("300"))
+        XCTAssertEqual(target, .latest)
     }
 
     func testTargetPolicyIgnoresFakeAndNonMessageVisibleRows() {
@@ -36990,13 +37287,13 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         )
     }
 
-    func testTargetPolicyFallsBackToLatestWhenVisibleRealMessageHasNonNumericArchiveId() {
+    func testOpaqueIDsDoNotImplyOrder() {
         let target = ChatScrollDownTargetPolicy.target(
             chat: chatState(syncUnreadAfterId: "300"),
             visibleMessages: [visibleMessage(archivedId: "not-a-number")]
         )
 
-        XCTAssertEqual(target, .latest)
+        XCTAssertEqual(target, .unreadBoundary("300"))
     }
 
     func testLayoutPolicyAlignsScrollButtonWithSendButtonAndTracksMovement() throws {
@@ -39247,24 +39544,12 @@ final class ChatUnreadMentionsTests: XCTestCase {
         XCTAssertFalse(controller.scrollDownButton.isUserInteractionEnabled)
     }
 
-    func testScrollDownButtonStartupVisibilityPolicySuppressesForTwoSeconds() {
-        let start = Date(timeIntervalSince1970: 100)
-        let suppressedUntil = start.addingTimeInterval(
-            ChatViewController.ScrollDownButtonStartupVisibilityPolicy.suppressionInterval
-        )
-
-        XCTAssertTrue(
-            ChatViewController.ScrollDownButtonStartupVisibilityPolicy.isSuppressed(
-                now: start.addingTimeInterval(1.99),
-                until: suppressedUntil
-            )
-        )
-        XCTAssertFalse(
-            ChatViewController.ScrollDownButtonStartupVisibilityPolicy.isSuppressed(
-                now: start.addingTimeInterval(2.0),
-                until: suppressedUntil
-            )
-        )
+    func testUnreadRevealStopsAtVisibleTop() {
+        let anchor = ChatViewportAnchor(primary: "first", viewportRelativeMinY: 90)
+        for (bottom, expected) in [(CGFloat(600), CGFloat(310)), (120, 120)] {
+            XCTAssertEqual(ChatViewportTransactionTargetPolicy.targetContentOffsetY(anchor: anchor,
+                resolvedAnchorMinY: 400, minimumContentOffsetY: -90, maximumContentOffsetY: bottom), expected)
+        }
     }
 
     func testChatMentionReadOnVisiblePolicyReturnsMatchingUnreadMentionWhenTargetIsVisible() throws {
@@ -40361,44 +40646,53 @@ private final class ChatUnreadMentionV15HostedController: ChatViewController {
 }
 
 final class PasscodeLockPolicyTests: XCTestCase {
-    func testConfigDisabledBlocksPasscodeLock() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: false,
-            subscriptionsEnabled: false,
-            hasActiveSubscription: true
-        )
-
-        XCTAssertEqual(access, .disabledByConfig)
+    func testFeatureListAndVisibilityAreIndependent() {
+        let config = CommonConfigManager.shared.config
+        for subscriptions in [false, true] {
+            var options = config
+            options.support_subscribtions = subscriptions
+            options.required_touch_id_or_password = false
+            options.show_screen_lock_option = true
+            options.premium_features = ["appearance", "auto_delete_messages", "media_upload_quota"]
+            XCTAssertTrue(options.isPremiumFeature(.appearance))
+            XCTAssertTrue(options.isPremiumFeature(.autoDeleteMessages))
+            XCTAssertTrue(options.isPremiumFeature(.mediaUploadQuota))
+            XCTAssertFalse(options.isPremiumFeature(.screenLock))
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: false), .available)
+            options.premium_features = ["screen_lock"]
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: false), .premiumRequired)
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: true), .available)
+            options.show_screen_lock_option = false
+            XCTAssertEqual(PasscodeLockPolicy.access(config: options, hasActiveSubscription: true), .disabledByConfig)
+        }
     }
 
-    func testConfigEnabledWithoutSubscriptionsAllowsPasscodeLock() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: true,
-            subscriptionsEnabled: false,
-            hasActiveSubscription: false
-        )
-
-        XCTAssertEqual(access, .available)
+    func testMandatoryEnrollmentCannotBeSkippedOrPaywalled() {
+        var config = CommonConfigManager.shared.config
+        config.required_touch_id_or_password = true
+        config.show_screen_lock_option = false
+        config.premium_features = ["screen_lock"]
+        XCTAssertFalse(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: false, enrollment: .notEnrolled))
+        XCTAssertTrue(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true, enrollment: .notEnrolled))
+        XCTAssertFalse(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true, enrollment: .enrolled))
+        config.show_screen_lock_option = true
+        XCTAssertEqual(PasscodeLockPolicy.access(config: config, hasActiveSubscription: false), .available)
+        config.required_touch_id_or_password = false
+        XCTAssertFalse(PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true, enrollment: .notEnrolled))
     }
 
-    func testSubscriptionsEnabledWithActivePremiumAllowsPasscodeLock() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: true,
-            subscriptionsEnabled: true,
-            hasActiveSubscription: true
-        )
-
-        XCTAssertEqual(access, .available)
-    }
-
-    func testSubscriptionsEnabledWithoutPremiumRequiresPremium() {
-        let access = PasscodeLockPolicy.access(
-            requiredByConfig: true,
-            subscriptionsEnabled: true,
-            hasActiveSubscription: false
-        )
-
-        XCTAssertEqual(access, .premiumRequired)
+    @MainActor
+    func testHiddenScreenLockAndMandatoryRows() {
+        let old = CommonConfigManager.shared.config
+        defer { CommonConfigManager.shared.config = old }
+        CommonConfigManager.shared.config.show_screen_lock_option = false
+        let controller = SecuritySettingsViewController(owners: [])
+        XCTAssertEqual(controller.tableView(controller.tableView, numberOfRowsInSection: 0), 0)
+        CommonConfigManager.shared.config.show_screen_lock_option = true
+        let visible = SecuritySettingsViewController(owners: [])
+        XCTAssertEqual(visible.numberOfSections(in: visible.tableView), controller.numberOfSections(in: controller.tableView) + 1)
+        XCTAssertEqual(visible.tableView(visible.tableView, numberOfRowsInSection: 0), 1)
+        XCTAssertEqual(ScreenLockViewController.rows(enabled: true, biometric: false, required: true).first, [.change])
     }
 }
 
@@ -42688,6 +42982,31 @@ final class CloudStorageQuotaRefreshTests: XCTestCase {
 
         XCTAssertEqual(fakeClient.uploadCallCount, 1)
         XCTAssertEqual(fakeClient.uploadContexts, ["avatar"])
+    }
+
+    func testOwnAvatarUploadStoresOriginalURLWhenThumbnailIsPresent() throws {
+        let realm = try WRealm.safe()
+        let account = AccountStorageItem()
+        account.jid = owner
+        try realm.write { realm.add(account) }
+        fakeClient.uploadResponses = [.response(statusCode: 200, value: [
+            "file": "https://gallery.example/original.png",
+            "hash": "avatar-hash",
+            "name": "avatar.png",
+            "quota": 3000,
+            "used": 128,
+            "size": 128,
+            "thumbnails": [["url": "https://gallery.example/avatar-512.webp", "width": 512, "height": 512]]
+        ])]
+        let manager = AvatarUploadManager(withOwner: owner)
+        let uploaded = expectation(description: "avatar upload")
+        manager.setAvatar(image: testImage(), successCallback: { uploaded.fulfill() }, failureCallback: { status, error in
+            XCTFail("Avatar upload failed: \(status) \(error)")
+        })
+        wait(for: [uploaded], timeout: 1)
+
+        XCTAssertEqual(account.avatarMaxUrl, "https://gallery.example/original.png")
+        XCTAssertEqual(account.avatarUrl, "https://gallery.example/original.png")
     }
 
     func testAvatarUploadAcceptsUnifiedFilesUploadThumbnailResponse() {
@@ -46174,15 +46493,15 @@ final class AudioPlayerBarViewTests: XCTestCase {
     }
 }
 
-final class LastChatsPinnedPlayerInsetPolicyTests: XCTestCase {
+final class LastChatsPinnedBannerInsetPolicyTests: XCTestCase {
     func testInsetPolicyPreservesVisibleContentWhenPlayerShowsAndHides() {
-        let shownOffset = LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+        let shownOffset = LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
             currentY: 120,
             insetDelta: 56,
             minimumY: -56,
             maximumY: 400
         )
-        let hiddenOffset = LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+        let hiddenOffset = LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
             currentY: shownOffset,
             insetDelta: -56,
             minimumY: 0,
@@ -46195,7 +46514,7 @@ final class LastChatsPinnedPlayerInsetPolicyTests: XCTestCase {
 
     func testInsetPolicyClampsToValidScrollRange() {
         XCTAssertEqual(
-            LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+            LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
                 currentY: -40,
                 insetDelta: 56,
                 minimumY: -56,
@@ -46205,7 +46524,7 @@ final class LastChatsPinnedPlayerInsetPolicyTests: XCTestCase {
             accuracy: 0.001
         )
         XCTAssertEqual(
-            LastChatsPinnedVoicePlayerInsetPolicy.adjustedContentOffsetY(
+            LastChatsPinnedBannerInsetPolicy.adjustedContentOffsetY(
                 currentY: 190,
                 insetDelta: -56,
                 minimumY: -56,

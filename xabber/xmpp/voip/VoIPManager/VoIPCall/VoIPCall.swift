@@ -24,7 +24,7 @@ import SwiftKeychainWrapper
 import WebRTC
 import CocoaAsyncSocket
 
-protocol VoIPCallDelegate {
+protocol VoIPCallDelegate: AnyObject {
     func VoIPCallDidChangeState(_ call: VoIPCall, to state: VoIPCall.State)
     func VoIPCallDidAccepted(_ call: VoIPCall)
     func VoIPCallDidExpired(_ call: VoIPCall)
@@ -173,7 +173,7 @@ final class VoIPCall: NSObject {
     internal var stream: XMPPStream
     let authenticationCounterTracker = XMPPAuthenticationCounterTracker()
     
-    public var delegate: VoIPCallDelegate?
+    public weak var delegate: VoIPCallDelegate?
     
     internal var queue: DispatchQueue
     
@@ -212,8 +212,9 @@ final class VoIPCall: NSObject {
             if state == .connected {
                 self.isMade = true
             }
+            let next = state
             DispatchQueue.main.async {
-                self.delegate?.VoIPCallDidChangeState(self, to: self.state)
+                self.delegate?.VoIPCallDidChangeState(self, to: next)
             }
         }
     }
@@ -423,26 +424,27 @@ extension VoIPCall {
     }
     
     internal final func processStanzaQueue() {
-        if !self.stream.isAuthenticated { return }
-        self.stanzaQueue
-            .filter{ $0.name == "message" }
-            .forEach {
-                self.stream.send($0)
-                self.stanzaQueue.remove($0)
-            }
-        self.stanzaQueue.removeFirst { (item) in
-            if let item = item {
-                self.stream.send(item)
-                if self.stanzaQueue.isNotEmpty {
-                    self.processStanzaQueue()
+        guard stream.isAuthenticated else { return }
+        // Atomically take the batch. Authentication and an enqueue can race.
+        stanzaQueue.removeAll { batch in
+            for stanza in batch {
+                if self.state == .ended && stanza.element(forName: "reject", xmlns: Self.namespace) == nil {
+                    continue
                 }
+                self.stream.send(stanza)
             }
         }
     }
-    
+
+    private func matchesPeer(_ sender: XMPPJID?) -> Bool {
+        guard let sender, let peer = XMPPJID(string: jid), sender.bare == peer.bare else { return false }
+        return !peer.isFull || sender.full == peer.full
+    }
+
     // MARK: Session confirmation
     
     public final func confirm() {
+        guard !outgoing, !isConfirmed, state != .ended else { return }
         let elementId = stream.generateUUID
         let query = DDXMLElement(name: "query", xmlns: VoIPCall.namespace)
         let session = DDXMLElement(name: "session")
@@ -485,12 +487,16 @@ extension VoIPCall {
     }
     
     internal final func onConfirmResponse(_ iq: XMPPIQ) -> Bool {
-        guard let elementId = iq.elementID,
+        guard !outgoing, !isConfirmed, state != .ended,
+              (iq.iqType == .result && matchesPeer(iq.from)) || iq.iqType == .error,
+              let elementId = iq.elementID,
               let confirmationId = self.confirmationId,
               confirmationId == elementId else {
             return false
         }
         
+        self.confirmationId = nil
+        shouldConfirmOnAuthenticate = false
         switch iq.iqType {
         case .result:
             if let callId = iq
@@ -517,8 +523,7 @@ extension VoIPCall {
     }
     
     internal final func onConfirmRequest(_ iq: XMPPIQ) -> Bool {
-        guard iq.iqType == .get,
-              let elementId = iq.elementID,
+        guard outgoing, iq.iqType == .get, iq.elementID != nil, matchesPeer(iq.from),
               let query = iq.element(forName: "query", xmlns: VoIPCall.namespace),
               let callId = query.element(forName: "session")?.attributeStringValue(forName: "id"),
               self.callId == callId else {
@@ -528,11 +533,10 @@ extension VoIPCall {
         if self.isCancelled {
             self.isConfirmed = false
             self.state = .notConfirmed
-        } else {
+        } else if state.rawValue < State.accepted.rawValue {
             self.isConfirmed = true
             self.state = .confirmed
         }
-        self.confirmationId = elementId
         
         self.confirmResponse(iq, error: self.isCancelled)
         
@@ -632,22 +636,17 @@ extension VoIPCall {
             return false
         }
         if self.callId == callId {
-            if carbons {
-                if !self.outgoing {
-                    closeCall()
-                    return true
-                }
+            guard state.rawValue < State.accepted.rawValue else { return true }
+            if !outgoing {
+                guard from.bare == owner else { return false }
+                closeCall()
                 return true
             }
-            if self.state.rawValue < State.accepted.rawValue {
-                if !self.outgoing {
-                    closeCall()
-                    return true
-                }
-            }
+            if carbons { return true }
+            guard from.bare == XMPPJID(string: jid)?.bare, from.isFull else { return false }
             self.start = Date()
-            self.state = .accepted
             self.jid = from.full
+            self.state = .accepted
             
             DispatchQueue.main.async {
                 self.delegate?.VoIPCallDidUpdateContactJid(self)
@@ -764,6 +763,8 @@ extension VoIPCall {
               self.callId == callId else {
             return false
         }
+        guard let sender = message.from?.bare, sender == owner || sender == XMPPJID(string: jid)?.bare else { return false }
+        guard state != .ended else { return true }
         let call = reject.element(forName: "call")
         
         self.state = .ended
@@ -838,19 +839,12 @@ extension VoIPCall {
         content.addChild(security)
         
         jingle.addChild(content)
-        stream.send(
-            XMPPIQ(
-                iqType: .set,
-                to: XMPPJID(string: self.jid),
-                elementID: stream.generateUUID,
-                child: jingle
-            )
-        )
+        enqueue(stanza: XMPPIQ(iqType: .set, to: XMPPJID(string: jid),
+                               elementID: stream.generateUUID, child: jingle))
     }
     
     internal final func onSessionDescription(_ iq: XMPPIQ) -> Bool {
-        print(#function, self.callId, iq)
-        guard let from = iq.from,
+        guard matchesPeer(iq.from),
               let jingle = iq.element(forName: "jingle", xmlns: "urn:xmpp:jingle:1"),
               let callId = jingle.attributeStringValue(forName: "sid"),
               self.callId == callId,
@@ -931,18 +925,12 @@ extension VoIPCall {
         
         if self.state == .ended { return }
         
-        stream.send(
-            XMPPIQ(
-                iqType: .set,
-                to: XMPPJID(string: self.jid),
-                elementID: stream.generateUUID,
-                child: jingle
-            )
-        )
+        enqueue(stanza: XMPPIQ(iqType: .set, to: XMPPJID(string: jid),
+                               elementID: stream.generateUUID, child: jingle))
     }
     
     internal final func onCandidate(_ iq: XMPPIQ) -> Bool {
-        guard let jingle = iq.element(forName: "jingle", xmlns: "urn:xmpp:jingle:1"),
+        guard matchesPeer(iq.from), let jingle = iq.element(forName: "jingle", xmlns: "urn:xmpp:jingle:1"),
               let callId = jingle.attributeStringValue(forName: "sid"),
               self.callId == callId,
               let action = jingle.attributeStringValue(forName: "action"),
@@ -1049,7 +1037,7 @@ extension VoIPCall {
     }
     
     internal final func onChangeVideoState(_ iq: XMPPIQ) -> Bool {
-        guard let video = iq
+        guard matchesPeer(iq.from), let video = iq
                 .element(forName: "query", xmlns: VoIPCall.namespace)?
                 .element(forName: "video"),
               let callId = video.attributeStringValue(forName: "id"),
@@ -1343,9 +1331,7 @@ extension VoIPCall: XMPPStreamDelegate {
     }
     
     func xmppStream(_ sender: XMPPStream, willSend iq: XMPPIQ) -> XMPPIQ? {
-        if self.state == .ended {
-            return nil
-        }
+        if self.state == .ended { return nil }
         guard sender === self.stream else { return nil }
         guard OMEMO2OptOutPolicy.allowsOutgoing(iq, owner: owner) else {
             AccountManager.shared.find(for: owner)?.outgoingStanzaWasBlocked(iq)
@@ -1356,6 +1342,7 @@ extension VoIPCall: XMPPStreamDelegate {
 
     func xmppStream(_ sender: XMPPStream, willSend message: XMPPMessage) -> XMPPMessage? {
         guard sender === self.stream else { return nil }
+        if state == .ended && message.element(forName: "reject", xmlns: Self.namespace) == nil { return nil }
         guard OMEMO2OptOutPolicy.allowsOutgoing(message, owner: owner) else {
             AccountManager.shared.find(for: owner)?.outgoingStanzaWasBlocked(message)
             return nil
@@ -1482,7 +1469,7 @@ extension VoIPCall: XMPPStreamDelegate {
         let currentDeviceId = AccountManager.shared.find(for: owner)?.devices.deviceId
         let fromCurrentDevice = fromDeviceId != nil && fromDeviceId == currentDeviceId
         switch true {
-            case onAccept(bareMessage, carbons: payload.isCarbon): return
+            case !fromCurrentDevice && onAccept(bareMessage, carbons: payload.isCarbon): return
             case onReject(bareMessage, carbons: payload.isCarbon, fromCurrentDevice: fromCurrentDevice): return
             default: return
         }
@@ -1512,7 +1499,9 @@ extension VoIPCall: XMPPStreamDelegate {
             ],
             error: error
         )
-        self.enqueue(stanza: iq)
+        guard sender === stream, state != .ended else { return }
+        // A fresh confirm is generated on authentication, with a new IQ id.
+        if iq.elementID != confirmationId { stanzaQueue.append(iq) }
         self.doReconnect()
     }
     
@@ -1528,7 +1517,9 @@ extension VoIPCall: XMPPStreamDelegate {
             error: error
         )
         
-        self.enqueue(stanza: message)
+        guard sender === stream, state != .ended || (shouldDisconnectAfterQueuedRejectSend &&
+              message.element(forName: "reject", xmlns: Self.namespace) != nil) else { return }
+        stanzaQueue.append(message)
         self.doReconnect()
     }
 
@@ -1542,7 +1533,8 @@ extension VoIPCall: XMPPStreamDelegate {
             ],
             error: error
         )
-        self.enqueue(stanza: presence)
+        guard sender === stream, state != .ended else { return }
+        stanzaQueue.append(presence)
         self.doReconnect()
     }
     

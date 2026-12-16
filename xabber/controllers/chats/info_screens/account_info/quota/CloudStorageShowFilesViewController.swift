@@ -77,7 +77,6 @@ enum CloudStorageQuotaCategoryPresentation {
             "images": CloudStorageQuotaCategoryRow(count: item.imagesCount, bytes: item.imagesBytes),
             "videos": CloudStorageQuotaCategoryRow(count: item.videosCount, bytes: item.videosBytes),
             "voice": CloudStorageQuotaCategoryRow(count: item.voicesCount, bytes: item.voicesBytes),
-            "calls": CloudStorageQuotaCategoryRow(count: item.audioCount, bytes: item.audioBytes),
             "files": CloudStorageQuotaCategoryRow(count: item.filesCount, bytes: item.filesBytes),
             "avatars": CloudStorageQuotaCategoryRow(count: item.avatarsCount, bytes: item.avatarsBytes)
         ]
@@ -85,6 +84,13 @@ enum CloudStorageQuotaCategoryPresentation {
 }
 
 struct CloudStorageListPage {
+    var recordingBytes: Int {
+        items.reduce(0) { total, item in
+            let size = (item["size"] as? NSNumber)?.intValue ?? Int(item["size"] as? String ?? "") ?? 0
+            return total + min(Int.max - total, max(0, size))
+        }
+    }
+
     let items: [NSDictionary]
     let totalObjects: Int
     let objectsPerPage: Int
@@ -550,6 +556,7 @@ class CloudStorageShowFilesViewController: BaseViewController {
         var senderName: String? = nil
         var messageId: String? = nil
         var fileId: Int? = nil
+        var recording: CallRecordingLink?
     }
     
     var totalPages: Int

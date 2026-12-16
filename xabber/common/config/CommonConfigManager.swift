@@ -123,6 +123,21 @@ class CommonConfigManager: NSObject {
         var locked_avatar_mask: String
         var supports_multiaccounts: Bool
         var required_touch_id_or_password: Bool
+        var show_screen_lock_option: Bool?
+        var premium_features: [String]?
+
+        enum PremiumFeature: String {
+            case screenLock = "screen_lock"
+            case autoDeleteMessages = "auto_delete_messages"
+            case mediaUploadQuota = "media_upload_quota"
+            case appearance
+            case callRecording = "call_recording"
+        }
+
+        func isPremiumFeature(_ feature: PremiumFeature) -> Bool {
+            premium_features?.contains(feature.rawValue) == true
+        }
+
         var onboarding_subtitle_text: String
         var app_name: String
         var bundle_id: String
@@ -167,6 +182,16 @@ class CommonConfigManager: NSObject {
         var support_xabber_account: Bool
         var xabber_account_url: String
         var xabber_account_storage_url: String?
+        var xabber_account_call_recording_path: String?
+
+        var callRecordingFeaturePath: String {
+            let fallback = "/feature/call-recording/"
+            guard let path = xabber_account_call_recording_path,
+                  path.hasPrefix("/"), !path.hasPrefix("//"),
+                  !path.contains(".."), path.range(of: "^/[a-zA-Z0-9_/-]+$", options: .regularExpression) != nil
+            else { return fallback }
+            return path
+        }
         var xabber_account_api_url: String
         var xabber_account_xmpp_jid: String
 
@@ -178,7 +203,8 @@ class CommonConfigManager: NSObject {
                   account.scheme?.lowercased() == "https",
                   let host = account.host, !host.isEmpty,
                   account.user == nil, account.password == nil else { return nil }
-            account.percentEncodedPath = XabberAccountCabinetPath.join(account.percentEncodedPath, path.rawValue)
+            let route = path == .callRecording ? callRecordingFeaturePath : path.rawValue
+            account.percentEncodedPath = XabberAccountCabinetPath.join(account.percentEncodedPath, route)
             account.fragment = nil
             account.queryItems = query.isEmpty ? nil : query
             return account.url

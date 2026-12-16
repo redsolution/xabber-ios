@@ -23,42 +23,61 @@ import WebRTC
 
 extension VoIPManager: WebRTCClientDelegate {
     func webRTCClient(_ client: WebRTCClient, didDiscoverLocalCandidate candidate: RTCIceCandidate) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self, weak client] in
+            guard let self, let client, self.webRTC === client else { return }
             self.currentCall?.candidate(iceCandidate: candidate)
         }
     }
 
     func webRTCClient(_ client: WebRTCClient, didUpdateState state: RTCIceConnectionState) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self, weak client] in
+            guard let self, let client, self.webRTC === client else { return }
             self.handleWebRTCStateUpdate(state)
         }
     }
 
     private func handleWebRTCStateUpdate(_ state: RTCIceConnectionState) {
-        guard let call = self.currentCall else { return }
-        let context = self.currentSession
+        guard let call = currentCall, let context = currentSession,
+              context.callUUID == call.callUUID, !context.localEndRequested, context.phase != .ending, context.phase != .ended else { return }
 
         switch state {
-        case .new:
-            call.state = .connecting
-            context?.phase = .connectingMedia
-            if call.outgoing {
-                self.provider.reportOutgoingCall(with: call.callUUID, startedConnectingAt: Date())
+        case .new, .checking:
+            // Gathering and ICE rechecks must not disable the signaling deadline.
+            guard context.phase == .creatingLocalOffer || context.phase == .connectingMedia ||
+                    (context.phase == .waitingRemoteOffer && context.remoteAcceptReceived) else { return }
+            if call.outgoing && call.state != .connecting {
+                provider.reportOutgoingCall(with: call.callUUID, startedConnectingAt: Date())
             }
-        case .checking:
             call.state = .connecting
-            context?.phase = .connectingMedia
+            context.phase = .connectingMedia
         case .connected, .completed:
+            let firstConnection = context.phase != .connected
+            let startRecording = context.connectedAt == nil && RecordingPreferences(owner: call.owner).shouldAutoStart
+            if firstConnection { context.connectedAt = Date() }
+            context.cancelTimers()
+            context.phase = .connected
+            if startRecording, let client = webRTC {
+                do {
+                    try client.recording.start(upload: .forCall(owner: call.owner, sid: call.callId,
+                                                               peer: call.jid, outgoing: call.outgoing))
+                } catch {
+                    ToastPresenter().presentError(message: L10n.text("calls__recording__start_failed", fallback: "Could not start recording"))
+                }
+            }
             call.state = .connected
-            context?.cancelTimers()
-            context?.phase = .connected
-            if call.outgoing {
-                self.provider.reportOutgoingCall(with: call.callUUID, connectedAt: Date())
+            if firstConnection && call.outgoing {
+                provider.reportOutgoingCall(with: call.callUUID, connectedAt: Date())
             }
         case .disconnected:
-            call.state = .disconnected
+            // ICE may recover on its own during a Wi-Fi/cellular handover.
+            // Keep the hang-up button active instead of offering a second call.
+            guard context.phase == .connected, context.recoveryTask == nil else { return }
+            context.recoveryTask = timeoutScheduler.schedule(after: 15) { [weak self, weak context] in
+                guard let self, let context, self.currentSession === context,
+                      context.recoveryTask != nil else { return }
+                self.finishCurrentCall(reason: .webRTCFailure, trigger: .mediaFailure, shouldReportToCallKit: true)
+            }
         case .failed, .closed:
-            call.state = .disconnected
             self.finishCurrentCall(reason: .webRTCFailure, trigger: .mediaFailure, shouldReportToCallKit: true)
         default:
             break
@@ -66,7 +85,8 @@ extension VoIPManager: WebRTCClientDelegate {
     }
 
     func webRTCClient(_ client: WebRTCClient, didFail error: Error) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self, weak client] in
+            guard let self, let client, self.webRTC === client else { return }
             self.finishCurrentCall(reason: .webRTCFailure, trigger: .mediaFailure, shouldReportToCallKit: true)
         }
     }

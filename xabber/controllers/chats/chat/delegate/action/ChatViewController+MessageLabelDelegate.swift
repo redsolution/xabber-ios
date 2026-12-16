@@ -56,18 +56,29 @@ extension ChatViewController: MessageLabelDelegate {
     }
     
     func didSelectURL(_ url: URL) {
-        if UIApplication.shared.canOpenURL(url) {
-            let decodedUrl: String = url.absoluteString
+        didSelectURL(url, displayText: "")
+    }
+
+    func didSelectURL(_ url: URL, displayText: String) {
+        let target = SettingManager.shared.isLinkTrackingRemovalEnabled
+            ? LinkTrackingSanitizer.stripTracking(from: url)
+            : url
+        if UIApplication.shared.canOpenURL(target) {
+            var message = target.absoluteString
+            if SettingManager.shared.isLinkMismatchWarningEnabled,
+               let warning = LinkDisplayPolicy.mismatchWarning(displayText: displayText, destination: target) {
+                message += "\n\n" + warning
+            }
             YesNoPresenter().present(
                 in: self,
                 title: L10n.text("open_this_link", fallback: "Open this link?"),
-                message: decodedUrl,
+                message: message,
                 yesText: L10n.text("common__action__open", fallback: "Open"),
                 noText: L10n.text("common__action__cancel", fallback: "Cancel"),
                 animated: true
             ) { (value) in
                 if value {
-                    UIApplication.shared.open(url, options: [:]) { (_) in }
+                    UIApplication.shared.open(target, options: [:]) { (_) in }
                 }
             }
         }

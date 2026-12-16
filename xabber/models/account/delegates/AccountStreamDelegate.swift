@@ -547,6 +547,7 @@ extension Account: XMPPStreamDelegate {
         self.push.clearSession()
         self.messageSchedule.clearSession()
         if sender === self.xmppStream { self.msgDeleteManager.clearSession() }
+        self.contactLastActivity.clearSession()
         self.vcards.clearSession()
         self.avatarManager.clearSession()
         self.omemo.clearSession()
@@ -652,6 +653,9 @@ extension Account: XMPPStreamDelegate {
         if !isTrackedPingResult {
             self.connectionResilience.noteInboundActivity("iq")
         }
+        if sender === self.xmppStream, sender.isAuthenticated, self.contactLastActivity.read(iq, from: sender) {
+            return true
+        }
         let didRouteCanonicalGroupIQ: Bool
         do {
             didRouteCanonicalGroupIQ = try self.groupchatService.receive(iq)
@@ -725,6 +729,10 @@ extension Account: XMPPStreamDelegate {
             self.presences.observeBotPresence(presence)
         }
         if self.presences.read(withPresence: presence) {
+            if let from = presence.from, from.resource != nil, from.bare != jid,
+               presence.type == nil || presence.type == "available" {
+                self.contactLastActivity.contactBecameAvailable(from.bare)
+            }
             return
         }
         if SettingManager.logEnabled {
@@ -789,6 +797,14 @@ extension Account: XMPPStreamDelegate {
         if SettingManager.logEnabled {
             DDLogInfo("R. message: to \(message.to?.bare ?? "none"), from \(message.from?.bare ?? "none"), id \(message.elementID ?? "none")")
         }
+        // MUC is unsupported. Inspect transport leaves, not forwarded message content.
+        if !isArchivedMessage(message) {
+            let leaf = getCarbonCopyMessageContainer(message)
+                ?? getCarbonForwardedMessageContainer(message) ?? message
+            if MUCMessagePolicy.shouldIgnore(message) || MUCMessagePolicy.shouldIgnore(leaf) { return }
+        }
+        if !isArchivedMessage(message), sender === xmppStream, sender.isAuthenticated,
+           sender.myJID?.bare == jid, receiveRecordingSignal(message, tracked: false) { return }
         //pass delayed message from offline storage, cos it doesnt have unique stanza id
         if message.delayedDeliveryReasonDescription == "Offline Storage" {
             if sender === self.xmppStream && sender.isAuthenticated,
@@ -823,6 +839,16 @@ extension Account: XMPPStreamDelegate {
             }
             omemoCleanup.finishIngress(id: omemoIngress)
         }
+        if MUCMessagePolicy.shouldIgnore(message) ||
+            getArchivedMessageContainer(message).map(MUCMessagePolicy.shouldIgnore) == true {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        if didObserveArchiveResult, sender === xmppStream, sender.isAuthenticated,
+           sender.myJID?.bare == jid, receiveRecordingSignal(message, tracked: true) {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
         let context: OMEMOReceiveContext = isArchivedMessage(message) ? .archive :
             ((isCarbonCopy(message) || isCarbonForwarded(message)) ? .carbon : .live)
         let authenticatedScheduleDelivery = sender === self.xmppStream && sender.isAuthenticated &&
@@ -837,6 +863,13 @@ extension Account: XMPPStreamDelegate {
             return
         }
         guard let message = prepared.message else {
+            didIntentionallyConsumeArchiveResult = true
+            return
+        }
+        let preparedLeaf = getArchivedMessageContainer(message)
+            ?? getCarbonCopyMessageContainer(message)
+            ?? getCarbonForwardedMessageContainer(message) ?? message
+        if MUCMessagePolicy.shouldIgnore(message) || MUCMessagePolicy.shouldIgnore(preparedLeaf) {
             didIntentionallyConsumeArchiveResult = true
             return
         }
@@ -1228,7 +1261,10 @@ extension Account: XMPPStreamDelegate {
     }
 
     func xmppStream(_ sender: XMPPStream, didFailToSend iq: XMPPIQ, error: Error) {
-        if sender === self.xmppStream { self.messageSchedule.outgoingIQWasBlocked(iq) }
+        if sender === self.xmppStream {
+            self.messageSchedule.outgoingIQWasBlocked(iq)
+            self.contactLastActivity.sendFailed(iq, on: sender)
+        }
         self.notePrimaryStreamStanzaDidFailToSend(iq, fromPrimaryStream: sender === self.xmppStream)
         self.logConnectionDiagnostics(
             event: "stanza_send_failed_iq",
@@ -1440,5 +1476,15 @@ extension Account: XMPPStreamManagementDelegate {
 
     func xmppStreamManagement(_ sender: XMPPStreamManagement, stanzaIdForSentElement element: XMPPElement) -> Any? {
         PrimaryStreamStanzaIdentifier.ensureID(on: element)
+    }
+}
+
+extension Account {
+    private func receiveRecordingSignal(_ message: XMPPMessage, tracked: Bool) -> Bool {
+        let config = AccountGalleryConfiguration(owner: jid)
+        guard let signal = RecordingSignal.parse(message, owner: jid, node: notifications.node,
+                                                 gallery: config.currentGalleryURL, tracked: tracked) else { return false }
+        CallRecordingIndex.shared.receive(signal, owner: jid, gallery: config.currentGalleryIdentity)
+        return true
     }
 }

@@ -538,7 +538,7 @@ final class ChatBackgroundBackdropView: UIView {
 }
 
 final class BackgroundRootContainerViewController: UIViewController {
-    private let contentViewController: UIViewController
+    let contentViewController: UIViewController
     private let backgroundView = ChatBackgroundBackdropView()
 
     override var childForStatusBarStyle: UIViewController? {

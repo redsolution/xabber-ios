@@ -3289,6 +3289,28 @@ extension LeftMenuViewController: LeftMenuSelectRootScreenDelegate {
         vc.filter.accept(.chats)
         vc.leftMenuSelectRootCategoryDelegate = self
 
+        // A notification stays pending until the visible chat confirms its
+        // first stable frame. Its retry must reach the existing compact stack
+        // without replacing the list's navigation controller underneath it.
+        if navigationSource == .notification,
+           vc.chatNavigationSingleFlight.state != nil,
+           let splitViewController,
+           chatNavigationRouteResolver(splitViewController) == .currentNavigationPush,
+           let navigationController = vc.navigationController,
+           splitViewController.viewController(for: .supplementary) === navigationController,
+           navigationController.viewControllers.first === vc,
+           navigationController.topViewController is ChatViewController {
+            self.previousSelectedKey = "chat"
+            return vc.stackNewChat(
+                owner: owner,
+                jid: jid,
+                conversationType: conversationType,
+                openMessageRequest: openMessageRequest,
+                navigationSource: navigationSource,
+                configure: configure
+            )
+        }
+
         if let activationContext = expandedSplitChatActivationContext(for: vc) {
             self.previousSelectedKey = "chat"
             return vc.stackNewChatForExpandedSplitActivation(

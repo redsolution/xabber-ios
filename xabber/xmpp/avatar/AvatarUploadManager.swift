@@ -323,6 +323,8 @@ class AvatarUploadManager: AbstractXMPPManager {
                         return
                     }
                 }
+                // Keep the own account on the original URL, as in received metadata.
+                if !avatar.file.isEmpty { maxUrl = avatar.file }
                 let uploadedImage = UIImage(data: imageData)
                 if let image = uploadedImage {
                     ImageCache.default.store(image, forKey: maxUrl, options: KingfisherParsedOptionsInfo([.alsoPrefetchToMemory]))

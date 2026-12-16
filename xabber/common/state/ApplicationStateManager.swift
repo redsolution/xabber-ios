@@ -37,40 +37,30 @@ struct PasscodeLockPolicy {
         case disabledByConfig
     }
 
-    static func access(
-        requiredByConfig: Bool,
-        subscriptionsEnabled: Bool,
-        hasActiveSubscription: Bool
-    ) -> Access {
-        guard requiredByConfig else {
-            return .disabledByConfig
-        }
-
-        if subscriptionsEnabled && !hasActiveSubscription {
+    static func access(config: CommonConfigManager.CommonConfig, hasActiveSubscription: Bool) -> Access {
+        guard config.show_screen_lock_option ?? true else { return .disabledByConfig }
+        // A mandatory credential must remain configurable without a purchase.
+        if !config.required_touch_id_or_password,
+           config.isPremiumFeature(.screenLock), !hasActiveSubscription {
             return .premiumRequired
         }
-
         return .available
     }
 
+    static func needsSetup(config: CommonConfigManager.CommonConfig, hasAccounts: Bool,
+                           enrollment: PasscodeCredentialStore.EnrollmentState) -> Bool {
+        config.required_touch_id_or_password && hasAccounts && enrollment == .notEnrolled
+    }
+
     static func accessForCurrentState(jid: String? = nil) -> Access {
-        access(
-            requiredByConfig: CommonConfigManager.shared.config.required_touch_id_or_password,
-            subscriptionsEnabled: CommonConfigManager.shared.config.support_subscribtions,
-            hasActiveSubscription: SubscribtionsManager.shared.hasActiveSubsription(for: jid)
-        )
-    }
-
-    static var currentAccess: Access {
-        accessForCurrentState()
-    }
-
-    static var canUsePasscodeLock: Bool {
-        currentAccess == .available
+        let config = CommonConfigManager.shared.config
+        let access = access(config: config, hasActiveSubscription: false)
+        guard access == .premiumRequired else { return access }
+        return SubscribtionsManager.shared.hasActiveSubsription(for: jid) ? .available : .premiumRequired
     }
 
     static var shouldShowSettingsEntry: Bool {
-        currentAccess != .disabledByConfig
+        CommonConfigManager.shared.config.show_screen_lock_option ?? true
     }
 }
 
@@ -103,7 +93,7 @@ struct AutoDeleteMessagesPolicy {
     static func currentAccess(timerSeconds: Double, jid: String?) -> Access {
         access(
             timerSeconds: timerSeconds,
-            subscriptionsEnabled: CommonConfigManager.shared.config.support_subscribtions,
+            subscriptionsEnabled: CommonConfigManager.shared.config.isPremiumFeature(.autoDeleteMessages),
             hasActiveSubscription: SubscribtionsManager.shared.hasActiveSubsription(for: jid)
         )
     }
@@ -150,7 +140,7 @@ struct MediaUploadQuotaPolicy {
     }
 
     static func currentAccess(jid: String?) -> Access {
-        let subscriptionsEnabled = CommonConfigManager.shared.config.support_subscribtions
+        let subscriptionsEnabled = CommonConfigManager.shared.config.isPremiumFeature(.mediaUploadQuota)
         let hasActiveSubscription = SubscribtionsManager.shared.hasActiveSubsription(for: jid)
 
         guard subscriptionsEnabled, !hasActiveSubscription else {
@@ -229,6 +219,10 @@ struct PasscodeAccountStoreRecoveryPolicy {
 }
 
 final class PasscodeWipeBlockingViewController: UIViewController {
+    // The requested status is identical in every UI language, including after a retry.
+    static let progressStatus = "checking credentials"
+    var special = false
+    private let spinner = UIActivityIndicatorView(style: .medium)
     var onRetry: (() -> Void)?
 
     private let messageLabel = UILabel()
@@ -239,7 +233,7 @@ final class PasscodeWipeBlockingViewController: UIViewController {
         view.backgroundColor = .systemBackground
         view.accessibilityIdentifier = "passcode.wipeBlockingScreen"
 
-        let stack = UIStackView(arrangedSubviews: [messageLabel, retryButton])
+        let stack = UIStackView(arrangedSubviews: [spinner, messageLabel, retryButton])
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 24
@@ -252,10 +246,8 @@ final class PasscodeWipeBlockingViewController: UIViewController {
             stack.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24)
         ])
 
-        messageLabel.text = L10n.text(
-            "passcode__content__deleting_local_data",
-            fallback: "Deleting local data"
-        )
+        if special { spinner.startAnimating() }
+        messageLabel.text = Self.progressStatus
         messageLabel.font = .preferredFont(forTextStyle: .headline)
         messageLabel.textAlignment = .center
         messageLabel.numberOfLines = 0
@@ -272,7 +264,8 @@ final class PasscodeWipeBlockingViewController: UIViewController {
 
     func showRetry() {
         loadViewIfNeeded()
-        messageLabel.text = L10n.text(
+        spinner.stopAnimating()
+        messageLabel.text = special ? L10n.text("common__error__internal", fallback: "Internal error") : L10n.text(
             "passcode__content__local_data_deletion_failed",
             fallback: "Could not delete local data. Try again."
         )
@@ -291,10 +284,8 @@ final class PasscodeWipeBlockingViewController: UIViewController {
 
     @objc private func retryTapped() {
         retryButton.isHidden = true
-        messageLabel.text = L10n.text(
-            "passcode__content__deleting_local_data",
-            fallback: "Deleting local data"
-        )
+        if special { spinner.startAnimating() }
+        messageLabel.text = Self.progressStatus
         onRetry?()
     }
 }
@@ -303,6 +294,7 @@ final class PasscodeLockCoordinator {
     static let shared = PasscodeLockCoordinator()
 
     private var lockWindow: UIWindow?
+    private var retiringPINWindow: UIWindow?
     private weak var mainWindow: UIWindow?
     private var detachedRootViewController: UIViewController?
     private var neutralRootViewController: UIViewController?
@@ -334,6 +326,7 @@ final class PasscodeLockCoordinator {
     @discardableResult
     func protect(mainWindow requestedWindow: UIWindow? = nil) -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
+        finishReveal()
         guard let window = requestedWindow ?? AppRootCoordinator.active?.window
             ?? (UIApplication.shared.delegate as? AppDelegate)?.window,
               window !== lockWindow else {
@@ -355,6 +348,24 @@ final class PasscodeLockCoordinator {
         neutralRoot.view.backgroundColor = .systemBackground
         neutralRoot.view.isOpaque = true
         neutralRoot.view.accessibilityIdentifier = "passcode.neutralRoot"
+        // A protected scene must never use chat pixels as its blur source.
+        if ScreenLockPreferences.blurEnabled && !UIAccessibility.isReduceTransparencyEnabled {
+            let symbol = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
+            symbol.translatesAutoresizingMaskIntoConstraints = false
+            symbol.tintColor = .systemBlue
+            symbol.contentMode = .scaleAspectFit
+            neutralRoot.view.addSubview(symbol)
+            NSLayoutConstraint.activate([
+                symbol.centerXAnchor.constraint(equalTo: neutralRoot.view.centerXAnchor),
+                symbol.centerYAnchor.constraint(equalTo: neutralRoot.view.centerYAnchor),
+                symbol.widthAnchor.constraint(equalToConstant: 128),
+                symbol.heightAnchor.constraint(equalToConstant: 128)
+            ])
+            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+            blur.frame = neutralRoot.view.bounds
+            blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            neutralRoot.view.addSubview(blur)
+        }
 
         detachedRootViewController = window.rootViewController
         mainWindow = window
@@ -414,6 +425,7 @@ final class PasscodeLockCoordinator {
 
     @discardableResult
     func showWipeBlocker(
+        special: Bool = false,
         mainWindow requestedWindow: UIWindow? = nil,
         onRetry: @escaping () -> Void
     ) -> Bool {
@@ -424,6 +436,7 @@ final class PasscodeLockCoordinator {
         detachedRootViewController = nil
         accountStoreBlockerActive = false
         let blocker = PasscodeWipeBlockingViewController()
+        blocker.special = special
         blocker.onRetry = onRetry
         let window = lockWindow ?? UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
@@ -475,6 +488,48 @@ final class PasscodeLockCoordinator {
         neutralRootViewController = nil
     }
 
+    /// Restore the real root under the opaque PIN window. UIKit may replace the
+    /// entire main window hierarchy while resuming a cold launch.
+    func revealAfterUnlock(resume: () -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let pinWindow = lockWindow, let main = mainWindow,
+              let pin = pinWindow.rootViewController as? PasscodeOrBiometricViewController else {
+            hide(animated: false)
+            resume()
+            return
+        }
+        pin.onUnlockSucceeded = nil
+        pin.view.endEditing(true)
+        pin.view.isUserInteractionEnabled = false
+        pinWindow.accessibilityElementsHidden = true
+        pinWindow.accessibilityViewIsModal = false
+        retiringPINWindow = pinWindow
+        lockWindow = nil
+        hide(animated: false)
+        resume()
+        guard retiringPINWindow === pinWindow else { return }
+        // On cold launch UIKit attaches the collapsed split columns during layout.
+        main.layoutIfNeeded()
+        guard let root = main.rootViewController,
+              let chats = MinimizedBotAppBarHost.visibleController(from: root) as? LastChatsViewController else {
+            finishReveal()
+            return
+        }
+        let reveal = { [weak self, weak pinWindow] in
+            guard let self, let pinWindow, self.retiringPINWindow === pinWindow else { return }
+            self.finishReveal()
+        }
+        chats.revealWhenChatIsVisible(reveal)
+        // Do not trap the user if the list never publishes (e.g. unavailable storage).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reveal)
+    }
+
+    private func finishReveal() {
+        retiringPINWindow?.isHidden = true
+        retiringPINWindow?.rootViewController = nil
+        retiringPINWindow = nil
+    }
+
     func hide(animated: Bool) {
         dispatchPrecondition(condition: .onQueue(.main))
         if let mainWindow,
@@ -498,6 +553,7 @@ final class PasscodeLockCoordinator {
 
     func sceneDidDisconnect(mainWindow disconnectedWindow: UIWindow) {
         dispatchPrecondition(condition: .onQueue(.main))
+        if retiringPINWindow?.windowScene === disconnectedWindow.windowScene { finishReveal() }
         guard mainWindow === disconnectedWindow else { return }
         if let window = lockWindow {
             window.isHidden = true
@@ -535,6 +591,7 @@ class ApplicationStateManager: NSObject {
     private var didEnterBackgroundSinceActivation = false
     private var accountStoreResumeRequiresPIN = false
     private var wipeInProgress = false
+    private var specialWipe = false
     private var didPrepare = false
     var isPincodeShowed: Bool = false
     var isSubscribtionsShowed: Bool = false
@@ -888,7 +945,7 @@ class ApplicationStateManager: NSObject {
         AccountColorManager.shared.load()
         DefaultAvatarManager.shared.preheat()
         MusicBox.shared.prepare()
-        NotifyManager.shared.clearAllNotifications()
+        NotifyManager.shared.clearConversationNotifications()
         if AccountMasksManager.shared.load() == nil {
             if let mask = AccountMasksManager.shared.masksList().first {
                 AccountMasksManager.shared.save(mask: mask)
@@ -1087,6 +1144,7 @@ class ApplicationStateManager: NSObject {
             }
 
             if enrollment == .notEnrolled {
+                if requireScreenLockSetupIfNeeded() { return }
                 appState = .unlocked
                 hidePincodeScreen(animated: false)
                 return
@@ -1103,6 +1161,23 @@ class ApplicationStateManager: NSObject {
             appState = .locked
             showPincodeScreen(animated: false)
         }
+    }
+
+    @discardableResult
+    func requireScreenLockSetupIfNeeded() -> Bool {
+        let config = CommonConfigManager.shared.config
+        guard config.required_touch_id_or_password,
+              AccountManager.shared.accountStorePresence() == .hasAccounts,
+              !PasscodeWipeCoordinator.shared.isPending else { return false }
+        do {
+            guard PasscodeLockPolicy.needsSetup(config: config, hasAccounts: true,
+                enrollment: try PasscodeCredentialStore.shared.enrollmentState()) else { return false }
+        } catch {
+            // Keep storage errors behind the protected window.
+        }
+        appState = .locked
+        showPincodeScreen(animated: false)
+        return true
     }
 
     private final func shouldLockPasscode() -> Bool {
@@ -1123,7 +1198,8 @@ class ApplicationStateManager: NSObject {
 
     private func showWipeScreen(shouldBegin: Bool) {
         appState = .locked
-        let didShow = PasscodeLockCoordinator.shared.showWipeBlocker { [weak self] in
+        specialWipe = specialWipe || PasscodeWipeCoordinator.shared.isSpecial
+        let didShow = PasscodeLockCoordinator.shared.showWipeBlocker(special: specialWipe) { [weak self] in
             self?.resumeWipe()
         }
         isPincodeShowed = didShow
@@ -1135,6 +1211,7 @@ class ApplicationStateManager: NSObject {
                 guard let self else { return }
                 self.wipeInProgress = false
                 if success {
+                    self.specialWipe = false
                     self.appState = .unsecure
                     self.isPincodeShowed = false
                     self.accountStoreResumeRequiresPIN = false
@@ -1158,7 +1235,7 @@ class ApplicationStateManager: NSObject {
             }
         }
         if shouldBegin {
-            if !PasscodeWipeCoordinator.shared.beginWipe(completion: completion) {
+            if !PasscodeWipeCoordinator.shared.beginWipe(special: specialWipe, completion: completion) {
                 wipeInProgress = false
                 PasscodeLockCoordinator.shared.showWipeRetry()
             }
@@ -1167,10 +1244,21 @@ class ApplicationStateManager: NSObject {
         }
     }
 
-    public final func beginTerminalWipe() {
+    public final func beginTerminalWipe(special: Bool = false) {
         if !Thread.isMainThread {
-            DispatchQueue.main.async { [weak self] in self?.beginTerminalWipe() }
+            DispatchQueue.main.async { [weak self] in self?.beginTerminalWipe(special: special) }
             return
+        }
+        specialWipe = special
+        // Persist intent even if the submitting scene disconnected during verification.
+        if special {
+            do {
+                try PasscodeWipeMarkerStore.live().markPending(special: true)
+                showWipeScreen(shouldBegin: false)
+                return
+            } catch {
+                // beginWipe retries the write and keeps the opaque retry UI on failure.
+            }
         }
         showWipeScreen(shouldBegin: true)
     }
@@ -1189,6 +1277,7 @@ class ApplicationStateManager: NSObject {
         do {
             let enrollment = try PasscodeCredentialStore.shared.enrollmentState()
             if enrollment == .notEnrolled {
+                if requireScreenLockSetupIfNeeded() { return true }
                 accountStoreResumeRequiresPIN = false
                 backgroundEnteredAt = nil
                 return false
@@ -1260,8 +1349,10 @@ class ApplicationStateManager: NSObject {
                     )
                 )
             }
-            self.hidePincodeScreen(animated: false)
-            AppRootCoordinator.active?.resumeAfterUnlock()
+            self.isPincodeShowed = false
+            PasscodeLockCoordinator.shared.revealAfterUnlock {
+                AppRootCoordinator.active?.resumeAfterUnlock()
+            }
             (UIApplication.shared.delegate as? AppDelegate)?.removeBlurredScreen()
         }
         if Thread.isMainThread { finish() } else { DispatchQueue.main.async(execute: finish) }

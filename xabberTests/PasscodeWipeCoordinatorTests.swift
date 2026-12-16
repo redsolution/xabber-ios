@@ -16,6 +16,25 @@ final class PasscodeWipeCoordinatorTests: XCTestCase {
         directory = nil
     }
 
+
+    func testRepeatedBeginDoesNotOverwritePendingSpecialReason() throws {
+        let marker = PasscodeWipeMarkerStore(markerURL: directory.appendingPathComponent("marker"))
+        try marker.markPending(special: true)
+        let generation = try marker.readGeneration()
+        try marker.markPending()
+        XCTAssertTrue(try marker.isSpecial())
+        XCTAssertEqual(try marker.readGeneration(), generation)
+    }
+
+    func testSpecialCodeReasonSurvivesRestartOnlyUntilCompletion() throws {
+        let url = directory.appendingPathComponent("marker")
+        try PasscodeWipeMarkerStore(markerURL: url).markPending(special: true)
+        let restarted = PasscodeWipeMarkerStore(markerURL: url)
+        XCTAssertTrue(try restarted.isSpecial())
+        try restarted.clearPending()
+        XCTAssertFalse(try restarted.isSpecial())
+    }
+
     func testBeginPersistsMarkerBeforeDeletingAnyAccountData() throws {
         let marker = PasscodeWipeMarkerStore(
             markerURL: directory.appendingPathComponent("wipe-pending-v1")

@@ -144,6 +144,20 @@ final class ChatCollectionPrefetchTests: XCTestCase {
         XCTAssertTrue(prefetcher.cancelledResources().contains(resource))
     }
 
+    func testDisabledPhotoPreloadDoesNotRequestRemoteImages() throws {
+        let remote = try XCTUnwrap(URL(string: "https://example.test/photo.jpg"))
+        let local = URL(fileURLWithPath: "/tmp/outgoing-preview.jpg")
+        var value = item(primary: "message", images: [.init(primary: "remote", url: remote), .init(primary: "local", url: local)])
+        value.allowsAutomaticPhotos = false
+        let resources = ChatCollectionPrefetchPlanner.resources(for: value, indexPath: IndexPath(item: 0, section: 0), context: .empty())
+        let urls = resources.compactMap { resource -> URL? in
+            guard case .image(_, let request) = resource else { return nil }
+            return request.url
+        }
+        XCTAssertFalse(urls.contains(remote))
+        XCTAssertTrue(urls.contains(local))
+    }
+
     func testPrefetchRequestsIncludeDownsamplingCacheKeysForRenderedSize() throws {
         let imageURL = URL(string: "https://cdn.example.com/full-resolution.jpg")!
         let resources = ChatCollectionPrefetchPlanner.resources(

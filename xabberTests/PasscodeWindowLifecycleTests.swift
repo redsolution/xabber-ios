@@ -3,6 +3,97 @@ import XCTest
 @testable import xabber
 
 final class PasscodeWindowLifecycleTests: XCTestCase {
+    @MainActor
+    func testUnlockKeepsRealPINWindowUntilChatCellAppears() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let prior = scene.windows.first(where: \.isKeyWindow)
+        let main = UIWindow(windowScene: scene)
+        let coordinator = PasscodeLockCoordinator()
+        main.rootViewController = UIViewController()
+        main.makeKeyAndVisible()
+        defer {
+            coordinator.sceneDidDisconnect(mainWindow: main)
+            main.isHidden = true
+            prior?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(coordinator.show(animated: false, mainWindow: main, onUnlock: {}))
+        let pin = try XCTUnwrap(coordinator.visibleWindow)
+        let chats = LastChatsViewController()
+        let previousRoot = AppRootCoordinator.active
+        let root = AppRootCoordinator(window: main, appDelegate: nil)
+        defer { AppRootCoordinator.active = previousRoot }
+        coordinator.revealAfterUnlock {
+            XCTAssertFalse(pin.isHidden)
+            XCTAssertFalse(coordinator.isProtected)
+            let split = UISplitViewController(style: .tripleColumn)
+            split.viewControllers = [UIViewController(), UINavigationController(rootViewController: chats),
+                                     UINavigationController(rootViewController: UIViewController())]
+            split.delegate = root
+            MainSplitLayout.apply(to: split)
+            main.rootViewController = MinimizedBotAppRootContainer(
+                content: BackgroundRootContainerViewController(contentViewController: split))
+        }
+        XCTAssertFalse(pin.isHidden)
+        XCTAssertTrue(main.isKeyWindow)
+        XCTAssertNil((pin.rootViewController as? PasscodeOrBiometricViewController)?.onUnlockSucceeded)
+        chats.unlockContentDidDisplay(UITableViewCell())
+        XCTAssertFalse(pin.isHidden)
+        chats.unlockContentDidDisplay(ChatListTableViewCell(style: .default, reuseIdentifier: nil))
+        XCTAssertTrue(pin.isHidden)
+        XCTAssertNil(pin.rootViewController)
+    }
+
+    @MainActor
+    func testUnlockDoesNotWaitForChatsOnAnotherScreen() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let prior = scene.windows.first(where: \.isKeyWindow)
+        let main = UIWindow(windowScene: scene)
+        let coordinator = PasscodeLockCoordinator()
+        main.rootViewController = UIViewController()
+        main.makeKeyAndVisible()
+        defer {
+            main.isHidden = true
+            prior?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(coordinator.show(animated: false, mainWindow: main, onUnlock: {}))
+        let pin = try XCTUnwrap(coordinator.visibleWindow)
+        coordinator.revealAfterUnlock {}
+        XCTAssertTrue(pin.isHidden)
+        XCTAssertTrue(main.isKeyWindow)
+    }
+
+    @MainActor
+    func testBothWipeReasonsShowCheckingCredentialsIncludingRetry() throws {
+        for special in [false, true] {
+            let blocker = PasscodeWipeBlockingViewController()
+            blocker.special = special
+            blocker.loadViewIfNeeded()
+            let stack = try XCTUnwrap(blocker.view.subviews.compactMap { $0 as? UIStackView }.first)
+            let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+            XCTAssertEqual(label.text, "checking credentials")
+            blocker.showRetry()
+            if special { XCTAssertFalse(label.text?.contains("delet") == true) }
+            let retry = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UIButton }.first)
+            retry.sendActions(for: .touchUpInside)
+            XCTAssertEqual(label.text, "checking credentials")
+        }
+    }
+
+    @MainActor
+    func testScreenLockIntroAndInputLoad() throws {
+        let screen = ScreenLockViewController()
+        screen.loadViewIfNeeded()
+        screen.viewWillAppear(false)
+        screen.view.layoutIfNeeded()
+        XCTAssertNotNil(screen.tableView.tableHeaderView)
+        let input = PasscodeViewController(mode: .createNew)
+        input.loadViewIfNeeded()
+        input.view.layoutIfNeeded()
+        XCTAssertFalse(input.view.subviews.isEmpty)
+    }
+
     func testUnlockCompletionRequiresForegroundPINWindow() {
         XCTAssertTrue(PasscodeUnlockPresentationPolicy.canComplete(
             isLocked: true,

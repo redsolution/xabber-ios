@@ -186,7 +186,41 @@ public class MessageContentCell: MessageCollectionViewCell {
         self.contentView.addGestureRecognizer(panGesture)
     }
 
+    private var unreadTint: UIView?
+    private var unreadPrimary: String?
+
+    func stopUnreadTint() {
+        unreadTint?.layer.removeAllAnimations()
+        unreadTint?.removeFromSuperview()
+        unreadTint = nil
+        unreadPrimary = nil
+    }
+
+    /// The tint is decorative. Its lifetime never advances the read boundary.
+    func showUnreadTint(primary: String, color: UIColor, faded: @escaping (String) -> Void) {
+        guard unreadPrimary != primary else { return }
+        stopUnreadTint()
+        unreadPrimary = primary
+        let tint = UIView(frame: contentView.bounds)
+        tint.isUserInteractionEnabled = false
+        tint.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tint.backgroundColor = color.withAlphaComponent(0.13)
+        contentView.insertSubview(tint, at: 0)
+        unreadTint = tint
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak tint] in
+            guard let self, let tint, self.unreadTint === tint, self.window != nil,
+                  UIApplication.shared.applicationState == .active else { return }
+            faded(primary)
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25) {
+                tint.alpha = 0
+            } completion: { [weak self] _ in
+                if self?.unreadTint === tint { self?.stopUnreadTint() }
+            }
+        }
+    }
+
     public override func prepareForReuse() {
+        stopUnreadTint()
         super.prepareForReuse()
         accessibilityIdentifier = nil
         isSelectedMessage = false
@@ -232,6 +266,7 @@ public class MessageContentCell: MessageCollectionViewCell {
     }
 
     private func applyBaseContent(with message: MessageType, at indexPath: IndexPath, and messagesCollectionView: MessagesCollectionView) {
+        if unreadPrimary != message.primary { stopUnreadTint() }
         accessibilityIdentifier = "chat.message.\(Data(message.messageId.utf8).base64EncodedString()).\(Data(message.primary.utf8).base64EncodedString())"
         guard let dataSource = messagesCollectionView.messagesDataSource else {
             fatalError(MessageKitError.nilMessagesDataSource)
@@ -437,114 +472,19 @@ public class MessageContentCell: MessageCollectionViewCell {
     }
     
     func layoutAvatarView(with attributes: MessagesCollectionViewLayoutAttributes) {
-        var origin: CGPoint = .zero
-
-        switch attributes.avatarPosition.horizontal {
-        case .cellLeading:
-            origin.x = 4
-        case .cellTrailing:
-            origin.x = attributes.frame.width - attributes.avatarSize.width
-        case .natural:
-            break//fatalError(MessageKitError.avatarPositionUnresolved)
-        }
-
-        switch attributes.avatarPosition.vertical {
-        case .messageLabelTop:
-            origin.y = messageTopLabel.frame.minY
-        case .messageTop: // Needs messageContainerView frame to be set
-            origin.y = messageContainerView.frame.minY - 2
-        case .messageBottom: // Needs messageContainerView frame to be set
-            origin.y = messageContainerView.frame.maxY - attributes.avatarSize.height
-        case .messageCenter: // Needs messageContainerView frame to be set
-            origin.y = messageContainerView.frame.midY - (attributes.avatarSize.height/2)
-        case .cellBottom:
-            origin.y = attributes.frame.height - attributes.avatarSize.height - 2
-        default:
-            break
-        }
-        
-        avatarView.frame = CGRect(origin: origin, size: attributes.avatarSize)
+        avatarView.frame = ChatMessageBubbleGeometry.avatarFrame(
+            cellSize: attributes.frame.size, size: attributes.avatarSize,
+            position: attributes.avatarPosition, bubble: messageContainerView.frame,
+            labelTop: messageTopLabel.frame.minY)
     }
 
     func layoutMessageContainerView(with attributes: MessagesCollectionViewLayoutAttributes) {
-        var origin: CGPoint = .zero
-        origin.y = attributes.messageContainerMargin.top
-        switch attributes.side {
-            case .left:
-                origin.x = attributes.avatarSize.width + attributes.messageContainerMargin.left
-            case .right:
-                origin.x = attributes.frame.width - attributes.avatarSize.width - attributes.messageContainerSize.width - attributes.messageContainerMargin.right
-        }
-        
-        messageContainerView.frame = CGRect(
-            origin: origin,
-            size: attributes.messageContainerSize.padding(width: 0, height: attributes.messageContainerMargin.vertical)
-        )
-        
-        var radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-        switch attributes.tail {
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.noTail.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.smooth.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubble.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubble.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubble.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubbles.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubbles.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubbles.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.curvy.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.curvy.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.curvy.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.stripes.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.stripes.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.stripes.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.transparent.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.transparent.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.transparent.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.wedge.rawValue:
-                if attributes.isImageMessage {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.wedge.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-                } else {
-                    radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.wedge.message.bubble.getRadiusFor(index: attributes.cornerRadius)
-                }
-                
-            default:
-                break
-        }
-//        if attributes.tail == "none" {
-//            radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.message.bubble.getRadiusFor(index: "16")
-//        }
+        messageContainerView.frame = ChatMessageBubbleGeometry.containerFrame(
+            width: attributes.frame.width, size: attributes.messageContainerSize,
+            margin: attributes.messageContainerMargin, side: attributes.side,
+            avatarWidth: attributes.avatarSize.width)
+        let radius = ChatMessageBubbleGeometry.radius(tail: attributes.tail,
+            cornerRadius: attributes.cornerRadius, isImageMessage: attributes.isImageMessage)
         self.messageContainerView.configure(
             tail: attributes.tail,
             side: attributes.side,
@@ -609,5 +549,50 @@ public class MessageContentCell: MessageCollectionViewCell {
 extension MessageContentCell: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         return false
+    }
+}
+
+extension ChatMessageBubbleGeometry {
+    static func containerFrame(width: CGFloat, size: CGSize, margin: UIEdgeInsets,
+                               side: MessageSide, avatarWidth: CGFloat) -> CGRect {
+        let x = side == .left ? avatarWidth + margin.left : width - avatarWidth - size.width - margin.right
+        return CGRect(origin: CGPoint(x: x, y: margin.top),
+                      size: size.padding(width: 0, height: margin.vertical))
+    }
+
+    static func avatarFrame(cellSize: CGSize, size: CGSize, position: AvatarPosition,
+                            bubble: CGRect, labelTop: CGFloat = 0) -> CGRect {
+        var origin = CGPoint.zero
+        switch position.horizontal {
+        case .cellLeading: origin.x = 4
+        case .cellTrailing: origin.x = cellSize.width - size.width
+        case .natural: break
+        }
+        switch position.vertical {
+        case .messageLabelTop: origin.y = labelTop
+        case .messageTop: origin.y = bubble.minY - 2
+        case .messageBottom: origin.y = bubble.maxY - size.height
+        case .messageCenter: origin.y = bubble.midY - size.height / 2
+        case .cellBottom: origin.y = cellSize.height - size.height - 2
+        default: break
+        }
+        return CGRect(origin: origin, size: size)
+    }
+
+    static func radius(tail: String, cornerRadius: String, isImageMessage: Bool) -> MessageStyleConfig.MessageRadius.Radius {
+        let styles = CommonConfigManager.shared.messageStyleConfig.messageBubbles
+        let style: MessageStyleConfig.MessageBubble
+        switch MessageStyleConfig.MessageBubbleContainer.CodingKeys(rawValue: tail) {
+        case .smooth: style = styles.smooth
+        case .bubble: style = styles.bubble
+        case .bubbles: style = styles.bubbles
+        case .curvy: style = styles.curvy
+        case .stripes: style = styles.stripes
+        case .transparent: style = styles.transparent
+        case .wedge: style = styles.wedge
+        case .noTail, nil: style = styles.noTail
+        }
+        let radius = (isImageMessage ? style.image.bubble : style.message.bubble).getRadiusFor(index: cornerRadius)
+        return radius
     }
 }

@@ -1047,7 +1047,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         applyTextVisualContent(
             with: message,
             reuseInlineViews: reuseInlineViews,
-            configuresInteractiveContent: true
+            configuresInteractiveContent: true,
+            chatKind: (messagesCollectionView.messagesDataSource as? ChatViewController).map { DataStorageChatKind(conversationType: $0.conversationType) } ?? .privateChat
         )
         applyPendingLayout()
     }
@@ -1092,7 +1093,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     private func applyTextVisualContent(
         with message: MessageType,
         reuseInlineViews: Bool,
-        configuresInteractiveContent: Bool
+        configuresInteractiveContent: Bool,
+        chatKind: DataStorageChatKind = .privateChat
     ) {
         let previewButtons = message.botKeyboardInlinePreviewRows
         var handles: [String: BotKeyboardInlineHandle] = [:]
@@ -1134,6 +1136,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             indicator: message.indicator,
             withBackplate: usesTimeMarkerBackplate(for: message)
         )
+        let allowsPhotos = DataStorageMediaPolicy.automaticallyLoadPhotos(enabled: DataStoragePreferences.shared.photos(chatKind), outgoing: message.isOutgoing, local: false)
+        imagesView.allowsAutomaticPhotos = allowsPhotos
+        forwardsContainer.allowsAutomaticPhotos = DataStoragePreferences.shared.photos(chatKind)
         if reuseInlineViews {
             self.imagesView.updateContent(message.images, representedBy: message.primary, owner: message.owner)
             self.locationsView.updateContent(message.locations, representedBy: message.primary)

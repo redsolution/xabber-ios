@@ -35,7 +35,7 @@ enum ChatMessageLayoutCalculator {
         context: ChatMessageLayoutContext
     ) -> ChatMessageLayout {
         switch message.kind {
-        case .attributedText, .emoji, .skeleton:
+        case .attributedText, .emoji:
             return Worker(context: context).commonLayout(for: message)
         case .system, .date, .unread, .call:
             return Worker(context: context).systemLayout(for: message)
@@ -275,6 +275,10 @@ enum ChatMessageLayoutCalculator {
             layout.messageContainerSize = CGSize(width: context.normalizedWidth, height: textSize.height)
             layout.messageLabelInsets = insets
             layout.textInlineViewSize = textSize
+            if message.callRecording != nil {
+                layout.messageContainerSize.height += 50
+                layout.cellSize.height += 50
+            }
             if case .system = message.kind {
                 let warningSize = warningLabelSize(text: message.messageWarningText,
                     maxWidth: messageContainerMaxWidth())
@@ -451,7 +455,7 @@ enum ChatMessageLayoutCalculator {
 
         private func inlineLabelSize(for message: MessageType, maxWidth: CGFloat) -> CGSize {
             switch message.kind {
-            case .attributedText(let text), .skeleton(let text):
+            case .attributedText(let text):
                 guard text.string.isNotEmpty else { return .zero }
                 return labelSize(for: text, maxWidth: maxWidth)
             default:

@@ -452,16 +452,25 @@ class InfoScreenHeaderView: UIView {
 
     // MARK: - Content configuration
 
-    var currentUrl: String? = ""
+    var avatarLoader: (String?, String, String, CGFloat, @escaping (UIImage?) -> Void) -> Void = { url, jid, owner, size, completion in
+        DefaultAvatarManager.shared.getAvatar(url: url, jid: jid, owner: owner, size: size, deliverDownloadedImage: true, callback: completion)
+    }
+    private var loadedAvatarKey: [String]?
+    private var avatarRequestID = UUID()
 
     public final func configure(avatarUrl: String?, owner: String, jid: String,
                                 titleColor: UIColor, title: String,
                                 subtitle: String?, thirdLine: String?) {
-        if currentUrl != avatarUrl {
-            DefaultAvatarManager.shared.getAvatar(url: avatarUrl, jid: jid, owner: owner, size: 112) { image in
+        let avatarKey = [owner, jid, avatarUrl ?? ""]
+        if loadedAvatarKey != avatarKey || avatarUrl == nil {
+            let requestID = UUID()
+            avatarRequestID = requestID
+            loadedAvatarKey = nil
+            avatarLoader(avatarUrl, jid, owner, 112) { [weak self] image in
+                guard let self = self, self.avatarRequestID == requestID else { return }
                 if let image = image {
                     self.imageButton.setImage(image, for: .normal)
-                    self.currentUrl = avatarUrl
+                    self.loadedAvatarKey = avatarKey
                 } else {
                     self.imageButton.setImage(UIImageView.getDefaultAvatar(for: title, owner: owner, size: 112), for: .normal)
                 }

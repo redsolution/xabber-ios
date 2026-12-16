@@ -218,7 +218,11 @@ struct CallsListCoordinator {
         )
     }
 
-    private static func mapDatasource(
+    static func contactCalls(in realm: Realm, owner: String, jid: String) -> Results<MessageStorageItem> {
+        callResults(in: realm, enabledAccounts: [owner]).filter("opponent == %@", jid)
+    }
+
+    static func mapDatasource(
         items: [MessageStorageItem],
         realm: Realm
     ) -> [LastCallsViewController.Datasource] {

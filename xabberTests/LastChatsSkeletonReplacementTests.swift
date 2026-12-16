@@ -28,15 +28,18 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
     }
 
     func testSkeletonReplacementWithOneChatDisablesAnimationsForSmallAndLargeDiffs() throws {
-        for skeletonCount in [1, 10] {
+        for height: CGFloat in [320, 1024] {
             try withAttachedTable { controller, table in
-                controller.skeletonItemsCount = skeletonCount
+                table.frame.size.height = height
                 controller.showSkeleton.accept(true)
                 let skeleton = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
                 let oldSections = install(skeleton, showsSkeleton: true, in: controller)
-                XCTAssertTrue(table.visibleCells.contains { $0 is LastChatsViewController.SkeletonCell })
+                XCTAssertTrue(controller.skeletonView.isInstalled)
+                XCTAssertTrue(skeleton.isEmpty)
+                XCTAssertFalse(table.isScrollEnabled)
+                XCTAssertTrue(table.visibleCells.isEmpty)
                 let chats = try makeChatRows(count: 1, controller: controller)
-                let newSections = LastChatsViewController.makeDatasourceSections(from: chats, showsSkeleton: false)
+                let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
                 var animationsDuringPrepare: Bool?
                 table.resetObservations()
 
@@ -50,12 +53,12 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
                 }
                 table.layoutIfNeeded()
 
-                XCTAssertEqual(animationsDuringPrepare, false, "skeleton rows: \(skeletonCount)")
+                XCTAssertEqual(animationsDuringPrepare, false, "height: \(height)")
                 XCTAssertEqual(table.reloadAnimationStates, [false])
                 XCTAssertEqual(table.batchCount, 0)
                 XCTAssertTrue(table.rowAnimations.isEmpty)
                 XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
-                XCTAssertFalse(table.visibleCells.contains { $0 is LastChatsViewController.SkeletonCell })
+                XCTAssertTrue(table.isScrollEnabled)
                 XCTAssertTrue(table.visibleCells.contains { $0 is ChatListTableViewCell })
                 XCTAssertTrue(UIView.areAnimationsEnabled)
             }
@@ -64,12 +67,11 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
 
     func testSkeletonReplacementWithEmptyListAlsoDisablesAnimations() throws {
         try withAttachedTable { controller, table in
-            controller.skeletonItemsCount = 1
             controller.showSkeleton.accept(true)
             let skeleton = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
             let oldSections = install(skeleton, showsSkeleton: true, in: controller)
             let chats = try makeChatRows(count: 0, controller: controller)
-            let newSections = LastChatsViewController.makeDatasourceSections(from: chats, showsSkeleton: false)
+            let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
             var animationsDuringPrepare: Bool?
             table.resetObservations()
 
@@ -93,12 +95,26 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         }
     }
 
+    func testSearchTemporarilyReleasesSkeletonLock() throws {
+        try withAttachedTable { controller, table in
+            install([], showsSkeleton: true, in: controller)
+            XCTAssertFalse(table.isScrollEnabled)
+            showSearchResult(in: controller)
+            XCTAssertTrue(table.isScrollEnabled)
+            XCTAssertFalse(controller.skeletonView.isInstalled)
+            controller.bottomSearchHostView.setQuery("", notify: false)
+            controller.clearInPlaceSearchResultsForDismissal()
+            XCTAssertFalse(table.isScrollEnabled)
+            XCTAssertTrue(controller.skeletonView.isInstalled)
+        }
+    }
+
     func testSubsequentRealChatInsertionPreservesNormalTableAnimations() throws {
         try withAttachedTable { controller, table in
             let initialChats = try makeChatRows(count: 1, controller: controller)
             let oldSections = install(initialChats, showsSkeleton: false, in: controller)
             let updatedChats = try makeChatRows(count: 2, controller: controller)
-            let newSections = LastChatsViewController.makeDatasourceSections(from: updatedChats, showsSkeleton: false)
+            let newSections = LastChatsViewController.makeDatasourceSections(from: updatedChats)
             var animationsDuringPrepare: Bool?
             table.resetObservations()
 
@@ -120,11 +136,122 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         }
     }
 
+    func testChatInsertionDuringSearchKeepsResultsAndPublishesUpdatedRecents() throws {
+        try withAttachedTable { controller, table in
+            let chats = try makeChatRows(count: 2, controller: controller)
+            let initialChat = try XCTUnwrap(chats.first)
+            let oldSections = install([initialChat], showsSkeleton: false, in: controller)
+            let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
+            controller.setSelectedChat(
+                jid: initialChat.jid, owner: initialChat.owner,
+                conversationType: initialChat.conversationType, animated: false
+            )
+            showSearchResult(in: controller)
+            XCTAssertTrue(controller.isShowingSearchResults)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+            table.deselectRow(at: IndexPath(row: 0, section: 0), animated: false)
+            table.resetObservations()
+
+            UIView.performWithoutAnimation {
+                controller.apply(
+                    changes: LastChatsViewController.sectionedChanges(oldSections: oldSections, newSections: newSections),
+                    oldSections: oldSections, newSections: newSections,
+                    oldShowsSkeleton: false, newShowsSkeleton: false
+                ) {
+                    controller.setDatasource(chats, sections: newSections, showsSkeleton: false)
+                }
+            }
+
+            XCTAssertEqual(table.batchCount, 0)
+            XCTAssertTrue(table.reloadAnimationStates.isEmpty)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+            XCTAssertNil(table.indexPathForSelectedRow)
+            controller.bottomSearchHostView.setQuery("", notify: false)
+            controller.clearInPlaceSearchResultsForDismissal()
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 2)
+        }
+    }
+
+    func testUpdatingHiddenRecentsToEmptyKeepsSearchResultsVisible() throws {
+        try withAttachedTable { controller, table in
+            let chats = try makeChatRows(count: 1, controller: controller)
+            install(chats, showsSkeleton: false, in: controller)
+            showSearchResult(in: controller)
+            let emptySections = LastChatsViewController.makeDatasourceSections(from: [])
+
+            controller.setDatasource([], sections: emptySections, showsSkeleton: false)
+
+            XCTAssertFalse(controller.isEmptyViewShowed.value)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        }
+    }
+
+    func testChatInsertionReloadsWhenTableRowsDifferFromDiffBaseline() throws {
+        try withAttachedTable { controller, table in
+            let chats = try makeChatRows(count: 3, controller: controller)
+            install(Array(chats.prefix(1)), showsSkeleton: false, in: controller)
+            let oldSections = LastChatsViewController.makeDatasourceSections(from: Array(chats.prefix(2)))
+            let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+            table.resetObservations()
+
+            controller.apply(
+                changes: LastChatsViewController.sectionedChanges(oldSections: oldSections, newSections: newSections),
+                oldSections: oldSections, newSections: newSections,
+                oldShowsSkeleton: false, newShowsSkeleton: false
+            ) {
+                controller.setDatasource(chats, sections: newSections, showsSkeleton: false)
+            }
+
+            XCTAssertEqual(table.batchCount, 0)
+            XCTAssertEqual(table.reloadAnimationStates.count, 1)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 3)
+        }
+    }
+
+    func testDeferredChatRowReloadKeepsVisibleSearchResults() throws {
+        try withAttachedTable { controller, table in
+            let chats = try makeChatRows(count: 2, controller: controller)
+            let sections = install(chats, showsSkeleton: false, in: controller)
+            let update = IndexPath(row: 1, section: 0)
+            showSearchResult(in: controller)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+
+            controller.applyReplacementUpdates(
+                changes: ChangesWithIndexPath(inserts: [], deletes: [], replaces: [update], moves: []),
+                oldSections: sections,
+                newSections: sections,
+                reloads: [update],
+                reconfigures: []
+            )
+
+            XCTAssertTrue(table.reloadedRows.isEmpty)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        }
+    }
+
+    private func showSearchResult(in controller: LastChatsViewController) {
+        let result = SearchResultsViewController.Datasource(
+            jid: "search-result@example.test", owner: "skeleton-owner@example.test", username: "Search Result",
+            attributedUsername: nil, message: "", date: nil, state: nil, isMute: false, isSynced: true,
+            status: .offline, entity: .contact, conversationType: .regular, unread: 0, unreadString: nil,
+            hasUnreadMention: false, color: .clear, isDraft: false, hasAttachment: false, userNickname: nil,
+            isSystemMessage: false, isPinned: false, subRequest: false, isEncrypted: false, avatarUrl: nil,
+            hasErrorInChat: false, updateTS: 0, isVerificationActionRequired: false, messageArchiveId: nil
+        )
+        controller.bottomSearchHostView.setExpanded(true, animated: false)
+        controller.bottomSearchHostView.setQuery("search", notify: false)
+        controller.chatSearchResultsController.replaceSnapshot(chats: [result])
+        controller.reloadInPlaceSearchResultsIfNeeded()
+        controller.tableView.layoutIfNeeded()
+    }
+
+    @discardableResult
     private func install(
         _ rows: [LastChatsViewController.Datasource], showsSkeleton: Bool,
         in controller: LastChatsViewController
     ) -> [LastChatsViewController.DatasourceSection] {
-        let sections = LastChatsViewController.makeDatasourceSections(from: rows, showsSkeleton: showsSkeleton)
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
         controller.setDatasource(rows, sections: sections, showsSkeleton: showsSkeleton)
         controller.tableView.reloadData()
         controller.tableView.layoutIfNeeded()
@@ -153,7 +280,6 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
     private func withAttachedTable(_ body: (LastChatsViewController, RecordingTableView) throws -> Void) throws {
         let controller = FixtureViewController()
         let table = RecordingTableView(frame: .zero, style: .plain)
-        table.register(LastChatsViewController.SkeletonCell.self, forCellReuseIdentifier: LastChatsViewController.SkeletonCell.cellName)
         table.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
         controller.tableView = table
         table.dataSource = controller
@@ -180,6 +306,7 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
     private final class RecordingTableView: UITableView {
         var reloadAnimationStates: [Bool] = []
         var rowAnimations: [UITableView.RowAnimation] = []
+        private(set) var reloadedRows: [IndexPath] = []
         var batchCount = 0
         var onBatchCompletion: (() -> Void)?
 
@@ -190,6 +317,10 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         }
         override func deleteRows(at indexPaths: [IndexPath], with animation: UITableView.RowAnimation) {
             rowAnimations.append(animation); super.deleteRows(at: indexPaths, with: animation)
+        }
+        override func reloadRows(at indexPaths: [IndexPath], with animation: UITableView.RowAnimation) {
+            reloadedRows.append(contentsOf: indexPaths)
+            super.reloadRows(at: indexPaths, with: animation)
         }
         override func performBatchUpdates(_ updates: (() -> Void)?, completion: ((Bool) -> Void)? = nil) {
             batchCount += 1

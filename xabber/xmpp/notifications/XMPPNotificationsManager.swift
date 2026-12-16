@@ -1835,3 +1835,125 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         }
     }
 }
+
+struct RecordingSignal: Equatable {
+    static let namespace = "xabber:call:recording:0"
+    let sid: String
+    let url: URL
+    let fileID: String
+    let duration: Double
+    let levels: [Float]?
+    var started: Int64 = 0
+
+    static func decode(sid: String, url: String, fileID: String, duration: String,
+                       meters: String, gallery: URL) -> Self? {
+        guard !sid.isEmpty, sid.utf8.count <= 256, !sid.contains(where: { $0.isWhitespace }),
+              url.utf8.count <= 4096, let resource = URL(string: url),
+              resource.scheme == "https", resource.host != nil,
+              resource.host?.lowercased() == gallery.host?.lowercased(),
+              (resource.port ?? 443) == (gallery.port ?? 443),
+              resource.user == nil, resource.password == nil, resource.fragment == nil,
+              fileID.utf8.count <= 64, let seconds = Double(duration), seconds.isFinite,
+              (0...604800).contains(seconds), meters.utf8.count <= 1024 else { return nil }
+        var levels: [Float]?
+        if !meters.isEmpty {
+            let parts = meters.split(separator: " ")
+            let values = parts.compactMap { Float($0) }
+            guard parts.count == 64, values.count == 64,
+                  values.allSatisfy({ $0.isFinite && (0...1).contains($0) }) else { return nil }
+            levels = values
+        }
+        return Self(sid: sid, url: resource, fileID: fileID, duration: seconds, levels: levels)
+    }
+
+    static func galleryItem(_ item: NSDictionary, gallery: URL) -> Self? {
+        let metadata: Any?
+        if let json = item["metadata"] as? String {
+            guard json.utf8.count <= 16384 else { return nil }
+            metadata = try? JSONSerialization.jsonObject(with: Data(json.utf8))
+        } else {
+            metadata = item["metadata"]
+        }
+        guard let fields = metadata as? [String: Any], fields["type"] as? String == "call-recording",
+              let sid = fields["callSid"] as? String, let file = (item["file"] ?? item["url"]) as? String,
+              var signal = decode(sid: sid, url: file, fileID: item["id"].map { String(describing: $0) } ?? "",
+                duration: fields["duration"].map { String(describing: $0) } ?? "0",
+                meters: fields["meters"] as? String ?? "", gallery: gallery) else { return nil }
+        if let ts = fields["ts"] as? NSNumber, ts.int64Value > 0 {
+            signal.started = ts.int64Value
+        }
+        return signal
+    }
+
+    static func parse(_ message: XMPPMessage, owner: String, node: String?,
+                      gallery: @autoclosure () -> URL?, tracked: Bool) -> Self? {
+        guard message.to?.bare == owner else { return nil }
+        let leaf: XMPPMessage
+        if isArchivedMessage(message) {
+            guard tracked, message.from?.resource == nil,
+                  message.from?.bare == owner || (node != nil && message.from?.bare == node),
+                  let inner = getArchivedMessageContainer(message) else { return nil }
+            leaf = inner
+        } else if isCarbonCopy(message) || isCarbonForwarded(message) {
+            guard message.from?.full == owner, isCarbonCopy(message) != isCarbonForwarded(message),
+                  let inner = getCarbonCopyMessageContainer(message) ?? getCarbonForwardedMessageContainer(message)
+            else { return nil }
+            leaf = inner
+        } else {
+            leaf = message
+        }
+        guard leaf.type != "error", leaf.type != "groupchat",
+              let source = leaf.from?.bare, leaf.to?.bare == owner else { return nil }
+        let carrier: DDXMLElement
+        if source == owner {
+            guard leaf.body == nil else { return nil }
+            carrier = leaf
+        } else if source == node, leaf.from?.resource == nil {
+            if let notification = leaf.element(forName: "notification", xmlns: XMPPNotificationsManager.xmlns) {
+                if let addresses = leaf.element(forName: "addresses", xmlns: "http://jabber.org/protocol/address") {
+                    for address in addresses.elements(forName: "address") where
+                        ["ofrom", "from"].contains(address.attributeStringValue(forName: "type") ?? "") {
+                        guard XMPPJID(string: address.attributeStringValue(forName: "jid") ?? "")?.bare == owner else { return nil }
+                    }
+                }
+                if let forwarded = notification.element(forName: "forwarded", xmlns: "urn:xmpp:forward:0") {
+                    let messages = SCEReceivePolicy.children(of: forwarded, named: "message", xmlns: "jabber:client")
+                    guard messages.count == 1, let inner = messages.first,
+                          XMPPJID(string: inner.attributeStringValue(forName: "from") ?? "")?.bare == owner,
+                          let destination = XMPPJID(string: inner.attributeStringValue(forName: "to") ?? "")?.bare,
+                          destination == node || destination == owner else { return nil }
+                    carrier = inner
+                } else {
+                    carrier = notification
+                }
+            } else {
+                carrier = leaf
+            }
+        } else { return nil }
+        let payloads = SCEReceivePolicy.children(of: carrier, named: "call-recording", xmlns: namespace)
+        guard payloads.count == 1, let element = payloads.first, let gallery = gallery() else { return nil }
+        func attr(_ name: String) -> String { element.attributeStringValue(forName: name) ?? "" }
+        return decode(sid: attr("sid"), url: attr("url"), fileID: attr("file-id"),
+                      duration: attr("duration").isEmpty ? "0" : attr("duration"),
+                      meters: attr("meters"), gallery: gallery)
+    }
+
+    func messages(owner: String, node: String?) -> [XMPPMessage] {
+        let meters = levels?.map { String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), $0) }
+            .joined(separator: " ") ?? ""
+        return [owner, node].compactMap { target -> XMPPMessage? in
+            guard let target, let jid = XMPPJID(string: target), jid.resource == nil else { return nil }
+            let hint = target == owner
+            let stanzaType: String? = hint ? nil : "chat"
+            let message = XMPPMessage(type: stanzaType, to: jid, elementID: UUID().uuidString)
+            let payload = DDXMLElement(name: "call-recording", xmlns: Self.namespace)
+            for (name, value) in ["sid": sid, "url": url.absoluteString, "file-id": fileID,
+                                  "duration": String(duration), "meters": meters] {
+                payload.addAttribute(withName: name, stringValue: value)
+            }
+            message.addChild(payload)
+            if hint { message.addChild(DDXMLElement(name: "no-store", xmlns: "urn:xmpp:hints")) }
+            return message
+        }
+    }
+}

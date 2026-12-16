@@ -223,27 +223,56 @@ final class ChatPerformanceVideoMarkerView: UIView {
     }
 }
 
-final class ChatPerformanceFixtureViewController: ChatViewController {
-    private struct OpenScenarioSkeletonPresentationSnapshot: Equatable {
-        let rowPrimaryOrder: [String]
-        let rowHeightMilliPoints: [Int]
-        let datasourceGeneration: Int
-        let contentHeightMilliPoints: Int
-        let contentOffsetMilliPoints: Int
+/// Only the isolated, in-memory local position scenarios use this endpoint.
+/// Any attempt to resolve or fetch over the wire fails the scenario.
+private actor LocalOpeningFixtureEndpoint: ArchiveTransport, ArchiveConversationAdmissionProviding {
+    let key: ArchiveConversationKey
+    let unexpectedRequest: @Sendable () -> Void
+    init(key: ArchiveConversationKey, unexpectedRequest: @escaping @Sendable () -> Void) {
+        self.key = key
+        self.unexpectedRequest = unexpectedRequest
+    }
+    func connectionDidBecomeReady(generation: UInt64) {}
+    func connectionDidDisconnect() {}
+    func admit(_ conversation: ArchiveConversationKey, connectionGeneration: UInt64) throws -> ArchiveConversationAdmissionResult {
+        guard conversation == key, key.owner.hasSuffix("@invalid"), connectionGeneration == 1 else {
+            throw ArchiveConversationAdmissionError.ownerMismatch
+        }
+        return key.conversationType == .group ? .admitted : .notRequired
+    }
+    func request(_ request: ArchiveTransportRequest, priority: ArchiveIntentPriority) throws -> ArchiveTransportReceipt {
+        unexpectedRequest()
+        throw ArchiveTransportError.protocolViolation
+    }
+    func resolveStanzaReference(_ request: ArchiveStanzaReferenceResolutionRequest,
+                                priority: ArchiveIntentPriority) throws -> ArchiveCursor? {
+        unexpectedRequest()
+        throw ArchiveTransportError.protocolViolation
+    }
+    func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64, to priority: ArchiveIntentPriority) {}
+    func searchPage(_ request: ArchiveSearchTransportRequest, priority: ArchiveIntentPriority) throws -> ArchiveSearchTransportReceipt {
+        unexpectedRequest()
+        throw ArchiveTransportError.protocolViolation
+    }
+}
 
-        func hasStableIdentity(
-            comparedWith other: OpenScenarioSkeletonPresentationSnapshot
-        ) -> Bool {
-            rowPrimaryOrder == other.rowPrimaryOrder &&
-                datasourceGeneration == other.datasourceGeneration
+final class ChatPerformanceFixtureViewController: ChatViewController {
+    private var localOpeningAccount: Account?
+    private var localOpeningRequest: ChatOpenMessageRequest?
+    private var winningMappingOnMain: Bool?
+    private var initialStoreSnapshot: ChatTimelineStoreDiagnosticsSnapshot?
+
+    private struct OpenScenarioSkeletonPresentationSnapshot: Equatable {
+        let datasourceGeneration: Int
+        let viewport: CGRect
+        let frames: [CGRect]
+
+        func hasStableIdentity(comparedWith other: Self) -> Bool {
+            datasourceGeneration == other.datasourceGeneration
         }
 
-        func hasStableGeometry(
-            comparedWith other: OpenScenarioSkeletonPresentationSnapshot
-        ) -> Bool {
-            rowHeightMilliPoints == other.rowHeightMilliPoints &&
-                contentHeightMilliPoints == other.contentHeightMilliPoints &&
-                contentOffsetMilliPoints == other.contentOffsetMilliPoints
+        func hasStableGeometry(comparedWith other: Self) -> Bool {
+            viewport == other.viewport && frames == other.frames
         }
     }
 
@@ -322,7 +351,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     private var openScenarioSetupFailure: String?
     private(set) var openScenarioStorageDiagnostics:
         ChatOpenRealPipelineFixtureStorageDiagnostics = .unavailable
-    private var openScenarioInitialSkeletonRowCount = 0
+    private var openScenarioInitialSkeletonOverlayCount = 0
     private var openScenarioViewportDiagnostics: ChatViewportTransactionDiagnostics?
     private var openScenarioProductionVisualCommitCount = 0
     private var openScenarioUnexpectedCommittedFrameCount = 0
@@ -869,9 +898,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 hasCommittedContent:
                     openScenarioProductionVisualCommitCount == 1,
                 hasCommittedBlockingSkeleton:
-                    showSkeletonObserver.value &&
-                    openScenarioSkeletonRowCount ==
-                        plan.expectedInitialSkeletonRowCount
+                    showSkeletonObserver.value && skeletonView.isInstalled
             ),
             plan: plan
         )
@@ -961,6 +988,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !openScenarioTerminalTeardownCompleted else { return }
         openScenarioTerminalTeardownCompleted = true
+        if let localOpeningAccount {
+            AccountManager.shared.users.removeAll { $0 === localOpeningAccount }
+            self.localOpeningAccount = nil
+        }
         openScenarioLifecycleGeneration &+= 1
 
         // Close DEBUG observation before invalidating coordinator work.
@@ -1382,7 +1413,13 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                     .joined(separator: " ")
             )
             self.openScenarioRouteMeasurementHasStarted = true
-            self.loadInitialDatasource(performPendingOpenMessageRequest: false)
+            self.localOpeningRequest = self.pendingOpenMessageRequest ?? self.archiveWindowTargetOpenRequest
+            if self.localOpeningAccount != nil, self.chatOpenPerformanceTraceContext == nil {
+                // Exercise the real navigation preparation and its first-frame owner.
+                self.prepareForStackedNavigationPresentation(targetBounds: self.view.bounds)
+            } else {
+                self.loadInitialDatasource(performPendingOpenMessageRequest: false)
+            }
             if plan.requiresRemoteInjection {
                 self.startArchiveEnginePresentationIfNeeded()
             }
@@ -1446,6 +1483,9 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         // Later paging/store applies and late callbacks from replaced sessions
         // cannot mutate the initial-frame receipt.
         performanceFixtureWinningArchiveUIKitApplyHandler = nil
+        winningMappingOnMain = receipt.mappingOnMain
+        initialStoreSnapshot = timelineSession?.routeStoreDiagnosticsSnapshot.routeDelta(
+            since: openScenarioRouteStoreDiagnosticsBaseline)
         openScenarioViewportDiagnostics = receipt.viewportDiagnostics
         openScenarioProductionVisualCommitCount = 1
         switch receipt.viewportDiagnostics.anchorStrategy {
@@ -1575,7 +1615,15 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             ordinals = Array(0..<plan.initialLocalMessageCount)
         }
         let messages = ordinals.map(makeOpenScenarioMessage)
-        let coverageFingerprint = "fixture:\(plan.scenario.rawValue)"
+        let localAnchor = plan.scenario == .unreadBoundaryLocal || plan.scenario == .savedPositionLocal ||
+            plan.scenario == .lastChatsSeededMentionExact
+        let coverageFingerprint = localAnchor ? "session:1" : "fixture:\(plan.scenario.rawValue)"
+        if localAnchor {
+            for (index, message) in messages.enumerated() {
+                message.mamArchiveId = "fixture-mam-\(index)"
+                message.historyPositionOrdinal = Int64(index + 1)
+            }
+        }
         let coverageRanges: [(oldest: Int, newest: Int, start: Bool, live: Bool)]
         if plan.startsWithoutDurableReadiness || messages.isEmpty {
             coverageRanges = []
@@ -1588,6 +1636,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             coverageRanges = [(0, ordinals.last ?? 0, true, true)]
         }
         let coverageSegments: [ArchiveCoverageSegment] = coverageRanges.compactMap { range in
+            if localAnchor {
+                return ArchiveCoverageSegment(orderedArchiveIDs: messages.compactMap {
+                    ArchiveCursor(rawValue: $0.mamArchiveId)
+                }, reachesArchiveStart: true, reachesLiveEdge: true,
+                   fingerprint: coverageFingerprint, isVerified: true)
+            }
             guard let oldest = ArchiveCursor(rawValue: openArchiveId(range.oldest)),
                   let newest = ArchiveCursor(rawValue: openArchiveId(range.newest)) else {
                 return nil
@@ -1914,6 +1968,20 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             }
         }
 
+        if localAnchor, ProcessInfo.processInfo.environment["XABBER_CHAT_PERFORMANCE_UI_TEST"] == "1",
+           AccountManager.shared.find(for: owner) == nil {
+            let account = Account(jid: owner, queue: DispatchQueue(label: "chat.ui.local-archive"))
+            let endpoint = LocalOpeningFixtureEndpoint(key: archiveEngineConversationKey) { [weak self] in
+                DispatchQueue.main.async { self?.openScenarioArchiveRequestCount += 1 }
+            }
+            let engine = AccountArchiveEngine(owner: owner, repository: RealmArchiveCoverageRepository(),
+                transport: endpoint, admissionProvider: endpoint)
+            account.archiveEngine = engine
+            localOpeningAccount = account
+            AccountManager.shared.users.append(account)
+            Task { await engine.connectionDidBecomeReady(generation: 1) }
+        }
+
         switch plan.scenario {
         case .notificationExactLocal, .notificationExactRemote,
              .notificationKnownGapTarget, .searchExactLocal,
@@ -2206,9 +2274,14 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             return
         }
         let currentOffsetY = messagesCollectionView.contentOffset.y
-        openScenarioInitialSkeletonRowCount = max(
-            openScenarioInitialSkeletonRowCount,
-            openScenarioSkeletonRowCount
+        if openScenarioSkeletonOverlayCount > 0, openScenarioSkeletonPresentationBaseline == nil,
+           let scenario = descriptor.openScenario {
+            captureOpenScenarioSkeletonPresentationBaselineIfNeeded()
+            renderOpenScenarioPhase(.skeleton, plan: ChatOpenRealPipelineFixturePlan(scenario: scenario))
+        }
+        openScenarioInitialSkeletonOverlayCount = max(
+            openScenarioInitialSkeletonOverlayCount,
+            openScenarioSkeletonOverlayCount
         )
         let hasOffsetMovement = openScenarioLastSampledOffsetY.map {
             abs($0 - currentOffsetY) > 0.5
@@ -2379,7 +2452,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         guard realRows > 0 else { return }
         openScenarioStalePreTerminalRealFrameCount &+= 1
-        if openScenarioSkeletonRowCount > 0 {
+        if openScenarioSkeletonOverlayCount > 0 {
             openScenarioMixedSkeletonAndRealFrameCount &+= 1
         }
     }
@@ -2468,7 +2541,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         let firstContentApplyCount =
             (realRows > 0 || openScenarioArchiveIsAuthoritativeEmpty) ? 1 : 0
-        let skeletonRows = openScenarioSkeletonRowCount
+        let skeletonOverlays = openScenarioSkeletonOverlayCount
         let transportThreadSnapshot =
             ChatOpenRealPipelineFixtureTransportThreadSnapshot.empty
         let lifetimeRouteDiagnostics =
@@ -2486,7 +2559,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         if plan.expectsSkeletonTerminal {
             compareOpenScenarioSkeletonWithBaseline()
             hasExpectedVisualTerminal = realRows == 0 &&
-                skeletonRows == plan.expectedFinalSkeletonRowCount &&
+                skeletonOverlays == plan.expectedFinalSkeletonOverlayCount &&
                 firstContentApplyCount == 0 &&
                 openScenarioProductionVisualCommitCount == 0 &&
                 openScenarioUnexpectedCommittedFrameCount == 0 &&
@@ -2498,7 +2571,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                     openScenarioSkeletonDwellMilliseconds >= 5_000)
         } else if plan.expectsConfirmedEmpty {
             hasExpectedVisualTerminal = datasource.isEmpty &&
-                skeletonRows == 0 &&
+                skeletonOverlays == 0 &&
                 openScenarioArchiveIsAuthoritativeEmpty &&
                 firstContentApplyCount == 1 &&
                 openScenarioProductionVisualCommitCount == 1 &&
@@ -2506,7 +2579,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         } else {
             hasExpectedVisualTerminal =
                 realRows == plan.expectedFinalRealRowCount &&
-                skeletonRows == 0 &&
+                skeletonOverlays == 0 &&
                 firstContentApplyCount == 1 &&
                 openScenarioProductionVisualCommitCount == 1 &&
                 openScenarioUnexpectedCommittedFrameCount == 0 &&
@@ -2987,7 +3060,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         let firstContentApplyCount =
             (realRows > 0 || openScenarioArchiveIsAuthoritativeEmpty) ? 1 : 0
-        let skeletonRows = openScenarioSkeletonRowCount
+        let skeletonOverlays = openScenarioSkeletonOverlayCount
         let bottomDistanceMilliPoints: Int?
         if plan.targetKind == .latest && realRows > 0 {
             let distance = ChatTailAppendBottomPinPolicy.bottomDistance(
@@ -3001,6 +3074,24 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             bottomDistanceMilliPoints = nil
         }
         let viewportDiagnostics = openScenarioViewportDiagnostics
+        // A self-consistent centered transaction would otherwise report zero
+        // error. Independently sample the actual visible edge for unread routes.
+        var measuredAnchorError = viewportDiagnostics?.anchorError
+        if phase == .content, plan.scenario == .unreadBoundaryLocal || plan.scenario == .lastChatsSeededMentionExact {
+            let ordinal = plan.scenario == .unreadBoundaryLocal ? plan.expectedTargetOrdinal : plan.p14UnreadTargetOrdinal
+            if let ordinal, let section = datasourceSnapshot.primaryIndex[openPrimary(ordinal)],
+               let frame = messagesCollectionView.layoutAttributesForItem(at: .init(item: 0, section: section))?.frame {
+                let top = messagesCollectionView.contentOffset.y + messagesCollectionView.adjustedContentInset.top
+                measuredAnchorError = max(abs(measuredAnchorError ?? 0), abs(frame.minY - top))
+                if abs(frame.minY - top) > 1 {
+                    NSLog("CHAT_OPEN_FIXTURE_EDGE row=%f inset=%f header=%f safe=%f",
+                        frame.minY - messagesCollectionView.contentOffset.y,
+                        messagesCollectionView.adjustedContentInset.top, skeletonViewportInsets.top, view.safeAreaInsets.top)
+                }
+            } else {
+                measuredAnchorError = nil
+            }
+        }
         // Sample the same route recorder at terminal publication as well as
         // at commit. A late target lookup, observer refresh or main-thread
         // provider call must invalidate the final proof instead of being
@@ -3018,7 +3109,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let terminalGapRequestCount = openScenarioGapRequestCount
         let initialArchiveRequestCount = 0
         let initialGapRequestCount = 0
-        let capturedInitialRouteDiagnostics: ChatTimelineStoreDiagnosticsSnapshot? = nil
+        let capturedInitialRouteDiagnostics = initialStoreSnapshot
         let causalInitialStoreOperationSummary =
             ChatOpenRealPipelineFixtureStoreOperationSummary(
                 operationCounts:
@@ -3062,8 +3153,8 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             scenario: plan.scenario,
             phase: phase,
             targetKind: plan.targetKind,
-            initialSkeletonRowCount: openScenarioInitialSkeletonRowCount,
-            currentSkeletonRowCount: skeletonRows,
+            initialSkeletonOverlayCount: openScenarioInitialSkeletonOverlayCount,
+            currentSkeletonOverlayCount: skeletonOverlays,
             realRowCount: realRows,
             datasourceGeneration: Int(scrollResidentMetadata.generation),
             initialSkeletonDatasourceGeneration:
@@ -3095,12 +3186,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 openScenarioOffsetMutationEvidence.postCommitMutationCount,
             correctionCount: viewportDiagnostics?.nextRunLoopCorrectionCount ?? 0,
             bottomDistanceMilliPoints: bottomDistanceMilliPoints,
-            anchorErrorMilliPoints: viewportDiagnostics?.anchorError.map {
+            anchorErrorMilliPoints: measuredAnchorError.map {
                 Int((abs($0) * 1_000).rounded())
             },
-            requestSource: nil,
-            requestHighlight: false,
-            requestMarkReadOnVisible: nil,
+            requestSource: localOpeningRequest?.source,
+            requestHighlight: localOpeningRequest?.highlight ?? false,
+            requestMarkReadOnVisible: localOpeningRequest?.markReadOnVisible,
             resolvedTargetOrdinal: openScenarioResolvedTargetOrdinal,
             targetMatchCount: openScenarioTargetMatchCount,
             latestVisualCommitCount: openScenarioLatestVisualCommitCount,
@@ -3185,12 +3276,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 routeDiagnostics?.observation.catchUpMutationCount ?? -1,
             observerPendingWorkCount:
                 routeDiagnostics?.observation.pendingWorkCount ?? -1,
-            preparedOnMainThread: true,
-            mappedOnMainThread: true,
-            realDatasourceApplyCount: 0,
-            atomicLayoutCommitCount: 0,
+            preparedOnMainThread: winningMappingOnMain ?? true,
+            mappedOnMainThread: winningMappingOnMain ?? true,
+            realDatasourceApplyCount: realRows > 0 ? operationSnapshot[.datasourceApplies] : 0,
+            atomicLayoutCommitCount: openScenarioViewportDiagnostics == nil ? 0 : openScenarioProductionVisualCommitCount,
             committedRouteCount: openScenarioProductionVisualCommitCount,
-            committedTargetKind: nil,
+            committedTargetKind: openScenarioTargetMatchCount == 1 ? .anchor : nil,
             productionBootstrapLeaseStartCount: 0,
             productionBootstrapLeaseJoinCount: 0,
             productionBootstrapActiveLeaseCount: 0,
@@ -3231,13 +3322,13 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         _ phase: ChatOpenRealPipelineFixturePhase,
         plan: ChatOpenRealPipelineFixturePlan
     ) {
-        let skeletonRows = openScenarioSkeletonRowCount
+        let skeletonOverlays = openScenarioSkeletonOverlayCount
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         openStateLabel.text = ([
             "scenario=\(plan.scenario.rawValue)",
             "phase=\(phase.rawValue)",
             "target=\(plan.targetKind.rawValue)",
-            "skeleton=\(skeletonRows)",
+            "skeleton=\(skeletonOverlays)",
             "real=\(realRows)",
             "postReady=\(openScenarioPostInitialInteractionReady)",
             "postInteractions=\(openScenarioPostInitialInteractionCount)"
@@ -3249,19 +3340,8 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         openStableLabel.text = "scenario=\(plan.scenario.rawValue) stable=false receipt=0"
     }
 
-    private var openScenarioSkeletonRowCount: Int {
-        datasource.lazy.filter { item in
-            let hasSkeletonKind: Bool
-            if case .skeleton = item.kind {
-                hasSkeletonKind = true
-            } else {
-                hasSkeletonKind = false
-            }
-            return ChatOpenRealPipelineFixtureDiagnosticsPolicy.isSkeletonRow(
-                isFakeMessage: item.isFakeMessage,
-                hasSkeletonKind: hasSkeletonKind
-            )
-        }.count
+    private var openScenarioSkeletonOverlayCount: Int {
+        skeletonView.isInstalled ? 1 : 0
     }
 
     private var openScenarioArchiveShowsRetry: Bool {
@@ -3284,35 +3364,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
 
     private func captureOpenScenarioSkeletonPresentationSnapshot()
         -> OpenScenarioSkeletonPresentationSnapshot? {
-        let skeletonSections = datasource.indices.filter { section in
-            let item = datasource[section]
-            guard item.isFakeMessage else { return false }
-            if case .skeleton = item.kind { return true }
-            return false
-        }
-        guard skeletonSections.count == 30 else { return nil }
-        let layout = messagesCollectionView.collectionViewLayout
-        let rowHeightMilliPoints = skeletonSections.map { section in
-            let indexPath = IndexPath(item: 0, section: section)
-            let height = layout.layoutAttributesForItem(at: indexPath)?.frame.height
-                ?? messagesCollectionView.cellForItem(at: indexPath)?.frame.height
-                ?? -1
-            return Int((height * 1_000).rounded())
-        }
+        guard skeletonView.isInstalled else { return nil }
         return OpenScenarioSkeletonPresentationSnapshot(
-            rowPrimaryOrder: skeletonSections.map { datasource[$0].primary },
-            rowHeightMilliPoints: rowHeightMilliPoints,
-            // `datasetMappingGeneration` is a work-cancellation epoch and may
-            // advance without touching the visible skeleton. Use the resident
-            // datasource epoch so identity changes only on publication.
-            datasourceGeneration: Int(scrollResidentMetadata.generation),
-            contentHeightMilliPoints: Int(
-                (messagesCollectionView.contentSize.height * 1_000).rounded()
-            ),
-            contentOffsetMilliPoints: Int(
-                (messagesCollectionView.contentOffset.y * 1_000).rounded()
-            )
-        )
+            datasourceGeneration: skeletonView.generation, viewport: skeletonView.frame,
+            frames: skeletonView.shapes.map(\.frame))
     }
 
     private func captureOpenScenarioSkeletonPresentationBaselineIfNeeded() {
@@ -3809,7 +3864,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 return
             }
         }
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         applyFixtureMessages(mode: .fullReload(), ready: true) { [weak self] in
             guard let self else { return }
             self.startReleaseProbeIfRequested()
@@ -4112,24 +4167,21 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         scenarioState = ChatPerformanceScenarioContract.reduce(scenarioState, event: .showSkeleton)
         renderStatus(isReady: true)
         showSkeletonObserver.accept(true)
-        let skeleton = mapDataset(
-            dataset: [],
-            context: captureDatasourceMappingContext()
-        ).datasource
-        applyChatDatasource(
-            skeleton,
-            mode: .fullReload(keepOffset: true),
-            animated: false,
-            suppressDefaultBottomScroll: true,
-            presentationOwner: .archiveEngine,
-            completion: { [weak self] in self?.renderStatus(isReady: true) }
-        )
+        let context = captureDatasourceMappingContext()
+        let rows = ChatSkeletonRow.sample(context: context, height: view.bounds.height)
+        UIView.performWithoutAnimation {
+            applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
+                suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine,
+                presentationCommitMode: .atomicInitialFrame)
+            updateChatCollectionInsets()
+            installOpeningSkeleton(rows: rows)
+        }
     }
 
     @objc private func revealFixtureSkeleton() {
         scenarioState = ChatPerformanceScenarioContract.reduce(scenarioState, event: .revealSkeleton)
         renderStatus(isReady: true)
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         applyFixtureMessages(mode: .fullReload(keepOffset: true))
     }
 

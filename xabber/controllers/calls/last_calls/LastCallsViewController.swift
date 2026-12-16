@@ -915,6 +915,11 @@ class LastCallsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         configureCallsBackground()
         NavigationLargeTitlePolicy.apply(to: self)
         subscribe()
+        if let realm = try? WRealm.safe() {
+            for owner in Self.enabledAccountJids(in: realm) {
+                AccountManager.shared.find(for: owner)?.cloudStorage.reconcileRecordings()
+            }
+        }
         let updateNavigationItems = !isSearchHostNavigationTransitionActive
         configureBars(animated: false, updateNavigationItems: updateNavigationItems)
         if !updateNavigationItems {

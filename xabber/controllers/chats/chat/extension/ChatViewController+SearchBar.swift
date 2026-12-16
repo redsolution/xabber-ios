@@ -99,7 +99,7 @@ enum ChatOpenMessageRequestHandlingPolicy {
     }
 
     static func effectiveScrollDownTarget(_ target: ChatScrollDownTargetPolicy.Target) -> ChatScrollDownTargetPolicy.Target {
-        shouldHonorMessageAnchors() ? target : .latest
+        target
     }
 }
 
@@ -272,8 +272,6 @@ enum ChatVisiblePositionPolicy {
             return .unread
         case .initial:
             return .initial
-        case .skeleton:
-            return .skeleton
         default:
             return .message
         }
@@ -697,7 +695,7 @@ enum ChatLoadedMessageNavigationPolicy {
             return value.string
         case .emoji(let value):
             return value
-        case .sticker, .call, .skeleton, .date, .unread:
+        case .sticker, .call, .date, .unread:
             return nil
         }
     }
@@ -723,7 +721,7 @@ enum ChatLoadedMessageNavigationPolicy {
         }
 
         switch item.kind {
-        case .date(_), .unread(_), .initial(_), .skeleton(_):
+        case .date(_), .unread(_), .initial(_):
             return false
         default:
             return true
@@ -752,7 +750,7 @@ enum ChatForwardPreviewNavigationPolicy {
         }
 
         switch item.kind {
-        case .date(_), .unread(_), .initial(_), .skeleton(_):
+        case .date(_), .unread(_), .initial(_):
             return false
         default:
             return true
@@ -780,7 +778,7 @@ enum ChatEditPreviewNavigationPolicy {
         }
 
         switch item.kind {
-        case .date(_), .unread(_), .initial(_), .skeleton(_):
+        case .date(_), .unread(_), .initial(_):
             return false
         default:
             return true
@@ -3183,11 +3181,9 @@ extension ChatViewController {
             .layout(forPrimary: target.primary)?.cellSize.height ?? 0
         let restoreAnchor = ChatHistoryPageAnchor(
             primary: target.primary,
-            viewportRelativeMinY: ChatAnchorCenteringPolicy
-                .viewportRelativeMinY(
-                    viewportHeight: self.messagesCollectionView.bounds.height,
-                    targetHeight: targetHeight
-                )
+            viewportRelativeMinY: ChatOpeningAlignmentPolicy(context.request).relativeY(
+                height: self.messagesCollectionView.bounds.height, targetHeight: targetHeight,
+                insets: self.skeletonViewportInsets)
         )
         let commitReceipt = ChatProofScopedLocalTargetCommitReceipt()
 
@@ -4452,14 +4448,18 @@ extension ChatViewController {
             return nil
         }
 
-        return ChatAnchorContentOffsetPolicy.centeredOffsetY(
-            targetMidY: attributes.frame.midY,
-            viewportHeight: self.messagesCollectionView.bounds.height,
-            contentHeight: self.messagesCollectionView.collectionViewLayout
-                .collectionViewContentSize.height,
-            adjustedContentInsets:
-                self.messagesCollectionView.adjustedContentInset
-        )
+        let collection = messagesCollectionView
+        let alignment = ChatOpeningAlignmentPolicy(activeAnchorExecutionState?.request ?? pendingOpenMessageRequest)
+        if alignment != .top {
+            return ChatAnchorContentOffsetPolicy.centeredOffsetY(targetMidY: attributes.frame.midY,
+                viewportHeight: collection.bounds.height, contentHeight: collection.contentSize.height,
+                adjustedContentInsets: collection.adjustedContentInset)
+        }
+        let relative = alignment.relativeY(
+            height: collection.bounds.height, targetHeight: attributes.frame.height, insets: skeletonViewportInsets)
+        let minimum = -collection.adjustedContentInset.top
+        return min(max(minimum, attributes.frame.minY - relative),
+            max(minimum, collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom))
     }
 
     private func retainPositionedMessageAnchor(
@@ -4472,6 +4472,15 @@ extension ChatViewController {
                 ?? self.messagesCollectionView.cellForItem(at: indexPath)?.frame else {
             self.retainedMessageAnchor = nil
             return
+        }
+        if let request = activeAnchorExecutionState?.request ?? pendingOpenMessageRequest,
+           case .firstIncomingAfterBoundary(let boundary) = request.targetResolution {
+            unreadViewport.primary = primary
+            unreadViewport.boundary = boundary
+            unreadViewport.followsArrivals = true
+            refreshUnreadViewportControls()
+        } else {
+            unreadViewport.release()
         }
         self.retainedMessageAnchor = ChatRetainedMessageAnchor(
             primary: primary,

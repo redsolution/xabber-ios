@@ -27,7 +27,7 @@ import XMPPFramework.XMPPJID
 import LocalAuthentication
 
 enum PasscodeSettingsOptionLocalization {
-    static let autoLockSeconds = [0, 60, 120, 300, 600]
+    static let autoLockSeconds = [0, 60, 300, 3600, 18000]
     static let attemptLimits = [0, 1, 2, 3, 4, 5]
     static let displayedAttemptOffsets = [0, 1, 2, 3, 4, 5, 10]
 
@@ -675,10 +675,7 @@ private extension SimpleTableViewController {
         case .available:
             return true
         case .premiumRequired:
-            let vc = PremiumSubscribtionViewController()
-            vc.owner = self.jid
-            vc.jid = self.jid
-            navigationController?.pushViewController(vc, animated: true)
+            openScreenLockFeature(owner: self.jid)
             return false
         case .disabledByConfig:
             self.view.makeToast(L10n.text("settings_security__toast__passcode_lock_is_unavailable", fallback: "Passcode Lock is unavailable"))

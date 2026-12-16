@@ -112,6 +112,21 @@ final class ChatAuthenticatedMediaOpeningTests: XCTestCase {
         try realm.write { ref.metadata = ["iv": "incomplete"] }
         complete(request); XCTAssertTrue(probe.presented.isEmpty)
     }
+    func testPlainVideoUsesPrefetchedLocalFileOnlyForCurrentReference() throws {
+        try reference(metadata: ["name": "clip.mp4", "size": 22])
+        let (chat, probe) = controller()
+        var completion: ((Result<DataStoragePlainCachedFile, ChatEncryptedAttachmentReceiveError>) -> Void)?
+        chat.mediaPlainCacheReceive = { descriptor, callback in
+            XCTAssertEqual(descriptor.state, .plaintext)
+            completion = callback
+            return Task()
+        }
+        chat.didTapOnVideo(message: "message", url: source, referencePrimary: "reference", isSensitive: false)
+        XCTAssertTrue(probe.presented.isEmpty)
+        try XCTUnwrap(completion)(.success(DataStoragePlainCachedFile(fileURL: localFile, byteCount: 22)))
+        XCTAssertEqual(probe.presented.first?.2, localFile)
+    }
+
     func testPlaintextReferenceRetainsOrdinaryPresentationRoute() throws {
         try reference(metadata: ["name": "plain.png"]); let (chat, probe) = controller(); chat.didTapOnPhoto(message: "message", urls: [source], url: source, referencePrimary: "reference", isSensitive: false)
         XCTAssertTrue(probe.requests.isEmpty); XCTAssertEqual(probe.presented.first?.2, source)

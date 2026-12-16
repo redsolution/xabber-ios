@@ -431,7 +431,32 @@ class CloudStorageViewController: BaseViewController {
     var imagesUsed: String = "0 KiB"
     var videosUsed: String = "0 KiB"
     var voiceUsed: String = "0 KiB"
-    var callsUsed: String = "0 KiB"
+    private(set) var recordingBytes: Int?
+    private var recordingRequest: CloudStorageRequestCancelling?
+    private var recordingGeneration = UUID()
+
+    private func refreshRecordingUsage() {
+        let generation = UUID()
+        recordingGeneration = generation
+        recordingRequest?.cancel()
+        recordingBytes = nil
+        let identity = galleryConfiguration().currentGalleryIdentity
+        guard let account = AccountManager.shared.find(for: jid) else { return }
+        let pending = CloudStorageDeferredRequestCancellation()
+        recordingRequest = pending
+        account.action { [weak self] user, _ in
+            pending.install(user.cloudStorage.loadCallGallery { result in
+                let bytes = try? result.get().recordingBytes
+                DispatchQueue.main.async {
+                    guard let self, self.recordingGeneration == generation,
+                          self.galleryConfiguration().currentGalleryIdentity == identity else { return }
+                    self.recordingRequest = nil
+                    self.recordingBytes = bytes
+                    self.tableView.reloadData()
+                }
+            })
+        }
+    }
     var filesUsed: String = "0 KiB"
     var avatarUsed: String = "0 KiB"
     private var eligibleCleanupBytes: Int = 0
@@ -529,6 +554,7 @@ class CloudStorageViewController: BaseViewController {
         lastQuotaRefreshFailed = false
         quotaServiceAvailable = true
         resetQuotaMetrics()
+        refreshRecordingUsage()
         rebuildDatasource()
         updateDisplayState()
         tableView.reloadData()
@@ -541,7 +567,7 @@ class CloudStorageViewController: BaseViewController {
         videosUsed = "0 KiB"
         filesUsed = "0 KiB"
         voiceUsed = "0 KiB"
-        callsUsed = "0 KiB"
+        recordingBytes = nil
         avatarUsed = "0 KiB"
         eligibleCleanupBytes = 0
         usedQuota = 0
@@ -561,7 +587,6 @@ class CloudStorageViewController: BaseViewController {
         imagesUsed = rows["images"]?.sizeText ?? emptySize
         videosUsed = rows["videos"]?.sizeText ?? emptySize
         voiceUsed = rows["voice"]?.sizeText ?? emptySize
-        callsUsed = rows["calls"]?.sizeText ?? emptySize
         filesUsed = rows["files"]?.sizeText ?? emptySize
         avatarUsed = rows["avatars"]?.sizeText ?? emptySize
         eligibleCleanupBytes = [item.imagesBytes, item.videosBytes, item.filesBytes, item.voicesBytes, item.audioBytes]
@@ -578,7 +603,7 @@ class CloudStorageViewController: BaseViewController {
         case .images: return imagesUsed
         case .videos: return videosUsed
         case .voice: return voiceUsed
-        case .calls: return callsUsed
+        case .calls: return recordingBytes.map { AccountQuotaStorageItem.beautify(size: $0) } ?? "—"
         case .files: return filesUsed
         case .avatars: return avatarUsed
         }
@@ -649,6 +674,7 @@ class CloudStorageViewController: BaseViewController {
         isRefreshingQuota = false
         let result = notification.userInfo?["result"] as? String
         lastQuotaRefreshFailed = result == CloudStorageQuotaRefreshResult.failure.rawValue || result == CloudStorageQuotaRefreshResult.unauthorized.rawValue
+        if recordingRequest == nil { refreshRecordingUsage() }
         quotaServiceAvailable = result != CloudStorageQuotaRefreshResult.unavailable.rawValue
         updateDisplayState()
     }
@@ -660,6 +686,7 @@ class CloudStorageViewController: BaseViewController {
         lastQuotaRefreshFailed = false
         quotaServiceAvailable = true
         resetQuotaMetrics()
+        refreshRecordingUsage()
         rebuildDatasource()
         updateDisplayState()
         tableView.reloadData()
@@ -738,6 +765,7 @@ class CloudStorageViewController: BaseViewController {
         tableView.reloadData()
         subscribe()
         subscribeQuotaRefreshNotifications()
+        refreshRecordingUsage()
         CloudStorageQuotaRefreshCoordinator.shared.refresh(owner: self.jid, reason: .screenOpen)
     }
 
@@ -749,6 +777,7 @@ class CloudStorageViewController: BaseViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        recordingRequest?.cancel()
         unsubscribe()
     }
 }

@@ -10,6 +10,16 @@ import Foundation
 
 extension ChatViewController: OpenChatDelegate {
     func open(owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType, forwarded messages: [String]) {
+        if CommonConfigManager.shared.interfaceType == .split,
+           lastChatsDisplayDelegate?.openForwardedChat(
+               from: self,
+               owner: owner,
+               jid: jid,
+               conversationType: conversationType,
+               messages: messages
+           ) == true {
+            return
+        }
         let vc = ChatViewController()
         vc.jid = jid
         vc.owner = owner

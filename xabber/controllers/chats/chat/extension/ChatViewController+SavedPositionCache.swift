@@ -213,13 +213,17 @@ extension ChatViewController {
                     return
                 }
                 recordSavedCacheStage(10, conversation: diagnosticConversation, context: diagnosticContext)
+                guard self.missingOpeningContext(mapped, primary: window.anchorPrimary, alignment: .center,
+                    reachesStart: window.segment?.reachesArchiveStart == true,
+                    reachesEnd: window.segment?.reachesLiveEdge == true) == nil else { return }
                 let plan = ChatInitialTargetFirstFramePolicy.plan(request: request,
                     owner: self.owner, jid: self.jid, conversationType: self.conversationType,
                     resolvedTargetPrimary: mapped.datasource.contains(where: {
                         $0.primary == window.anchorPrimary && !$0.isFakeMessage
                     }) ? window.anchorPrimary : nil,
                     viewportHeight: self.messagesCollectionView.bounds.height,
-                    targetHeight: mapped.layoutSnapshot.layout(forPrimary: window.anchorPrimary)?.cellSize.height)
+                    targetHeight: mapped.layoutSnapshot.layout(forPrimary: window.anchorPrimary)?.cellSize.height,
+                    insets: self.skeletonViewportInsets)
                 guard plan.canCompletePreparation, let anchor = plan.restoreAnchor else {
                     recordSavedCacheStage(12, rejectionMask: 1,
                         conversation: diagnosticConversation, context: diagnosticContext)
@@ -295,7 +299,7 @@ extension ChatViewController {
                                 datasourceGeneration: self.scrollResidentMetadataGeneration)
                             self.recordArchiveSkeletonTerminalIfNeeded()
                             // A cached frame does not grant read or paging authority.
-                            if self.showSkeletonObserver.value { self.showSkeletonObserver.accept(false) }
+                            if self.showSkeletonObserver.value { self.dismissOpeningSkeleton() }
                             self.setDatasourceLoadingEnabled(true)
                             self.refreshArchiveHistoryRecoveryPresentation()
                             self.endArchiveInteractiveCriticalSection()
@@ -327,7 +331,7 @@ extension ChatViewController {
                   !datasource[index.section].isFakeMessage,
                   mappedPrimaries.contains(datasource[index.section].primary) else { continue }
             switch datasource[index.section].kind {
-            case .date, .unread, .initial, .skeleton: continue
+            case .date, .unread, .initial: continue
             default: break
             }
             let frame = messagesCollectionView.layoutAttributesForItem(at: index)?.frame

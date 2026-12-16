@@ -335,6 +335,7 @@ class CloudStorageGalleryViewController: CloudStorageShowFilesViewController {
         view.register(PhotosMediaCollectionCell.self, forCellWithReuseIdentifier: PhotosMediaCollectionCell.cellName)
         view.register(VideosMediaCollectionCell.self, forCellWithReuseIdentifier: VideosMediaCollectionCell.cellName)
         view.register(FilesMediaCollectionCell.self, forCellWithReuseIdentifier: FilesMediaCollectionCell.cellName)
+        view.register(CloudRecordingCell.self, forCellWithReuseIdentifier: CloudRecordingCell.identifier)
         view.register(VoiceMediaCollectionCell.self, forCellWithReuseIdentifier: VoiceMediaCollectionCell.cellName)
         view.register(NoFilesMediaCollectionCell.self, forCellWithReuseIdentifier: NoFilesMediaCollectionCell.cellName)
         view.register(
@@ -393,6 +394,8 @@ class CloudStorageGalleryViewController: CloudStorageShowFilesViewController {
                         page: page,
                         completion: completion
                     )
+                } else if self.category == .calls {
+                    cancellation = user.cloudStorage.loadCallGallery(completion: completion)
                 } else if let filter = self.category.fileFilter {
                     cancellation = user.cloudStorage.getFilesPage(
                         filter: filter,
@@ -458,8 +461,14 @@ class CloudStorageGalleryViewController: CloudStorageShowFilesViewController {
     }
     
     func configureCollections() {
-        datasource = items.compactMap {
-            CloudStorageItemPresentation.make(from: $0, preferredType: selectedType)
+        let gallery = category == .calls ? AccountGalleryConfiguration(owner: owner).currentGalleryURL : nil
+        datasource = items.compactMap { payload in
+            var row = CloudStorageItemPresentation.make(from: payload, preferredType: selectedType)
+            if let gallery, let capturedGalleryIdentity {
+                row?.recording = CallRecordingLink.gallery(payload, owner: owner,
+                    identity: capturedGalleryIdentity, base: gallery)
+            }
+            return row
         }
         datasource.sort { ($0.dateFormatted ?? .distantPast) > ($1.dateFormatted ?? .distantPast) }
         if datasource.isEmpty, pagingState.indicator != .initialLoading {
@@ -623,6 +632,17 @@ extension CloudStorageGalleryViewController: UICollectionViewDataSource {
             }
             return cell
         case .audio:
+            if !collectionView.isEditing, let link = item.recording {
+                let cell = collectionView.dequeueReusableCell(withReuseIdentifier: CloudRecordingCell.identifier,
+                                                               for: indexPath) as! CloudRecordingCell
+                cell.configure(link, name: item.fileName, details: [item.date, item.time, item.size]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                if cell.caption.gestureRecognizers?.isEmpty != false {
+                    cell.caption.addGestureRecognizer(UILongPressGestureRecognizer(
+                        target: self, action: #selector(longPressGesture(_:))))
+                }
+                return cell
+            }
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: VoiceMediaCollectionCell.cellName, for: indexPath) as! VoiceMediaCollectionCell
             let meters = item.meters?
                 .split(separator: " ")
@@ -741,6 +761,10 @@ extension CloudStorageGalleryViewController: UICollectionViewDelegateFlowLayout 
                 height: CloudStorageCategoryLayoutPolicy.listItemHeight
             )
         }
+        if datasource[indexPath.item].recording != nil, !collectionView.isEditing {
+            return CGSize(width: CloudStorageCategoryLayoutPolicy.listItemWidth(containerWidth: collectionView.bounds.width),
+                          height: CloudRecordingCell.height)
+        }
         switch selectedType {
         case .image, .video, .avatar:
             let layout = collectionViewLayout as! UICollectionViewFlowLayout
@@ -804,6 +828,10 @@ extension CloudStorageGalleryViewController: UICollectionViewDelegateFlowLayout 
             }
         }
         collectionView.deselectItem(at: indexPath, animated: false)
+        if let cell = collectionView.cellForItem(at: indexPath) as? CloudRecordingCell {
+            cell.player.toggle()
+            return
+        }
         switch selectedType {
         case .image, .avatar:
             let imageUrls: [URL] = datasource.compactMap { $0.uri.flatMap(URL.init(string:)) }
@@ -927,5 +955,76 @@ extension CloudStorageGalleryViewController: InfoVCDelegate {
     }
     
     func scrollToMediaGallery() {
+    }
+}
+
+extension CallRecordingLink {
+    static func gallery(_ item: NSDictionary, owner: String, identity: String, base: URL) -> CallRecordingLink? {
+        guard let file = item["file"] as? String else { return nil }
+        let fields: NSDictionary?
+        if let json = item["metadata"] as? String, json.utf8.count <= 16384 {
+            fields = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? NSDictionary
+        } else {
+            fields = item["metadata"] as? NSDictionary
+        }
+        let fileID = item["id"].map { String(describing: $0) } ?? ""
+        // Older gallery entries may have no SID. Keep their player local to this file.
+        let sid = fields?["callSid"] as? String ?? file.sha256Data.hexEncodedString()
+        guard let signal = RecordingSignal.decode(sid: sid, url: file, fileID: fileID,
+            duration: fields?["duration"].map { String(describing: $0) } ?? "0",
+            meters: fields?["meters"] as? String ?? "", gallery: base) else { return nil }
+        let started = (fields?["ts"] as? NSNumber)?.int64Value ?? 0
+        let job = CallRecordingUpload(owner: owner, gallery: identity, sid: signal.sid,
+            peer: fields?["peer"] as? String ?? "", outgoing: fields?["direction"] as? String == "outgoing",
+            started: started, duration: signal.duration, levels: signal.levels, fileID: fileID)
+        return CallRecordingLink(job: job, remote: signal.url)
+    }
+}
+
+final class CloudRecordingCell: UICollectionViewCell {
+    static let identifier = "cloudStorage.callRecording"
+    let player = CallRecordingPlayerView()
+    static let height: CGFloat = 92
+    let caption = UIStackView()
+    private let title = UILabel()
+    private let details = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.backgroundColor = .secondarySystemGroupedBackground
+        caption.axis = .vertical
+        caption.distribution = .fillEqually
+        caption.addArrangedSubview(title)
+        caption.addArrangedSubview(details)
+        details.font = .preferredFont(forTextStyle: .caption1)
+        details.textColor = .secondaryLabel
+        title.font = .preferredFont(forTextStyle: .footnote)
+        title.adjustsFontSizeToFitWidth = true
+        title.minimumScaleFactor = 0.85
+        title.lineBreakMode = .byTruncatingMiddle
+        title.textColor = .label
+        contentView.addSubview(caption)
+        contentView.addSubview(player)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Programmatic view") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        caption.frame = CGRect(x: 18, y: 4, width: max(0, bounds.width - 36), height: max(0, bounds.height - 50))
+        player.frame = CGRect(x: 8, y: bounds.height - 44, width: max(0, bounds.width - 16), height: 44)
+    }
+
+    func configure(_ link: CallRecordingLink, name: String?, details: String = "") {
+        title.text = name
+        self.details.text = details
+        player.bind(link)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        player.bind(nil)
+        title.text = nil
+        details.text = nil
     }
 }

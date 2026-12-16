@@ -393,6 +393,7 @@ class PhotoGalleryForChatViewController: BaseMediaGalleryForChatViewController {
             let gallery = PhotoGallery(urls: urls, from: selected)
             gallery.mediaOwner = self.owner
             let navigationController = UINavigationController(rootViewController: gallery)
+            DataStorageViewerLeases.attach(to: navigationController, urls: urls)
             navigationController.modalPresentationStyle = .fullScreen
             gallery.initialPage = urls.firstIndex(of: selected) ?? 0
             self.present(navigationController, animated: true)

@@ -187,6 +187,8 @@ enum ChatArchiveWindowPresentationPolicy {
     ) -> Bool {
         guard !isSuppressed else { return false }
         switch state {
+        case .skeleton(reason: .boundaryGap, target: let target)?:
+            return boundaryDirection(for: target) == nil
         case .skeleton(reason: .opening, target: .latest)?,
              .skeleton(reason: .unverifiedCoverage, target: .latest)?,
              .skeleton(reason: .staleFingerprint, target: .latest)?:
@@ -197,9 +199,8 @@ enum ChatArchiveWindowPresentationPolicy {
             return hasDirtyLatest && isAlreadyPresenting
         case .retryableFailure(let failure, target: .latest)?:
             return hasDirtyLatest && isAlreadyPresenting && failure.canRetry
-        case .verified(let snapshot)? where snapshot.target == .latest:
-            // A verified result can arrive before its UIKit apply. Keep the
-            // existing placeholders until the real frame wins the transaction.
+        case .skeleton(reason: .offline, target: _)?: return false
+        case .skeleton(_, _)?, .verified?:
             return isAlreadyPresenting
         default:
             return false
@@ -753,8 +754,8 @@ extension ChatViewController {
         let isSuppressed = archiveOpeningSkeletonSuppressedForConversation == chatTimelineConversationKey ||
             datasource.contains { !$0.isFakeMessage }
         guard !isSuppressed else { return false }
-        // The only new skeleton is an initial latest-window wait for an
-        // explicit sync change. MAM proof requirements are independent.
+        // A missing target or a gap is reported by the engine after the local
+        // check. A changed sync head can also signal a missing latest page.
         let hasDirtyLatest: Bool
         switch archiveWindowState {
         case .skeleton(_, .latest)?, .retryableFailure(_, .latest)?:
@@ -865,10 +866,10 @@ extension ChatViewController {
         guard error == .protocolViolation || error == .malformedCursor,
               request.source == .initialUnreadBoundary,
               case .firstIncomingAfterBoundary = request.targetResolution,
-              isPreparingStackedNavigationPresentation,
               !isStackedNavigationPresentationPreparationCancelled,
               let context = initialTargetFirstFrameContext, context.request == request,
-              context.isAwaitingPreparationCompletion else { return nil }
+              (isPreparingStackedNavigationPresentation && context.isAwaitingPreparationCompletion) ||
+                hasPreparedOpeningSkeleton else { return nil }
         return completeArchiveReferenceResolution(nil, request: request,
             resolutionID: resolutionID, expectedIntentID: expectedIntentID)
     }
@@ -1285,7 +1286,7 @@ extension ChatViewController {
             let visibleMessagePrimaries = datasource.compactMap { item -> String? in
                 guard !item.isFakeMessage else { return nil }
                 switch item.kind {
-                case .date(_), .unread(_), .initial(_), .skeleton(_): return nil
+                case .date(_), .unread(_), .initial(_): return nil
                 default: return item.primary
                 }
             }
@@ -1326,6 +1327,15 @@ extension ChatViewController {
         let head = chat.archiveSyncHead
         guard head?.awaitsFirstPage != true,
               head != nil || chat.isInitialArchiveLoaded else { return }
+        // Do not let the fast first-frame path bridge disjoint archives.
+        // Leave large ledgers to the asynchronous repository.
+        let storageKey = ConversationArchiveCoverageStorageItem.genPrimary(
+            owner: owner, jid: jid, conversationType: conversationType)
+        guard let storage = realm.object(ofType: ConversationArchiveCoverageStorageItem.self, forPrimaryKey: storageKey),
+              storage.segmentsJSON.utf8.count <= 256 * 1024, let fingerprint = storage.archiveFreshnessFingerprint,
+              let segment = storage.segments.first(where: {
+                  $0.isVerified && $0.reachesLiveEdge && $0.fingerprint == fingerprint
+              }) else { return }
         // Keep work on the navigation path proportional to the viewport.
         let limit = min(40, max(24, Int(ceil(messagesCollectionView.bounds.height / 32))))
         let now = Date().timeIntervalSince1970
@@ -1347,6 +1357,16 @@ extension ChatViewController {
               suffix.allSatisfy({ $0.outgoing && $0.mamArchiveId.isEmpty }) else { return }
         let mapped = mapDataset(dataset: rows, context: captureDatasourceMappingContext())
         guard mapped.datasource.contains(where: { !$0.isFakeMessage }) else { return }
+        var previous: Int?
+        for row in rows {
+            if row.outgoing && row.mamArchiveId.isEmpty { continue }
+            guard let cursor = ArchiveCursor(rawValue: row.mamArchiveId),
+                  let index = segment.index(of: cursor),
+                  previous.map({ $0 + 1 == index }) ?? true else { return }
+            previous = index
+        }
+        guard previous != nil, missingOpeningContext(mapped, primary: nil, alignment: .bottom,
+            reachesStart: segment.reachesArchiveStart, reachesEnd: true) == nil else { return }
 
         commitCachedArchiveOpeningRows(
             rows, mapped: mapped, conversation: key, alignsToBottom: true,
@@ -1382,7 +1402,7 @@ extension ChatViewController {
             persistedPrimaries: rows.map(\.primary)
         )
         archiveHistoryFailureFallbackIsVisible = true
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         refreshArchiveHistoryRecoveryPresentation()
         finishArchiveFailureVisiblePreparationIfNeeded()
     }
@@ -1418,7 +1438,7 @@ extension ChatViewController {
             let reusesVisibleContent = !showSkeletonObserver.value &&
                 datasource.map(\.primary) == retained.items.map(\.primary)
             archiveHistoryFailureFallbackIsVisible = true
-            showSkeletonObserver.accept(false)
+            dismissOpeningSkeleton()
             if !reusesVisibleContent {
                 applyChatDatasource(
                     retained.items,
@@ -1790,7 +1810,7 @@ extension ChatViewController {
         } else {
             endArchiveInteractiveCriticalSection()
         }
-        archiveWindowState = .skeleton(reason: .opening, target: intent.locator)
+        archiveWindowState = .skeleton(reason: referenceRequest == nil ? .opening : .boundaryGap, target: intent.locator)
         archiveWindowActivity = .idle
         setArchiveLoading(false)
         setSkeletonVisible(true)
@@ -2182,7 +2202,7 @@ extension ChatViewController {
     @discardableResult
     private func prepareArchiveEngineTargetIntent(_ intent: ArchiveWindowIntent) -> Bool {
         retainArchiveHistoryVisibleMessages()
-        archiveOpeningSkeletonSuppressedForConversation = chatTimelineConversationKey
+        if !datasource.isEmpty { archiveOpeningSkeletonSuppressedForConversation = chatTimelineConversationKey }
         savedPositionCachePresentationContext = nil
         invalidateArchiveEngineVerifiedScope()
         invalidateArchiveWindowAuthoritativeEmptyApply()
@@ -4284,7 +4304,7 @@ extension ChatViewController {
         case .skeleton(let reason, _)? where allowPendingRequest || reason == .offline: break
         default: return
         }
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         setShouldShowInitialMessage(false)
         if !datasource.isEmpty {
             applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
@@ -4637,6 +4657,63 @@ extension ChatViewController {
         return nil
     }
 
+    /// The end of a bounded page is not the end of the conversation. Measure
+    /// only the mapped rows, including separators and section spacing.
+    func missingOpeningContext(_ mapped: ChatDatasourceMappingResult, primary: String?,
+                               alignment: ChatOpeningAlignmentPolicy,
+                               reachesStart: Bool, reachesEnd: Bool) -> ChatHistoryPageDirection? {
+        let height = messagesCollectionView.bounds.height - skeletonViewportInsets.vertical
+        guard height > 0 else { return nil }
+        let section = (messagesCollectionView.collectionViewLayout as? UICollectionViewFlowLayout)?.sectionInset ?? .zero
+        var total: CGFloat = 0
+        var anchor: CGFloat?
+        for row in mapped.datasource {
+            guard let layout = mapped.layoutSnapshot.layout(forPrimary: row.primary) else { continue }
+            if row.primary == primary {
+                anchor = total + section.top + (alignment == .center ? layout.cellSize.height / 2 : 0)
+            }
+            total += section.vertical + layout.cellSize.height
+        }
+        guard alignment == .bottom || anchor != nil else { return nil }
+        let before = anchor ?? total
+        return ChatOpeningWindowPolicy.missingSide(before: before, after: total - before,
+            height: height, reachesStart: reachesStart, reachesEnd: reachesEnd, alignment: alignment)
+    }
+
+    private func expandOpeningIfNeeded(_ mapped: ChatDatasourceMappingResult,
+        snapshot: ArchiveWindowSnapshot, primary: String?, request: ChatOpenMessageRequest?) -> Bool {
+        guard datasource.isEmpty, let intent = archiveWindowIntent,
+              intent.locator == snapshot.target, archiveWindowCommittedCoverageGeneration == nil,
+              snapshot.target == .latest || primary != nil,
+              let account = AccountManager.shared.find(for: owner),
+              let direction = missingOpeningContext(mapped, primary: primary,
+                  alignment: ChatOpeningAlignmentPolicy(request),
+                  reachesStart: snapshot.verifiedSegment.reachesArchiveStart,
+                  reachesEnd: snapshot.verifiedSegment.reachesLiveEdge) else { return false }
+
+        let segment = snapshot.verifiedSegment
+        let older = direction == .older
+        let edge: ArchiveWindowLocator = older ? .older(before: segment.oldest) : .newer(after: segment.newest)
+        let locator: ArchiveWindowLocator
+        if let primary, let target = mapped.datasource.first(where: { $0.primary == primary }),
+           let cursor = target.mamArchiveId.flatMap(ArchiveCursor.init(rawValue:)) {
+            locator = .archiveID(cursor)
+        } else {
+            locator = intent.locator
+        }
+        // Do not repeatedly fetch an unproductive boundary or loop over hidden pages.
+        guard openingRepairAttempts.count < 8, openingRepairAttempts.insert(edge).inserted else {
+            receiveArchiveWindowState(.retryableFailure(.init(message: "Opening context unavailable",
+                retryCount: 1, canRetry: false, recoveryAction: .retry), target: intent.locator))
+            return true
+        }
+        let window = ArchiveWindowIntent(id: intent.id, conversation: intent.conversation, locator: locator,
+            contextBefore: ArchivePageSizing.history, contextAfter: ArchivePageSizing.history, priority: intent.priority)
+        let expansion = ArchiveOpeningExpansion(snapshot: snapshot, window: window, older: older)
+        Task { await account.archiveEngine.expandOpening(expansion) }
+        return true
+    }
+
     private func applyArchiveEngineVerifiedSnapshot(
         _ snapshot: ArchiveWindowSnapshot,
         applyGeneration: UInt64
@@ -4673,16 +4750,22 @@ extension ChatViewController {
         }
         let mappingJob = beginDatasetMappingJob()
         let mappingContext = captureDatasourceMappingContext()
+        let openingTrace = datasource.isEmpty ? chatOpenPerformanceTraceContext : nil
 
         datasetMappingQueue.async { [weak self, weak session] in
             guard let self, let session else { return }
             let base = session.snapshot
             let previousScope = session.verifiedScope
+#if DEBUG || CHAT_PERFORMANCE_LAB
+            let mappingOnMain = Thread.isMainThread
+#endif
+            var query = openingTrace.map { ChatPerformanceSignposts.begin(.localHistoryQuery, context: $0) }
             guard !mappingJob.token.isCancelled,
                   let prepared = session.prepareArchiveEngineVerifiedWindow(snapshot),
                   let candidate = session.inspectPreparedArchiveEngineVerifiedWindow(
                     prepared
                   ) else {
+                query?.end(terminal: mappingJob.token.isCancelled ? .cancelled : .failed)
                 DispatchQueue.main.async { [weak self, weak session] in
                     guard let self, let session else { return }
                     self.finishArchiveEngineVerifiedMaterializationFailure(
@@ -4693,10 +4776,12 @@ extension ChatViewController {
                 }
                 return
             }
+            query?.end()
             let mappingResult = self.mapDataset(
                 dataset: candidate.items,
                 context: mappingContext,
-                cancellationToken: mappingJob.token
+                cancellationToken: mappingJob.token,
+                performanceTraceContext: openingTrace
             )
             DispatchQueue.main.async { [weak self, weak session] in
                 guard let self, let session else { return }
@@ -4820,7 +4905,8 @@ extension ChatViewController {
                         resolvedTargetPrimary: resolvedInitialTargetPrimary,
                         viewportHeight:
                             self.messagesCollectionView.bounds.height,
-                        targetHeight: resolvedInitialTargetHeight
+                        targetHeight: resolvedInitialTargetHeight,
+                        insets: self.skeletonViewportInsets
                     )
                 guard targetFirstFramePlan.canPublishDatasource else {
                     self.setSkeletonVisible(true)
@@ -4833,6 +4919,8 @@ extension ChatViewController {
                     )
                     return
                 }
+                if self.expandOpeningIfNeeded(mappingResult, snapshot: snapshot,
+                    primary: resolvedInitialTargetPrimary, request: initialTargetFirstFrameRequest) { return }
                 let effectiveRestoreAnchor =
                     restoreAnchor ?? targetFirstFramePlan.restoreAnchor
                 let applyPlan =
@@ -5044,6 +5132,7 @@ extension ChatViewController {
                                     commitReceipt.viewportDiagnostics {
                                 self.performanceFixtureWinningArchiveUIKitApplyHandler?(
                                     ChatPerformanceWinningArchiveUIKitApplyReceipt(
+                                        mappingOnMain: mappingOnMain,
                                         conversationKey:
                                             self.chatTimelineConversationKey,
                                         applyGeneration: applyGeneration,

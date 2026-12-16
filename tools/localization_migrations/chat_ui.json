@@ -2940,21 +2940,6 @@
     {
       "path": "xabber/controllers/chats/info_screens/account_info/AccountInfoViewController.swift",
       "sink": "title",
-      "value": "Profile, status, password",
-      "key": "account_info__menu__profile_status_password",
-      "comment": "Account Info / menu: user-visible screen, row, or action title.",
-      "translations": {
-        "en": "Profile, status, password",
-        "ru": "Профиль, статус, пароль",
-        "fr": "Profil, statut, mot de passe",
-        "es": "Perfil, estado y contraseña",
-        "ar": "الملف الشخصي والحالة وكلمة المرور",
-        "zh-Hans": "个人资料、状态和密码"
-      }
-    },
-    {
-      "path": "xabber/controllers/chats/info_screens/account_info/AccountInfoViewController.swift",
-      "sink": "title",
       "value": "Server information",
       "key": "settings_account__section_header_server_info",
       "comment": "Account Info / menu: user-visible screen, row, or action title.",

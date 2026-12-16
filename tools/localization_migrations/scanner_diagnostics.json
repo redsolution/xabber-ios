@@ -2,6 +2,12 @@
   "migrations": [],
   "exclusions": [
     {
+      "path": "xabber/controllers/chats/chat/extension/ChatViewController+ArchiveEngine.swift",
+      "sink": "message",
+      "value": "Opening context unavailable",
+      "reason": "Internal archive repair diagnostic. The chat presents retry state separately."
+    },
+    {
       "path": "xabber/controllers/chats/chat/ChatPerformanceFixtureViewController.swift",
       "sink": "title",
       "value": "Open mini app fixture",

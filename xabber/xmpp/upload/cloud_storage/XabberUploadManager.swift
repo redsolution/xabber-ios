@@ -990,7 +990,8 @@ enum CloudStorageFileFilter: String, CaseIterable {
     case images = "image"
     case videos = "video"
     case voice = "voice"
-    case calls = "audio"
+    case calls = "call"
+    case allFiles = "all"
     case files = "file"
 
     init?(legacyType: MimeIconTypes) {
@@ -1016,7 +1017,7 @@ enum CloudStorageFileFilter: String, CaseIterable {
             return .video
         case .voice, .calls:
             return .audio
-        case .files:
+        case .files, .allFiles:
             return .file
         }
     }
@@ -1305,6 +1306,29 @@ final class AlamofireCloudStorageQuotaAPIClient: CloudStorageQuotaAPIClient {
         } catch {
             completion(.failure(statusCode: nil, error: error))
         }
+    }
+
+    static func appendRecording(to form: MultipartFormData, audio: URL, size: Int,
+                                filename: String, metadata: Data, asFile: Bool) {
+        form.append(Data(String(size).utf8), withName: "size")
+        form.append(audio, withName: "file", fileName: filename, mimeType: "audio/ogg")
+        form.append(Data("audio/ogg".utf8), withName: "media_type")
+        if !asFile { form.append(Data("call".utf8), withName: "context") }
+        form.append(metadata, withName: "metadata")
+    }
+
+    static func uploadRecording(context: CloudStorageGalleryRequestContext, audio: URL, size: Int,
+                                filename: String, metadata: Data, asFile: Bool,
+                                completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) {
+        guard let url = apiURL(baseURL: context.baseURL, path: "v1/files/upload/") else {
+            return completion(.failure(statusCode: nil, error: nil))
+        }
+        AF.upload(multipartFormData: { form in
+            appendRecording(to: form, audio: audio, size: size, filename: filename,
+                            metadata: metadata, asFile: asFile)
+        }, to: url, usingThreshold: 0, method: .post,
+        headers: authHeaders(context.token, traceID: UUID().uuidString))
+            .validate().responseJSON { complete($0, completion: completion) }
     }
 
     func uploadFile(baseURL: URL, token: String, data: Data, filename: String, fileMimeType: String, galleryMediaType: String, metadata: [String: String]?, context: String, traceID: String, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) {
@@ -1666,10 +1690,13 @@ final class AlamofireCloudStorageQuotaAPIClient: CloudStorageQuotaAPIClient {
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }
-        components.queryItems = [
-            URLQueryItem(name: "type", value: typeValue),
-            URLQueryItem(name: "page", value: String(page))
-        ]
+        var query = [URLQueryItem(name: "page", value: String(page))]
+        if typeValue == CloudStorageFileFilter.calls.rawValue {
+            query.insert(URLQueryItem(name: "contexts", value: "call"), at: 0)
+        } else if typeValue != CloudStorageFileFilter.allFiles.rawValue {
+            query.insert(URLQueryItem(name: "type", value: typeValue), at: 0)
+        }
+        components.queryItems = query
         guard let requestURL = components.url,
               var request = try? URLRequest(
                 url: requestURL,
@@ -2126,6 +2153,10 @@ class XabberUploadManager: AbstractXMPPManager {
 
     private func publishAvailability(_ state: CloudStorageAvailabilityState) {
         availabilityPublisher.publish(state)
+        if case .ready = state {
+            CallRecordingOutbox.resume(owner: owner)
+            reconcileRecordings()
+        }
     }
 
     private static func diagnosticName(for state: CloudStorageAvailabilityState) -> String {
@@ -2686,6 +2717,132 @@ class XabberUploadManager: AbstractXMPPManager {
             return Int(string)
         }
         return nil
+    }
+
+    private var recordingScan: String?
+    private var lastRecordingScan: (identity: String, date: Date)?
+
+    func reconcileRecordings() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let context = self.currentGalleryRequestContext(),
+                  AccountManager.shared.find(for: self.owner)?.cloudStorage === self,
+                  self.recordingScan != context.identity else { return }
+            if let last = self.lastRecordingScan, last.identity == context.identity,
+               Date().timeIntervalSince(last.date) < 60 { return }
+            self.recordingScan = context.identity
+            self.lastRecordingScan = (context.identity, Date())
+            self.scanRecordings(context, filter: .calls, page: 1)
+        }
+    }
+
+    private func scanRecordings(_ context: CloudStorageGalleryRequestContext,
+                                filter: CloudStorageFileFilter, page: Int) {
+        getFilesPage(filter: filter, page: page) { [weak self] result in
+            guard let self, self.recordingScan == context.identity else { return }
+            guard self.currentGalleryRequestContext() == context,
+                  AccountManager.shared.find(for: context.owner)?.cloudStorage === self,
+                  case .success(let list) = result else {
+                self.recordingScan = nil
+                return
+            }
+            let signals = list.items.compactMap { RecordingSignal.galleryItem($0, gallery: context.baseURL) }
+            DispatchQueue.global(qos: .utility).async {
+                for signal in signals {
+                    guard context.matchesCurrentSelection(),
+                          AccountManager.shared.find(for: context.owner)?.cloudStorage === self else { break }
+                    CallRecordingIndex.shared.receive(signal, owner: context.owner, gallery: context.identity)
+                }
+            }
+            if page < min(3, list.totalPages) {
+                self.scanRecordings(context, filter: filter, page: page + 1)
+            } else if filter == .calls {
+                self.scanRecordings(context, filter: .allFiles, page: 1)
+            } else {
+                self.recordingScan = nil
+            }
+        }
+    }
+
+    func uploadRecording(_ job: CallRecordingUpload, audio: URL, size: Int, hash: String,
+                         retry: Bool, beforeSend: @escaping (@escaping (Bool) -> Void) -> Void,
+                         completion: @escaping (Bool) -> Void) {
+        guard let context = currentGalleryRequestContext(),
+              let metadata = try? job.metadata else { return completion(false) }
+        func allowed() -> Bool {
+            job.matches(owner: self.owner, gallery: context.identity,
+                        encrypted: SettingManager.shared.encryptRegularChatAttachments(for: self.owner))
+                && self.currentGalleryRequestContext() == context
+                && AccountManager.shared.find(for: self.owner)?.cloudStorage === self
+        }
+        guard allowed() else { return completion(false) }
+        func attach(_ value: Any?) {
+            guard let file = (value as? [String: Any])?["file"] as? String,
+                  let url = URL(string: file), url.scheme == "https", url.host != nil,
+                  AccountManager.shared.find(for: self.owner)?.cloudStorage === self else { return }
+            let id = (value as? [String: Any])?["id"].map { String(describing: $0) } ?? ""
+            let signal = RecordingSignal(sid: job.sid, url: url, fileID: id, duration: job.duration, levels: job.levels)
+            AccountManager.shared.find(for: self.owner)?.action { account, stream in
+                guard account.cloudStorage === self, stream.isAuthenticated,
+                      stream.myJID?.bare == job.owner, self.isCurrent(context) else { return }
+                for message in signal.messages(owner: job.owner, node: account.notifications.node) {
+                    account.sendPrimaryStanza(message)
+                }
+            }
+            DispatchQueue.global(qos: .utility).async {
+                CallRecordingIndex.shared.store(job, remote: url)
+            }
+        }
+        let name = "call-\(job.started).ogg"
+        func send(asFile: Bool) {
+            guard allowed() else { return completion(false) }
+            AlamofireCloudStorageQuotaAPIClient.uploadRecording(context: context, audio: audio, size: size,
+                filename: name, metadata: metadata, asFile: asFile) { response in
+                if !asFile && CallRecordingUpload.retryAsFile(response) {
+                    return send(asFile: true)
+                }
+                let saved = CallRecordingUpload.saved(response)
+                if saved {
+                    if case .response(_, let value, _) = response { attach(value) }
+                    self.postCloudStorageContentDidChange(context)
+                    self.refreshQuotaIfCurrent(context, reason: .uploadCompleted, force: true)
+                } else if case .failure(let code, _, _) = response {
+                    if code == 401 { self.tokenWasExpired(context) }
+                    if code == 403 { self.refreshQuotaIfCurrent(context, reason: .uploadQuotaExceeded, force: true) }
+                }
+                completion(saved)
+            }
+        }
+        func requestSlot() {
+            guard allowed() else { return completion(false) }
+            self.preflightUploadSlot(size: size, hash: hash, filename: name, context: context,
+                                     errorCallback: { _ in }) { accepted in
+                guard accepted else { return completion(false) }
+                beforeSend { marked in
+                    guard marked else { return completion(false) }
+                    send(asFile: false)
+                }
+            }
+        }
+        // A lost POST response is ambiguous. Check recent calls and legacy files
+        // before retrying, limiting background requests on large galleries.
+        func reconcile(_ filter: CloudStorageFileFilter, page: Int) {
+            guard allowed() else { return completion(false) }
+            self.getFilesPage(filter: filter, page: page) { result in
+                guard case .success(let list) = result else { return completion(false) }
+                if let match = list.items.first(where: job.identifies) {
+                    attach(match)
+                    self.postCloudStorageContentDidChange(context)
+                    completion(true)
+                } else if page < min(3, list.totalPages) {
+                    reconcile(filter, page: page + 1)
+                } else if filter == .calls {
+                    reconcile(.allFiles, page: 1)
+                } else {
+                    requestSlot()
+                }
+            }
+        }
+        if retry { reconcile(.calls, page: 1) } else { requestSlot() }
     }
 
     func uploadMedia(
@@ -3610,30 +3767,39 @@ class XabberUploadManager: AbstractXMPPManager {
         errorCallback: @escaping ((Int?) -> Void),
         completion: @escaping (Bool) -> Void
     ) {
+        preflightUploadSlot(size: data.count, hash: preparedHash ?? data.sha256Data.hexEncodedString(),
+                            filename: filename, context: providedContext, traceContext: traceContext,
+                            traceDetails: traceDetails, errorCallback: errorCallback, completion: completion)
+    }
+
+    private func preflightUploadSlot(
+        size: Int, hash: String, filename: String, context providedContext: CloudStorageGalleryRequestContext?,
+        traceContext: MediaUploadDiagnosticContext? = nil, traceDetails: [(String, Any?)] = [],
+        errorCallback: @escaping ((Int?) -> Void), completion: @escaping (Bool) -> Void
+    ) {
         guard let context = providedContext ?? currentGalleryRequestContext() else {
             logMediaUploadTrace("gallery_slot_preflight_skipped", details: mediaUploadTraceDetails(context: traceContext, extra: traceDetails + [
                 ("filename", filename),
-                ("fileSize", data.count),
+                ("fileSize", size),
                 ("reason", "missingGalleryContext")
             ]))
             logMediaUploadTrace("gallery_slot_queue_skipped", details: mediaUploadTraceDetails(context: traceContext, extra: traceDetails + [
                 ("filename", filename),
-                ("fileSize", data.count),
+                ("fileSize", size),
                 ("reason", "missingGalleryContext")
             ]))
             completion(true)
             return
         }
 
-        let hash = preparedHash ?? data.sha256Data.hexEncodedString()
         let request = CloudStorageUploadSlotRequest(
-            size: data.count,
+            size: size,
             name: filename,
             hash: hash
         )
         let slotTraceDetails = traceDetails + [
             ("filename", filename),
-            ("fileSize", data.count),
+            ("fileSize", size),
             ("hashPrefix", String(hash.prefix(12))),
             ("galleryHost", context.baseURL.host)
         ]
@@ -3968,6 +4134,53 @@ class XabberUploadManager: AbstractXMPPManager {
             }
             completion(self.listPageResult(from: response, context: context, requestedPage: page))
         }
+    }
+
+    // The stats audio bucket includes voice messages and ordinary attachments.
+    // Use the same deduplicated list for the Calls tile and the gallery.
+    @discardableResult
+    func loadCallGallery(
+        completion: @escaping (Result<CloudStorageListPage, CloudStorageListLoadError>) -> Void
+    ) -> CloudStorageRequestCancelling? {
+        guard let context = currentGalleryRequestContext() else {
+            completion(.failure(.unavailable))
+            return nil
+        }
+        let cancellation = CloudStorageDeferredRequestCancellation()
+        var callPages: Int?
+        CloudStoragePagedLoader().loadAll(fetchPage: { [weak self] index, receive in
+            guard let self, self.currentGalleryRequestContext() == context else {
+                receive(.failure(.staleSelection))
+                return
+            }
+            let legacy = index > (callPages ?? Int.max)
+            let page = legacy ? index - (callPages ?? 0) : index
+            let pending = CloudStorageDeferredRequestCancellation()
+            cancellation.install(pending)
+            pending.install(self.getFilesPage(filter: legacy ? .allFiles : .calls, page: page) { result in
+                receive(result.flatMap { batch in
+                    guard batch.totalPages <= Int.max / 2 else { return .failure(.invalidResponse) }
+                    if callPages == nil { callPages = batch.totalPages }
+                    let items = batch.items.filter { item in
+                        guard item["id"] != nil else { return false }
+                        let kind = item["context"] as? String
+                        if !legacy { return kind == nil || kind == "call" }
+                        guard kind == nil || kind == "file",
+                              (item["media_type"] as? String)?.hasPrefix("audio/") == true else { return false }
+                        return RecordingSignal.galleryItem(item, gallery: context.baseURL) != nil
+                    }
+                    return .success(CloudStorageListPage(items: items, totalObjects: items.count,
+                        objectsPerPage: batch.objectsPerPage,
+                        totalPages: (callPages ?? 1) + (legacy ? batch.totalPages : 1), page: index))
+                })
+            })
+        }, completion: { result in
+            completion(result.map { items in
+                CloudStorageListPage(items: items, totalObjects: items.count,
+                    objectsPerPage: max(1, items.count), totalPages: 1, page: 1)
+            })
+        })
+        return cancellation
     }
 
     @discardableResult

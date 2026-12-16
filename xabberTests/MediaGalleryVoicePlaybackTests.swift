@@ -1,9 +1,72 @@
 import UIKit
+import MediaPlayer
 import XCTest
 @testable import xabber
 
 @MainActor
 final class MediaGalleryVoicePlaybackTests: XCTestCase {
+    func testGalleryRecordingUsesWebMetadataAndDoesNotBindForeignHosts() throws {
+        let base = try XCTUnwrap(URL(string: "https://gallery.example.org"))
+        let item: NSDictionary = ["file": "https://gallery.example.org/test.ogg", "id": 7,
+            "metadata": #"{"type":"call-recording","callSid":"abc","peer":"peer@example.org","ts":123456789,"duration":65}"#]
+        let link = try XCTUnwrap(CallRecordingLink.gallery(item, owner: "me", identity: "gallery", base: base))
+        XCTAssertEqual(link.job.peer, "peer@example.org")
+        XCTAssertEqual(link.job.sid, "abc")
+        XCTAssertEqual(link.job.fileID, "7")
+        XCTAssertNil(CallRecordingLink.gallery(item, owner: "me", identity: "gallery",
+                                             base: URL(string: "https://other.example.org")!))
+        let cell = CloudRecordingCell(frame: CGRect(x: 0, y: 0, width: 320, height: CloudRecordingCell.height))
+        cell.configure(link, name: "test.ogg")
+        cell.layoutIfNeeded()
+        XCTAssertLessThanOrEqual(cell.caption.frame.maxY, cell.player.frame.minY)
+        XCTAssertEqual(cell.player.frame.height, 44)
+        XCTAssertEqual(cell.player.time.text, "01:05")
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.player.isHidden)
+    }
+
+    func testRecordingSharesBannerAndSystemPlaybackState() throws {
+        let player = GalleryFakeVoicePlayer()
+        let coordinator = VoiceMessagePlaybackCoordinator(downloader: GalleryFakeVoiceDownloader(), player: player)
+        let descriptor = VoiceMessageDescriptor(referencePrimary: "recording:example", containerMessagePrimary: "call",
+            remoteURL: nil, decodedURL: URL(fileURLWithPath: "/tmp/example.m4a"), duration: 12, downloaded: true,
+            pcm: [], sentDate: Date(), owner: "me", isCallRecording: true)
+        coordinator.handleTap(descriptor)
+        let snapshot = try XCTUnwrap(coordinator.currentPlaybackSnapshot)
+        let banner = LastChatsViewController().pinnedVoicePlayerView
+        banner.render(snapshot: snapshot)
+        XCTAssertFalse(banner.isHidden)
+        XCTAssertNotNil(snapshot.subtitle)
+        XCTAssertEqual(coordinator.recordingNowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 1)
+        XCTAssertTrue(coordinator.controlRecording(.pause))
+        XCTAssertTrue(coordinator.controlRecording(.pause))
+        XCTAssertEqual(player.pauseCount, 1)
+        XCTAssertTrue(coordinator.controlRecording(.seek(6)))
+        XCTAssertEqual(player.currentTime, 6)
+        XCTAssertEqual(coordinator.recordingNowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        XCTAssertTrue(coordinator.controlRecording(.play))
+        XCTAssertTrue(player.isPlaying)
+        XCTAssertTrue(coordinator.controlRecording(.skip(-15)))
+        XCTAssertEqual(player.currentTime, 0)
+        XCTAssertTrue(coordinator.controlRecording(.skip(15)))
+        XCTAssertEqual(player.currentTime, player.duration)
+        coordinator.interruptRecordingPlayback()
+        XCTAssertNil(coordinator.recordingNowPlayingInfo)
+        XCTAssertFalse(coordinator.controlRecording(.play))
+        banner.render(snapshot: coordinator.currentPlaybackSnapshot)
+        XCTAssertTrue(banner.isHidden)
+    }
+
+    func testLocalWipeDiscardsPlaybackAndQueuedVoiceData() {
+        let coordinator = VoiceMessagePlaybackCoordinator(downloader: GalleryFakeVoiceDownloader(), player: GalleryFakeVoicePlayer())
+        let controller = makeController(coordinator: coordinator)
+        controller.handlePrimaryAction(for: datasourceItem(primary: "local", downloaded: true))
+        XCTAssertNotNil(coordinator.currentPlaybackSnapshot)
+        coordinator.resetForPasscodeWipe()
+        XCTAssertNil(coordinator.currentPlaybackSnapshot)
+        XCTAssertEqual(coordinator.state(forReferencePrimary: "local"), .notDownloaded)
+    }
+
     func testNotDownloadedTapUsesCoordinatorDownloadQueue() {
         let downloader = GalleryFakeVoiceDownloader()
         let player = GalleryFakeVoicePlayer()

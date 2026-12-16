@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import MediaPlayer
 import CocoaLumberjack
 
 enum VoiceMessagePlaybackState: Equatable {
@@ -40,6 +41,8 @@ enum VoiceMessagePlaybackState: Equatable {
 }
 
 struct VoiceMessageDescriptor: Equatable {
+    let recordingFile: URL?
+    let isCallRecording: Bool
     let owner: String
     let referencePrimary: String
     let containerMessagePrimary: String
@@ -65,8 +68,12 @@ struct VoiceMessageDescriptor: Equatable {
         archivedId: String? = nil,
         encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil,
         authenticatedAttachmentCacheIdentity: String? = nil,
-        owner: String = ""
+        owner: String = "",
+        recordingFile: URL? = nil,
+        isCallRecording: Bool = false
     ) {
+        self.recordingFile = recordingFile
+        self.isCallRecording = isCallRecording
         self.owner = owner
         self.referencePrimary = referencePrimary
         self.containerMessagePrimary = containerMessagePrimary
@@ -165,7 +172,7 @@ protocol VoiceMessagePlaying: AnyObject {
 final class VoiceMessagePlaybackCoordinator {
     static let shared = VoiceMessagePlaybackCoordinator(
         downloader: URLSessionVoiceMessageDownloader(),
-        player: AudioManagerVoiceMessagePlayer()
+        player: AudioManagerVoiceMessagePlayer(), publishRecordings: true
     )
 
     private enum QueueSource {
@@ -188,14 +195,22 @@ final class VoiceMessagePlaybackCoordinator {
     private var activeDownloadTask: VoiceMessageDownloadTask?
     private var activeDownloadGeneration: UUID?
     private var currentPlaybackPrimary: String?
+    private var playbackFileLease: DataStorageFileLease?
     private var playbackPositions: [String: TimeInterval] = [:]
     private var visibleVoiceMessagesInPlaybackOrder: [VoiceMessageDescriptor] = []
     private var routes: [String: VoiceMessagePlaybackRoute] = [:]
     private var playbackTimer: Timer?
 
-    init(downloader: VoiceMessageDownloading, player: VoiceMessagePlaying) {
+    private var systemPlayer: RecordingSystemPlayer?
+    private var recordingSubtitle: String?
+    private static var recordingTitle: String {
+        L10n.text("calls__recording__title", fallback: "Call recording")
+    }
+
+    init(downloader: VoiceMessageDownloading, player: VoiceMessagePlaying, publishRecordings: Bool = false) {
         self.downloader = downloader
         self.player = player
+        if publishRecordings { systemPlayer = RecordingSystemPlayer(coordinator: self) }
         self.player.onFinish = { [weak self] in
             DispatchQueue.main.async {
                 self?.handlePlaybackFinished()
@@ -231,10 +246,21 @@ final class VoiceMessagePlaybackCoordinator {
         return downloaded ? .downloaded : .notDownloaded
     }
 
+    private var pendingRecording: String?
+
+    func interruptRecordingPlayback() {
+        if let pendingRecording { cancelDownload(referencePrimary: pendingRecording) }
+        if let primary = currentPlaybackPrimary, descriptors[primary]?.isCallRecording == true {
+            stopPlayback()
+        }
+    }
+
     func handleTap(_ descriptor: VoiceMessageDescriptor) {
+        if pendingRecording != descriptor.referencePrimary { pendingRecording = nil }
         register(descriptor)
         switch state(for: descriptor) {
         case .notDownloaded, .failed, .queued:
+            if descriptor.isCallRecording { pendingRecording = descriptor.referencePrimary }
             enqueue(descriptor, source: .manual, front: true)
         case .downloading:
             cancelDownload(referencePrimary: descriptor.referencePrimary)
@@ -299,6 +325,7 @@ final class VoiceMessagePlaybackCoordinator {
     }
 
     func cancelDownload(referencePrimary: String) {
+        if pendingRecording == referencePrimary { pendingRecording = nil }
         if activeDownloadPrimary == referencePrimary {
             activeDownloadGeneration = nil
             activeDownloadTask?.cancel()
@@ -357,7 +384,26 @@ final class VoiceMessagePlaybackCoordinator {
                 break
             }
         }
+        if currentPlaybackPrimary == referencePrimary, descriptors[referencePrimary]?.isCallRecording == true {
+            systemPlayer?.update(recordingNowPlayingInfo)
+        }
         return newTime
+    }
+
+    func resetForPasscodeWipe() {
+        pendingRecording = nil
+        activeDownloadGeneration = nil
+        activeDownloadPrimary = nil
+        activeDownloadTask?.cancel()
+        activeDownloadTask = nil
+        downloadQueue.removeAll()
+        observers.removeAll()
+        stopPlayback()
+        visibleVoiceMessagesInPlaybackOrder.removeAll()
+        descriptors.removeAll()
+        states.removeAll()
+        playbackPositions.removeAll()
+        routes.removeAll()
     }
 
     func stopPlayback() {
@@ -365,6 +411,7 @@ final class VoiceMessagePlaybackCoordinator {
         playbackTimer?.invalidate()
         playbackTimer = nil
         player.stop()
+        playbackFileLease = nil
         playbackPositions[primary] = 0
         currentPlaybackPrimary = nil
         if let descriptor = descriptors[primary] {
@@ -394,8 +441,8 @@ final class VoiceMessagePlaybackCoordinator {
             referencePrimary: primary,
             containerMessagePrimary: descriptor.containerMessagePrimary,
             state: state,
-            title: AudioManager.shared.currentPlayingTitle,
-            subtitle: AudioManager.shared.currentPlayingSubtitle,
+            title: descriptor.isCallRecording ? Self.recordingTitle : AudioManager.shared.currentPlayingTitle,
+            subtitle: descriptor.isCallRecording ? recordingSubtitle : AudioManager.shared.currentPlayingSubtitle,
             route: route(for: descriptor)
         )
     }
@@ -409,6 +456,10 @@ final class VoiceMessagePlaybackCoordinator {
     }
 
     private func register(_ descriptor: VoiceMessageDescriptor) {
+        if descriptor.isCallRecording, let decoded = descriptors[descriptor.referencePrimary]?.decodedURL {
+            if FileManager.default.fileExists(atPath: decoded.path) { return }
+            states[descriptor.referencePrimary] = .notDownloaded
+        }
         if let previous = descriptors[descriptor.referencePrimary],
            previous.encryptedAttachment != descriptor.encryptedAttachment {
             downloadQueue.removeAll { $0.descriptor.referencePrimary == descriptor.referencePrimary }
@@ -514,11 +565,17 @@ final class VoiceMessagePlaybackCoordinator {
                 archivedId: descriptor.archivedId,
                 encryptedAttachment: descriptor.encryptedAttachment,
                 authenticatedAttachmentCacheIdentity: file.authenticatedAttachmentCacheIdentity,
-                owner: descriptor.owner
+                owner: descriptor.owner, recordingFile: descriptor.recordingFile,
+                isCallRecording: descriptor.isCallRecording
             )
             descriptors[descriptor.referencePrimary] = downloadedDescriptor
             setState(.downloaded, for: downloadedDescriptor)
+            if pendingRecording == descriptor.referencePrimary {
+                pendingRecording = nil
+                startPlayback(downloadedDescriptor)
+            }
         case .failure(let error):
+            if pendingRecording == descriptor.referencePrimary { pendingRecording = nil }
             setState(.failed(error: error.localizedDescription), for: descriptor)
         }
         startNextDownloadIfNeeded()
@@ -537,8 +594,15 @@ final class VoiceMessagePlaybackCoordinator {
         stopPreviousPlaybackIfNeeded(except: descriptor.referencePrimary)
         do {
             let startTime = playbackPositions[descriptor.referencePrimary] ?? 0
+            let lease = url.isFileURL ? DataStorageFileLease(fileURL: url) : nil
             let duration = try player.start(url: url, referencePrimary: descriptor.referencePrimary, at: startTime)
+            playbackFileLease = lease
             currentPlaybackPrimary = descriptor.referencePrimary
+            if descriptor.isCallRecording {
+                recordingSubtitle = descriptor.sentDate.timeIntervalSince1970 > 0
+                    ? DateFormatter.localizedString(from: descriptor.sentDate, dateStyle: .medium, timeStyle: .short)
+                    : CommonConfigManager.shared.config.app_name
+            }
             setState(.playing(currentTime: min(startTime, duration), duration: duration), for: descriptor)
             startPlaybackTimer()
         } catch {
@@ -564,6 +628,10 @@ final class VoiceMessagePlaybackCoordinator {
     private func resumePlayback(_ descriptor: VoiceMessageDescriptor) {
         if currentPlaybackPrimary == descriptor.referencePrimary {
             player.resume()
+            if descriptor.isCallRecording, !player.isPlaying {
+                stopPlayback()
+                return
+            }
             let duration = player.duration > 0 ? player.duration : descriptor.duration
             let currentTime = playbackPositions[descriptor.referencePrimary] ?? player.currentTime
             setState(.playing(currentTime: currentTime, duration: duration), for: descriptor)
@@ -583,6 +651,7 @@ final class VoiceMessagePlaybackCoordinator {
         let currentTime = player.currentTime
         let duration = player.duration
         player.stop()
+        playbackFileLease = nil
         playbackPositions[previousPrimary] = currentTime
         currentPlaybackPrimary = nil
         if let descriptor = descriptors[previousPrimary] {
@@ -608,6 +677,7 @@ final class VoiceMessagePlaybackCoordinator {
         playbackTimer = nil
         playbackPositions[primary] = 0
         player.stop()
+        playbackFileLease = nil
 
         if let nextDescriptor, nextDescriptor.isLocallyAvailable {
             currentPlaybackPrimary = nil
@@ -627,6 +697,12 @@ final class VoiceMessagePlaybackCoordinator {
     private func setState(_ state: VoiceMessagePlaybackState, for descriptor: VoiceMessageDescriptor) {
         let previousState = states[descriptor.referencePrimary]
         states[descriptor.referencePrimary] = state
+        // iOS advances elapsed time between actions. Publish seeks separately from timer ticks.
+        if descriptor.isCallRecording, let systemPlayer,
+           currentPlaybackPrimary == nil || currentPlaybackPrimary == descriptor.referencePrimary,
+           !(previousState?.isPlaying == true && state.isPlaying) {
+            systemPlayer.update(recordingNowPlayingInfo)
+        }
         let change = VoiceMessageStateChange(
             referencePrimary: descriptor.referencePrimary,
             containerMessagePrimary: descriptor.containerMessagePrimary,
@@ -724,15 +800,17 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
     private final class ProtectedTask: VoiceMessageDownloadTask {
         private let lock = NSLock()
         private var cancelled = false
-        private var receiveTask: ChatEncryptedAttachmentReceiveTask?
+        private var cancelCurrent: (() -> Void)?
         var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
-        func bind(_ task: ChatEncryptedAttachmentReceiveTask) {
-            lock.lock(); receiveTask = task; let shouldCancel = cancelled; lock.unlock()
-            if shouldCancel { task.cancel() }
+        func bind(_ task: ChatEncryptedAttachmentReceiveTask) { bindCancellation { task.cancel() } }
+        func bindVoice(_ task: VoiceMessageDownloadTask) { bindCancellation { task.cancel() } }
+        private func bindCancellation(_ action: @escaping () -> Void) {
+            lock.lock(); cancelCurrent = action; let shouldCancel = cancelled; lock.unlock()
+            if shouldCancel { action() }
         }
         func cancel() {
-            lock.lock(); cancelled = true; let task = receiveTask; receiveTask = nil; lock.unlock()
-            task?.cancel()
+            lock.lock(); cancelled = true; let action = cancelCurrent; cancelCurrent = nil; lock.unlock()
+            action?()
         }
     }
     private let attachmentReceiver: ChatEncryptedAttachmentReceiver
@@ -763,6 +841,20 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
         progress: @escaping (Double) -> Void,
         completion: @escaping (Result<VoiceMessageDownloadedFile, Error>) -> Void
     ) -> VoiceMessageDownloadTask {
+        if descriptor.isCallRecording, let local = descriptor.recordingFile,
+           FileManager.default.fileExists(atPath: local.path) {
+            let task = Task.detached(priority: .userInitiated) {
+                do {
+                    let decoded = try self.prepareDownloadedVoice(location: local, descriptor: descriptor,
+                        preserveSource: true, shouldContinue: { !Task.isCancelled })
+                    try Task.checkCancellation()
+                    completion(.success(decoded))
+                } catch {
+                    if !Task.isCancelled { completion(.failure(error)) }
+                }
+            }
+            return URLSessionVoiceDownloadTask { task.cancel() }
+        }
         if let protected = descriptor.encryptedAttachment, protected.requiresAuthentication {
             let task = ProtectedTask()
             task.bind(attachmentReceiver.receive(protected) { [weak self, task] result in
@@ -789,6 +881,44 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
             })
             return task
         }
+        if let plain = plainDescriptorForReference(descriptor) {
+            let task = ProtectedTask()
+            task.bind(attachmentReceiver.receiveCachedPlainFile(plain) { [weak self, task] result in
+                guard let self, !task.isCancelled else { return }
+                switch result {
+                case .success(let file):
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        guard !task.isCancelled else { return }
+                        do {
+                            let decoded = try self.prepareAuthenticatedFile?(file.fileURL, descriptor) ?? self.prepareDownloadedVoice(location: file.fileURL, descriptor: descriptor, preserveSource: true, shouldContinue: { !task.isCancelled })
+                            DispatchQueue.main.async { guard !task.isCancelled else { return }; progress(1); completion(.success(decoded)) }
+                        } catch {
+                            DispatchQueue.main.async { guard !task.isCancelled else { return }; completion(.failure(error)) }
+                        }
+                    }
+                case .failure:
+                    let fallback = self.downloadUncached(descriptor, progress: progress, completion: completion)
+                    task.bindVoice(fallback)
+                }
+            })
+            return task
+        }
+        return downloadUncached(descriptor, progress: progress, completion: completion)
+    }
+
+    private func plainDescriptorForReference(_ descriptor: VoiceMessageDescriptor) -> ChatEncryptedAttachmentDescriptor? {
+        guard let realm = try? WRealm.safe(), !realm.isInWriteTransaction,
+              let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: descriptor.referencePrimary),
+              reference.owner == descriptor.owner, reference.downloadUrl == descriptor.remoteURL else { return nil }
+        let original = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+        guard original.state == .plaintext else { return nil }
+        guard (reference.metadata?["media-type"] as? String)?.isEmpty != false, !reference.mimeType.isEmpty else { return original.sizeInBytes != nil ? original : nil }
+        var enriched = reference.metadata ?? [:]; enriched["media-type"] = reference.mimeType
+        let value = ChatEncryptedAttachmentDescriptor(metadata: enriched, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+        return value.sizeInBytes != nil ? value : nil
+    }
+
+    private func downloadUncached(_ descriptor: VoiceMessageDescriptor, progress: @escaping (Double) -> Void, completion: @escaping (Result<VoiceMessageDownloadedFile, Error>) -> Void) -> VoiceMessageDownloadTask {
         guard let remoteURL = descriptor.remoteURL ?? remoteURLFromRealm(referencePrimary: descriptor.referencePrimary) else {
             completion(.failure(AudioMessageReceiverError.urlNotFound))
             return URLSessionVoiceDownloadTask(cancelHandler: {})
@@ -862,15 +992,29 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
                                         preserveSource: Bool = false,
                                         shouldContinue: () -> Bool = { true }) throws -> VoiceMessageDownloadedFile {
         guard shouldContinue() else { throw URLError(.cancelled) }
-        guard let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
-            throw AudioMessageReceiverError.urlNotFound
+        let persistent = DataStoragePreferences.shared.maximumBytes > 0
+        let cacheDirectory: URL
+        if persistent {
+            guard let path = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { throw AudioMessageReceiverError.urlNotFound }
+            cacheDirectory = path
+        } else {
+            cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("xabber-transient-media", isDirectory: true)
+            try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         }
         let localOGG = cacheDirectory.appendingPathComponent("\(NanoID.new(10)).ogg")
         try? FileManager.default.removeItem(at: localOGG)
         if preserveSource { try FileManager.default.copyItem(at: location, to: localOGG) }
         else { try FileManager.default.moveItem(at: location, to: localOGG) }
         defer { try? FileManager.default.removeItem(at: localOGG) }
-        let decodedURL = try AudioMessageReceiver.shared.decode(url: localOGG)
+        if descriptor.isCallRecording {
+            let decoded = try AudioMessageReceiver.shared.decode(url: localOGG, temporary: true)
+            guard shouldContinue() else {
+                try? FileManager.default.removeItem(at: decoded)
+                throw URLError(.cancelled)
+            }
+            return VoiceMessageDownloadedFile(decodedURL: decoded, duration: descriptor.duration, pcm: [])
+        }
+        let decodedURL = try AudioMessageReceiver.shared.decode(url: localOGG, temporary: !persistent)
         let pcm = try AudioMessageReceiver.shared.getPCM(decoded: decodedURL)
         let duration = TimeInterval(try AudioMessageReceiver.shared.getDuration(decoded: decodedURL))
         guard shouldContinue() else { throw URLError(.cancelled) }
@@ -878,22 +1022,26 @@ final class URLSessionVoiceMessageDownloader: NSObject, VoiceMessageDownloading 
         do {
             let realm = try WRealm.safe()
             if let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: descriptor.referencePrimary) {
-                try realm.write {
-                    guard shouldContinue() else { throw URLError(.cancelled) }
-                    if let protected = descriptor.encryptedAttachment, protected.requiresAuthentication {
-                        let current = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata,
-                            url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
-                        guard current.state == .encrypted, current == protected else {
-                            throw ChatEncryptedAttachmentReceiveError.invalidMetadata
+                guard shouldContinue() else { throw URLError(.cancelled) }
+                if let protected = descriptor.encryptedAttachment, protected.requiresAuthentication {
+                    let current = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+                    guard current.state == .encrypted, current == protected else { throw ChatEncryptedAttachmentReceiveError.invalidMetadata }
+                }
+                if persistent {
+                    try realm.write {
+                        guard shouldContinue() else { throw URLError(.cancelled) }
+                        if let protected = descriptor.encryptedAttachment, protected.requiresAuthentication {
+                            let current = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+                            guard current.state == .encrypted, current == protected else { throw ChatEncryptedAttachmentReceiveError.invalidMetadata }
+                            var metadata = reference.metadata ?? [:]
+                            metadata["authenticated-media-cache-identity"] = protected.cacheIdentity
+                            reference.metadata = metadata
                         }
-                        var metadata = reference.metadata ?? [:]
-                        metadata["authenticated-media-cache-identity"] = protected.cacheIdentity
-                        reference.metadata = metadata
+                        reference.decodedUrl = decodedURL
+                        reference.meteringLevels = pcm
+                        reference.duration = Int(duration)
+                        reference.isDownloaded = true
                     }
-                    reference.decodedUrl = decodedURL
-                    reference.meteringLevels = pcm
-                    reference.duration = Int(duration)
-                    reference.isDownloaded = true
                 }
             } else if descriptor.encryptedAttachment?.requiresAuthentication == true {
                 throw ChatEncryptedAttachmentReceiveError.invalidMetadata
@@ -976,19 +1124,30 @@ final class AudioManagerVoiceMessagePlayer: NSObject, VoiceMessagePlaying {
 
     @discardableResult
     func start(url: URL, referencePrimary: String, at time: TimeInterval) throws -> TimeInterval {
-        let data: Data
-        if let cached = try AudioManager.shared.load(url) {
-            data = cached
-        } else if url.isFileURL {
-            data = try Data(contentsOf: url)
+        if referencePrimary.hasPrefix("recording:"), url.isFileURL {
+            try AudioManager.shared.installRecording(AVAudioPlayer(contentsOf: url, fileTypeHint: AVFileType.m4a.rawValue))
+            AudioManager.shared.currentPlayingTitle = nil
+            AudioManager.shared.currentPlayingSubtitle = nil
+            AudioManager.shared.messagePrimary = nil
         } else {
-            throw AudioMessageReceiverError.urlNotFound
+            let data: Data
+            if let cached = try AudioManager.shared.load(url) {
+                data = cached
+            } else if url.isFileURL {
+                data = try Data(contentsOf: url)
+            } else {
+                throw AudioMessageReceiverError.urlNotFound
+            }
+            AudioManager.shared.player = try AVAudioPlayer(data: data, fileTypeHint: AVFileType.m4a.rawValue)
+            AudioManager.shared.loadMetadata(reference: referencePrimary)
         }
-        AudioManager.shared.player = try AVAudioPlayer(data: data, fileTypeHint: AVFileType.m4a.rawValue)
-        AudioManager.shared.loadMetadata(reference: referencePrimary)
         let duration = AudioManager.shared.player?.duration ?? 0
         AudioManager.shared.player?.currentTime = min(max(time, 0), duration)
-        AudioManager.shared.player?.play()
+        let started = AudioManager.shared.player?.play()
+        if referencePrimary.hasPrefix("recording:"), started != true {
+            stop()
+            throw AudioMessageReceiverError.urlNotFound
+        }
         return duration
     }
 
@@ -1027,5 +1186,106 @@ extension AudioManagerVoiceMessagePlayer: MulticastAVAudioPlayerDelegate {
     }
 
     func audioPlayerEndInterruption(_ player: AVAudioPlayer, withOptions flags: Int) {
+    }
+}
+
+extension VoiceMessagePlaybackCoordinator {
+    enum RecordingCommand {
+        case play, pause, toggle, stop, seek(TimeInterval), skip(TimeInterval)
+    }
+
+    var recordingNowPlayingInfo: [String: Any]? {
+        guard let key = currentPlaybackPrimary, descriptors[key]?.isCallRecording == true,
+              let state = states[key], state.isActivePlayback else { return nil }
+        let rate: Double = state.isPlaying ? 1 : 0
+        return [MPMediaItemPropertyTitle: Self.recordingTitle,
+                MPMediaItemPropertyArtist: recordingSubtitle ?? "",
+                MPMediaItemPropertyPlaybackDuration: player.duration,
+                MPNowPlayingInfoPropertyElapsedPlaybackTime: player.currentTime,
+                MPNowPlayingInfoPropertyPlaybackRate: rate]
+    }
+
+    @discardableResult
+    func controlRecording(_ command: RecordingCommand) -> Bool {
+        guard let key = currentPlaybackPrimary, let descriptor = descriptors[key], descriptor.isCallRecording,
+              let state = states[key], state.isActivePlayback else { return false }
+        switch command {
+        case .play:
+            if case .paused = state { resumePlayback(descriptor) }
+        case .pause:
+            if case .playing = state { pausePlayback(referencePrimary: key) }
+        case .toggle: toggleCurrentPlayback()
+        case .stop: stopPlayback()
+        case .skip(let delta): return controlRecording(.seek(player.currentTime + delta))
+        case .seek(let seconds):
+            guard seconds.isFinite, player.duration > 0 else { return false }
+            seek(referencePrimary: key, percentage: Float(seconds / player.duration))
+        }
+        return true
+    }
+}
+
+private final class RecordingSystemPlayer {
+    private weak var coordinator: VoiceMessagePlaybackCoordinator?
+    private var targets: [(MPRemoteCommand, Any)] = []
+    private var notifications: [NSObjectProtocol] = []
+
+    init(coordinator: VoiceMessagePlaybackCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    deinit { update(nil) }
+
+    func update(_ info: [String: Any]?) {
+        guard let info else {
+            guard !targets.isEmpty else { return }
+            for (command, token) in targets { command.removeTarget(token) }
+            targets.removeAll()
+            notifications.forEach { NotificationCenter.default.removeObserver($0) }
+            notifications.removeAll()
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        if targets.isEmpty { attach() }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func attach() {
+        let center = MPRemoteCommandCenter.shared()
+        bind(center.playCommand) { _ in .play }
+        bind(center.pauseCommand) { _ in .pause }
+        bind(center.togglePlayPauseCommand) { _ in .toggle }
+        bind(center.stopCommand) { _ in .stop }
+        bind(center.changePlaybackPositionCommand) { event in
+            (event as? MPChangePlaybackPositionCommandEvent).map { .seek($0.positionTime) }
+        }
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.preferredIntervals = [15]
+        bind(center.skipForwardCommand) { _ in .skip(15) }
+        bind(center.skipBackwardCommand) { _ in .skip(-15) }
+        let nc = NotificationCenter.default
+        notifications.append(nc.addObserver(forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main) { [weak self] note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                self?.coordinator?.controlRecording(.pause)
+            }
+        })
+        notifications.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main) { [weak self] note in
+            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                self?.coordinator?.controlRecording(.pause)
+            }
+        })
+    }
+
+    private func bind(_ command: MPRemoteCommand,
+                      action: @escaping (MPRemoteCommandEvent) -> VoiceMessagePlaybackCoordinator.RecordingCommand?) {
+        command.isEnabled = true
+        let target = command.addTarget { [weak self] event in
+            guard let self, let operation = action(event) else { return .commandFailed }
+            DispatchQueue.main.async { [weak self] in self?.coordinator?.controlRecording(operation) }
+            return .success
+        }
+        targets.append((command, target))
     }
 }

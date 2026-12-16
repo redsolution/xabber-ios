@@ -74,6 +74,21 @@ final class RealmArchiveCoverageRepository:
         self.materializationBatchObserver = materializationBatchObserver
     }
 
+    func openingRepairLocator(for expansion: ArchiveOpeningExpansion) async throws -> ArchiveWindowLocator {
+        try await perform { realm in
+            let key = expansion.window.conversation
+            let storage = realm.object(ofType: ConversationArchiveCoverageStorageItem.self,
+                forPrimaryKey: ConversationArchiveCoverageStorageItem.genPrimary(
+                    owner: key.owner, jid: key.jid, conversationType: key.conversationType))
+            guard let storage, storage.hasReadableCoverageMetadata,
+                  storage.segments.contains(expansion.snapshot.verifiedSegment) else {
+                throw ArchiveCoverageRepositoryError.staleSyncHead
+            }
+            return ArchiveOpeningExpansion.repairLocator(segment: expansion.snapshot.verifiedSegment,
+                older: expansion.older, segments: storage.segments)
+        }
+    }
+
     func verifiedAdmission(
         for intent: ArchiveWindowIntent,
         freshnessToken: ArchiveFreshnessToken

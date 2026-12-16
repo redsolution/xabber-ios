@@ -46,6 +46,7 @@ extension CloudStorageViewController: UITableViewDataSource {
                 title: item.title,
                 owner: jid,
                 displayState: currentDisplayState(),
+                recordingBytes: recordingBytes ?? 0,
                 onIncreaseStorage: onIncreaseStorage
             )
             return cell!

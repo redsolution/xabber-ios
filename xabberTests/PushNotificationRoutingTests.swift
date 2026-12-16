@@ -1476,6 +1476,57 @@ final class PushNotificationRoutingTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactSplitNotificationOpensOneChatAndConsumesThePendingRoute() throws {
+        let conversation = ProductionPushConversationSeed(
+            owner: "compact-owner-\(UUID().uuidString)@example.com",
+            jid: "compact-peer@example.com",
+            conversationType: .regular,
+            primaryPrefix: "compact-push",
+            archiveBase: 1_731_100_000_000_000,
+            messageCount: 12,
+            targetIndex: 7,
+            targetIsUnread: true
+        )
+        let harness = try ProductionPushRouteHarness(
+            conversations: [conversation],
+            interfaceType: .split
+        )
+        defer { harness.tearDown() }
+        let destination = ProductionHeldChatViewController()
+        destination.readVisiblePresentationSnapshotProvider = {
+            .blockedForProductionPushTest
+        }
+        harness.track(destination)
+        var destinationCount = 0
+        harness.lastChats.compactChatDestinationFactory = {
+            destinationCount += 1
+            return destination
+        }
+
+        XCTAssertTrue(NotifyManager.shared.onTouchNotificationRequest(
+            conversation.notificationRequest(identifier: "compact-push-tap"),
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            atStart: false,
+            handler: nil
+        ))
+        XCTAssertTrue(productionPushWaitUntil(timeout: 5) {
+            destination.hasPreparedProductionFirstFrame
+        })
+        XCTAssertEqual(destination.productionOwnedOpenMessageRequest, conversation.expectedOpenRequest)
+        XCTAssertNotNil(NotifyManager.shared.performancePendingMessageNotificationChatRoute)
+        destination.releaseProductionFirstFrame()
+
+        XCTAssertTrue(productionPushWaitUntil(timeout: 5) {
+            harness.navigationController.topViewController === destination &&
+                destination.hasStableChatOpenAcknowledgement(for: conversation.expectedOpenRequest) &&
+                NotifyManager.shared.performancePendingMessageNotificationChatRoute == nil
+        }, "a compact split push must remain on the same chat and acknowledge its stable frame")
+        XCTAssertEqual(destinationCount, 1)
+        XCTAssertEqual(harness.navigationController.viewControllers.count, 2)
+        XCTAssertTrue(harness.navigationController.topViewController === destination)
+    }
+
+    @MainActor
     func testDuplicateTapProducesOneNavigationAnchorAndReadVisibleEffect() throws {
         let conversation = ProductionPushConversationSeed(
             owner: "duplicate-owner-\(UUID().uuidString)@example.com",
@@ -1491,6 +1542,20 @@ final class PushNotificationRoutingTests: XCTestCase {
             conversations: [conversation]
         )
         defer { harness.tearDown() }
+        let fixtureRealm = try WRealm.safe()
+        let targetRow = try XCTUnwrap(fixtureRealm.object(
+            ofType: MessageStorageItem.self,
+            forPrimaryKey: conversation.targetPrimary
+        ))
+        let snapshotEdgeRow = try XCTUnwrap(fixtureRealm.object(
+            ofType: MessageStorageItem.self,
+            forPrimaryKey: try XCTUnwrap(conversation.messagePrimaries.last)
+        ))
+        XCTAssertLessThan(
+            MessageHistoryOrderKey(message: targetRow),
+            MessageHistoryOrderKey(message: snapshotEdgeRow),
+            "the test target must precede the synchronization snapshot edge"
+        )
         let mutationAudit = try ProductionPushRealmMutationAudit(
             conversation: conversation
         )
@@ -1766,6 +1831,38 @@ final class PushNotificationRoutingTests: XCTestCase {
             destination.anchorTransactionGate.snapshot.transactionBeginCount,
             1
         )
+    }
+
+    func testProductionPushFixtureKeepsMessageChronologyBeforeSnapshotEdge() throws {
+        let seed = ProductionPushConversationSeed(
+            owner: "chronology-\(UUID().uuidString)@example.com",
+            jid: "peer@example.com",
+            conversationType: .regular,
+            primaryPrefix: "chronology",
+            archiveBase: 1_731_000_000_000_000,
+            messageCount: 12,
+            targetIndex: 7,
+            targetIsUnread: true
+        )
+        let realm = try Realm(configuration: Realm.Configuration(
+            inMemoryIdentifier: UUID().uuidString
+        ))
+        try realm.write { try seed.persist(in: realm) }
+        let messages = try seed.messagePrimaries.map { primary in
+            try XCTUnwrap(realm.object(
+                ofType: MessageStorageItem.self,
+                forPrimaryKey: primary
+            ))
+        }
+
+        XCTAssertEqual(messages[seed.targetIndex].date, seed.targetDate)
+        for (index, pair) in zip(messages, messages.dropFirst()).enumerated() {
+            XCTAssertLessThan(
+                MessageHistoryOrderKey(message: pair.0),
+                MessageHistoryOrderKey(message: pair.1),
+                "fixture messages \(index) and \(index + 1) must remain chronological"
+            )
+        }
     }
 
     private func parseArchivedMessage(_ messageXML: String) throws -> PushNotificationPreview {
@@ -2517,6 +2614,10 @@ private struct ProductionPushConversationSeed {
         (0..<messageCount).map { "\(primaryPrefix)-primary-\($0)" }
     }
 
+    var archiveIDs: [String] {
+        (0..<messageCount).map { String(archiveBase + Int64($0)) }
+    }
+
     var targetPrimary: String { messagePrimaries[targetIndex] }
     var targetArchivedId: String {
         String(archiveBase + Int64(targetIndex))
@@ -2525,9 +2626,14 @@ private struct ProductionPushConversationSeed {
         "\(primaryPrefix)-message-\(targetIndex)"
     }
     var targetDate: Date {
+        messageDate(at: targetIndex)
+    }
+
+    private func messageDate(at index: Int) -> Date {
+        // History order has millisecond precision; keep fixture rows distinct.
         Date(
             timeIntervalSince1970:
-                TimeInterval(archiveBase + Int64(targetIndex)) / 1_000_000
+                TimeInterval(archiveBase) / 1_000_000 + TimeInterval(index)
         )
     }
     var notificationSourceDate: Date {
@@ -2589,20 +2695,19 @@ private struct ProductionPushConversationSeed {
         precondition((0..<messageCount).contains(targetIndex))
         var messages: [MessageStorageItem] = []
         messages.reserveCapacity(messageCount)
+        let archiveIDs = self.archiveIDs
         for index in 0..<messageCount {
             let message = MessageStorageItem()
             message.primary = messagePrimaries[index]
             message.owner = owner
             message.opponent = jid
             message.conversationType = conversationType
-            message.archivedId = String(archiveBase + Int64(index))
+            message.archivedId = archiveIDs[index]
+            message.mamArchiveId = archiveIDs[index]
             message.messageId = "\(primaryPrefix)-message-\(index)"
             message.body = "Production push row \(index)"
             message.legacyBody = message.body
-            message.date = Date(
-                timeIntervalSince1970:
-                    TimeInterval(archiveBase + Int64(index)) / 1_000_000
-            )
+            message.date = messageDate(at: index)
             message.sentDate = message.date
             message.outgoing = false
             message.displayAs = .text
@@ -2717,18 +2822,13 @@ private actor ProductionPushArchiveFixtureRepository:
     ArchiveCoverageRepository {
     private struct Window: Sendable {
         let messagePrimaryIDs: [String]
-        let oldest: ArchiveCursor
-        let newest: ArchiveCursor
+        let archiveIDs: [ArchiveCursor]
     }
 
     private let windows: [ArchiveConversationKey: Window]
 
     init(conversations: [ProductionPushConversationSeed]) {
         windows = Dictionary(uniqueKeysWithValues: conversations.map { seed in
-            let oldest = ArchiveCursor(rawValue: String(seed.archiveBase))!
-            let newest = ArchiveCursor(
-                rawValue: String(seed.archiveBase + Int64(seed.messageCount - 1))
-            )!
             return (
                 ArchiveConversationKey(
                     owner: seed.owner,
@@ -2737,8 +2837,9 @@ private actor ProductionPushArchiveFixtureRepository:
                 ),
                 Window(
                     messagePrimaryIDs: seed.messagePrimaries,
-                    oldest: oldest,
-                    newest: newest
+                    archiveIDs: seed.archiveIDs.map {
+                        ArchiveCursor(rawValue: $0)!
+                    }
                 )
             )
         })
@@ -2750,8 +2851,7 @@ private actor ProductionPushArchiveFixtureRepository:
     ) async throws -> ArchiveRepositoryAdmission? {
         guard let window = windows[intent.conversation],
               let segment = ArchiveCoverageSegment(
-                  oldest: window.oldest,
-                  newest: window.newest,
+                  orderedArchiveIDs: window.archiveIDs,
                   reachesArchiveStart: true,
                   reachesLiveEdge: true,
                   fingerprint: freshnessToken.fingerprint,
@@ -2966,7 +3066,10 @@ private final class ProductionPushRouteHarness {
     private var fixtureArchiveEngines: [AccountArchiveEngine] = []
     private var didTearDown = false
 
-    init(conversations: [ProductionPushConversationSeed]) throws {
+    init(
+        conversations: [ProductionPushConversationSeed],
+        interfaceType: CommonConfigManager.InterfaceType = .tabs
+    ) throws {
         let savedRealmConfiguration = Realm.Configuration.defaultConfiguration
         let savedActiveCoordinator = AppRootCoordinator.active
         let savedInterfaceType =
@@ -3028,7 +3131,7 @@ private final class ProductionPushRouteHarness {
         AccountManager.shared.authenticatedUsers.accept(Set<String>())
         AccountManager.shared.connectingUsers.accept(Set<String>())
         CommonConfigManager.shared.config.interface_type =
-            CommonConfigManager.InterfaceType.tabs.rawValue
+            interfaceType.rawValue
 
         let realm = try WRealm.safe()
         try realm.write {
@@ -3073,19 +3176,30 @@ private final class ProductionPushRouteHarness {
         window.frame = windowScene.coordinateSpace.bounds
         coordinator = AppRootCoordinator(window: window, appDelegate: nil)
         coordinator.rebuildRoot(userInfo: nil)
-        let tabController = try XCTUnwrap(
-            coordinator.tabController as? XabberTabBarViewController
-        )
-        navigationController = try XCTUnwrap(
-            tabController.viewControllers?.first as? UINavigationController
-        )
-        lastChats = try XCTUnwrap(
-            navigationController.viewControllers.first
-                as? LastChatsViewController
-        )
         window.makeKeyAndVisible()
-        tabController.selectedIndex = 0
-        tabController.loadViewIfNeeded()
+        switch interfaceType {
+        case .tabs:
+            let tabController = try XCTUnwrap(
+                coordinator.tabController as? XabberTabBarViewController
+            )
+            navigationController = try XCTUnwrap(
+                tabController.viewControllers?.first as? UINavigationController
+            )
+            lastChats = try XCTUnwrap(
+                navigationController.viewControllers.first as? LastChatsViewController
+            )
+            tabController.selectedIndex = 0
+            tabController.loadViewIfNeeded()
+        case .split:
+            let splitController = try XCTUnwrap(coordinator.splitController)
+            let leftMenu = try XCTUnwrap(
+                NotifyManager.shared.leftMenuDelegate as? LeftMenuViewController
+            )
+            splitController.loadViewIfNeeded()
+            XCTAssertTrue(leftMenu.selectRootScreenAndCategory(screen: "chat", category: nil))
+            lastChats = try XCTUnwrap(leftMenu.chatsVc)
+            navigationController = try XCTUnwrap(lastChats.navigationController)
+        }
         navigationController.loadViewIfNeeded()
         lastChats.loadViewIfNeeded()
         window.layoutIfNeeded()

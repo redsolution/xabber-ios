@@ -164,7 +164,7 @@ final class AccountArchiveEngineTests: XCTestCase {
             return XCTFail("No replacement latest transport after the old terminal. State: \(String(describing: state))")
         }
         let waiting = await engine.currentState(for: conversation)
-        XCTAssertEqual(waiting, .skeleton(reason: .unverifiedCoverage, target: .latest))
+        XCTAssertEqual(waiting, .skeleton(reason: .boundaryGap, target: .latest))
 
         await transport.resume(locator: .latest, archiveIDs: ["200"], primaryIDs: ["current"], complete: true)
         await engine.waitUntilIdleForTesting()
@@ -1459,7 +1459,7 @@ final class AccountArchiveEngineTests: XCTestCase {
         let stateAfterRepeatedReadiness = await engine.currentState(for: conversation)
         XCTAssertEqual(
             stateAfterRepeatedReadiness,
-            .skeleton(reason: .unverifiedCoverage, target: .latest),
+            .skeleton(reason: .boundaryGap, target: .latest),
             "Repeated readiness must not invalidate the active semantic-identical window"
         )
 
@@ -2497,6 +2497,38 @@ final class AccountArchiveEngineTests: XCTestCase {
         XCTAssertEqual(terminalState, .verified(admitted))
         XCTAssertEqual(terminalActivity, .idle)
         XCTAssertEqual(terminalRequestCount, 8)
+    }
+
+    func testOpeningExpansionReusesLocalContextAndRejectsLateRequests() async throws {
+        let repository = ArchiveEngineRepositorySpy()
+        let transport = ArchiveEngineTransportSpy()
+        let engine = AccountArchiveEngine(owner: conversation.owner, repository: repository,
+            transport: transport, admissionProvider: ArchiveEngineAdmissionSpy(), retryClock: .immediate)
+        let intent = latestIntent(priority: .visibleIntegrity)
+        let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 73, queryID: "test")
+        let segment = try XCTUnwrap(ArchiveCoverageSegment(orderedArchiveIDs: ["z", "a"].compactMap(ArchiveCursor.init(rawValue:)),
+            reachesArchiveStart: false, reachesLiveEdge: true, fingerprint: token.fingerprint, isVerified: true))
+        let initial = ArchiveWindowSnapshot(messagePrimaryIDs: ["last"], target: .latest,
+            verifiedSegment: segment, coverageGeneration: 1, freshnessToken: token)
+        await repository.setSnapshot(initial)
+        await engine.connectionDidBecomeReady(generation: 73)
+        await submit(engine, intent)
+        await engine.waitUntilIdleForTesting()
+        guard case .verified(let snapshot) = await engine.currentState(for: conversation) else {
+            return XCTFail("Missing initial view")
+        }
+        let request = ArchiveOpeningExpansion(snapshot: snapshot, window: intent, older: true)
+        await repository.setSnapshot(.init(messagePrimaryIDs: ["older", "last"], target: .latest,
+            verifiedSegment: segment, coverageGeneration: 1, freshnessToken: token))
+        await engine.expandOpening(request)
+        await engine.waitUntilIdleForTesting()
+        await engine.expandOpening(request)
+        guard case .verified(let expanded) = await engine.currentState(for: conversation) else {
+            return XCTFail("Expansion lost the original opening")
+        }
+        XCTAssertEqual(expanded.messagePrimaryIDs, ["older", "last"])
+        let count = await transport.requestCount
+        XCTAssertEqual(count, 0)
     }
 
     func testGapLargerThanOnePageAdvancesCursorUntilContinuousProofCompletes() async throws {

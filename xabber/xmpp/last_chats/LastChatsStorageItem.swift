@@ -449,12 +449,16 @@ enum LastChatUnreadCounter {
         guard let snapshotLastArchiveId = normalizedId(chat.syncSnapshotLastArchiveId) else {
             return false
         }
-        let order = snapshotOrder(of: message, boundary: snapshotLastArchiveId, chat: chat)
+        let order = snapshotOrder(
+            of: message, boundary: snapshotLastArchiveId, chat: chat,
+            equalMillisecondIsUnknown: true
+        )
         return order == .orderedSame || order == .orderedDescending
     }
 
     private static func snapshotOrder(
-        of message: MessageStorageItem, boundary: String, chat: LastChatsStorageItem
+        of message: MessageStorageItem, boundary: String, chat: LastChatsStorageItem,
+        equalMillisecondIsUnknown: Bool = false
     ) -> ComparisonResult? {
         if message.archivedId == boundary { return .orderedSame }
         guard let realm = message.realm ?? chat.realm,
@@ -464,6 +468,13 @@ enum LastChatUnreadCounter {
               ).first else { return nil }
         let key = MessageHistoryOrderKey(message: message)
         let anchorKey = MessageHistoryOrderKey(message: anchor)
+        if equalMillisecondIsUnknown {
+            // The identity tie-break gives a stable display order, but cannot
+            // prove that reading this row reached the snapshot boundary.
+            let milliseconds = (key.date.timeIntervalSince1970 * 1_000).rounded(.towardZero)
+            let anchorMilliseconds = (anchorKey.date.timeIntervalSince1970 * 1_000).rounded(.towardZero)
+            guard milliseconds != anchorMilliseconds else { return nil }
+        }
         return key < anchorKey ? .orderedAscending : .orderedDescending
     }
 

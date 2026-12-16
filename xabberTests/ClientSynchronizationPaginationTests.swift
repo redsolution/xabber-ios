@@ -429,7 +429,9 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             XCTAssertEqual(chat.syncUnreadAfterId, String(8_999_999 + index), file: file, line: line)
             XCTAssertEqual(chat.syncSnapshotLastArchiveId, String(9_000_000 + index), file: file, line: line)
             XCTAssertEqual(chat.isArchived, !index.isMultiple(of: 2), file: file, line: line)
-            XCTAssertNil(chat.lastMessage, file: file, line: line)
+            XCTAssertEqual(chat.lastMessage?.messageId, "list-message-\(index)", file: file, line: line)
+            XCTAssertEqual(chat.lastMessage?.body, "Preview \(index)", file: file, line: line)
+            XCTAssertTrue(chat.lastMessage?.mamArchiveId.isEmpty == true, file: file, line: line)
             XCTAssertNil(chat.rosterItem, file: file, line: line)
             let synchronizedPreview = try XCTUnwrap(
                 LastChatListSyncPreviewStore.shared.projection(
@@ -449,7 +451,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         }
         XCTAssertEqual(
             realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count,
-            0,
+            timelineConversationTypes.count,
             file: file,
             line: line
         )
@@ -553,6 +555,384 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             realm.add(chat, update: .modified)
             _ = RegularChatArchiveSyncStateStorageItem.ensure(owner: owner, jid: jid, conversationType: .regular, in: realm)
         }
+    }
+
+    func testSyncLastMessageIsPersistedAndLinkedToChat() throws {
+        let jid = "sync-linked@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='linked-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            \(conversationXML(jid: jid, messageId: "sync-linked-message", archiveId: "sync-archive", body: "Visible immediately"))
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)))
+        let message = try XCTUnwrap(chat.lastMessage)
+        XCTAssertEqual(message.messageId, "sync-linked-message")
+        XCTAssertEqual(message.body, "Visible immediately")
+        XCTAssertEqual(message.owner, owner)
+        XCTAssertEqual(message.opponent, jid)
+        XCTAssertTrue(message.mamArchiveId.isEmpty, "Sync is not proof of MAM archive coverage")
+        XCTAssertEqual(chat.unread, 0)
+    }
+
+    func testSyncPersistsGroupMessageAddressedToGroup() throws {
+        let jid = "group-sync@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='group-address-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            <conversation jid='\(jid)' type='https://xabber.com/protocol/groups' stamp='1776840442469439' status='active'>
+              <metadata node='https://xabber.com/protocol/synchronization'>
+                <unread count='0'/><last-message>
+                  <message xmlns='jabber:client' from='\(jid)/member' to='\(jid)' id='group-message'>
+                    <stanza-id xmlns='urn:xmpp:sid:0' by='\(jid)' id='group-archive'/>
+                    <body>Group message from sync</body>
+                  </message>
+                </last-message>
+              </metadata>
+            </conversation>
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group)))
+        XCTAssertEqual(chat.lastMessage?.messageId, "group-message")
+        XCTAssertEqual(chat.lastMessage?.body, "Group message from sync")
+    }
+
+    func testSyncRejectsGroupMessageFromAnotherGroup() throws {
+        let jid = "group-sync@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='foreign-group-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            <conversation jid='\(jid)' type='https://xabber.com/protocol/groups' stamp='1776840442469439' status='active'>
+              <metadata node='https://xabber.com/protocol/synchronization'><unread count='0'/><last-message>
+                <message xmlns='jabber:client' from='other-group@example.com/member' to='\(jid)' id='foreign-message'>
+                  <body>Wrong group</body>
+                </message>
+              </last-message></metadata>
+            </conversation>
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .group)))
+        XCTAssertNil(chat.lastMessage)
+    }
+
+    @MainActor
+    func testRecentChatsDisplaysPersistedSyncMessageWithoutPreviewCache() throws {
+        let jid = "sync-visible@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='visible-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            \(conversationXML(jid: jid, messageId: "visible-message", archiveId: "visible-stanza", body: "Visible from sync"))
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        LastChatListSyncPreviewStore.shared.removeAll(for: owner)
+        let controller = LastChatsViewController()
+        controller.enabledAccounts.accept([owner])
+        controller.showSkeleton.accept(false)
+        controller.runDatasetUpdateTask()
+        try waitUntil("sync message displayed in Recent Chats") {
+            controller.datasource.first(where: { $0.jid == jid })?.message == "Visible from sync"
+        }
+    }
+
+    func testNewerSyncLastMessageReplacesExistingLink() throws {
+        let jid = "sync-replace@example.com"
+        let manager = makeManager()
+        for (id, stamp) in [("old", "1776840442469439"), ("new", "1776840442469440")] {
+            let push = try makeIQ("""
+            <iq type='set' id='sync-\(id)'>
+              <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='\(stamp)'>
+                \(conversationXML(jid: jid, messageId: id, archiveId: "archive-\(id)", stamp: stamp, body: "Body \(id)"))
+              </synchronization>
+            </iq>
+            """)
+            XCTAssertTrue(manager.read(withIQ: push))
+        }
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)))
+        XCTAssertEqual(chat.lastMessage?.messageId, "new")
+        XCTAssertEqual(chat.lastMessage?.body, "Body new")
+    }
+
+    func testSyncReusesExistingMessageWithoutChangingUnreadOrDuplicatingIt() throws {
+        let jid = "sync-existing@example.com"
+        let realm = try WRealm.safe()
+        let existing = MessageStorageItem()
+        existing.owner = owner
+        existing.opponent = jid
+        existing.conversationType = .regular
+        existing.messageId = "same-message"
+        existing.primary = MessageStorageItem.genPrimary(messageId: existing.messageId, owner: owner)
+        existing.body = "Stored content"
+        try realm.write { realm.add(existing) }
+        let manager = makeManager()
+        let conversation = conversationXML(jid: jid, messageId: existing.messageId, archiveId: "same-archive")
+            .replacingOccurrences(of: "<unread count='0'/>", with: "<unread count='3'/>")
+        let push = try makeIQ("""
+        <iq type='set' id='existing-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            \(conversation)
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)))
+        XCTAssertEqual(chat.lastMessage?.primary, existing.primary)
+        XCTAssertEqual(chat.lastMessage?.body, "Stored content")
+        XCTAssertEqual(chat.unread, 3)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count, 1)
+    }
+
+    func testSyncNeverLinksMessageBelongingToAnotherConversation() throws {
+        let realm = try WRealm.safe()
+        let existing = MessageStorageItem()
+        existing.owner = owner
+        existing.opponent = "different@example.com"
+        existing.conversationType = .regular
+        existing.messageId = "colliding-id"
+        existing.primary = MessageStorageItem.genPrimary(messageId: existing.messageId, owner: owner)
+        existing.body = "Private content in another conversation"
+        try realm.write { realm.add(existing) }
+        let jid = "collision@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='collision-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            \(conversationXML(jid: jid, messageId: existing.messageId, archiveId: "archive-collision"))
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)))
+        XCTAssertNil(chat.lastMessage)
+        XCTAssertEqual(existing.opponent, "different@example.com")
+        XCTAssertEqual(existing.body, "Private content in another conversation")
+    }
+
+    func testUnverifiedSyncDoesNotPersistMessage() throws {
+        let jid = "sync-peer@example.com"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' from='foreign.example' id='unverified-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            \(conversationXML(jid: jid, messageId: "unverified", archiveId: "unverified-stanza"))
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular))
+        XCTAssertNil(chat?.lastMessage)
+        XCTAssertTrue(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).isEmpty)
+    }
+
+    func testArchiveReplayReconcilesSyncMessageWithoutDuplicate() throws {
+        let jid = "sync-replay@example.com"
+        let messageID = "sync-replay-message"
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='replay-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            \(conversationXML(jid: jid, messageId: messageID, archiveId: "stanza-replay", body: "Sync body"))
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)))
+        let linked = try XCTUnwrap(chat.lastMessage)
+        let replay = MessageStorageItem()
+        replay.owner = owner
+        replay.opponent = jid
+        replay.conversationType = .regular
+        replay.messageId = messageID
+        replay.updatePrimary()
+        replay.mamArchiveId = "mam-result-id"
+        replay.shouldReconcileMAMArchiveIdentity = true
+        try realm.write { _ = replay.applyMessagePersistence(in: realm, silentNotifications: true) }
+        XCTAssertEqual(chat.lastMessage?.primary, linked.primary)
+        XCTAssertEqual(chat.lastMessage?.body, "Sync body")
+        XCTAssertEqual(chat.lastMessage?.mamArchiveId, "mam-result-id")
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count, 1)
+    }
+
+    func testSyncOutgoingLastMessageUsesDisplayedMarker() throws {
+        let jid = "sync-outgoing@example.com"
+        let archiveID = "displayed-stanza"
+        let conversation = conversationXML(jid: jid, messageId: "outgoing-message", archiveId: archiveID)
+            .replacingOccurrences(of: "from='\(jid)' to='\(owner)'", with: "from='\(owner)' to='\(jid)'")
+            .replacingOccurrences(of: "<unread count='0'/>",
+                                  with: "<unread count='0'/><displayed id='\(archiveID)'/>")
+        let manager = makeManager()
+        let push = try makeIQ("""
+        <iq type='set' id='outgoing-sync'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469439'>
+            \(conversation)
+          </synchronization>
+        </iq>
+        """)
+        XCTAssertTrue(manager.read(withIQ: push))
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)))
+        let message = try XCTUnwrap(chat.lastMessage)
+        XCTAssertTrue(message.outgoing)
+        XCTAssertTrue(message.isRead)
+        XCTAssertEqual(message.state, .read)
+    }
+
+    func testSyncUpdatesLinkedMessageWhenSameMessageWasEdited() throws {
+        let jid = "sync-edit@example.com"
+        let manager = makeManager()
+        for (index, body) in ["Original", "Edited"].enumerated() {
+            let stamp = index == 0 ? "1776840442469439" : "1776840442469440"
+            var conversation = conversationXML(jid: jid, messageId: "same-edit", archiveId: "same-archive", stamp: stamp, body: body)
+            if index == 1 {
+                conversation = conversation.replacingOccurrences(of: "</body>",
+                    with: "</body><replaced xmlns='https://xabber.com/protocol/rewrite' stamp='2026-03-25T12:34:56Z'/>")
+            }
+            let push = try makeIQ("""
+            <iq type='set' id='edit-sync-\(index)'>
+              <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='\(stamp)'>
+                \(conversation)
+              </synchronization>
+            </iq>
+            """)
+            XCTAssertTrue(manager.read(withIQ: push))
+        }
+        let realm = try WRealm.safe()
+        let chat = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self,
+            forPrimaryKey: LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)))
+        XCTAssertEqual(chat.lastMessage?.body, "Edited")
+        XCTAssertEqual(chat.lastMessage?.editDate, "2026-03-25T12:34:56Z".xmppDate)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count, 1)
+    }
+
+    func testLegacyMissingLastMessageRequestsFullSnapshotWithoutResettingCursor() throws {
+        prepareCompletedSyncBaseline()
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = "legacy-missing@example.com"
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "legacy-message"
+        try realm.write { realm.add(chat) }
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        XCTAssertNil(try XCTUnwrap(requests.last).stamp)
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), "1700000000000000")
+        XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
+    }
+
+    func testPreviouslyCompletedMigrationRecoversMissingGroupMessage() throws {
+        prepareCompletedSyncBaseline()
+        SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization,
+            key: "last_message_migration_completed_v1", value: true)
+        SettingManager.shared.saveItem(for: owner, scope: .clientSynchronization,
+            key: "last_message_migration_completed_v2", value: true)
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = "legacy-group@example.com"
+        chat.conversationType = .group
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "legacy-group-message"
+        try realm.write { realm.add(chat) }
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        XCTAssertNil(try XCTUnwrap(requests.last).stamp)
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), "1700000000000000")
+    }
+
+    func testMissingEncryptedContentAloneDoesNotForceFullSync() throws {
+        prepareCompletedSyncBaseline()
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = "encrypted-missing@example.com"
+        chat.conversationType = .omemo
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "encrypted-message"
+        try realm.write { realm.add(chat) }
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        XCTAssertEqual(try XCTUnwrap(requests.last).stamp, "1700000000000000")
+    }
+
+    func testCompletedLegacySnapshotRestoresMessageAndDoesNotRepeat() throws {
+        prepareCompletedSyncBaseline()
+        let jid = "legacy-recovered@example.com"
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "legacy-message"
+        try realm.write { realm.add(chat) }
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        let first = try XCTUnwrap(requests.last)
+        XCTAssertNil(first.stamp)
+        XCTAssertTrue(manager.read(withIQ: try snapshotIQ(id: first.id,
+            conversations: [conversationXML(jid: jid, messageId: "legacy-message", archiveId: "legacy-stanza", body: "Recovered")],
+            rsmFirst: "legacy-first", rsmFirstIndex: 0, rsmLast: "legacy-last", rsmCount: 1)))
+        try waitUntil("legacy full snapshot completed") {
+            self.storedClientSyncBool("last_message_migration_completed_v3")
+        }
+        realm.refresh()
+        XCTAssertEqual(chat.lastMessage?.body, "Recovered")
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        XCTAssertEqual(try XCTUnwrap(requests.last).stamp, "1776840442469439")
+    }
+
+    func testLegacySnapshotDoesNotMoveCompletedCursorBackwards() throws {
+        prepareCompletedSyncBaseline()
+        let jid = "legacy-older-snapshot@example.com"
+        let realm = try WRealm.safe()
+        let chat = LastChatsStorageItem()
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "legacy-message"
+        try realm.write { realm.add(chat) }
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        XCTAssertTrue(manager.sync(XMPPStream()))
+        let first = try XCTUnwrap(requests.last)
+        XCTAssertNil(first.stamp)
+        let oldStamp = "1600000000000000"
+        XCTAssertTrue(manager.read(withIQ: try snapshotIQ(id: first.id, stamp: oldStamp,
+            conversations: [conversationXML(jid: jid, messageId: "legacy-message", archiveId: "legacy-stanza", stamp: oldStamp)],
+            rsmFirst: "legacy-first", rsmFirstIndex: 0, rsmLast: "legacy-last", rsmCount: 1)))
+        try waitUntil("older snapshot completed") {
+            self.storedClientSyncBool("last_message_migration_completed_v3")
+        }
+        XCTAssertEqual(storedClientSyncValue("last_completed_snapshot_stamp"), "1700000000000000")
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), "1700000000000000")
     }
 
     func testIncrementalSyncAfterCompletedSnapshotIsNotInitialChatListSynchronization() throws {
@@ -672,7 +1052,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(request.max, 40)
     }
 
-    func testColdRelaunchKeepsEventStampWhenListPreviewIsMissing() throws {
+    func testColdRelaunchRequestsLegacyRecoveryWithoutClearingEventStamp() throws {
         let completedStamp = "1784280770721454"
         SettingManager.shared.saveItem(
             for: owner,
@@ -705,12 +1085,13 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
 
         XCTAssertTrue(manager.sync(XMPPStream()))
         let request = try XCTUnwrap(requests.last)
-        XCTAssertEqual(request.stamp, completedStamp)
+        XCTAssertNil(request.stamp)
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), completedStamp)
         XCTAssertNil(request.after)
         XCTAssertEqual(request.max, 40)
     }
 
-    func testMissingPreviewAlongsideExistingProjectionDoesNotResetCursor() throws {
+    func testMissingPreviewAlongsideExistingProjectionTriggersRecoveryWithoutResettingCursor() throws {
         let completedStamp = "1784280770721454"
         SettingManager.shared.saveItem(
             for: owner,
@@ -766,12 +1147,13 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
 
         XCTAssertTrue(manager.sync(XMPPStream()))
         let request = try XCTUnwrap(requests.last)
-        XCTAssertEqual(request.stamp, completedStamp)
+        XCTAssertNil(request.stamp)
+        XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), completedStamp)
         XCTAssertNil(request.after)
         XCTAssertEqual(request.max, 40)
     }
 
-    func testInterruptedPreviewPreparationResumesFromCompletedEventStamp() throws {
+    func testInterruptedLegacyRecoveryRestartsFullSnapshotWithoutResettingCursor() throws {
         let completedStamp = "1784280770721454"
         SettingManager.shared.saveItem(
             for: owner,
@@ -803,7 +1185,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         let firstManager = makeManager(recording: firstRequests)
         XCTAssertTrue(firstManager.sync(XMPPStream()))
         let firstRequest = try XCTUnwrap(firstRequests.last)
-        XCTAssertEqual(firstRequest.stamp, completedStamp)
+        XCTAssertNil(firstRequest.stamp)
         XCTAssertTrue(firstManager.read(withIQ: try snapshotIQ(
             id: firstRequest.id,
             conversations: [
@@ -835,7 +1217,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         let relaunchedManager = makeManager(recording: relaunchedRequests)
         XCTAssertTrue(relaunchedManager.sync(XMPPStream()))
         let relaunchedRequest = try XCTUnwrap(relaunchedRequests.last)
-        XCTAssertEqual(relaunchedRequest.stamp, completedStamp)
+        XCTAssertNil(relaunchedRequest.stamp)
         XCTAssertNil(relaunchedRequest.after)
         XCTAssertEqual(relaunchedRequest.max, 40)
     }
@@ -1039,7 +1421,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             realm.objects(MessageStorageItem.self)
                 .filter("owner == %@", owner)
                 .count,
-            0
+            1
         )
         XCTAssertEqual(
             realm.objects(ConversationArchiveCoverageStorageItem.self)
@@ -1108,7 +1490,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             realm.objects(MessageStorageItem.self)
                 .filter("owner == %@", owner)
                 .count,
-            0
+            3
         )
         XCTAssertEqual(
             realm.objects(ConversationArchiveCoverageStorageItem.self)
@@ -1440,7 +1822,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(storedClientSyncValue("last_recognized_event_stamp"), stamp)
     }
 
-    func testInitialSnapshotProjectsEveryTimelineConversationTypeAsListOnly() throws {
+    func testInitialSnapshotPersistsLastMessageForEveryConversationType() throws {
         prepareManagedAccount()
         let requests = ClientSyncRequestRecorder()
         let manager = makeManager(recording: requests)
@@ -1471,7 +1853,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         try assertListOnlyTimelineProjection()
     }
 
-    func testIncrementalSyncUpdatesEveryTimelineConversationTypeAsListOnly() throws {
+    func testIncrementalSyncPersistsLastMessageForEveryConversationType() throws {
         prepareManagedAccount()
         let realm = try WRealm.safe()
         try realm.write {
@@ -1510,7 +1892,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         try assertListOnlyTimelineProjection()
     }
 
-    func testListOnlyPreviewProjectionSurvivesSnapshotPaginationWithoutTimelinePersistence() throws {
+    func testSyncLastMessagesSurviveSnapshotPaginationWithoutArchiveCoverage() throws {
         prepareManagedAccount()
         let requests = ClientSyncRequestRecorder()
         let manager = makeManager(recording: requests)
@@ -1604,7 +1986,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             realm.objects(MessageStorageItem.self)
                 .filter("owner == %@", owner)
                 .count,
-            0
+            2
         )
         XCTAssertEqual(
             realm.objects(ConversationArchiveCoverageStorageItem.self)
@@ -1845,6 +2227,8 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
             XCTAssertEqual(projection.text, "Failed to decrypt")
             XCTAssertFalse(projection.isAttachment)
             XCTAssertFalse(projection.isSystemMessage)
+            let realm = try WRealm.safe()
+            XCTAssertNil(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary)?.lastMessage)
         }
     }
 
@@ -2851,12 +3235,14 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
                 forPrimaryKey: primary
             )
         )
-        XCTAssertNil(chat.lastMessage)
+        XCTAssertEqual(chat.lastMessage?.body, "Photo")
+        XCTAssertEqual(chat.lastMessage?.groupchatAuthorNickname, "Alice")
+        XCTAssertEqual(chat.lastMessage?.groupchatAuthorId, "member-42")
         XCTAssertEqual(
             realm.objects(MessageStorageItem.self)
                 .filter("owner == %@", owner)
                 .count,
-            0
+            1
         )
         XCTAssertEqual(
             realm.objects(RosterStorageItem.self)

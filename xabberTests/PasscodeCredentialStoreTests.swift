@@ -48,6 +48,31 @@ final class PasscodeCredentialStoreTests: XCTestCase {
         PasscodeCredentialStore(secrets: secrets, marker: marker, legacyAttemptLimit: { legacyLimit })
     }
 
+
+    func testSpecialCodeOnlyTriggersAtUnlockAndPreservesLastAttempt() throws {
+        let store = makeStore()
+        try store.enroll("1234", attempts: 2, format: .four)
+        XCTAssertThrowsError(try store.setEraseCode("1234"))
+        try store.setEraseCode("4321")
+        XCTAssertThrowsError(try store.enroll("4321", format: .four))
+        XCTAssertEqual(try store.verify("4321"), .incorrect(remaining: 1))
+        XCTAssertEqual(try store.verify("4321", unlocking: true), .erase)
+        XCTAssertEqual(try store.remainingAttempts(), 1)
+        XCTAssertEqual(try store.verify("1234"), .matched)
+        try store.setEraseCode(nil)
+        XCTAssertFalse(try store.hasEraseCode())
+    }
+
+    func testPasswordPairSurvivesPrimaryChange() throws {
+        let store = makeStore()
+        try store.enroll("alpha1", attempts: nil, format: .password)
+        try store.setEraseCode("beta22")
+        try store.enroll("gamma3", attempts: nil, format: .password)
+        XCTAssertEqual(try store.verify("beta22", unlocking: true), .erase)
+        XCTAssertEqual(try store.verify("gamma3"), .matched)
+        XCTAssertNil(try store.remainingAttempts())
+    }
+
     func testEnrollmentStoresVerifierWithoutPlaintextAndVerifiesPIN() throws {
         let secrets = MemorySecrets()
         let marker = MemoryMarker()
@@ -67,6 +92,27 @@ final class PasscodeCredentialStoreTests: XCTestCase {
         XCTAssertEqual(Data(base64Encoded: try XCTUnwrap(payload["salt"] as? String))?.count, 16)
         XCTAssertEqual(Data(base64Encoded: try XCTUnwrap(payload["digest"] as? String))?.count, 32)
         XCTAssertEqual(try store.verify("012345"), .matched)
+    }
+
+    func testDisplayedAttemptsDoNotExtendTheRealBudget() throws {
+        let store = makeStore()
+        try store.enroll("012345", attempts: 2)
+        func displayed(_ offset: Int, show: Bool = true) throws -> Int? {
+            ScreenLockPreferences.displayedRemaining(try store.remainingAttempts(), show: show, offset: offset)
+        }
+
+        XCTAssertEqual(try displayed(0), 2)
+        XCTAssertEqual(try displayed(3), 5)
+        XCTAssertNil(try displayed(3, show: false))
+        XCTAssertEqual(try displayed(-1), 2)
+        XCTAssertEqual(try displayed(99), 2)
+        XCTAssertNil(ScreenLockPreferences.displayedRemaining(nil, show: true, offset: 3))
+        XCTAssertEqual(try store.verify("000000"), .incorrect(remaining: 1))
+        XCTAssertEqual(try displayed(3), 4)
+        XCTAssertEqual(try displayed(10), 11)
+        XCTAssertEqual(try store.verify("000000"), .exhausted)
+        XCTAssertNil(try displayed(3))
+        XCTAssertEqual(try store.remainingAttempts(), 0)
     }
 
     func testSharedBudgetExhaustsOnFinalWrongPINAndNeverResetsAtZero() throws {

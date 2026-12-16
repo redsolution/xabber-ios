@@ -1,8 +1,14 @@
 import UIKit
 
-final class SecuritySettingsViewController: BaseViewController, UITableViewDataSource {
+final class SecuritySettingsViewController: BaseViewController, UITableViewDataSource, UITableViewDelegate {
+    enum Mode { case security, privacyProxy }
+    private let mode: Mode
     private enum Section {
+        case screenLock
         case fileEncryption
+        case photoMetadata
+        case linksAndFiles
+        case yubikey
         case proxy(Int?)
         case proxyInformation
     }
@@ -13,22 +19,29 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     private let proxySettings: [PrivacyProxySettings]
     private let sections: [Section]
     private var isObserving = false
+    var onYubikeyPressed: (() -> Void)?
 
-    convenience init(owners: [String]) {
-        self.init(owners: owners, proxyPolicy: CommonConfigManager.shared.config.privacyProxyPolicy) {
+    convenience init(owners: [String], mode: Mode = .security) {
+        self.init(owners: owners, proxyPolicy: CommonConfigManager.shared.config.privacyProxyPolicy, mode: mode) {
             PrivacyProxySettings(owner: $0)
         }
     }
 
-    init(owners: [String], proxyPolicy: CommonConfigManager.PrivacyProxyPolicy, makeSettings: (String) -> PrivacyProxySettings) {
+    init(owners: [String], proxyPolicy: CommonConfigManager.PrivacyProxyPolicy, mode: Mode = .security, makeSettings: (String) -> PrivacyProxySettings) {
         self.owners = owners.filter { !$0.isEmpty }
-        if proxyPolicy == .never {
+        self.mode = mode
+        if mode == .security {
             self.proxySettings = []
-            self.sections = [.fileEncryption]
+            self.sections = (PasscodeLockPolicy.shouldShowSettingsEntry ? [Section.screenLock] : [])
+                + [.fileEncryption, .photoMetadata, .linksAndFiles]
+                + (CommonConfigManager.shared.config.use_yubikey ? [.yubikey] : [])
+        } else if proxyPolicy == .never {
+            self.proxySettings = []
+            self.sections = [.proxy(nil), .proxyInformation]
         } else {
             self.proxySettings = self.owners.map(makeSettings)
             let proxySections: [Section] = self.owners.isEmpty ? [.proxy(nil)] : self.owners.indices.map { .proxy($0) }
-            self.sections = [.fileEncryption] + proxySections + [.proxyInformation]
+            self.sections = proxySections + [.proxyInformation]
         }
         super.init(nibName: nil, bundle: nil)
     }
@@ -39,10 +52,13 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = SettingsViewController.Datasource.Section.security.description()
+        title = mode == .security
+            ? SettingsViewController.Datasource.Section.security.description()
+            : L10n.text("settings__proxy__title", fallback: "Privacy proxy")
         view.backgroundColor = .systemGroupedBackground
         tableView.accessibilityIdentifier = "settings.security.table"
         tableView.dataSource = self
+        tableView.delegate = self
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 52
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -60,6 +76,7 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        tableView.reloadData()
         guard !isObserving else { return }
         isObserving = true
         let center = NotificationCenter.default
@@ -106,6 +123,8 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch sections[section] {
+        case .screenLock, .photoMetadata, .yubikey: return 1
+        case .linksAndFiles: return 2
         case .fileEncryption: return owners.count
         case .proxy: return 1
         case .proxyInformation: return 2
@@ -114,8 +133,14 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch sections[section] {
-        case .fileEncryption:
+        case .screenLock, .yubikey:
             return nil
+        case .photoMetadata:
+            return L10n.text("settings__photo_metadata__title", fallback: "Photo metadata")
+        case .linksAndFiles:
+            return L10n.text("settings__links_and_files__title", fallback: "Links and files")
+        case .fileEncryption:
+            return L10n.text("settings__file_encryption__title", fallback: "File encryption")
         case .proxyInformation:
             return L10n.text("settings__proxy__what_it_does", fallback: "What it does")
         case .proxy(let index):
@@ -126,6 +151,25 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if case .linksAndFiles = sections[section] {
+            return L10n.format(
+                "settings__links_and_files__explanation",
+                fallback: "%1$@ always asks before opening a link, because the site learns your IP address. These checks add to that.",
+                arguments: [CommonConfigManager.shared.config.app_name]
+            )
+        }
+        if case .photoMetadata = sections[section] {
+            return [
+                L10n.text(
+                    "settings__photo_metadata__explanation",
+                    fallback: "A photo from a phone or camera usually records where and when it was taken, the device model and sometimes its serial number. These are removed before the photo is sent. The picture itself is not changed or re-compressed; its orientation and color profile are kept."
+                ),
+                L10n.text(
+                    "settings__photo_metadata__explanation_formats",
+                    fallback: "JPEG, PNG and WebP photos are cleaned. A motion photo is sent as a still, and an HDR photo in standard range. HEIC and AVIF photos, GIFs and videos are sent as they are."
+                )
+            ].joined(separator: "\n\n")
+        }
         if case .fileEncryption = sections[section], !owners.isEmpty {
             return L10n.text(
                 "settings__file_encryption__explanation",
@@ -156,12 +200,70 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         switch sections[indexPath.section] {
+        case .screenLock:
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            cell.textLabel?.text = L10n.text("settings__screen_lock__title", fallback: "Screen lock")
+            if let state = try? PasscodeCredentialStore.shared.enrollmentState() {
+                cell.detailTextLabel?.text = ScreenLockViewController.status(state != .notEnrolled)
+            }
+            cell.accessibilityIdentifier = "settings.security.screenLock"
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        case .photoMetadata:
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            cell.selectionStyle = .none
+            let label = L10n.text(
+                "settings__photo_metadata__toggle",
+                fallback: "Remove location and camera details from photos"
+            )
+            var content = cell.defaultContentConfiguration()
+            content.text = label
+            content.textProperties.numberOfLines = 0
+            cell.contentConfiguration = content
+            let toggle = UISwitch()
+            toggle.accessibilityLabel = label
+            toggle.accessibilityIdentifier = "settings.security.photoMetadata.enabled"
+            toggle.isOn = SettingManager.shared.isPhotoMetadataRemovalEnabled
+            toggle.addAction(UIAction { [weak toggle] _ in
+                guard let toggle else { return }
+                SettingManager.shared.setPhotoMetadataRemovalEnabled(toggle.isOn)
+            }, for: .valueChanged)
+            cell.accessoryView = toggle
+            cell.isAccessibilityElement = false
+            cell.accessibilityIdentifier = "settings.security.photoMetadata"
+            return cell
+        case .yubikey:
+            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            cell.textLabel?.text = L10n.text("settings__title__yubikey_signature", fallback: "YubiKey signature")
+            cell.accessibilityIdentifier = "settings.security.yubikey"
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        case .linksAndFiles:
+            return linkPrivacyCell(at: indexPath.row)
         case .fileEncryption:
             return fileEncryptionCell(for: owners[indexPath.row])
         case .proxyInformation:
             return informationCell(at: indexPath.row)
         case .proxy(let index):
             return proxyCell(settings: index.map { proxySettings[$0] })
+        }
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if case .yubikey = sections[indexPath.section] {
+            onYubikeyPressed?()
+            return
+        }
+        guard case .screenLock = sections[indexPath.section] else { return }
+        let account = jid.isEmpty ? (owners.first ?? "") : jid
+        switch PasscodeLockPolicy.accessForCurrentState(jid: account) {
+        case .available:
+            navigationController?.pushViewController(ScreenLockViewController(), animated: true)
+        case .premiumRequired:
+            openScreenLockFeature(owner: account)
+        case .disabledByConfig:
+            view.makeToast(L10n.text("settings__toast__passcode_lock_is_unavailable", fallback: "Passcode Lock is unavailable"))
         }
     }
 
@@ -184,6 +286,56 @@ final class SecuritySettingsViewController: BaseViewController, UITableViewDataS
         }, for: .valueChanged)
         cell.accessoryView = toggle
         cell.isAccessibilityElement = false
+        return cell
+    }
+
+    private func linkPrivacyCell(at row: Int) -> UITableViewCell {
+        let title: String
+        let subtitle: String
+        let identifier: String
+        let isOn: Bool
+        let onChange: (Bool) -> Void
+        if row == 0 {
+            title = L10n.text("settings__link_tracking__toggle", fallback: "Remove tracking from links")
+            subtitle = L10n.text(
+                "settings__link_tracking__explanation",
+                fallback: "utm_source, fbclid and similar additions tell a site where the link was shared and by whom. They are removed from links you open and links you paste into a message."
+            )
+            identifier = "settings.security.linkTracking"
+            isOn = SettingManager.shared.isLinkTrackingRemovalEnabled
+            onChange = { SettingManager.shared.setLinkTrackingRemovalEnabled($0) }
+        } else {
+            title = L10n.text("settings__link_mismatch__toggle", fallback: "Warn when a link leads somewhere other than it says")
+            subtitle = L10n.text(
+                "settings__link_mismatch__explanation",
+                fallback: "A link reading \"paypal.com\" can open any site. When the text of a link is an address and the link goes elsewhere, the confirmation says so."
+            )
+            identifier = "settings.security.linkMismatch"
+            isOn = SettingManager.shared.isLinkMismatchWarningEnabled
+            onChange = { SettingManager.shared.setLinkMismatchWarningEnabled($0) }
+        }
+
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        var content = cell.defaultContentConfiguration()
+        content.text = title
+        content.textProperties.numberOfLines = 0
+        content.secondaryText = subtitle
+        content.secondaryTextProperties.numberOfLines = 0
+        content.secondaryTextProperties.color = .secondaryLabel
+        content.secondaryTextProperties.font = .preferredFont(forTextStyle: .footnote)
+        cell.contentConfiguration = content
+        let toggle = UISwitch()
+        toggle.accessibilityLabel = title
+        toggle.accessibilityIdentifier = identifier + ".enabled"
+        toggle.isOn = isOn
+        toggle.addAction(UIAction { [weak toggle] _ in
+            guard let toggle else { return }
+            onChange(toggle.isOn)
+        }, for: .valueChanged)
+        cell.accessoryView = toggle
+        cell.isAccessibilityElement = false
+        cell.accessibilityIdentifier = identifier
         return cell
     }
 
@@ -523,5 +675,20 @@ private final class PrivacyProxyRouteArrow: UIView {
         arrow.close()
         color.setFill()
         arrow.fill()
+    }
+}
+
+extension BaseViewController {
+    func openScreenLockFeature(owner: String) {
+        let cabinet = XabberAccountWebViewController()
+        cabinet.destination = .screenLock
+        guard CommonConfigManager.shared.config.support_xabber_account,
+              !owner.isEmpty, cabinet.initialURL != nil else {
+            view.makeToast(L10n.text("settings__passcode__premium_required_status", fallback: "Premium"))
+            return
+        }
+        cabinet.owner = owner
+        cabinet.jid = owner
+        navigationController?.pushViewController(cabinet, animated: true)
     }
 }

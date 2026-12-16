@@ -19,6 +19,7 @@
 //
 
 import Foundation
+import UIKit
 import Alamofire
 import CocoaLumberjack
 import KissXML
@@ -28,17 +29,12 @@ extension APNSManager {
     
     
        
-    func sendRegistrationRequest(forJid jid: String, voip: Bool, completion: ((Bool) -> Void)? = nil) -> Bool {
-        guard let endpointKey = voip ? self.voipToken : self.deviceToken,
-              endpointKey.isNotEmpty,
-              let target = endpointTarget(forJid: jid, voip: voip) else {
-            completion?(false)
-            return false
-        }
-        
-        guard let voipToken = self.voipToken,
-              let deviceToken = self.deviceToken,
-              deviceToken.isNotEmpty else {
+    func sendRegistrationRequest(forJid jid: String, voip: Bool, tokens: PushRegistrationTokens? = nil,
+                                 shouldAccept: @escaping () -> Bool = { true },
+                                 completion: ((Bool) -> Void)? = nil) -> Bool {
+        guard let tokens = tokens ?? registrationTokens,
+              !(voip ? tokens.voip : tokens.device).isEmpty,
+              UIDevice.current.identifierForVendor != nil else {
             completion?(false)
             return false
         }
@@ -53,14 +49,24 @@ extension APNSManager {
         let params: [String: String] = [
             "jid": jid,
             "provider": "apns",
-            "endpoint_key": deviceToken,
-            "call_endpoint_key": voipToken
+            "endpoint_key": tokens.device,
+            "call_endpoint_key": tokens.voip
         ]
+        #if DEBUG
+        if let registrationRequestOverride {
+            registrationRequestOverride(params) { result in completion?(result && shouldAccept()) }
+            return true
+        }
+        #endif
 //        let retrier = RequestRetrier()
 //        self.sendDeleteRequest(jid: jid, voip: voip) {
             AF.request(url, method: .post, parameters: params, encoding: JSONEncoding.default, headers: HTTPHeaders(headers)).responseData { response in
                 switch response.result {
                     case .success(let data):
+                        guard shouldAccept() else {
+                            completion?(false)
+                            return
+                        }
                         guard let json = try? JSONDecoder().decode(NodeData.self, from: data) else {
                             completion?(false)
                             return
@@ -80,6 +86,21 @@ extension APNSManager {
 //        }
         
         return true
+    }
+
+    func deleteRegistration(forJid jid: String, deviceToken: String, completion: @escaping (Bool) -> Void) {
+        let params = ["jid": jid, "provider": "apns", "endpoint_key": deviceToken]
+        #if DEBUG
+        if let registrationDeleteOverride {
+            registrationDeleteOverride(params, completion)
+            return
+        }
+        #endif
+        let headers: HTTPHeaders = ["Authorization": APNSManager.authKey(), "Content-Type": "application/json"]
+        AF.request(APNSManager.apiUrl(for: "jid/endpoints/"), method: .delete,
+                   parameters: params, encoding: JSONEncoding.default, headers: headers)
+            .validate(statusCode: 200..<300)
+            .response { completion($0.error == nil) }
     }
     
     func sendDeleteRequest(jid: String, voip: Bool, callback: (() -> Void)? = nil) {

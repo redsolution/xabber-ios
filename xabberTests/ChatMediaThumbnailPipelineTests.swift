@@ -4,6 +4,17 @@ import XCTest
 @testable import xabber
 
 final class ChatMediaThumbnailPipelineTests: XCTestCase {
+    private func enableProxyForConsentTest(owner: String) -> () -> Void {
+        let manager = SettingManager.shared
+        let key = SettingManager.privacyProxyEnabledKey
+        let previous = manager.getKeyBool(for: owner, scope: .security, key: key)
+        manager.saveItem(for: owner, scope: .security, key: key, value: true)
+        return {
+            if let previous { manager.saveItem(for: owner, scope: .security, key: key, value: previous) }
+            else { manager.removeItem(for: owner, scope: .security, key: key) }
+        }
+    }
+
     @MainActor
     func testStickerPackWarmupWritesThePickersImageToDiskCache() async throws {
         let owner = "owner@example.com"
@@ -214,6 +225,8 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
     }
 
     func testBlockedVideoPosterOffersConsentWithoutOpeningVideo() throws {
+        let restoreProxy = enableProxyForConsentTest(owner: "owner@example.com")
+        defer { restoreProxy() }
         let poster = try XCTUnwrap(URL(string: "https://remote.example.net/poster.jpg"))
         let serving = RecordingChatThumbnailServing()
         let grid = InlineVideosGridView(frame: CGRect(x: 0, y: 0, width: 160, height: 120))
@@ -561,6 +574,8 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
     }
 
     func testBlockedExternalImageTapRequestsConsentBeforeOpeningTheGallery() throws {
+        let restoreProxy = enableProxyForConsentTest(owner: "owner@example.com")
+        defer { restoreProxy() }
         let owner = "owner@example.com"
         let attachment = ImageAttachment(
             primary: "external",
@@ -669,6 +684,8 @@ final class ChatMediaThumbnailPipelineTests: XCTestCase {
     }
 
     func testLocalPreviewRemainsVisibleAndTapRequiresExternalConsent() throws {
+        let restoreProxy = enableProxyForConsentTest(owner: "owner@example.com")
+        defer { restoreProxy() }
         let owner = "owner@example.com"
         let local = URL(fileURLWithPath: "/tmp/outgoing-preview.jpg")
         let remote = try XCTUnwrap(URL(string: "https://outside.example.org/uploaded.jpg"))

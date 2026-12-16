@@ -52,3 +52,14 @@ final class PasscodeInputRegressionTests: XCTestCase {
         XCTAssertEqual(completed, ["123456", "123456"])
     }
 }
+
+extension PasscodeInputRegressionTests {
+    @MainActor
+    func testScreenLockRowsAndBiometricAvailability() {
+        XCTAssertEqual(ScreenLockViewController.rows(enabled: false, biometric: true), [[.enable], [.blur]])
+        XCTAssertEqual(ScreenLockViewController.rows(enabled: true, biometric: false),
+                       [[.disable, .change], [.timer, .attempts, .showAttempts, .displayedAttempts, .blur, .erase]])
+        XCTAssertEqual(ScreenLockViewController.rows(enabled: true, biometric: true),
+                       [[.disable, .change], [.timer, .attempts, .showAttempts, .displayedAttempts, .biometric, .blur, .erase]])
+    }
+}

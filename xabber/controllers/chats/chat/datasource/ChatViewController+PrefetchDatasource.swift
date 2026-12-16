@@ -241,6 +241,7 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if scrollView === messagesCollectionView { preserveArchivePresentationDuringInteraction() }
         self.retainedMessageAnchor = nil
+        unreadViewport.followsArrivals = false
         self.scrollFramePlanner.invalidateFloatingDate()
     }
 
@@ -379,27 +380,76 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         self.flushPendingScrollWork()
-        if scrollView === messagesCollectionView { resumeDeferredLatestViewportApplyIfNeeded() }
+        if scrollView === messagesCollectionView {
+            if atVisibleLiveBottom { unreadViewport.release() }
+            resumeDeferredLatestViewportApplyIfNeeded()
+        }
         self.requestTimelineBoundaryAfterDragIfNeeded(scrollView)
     }
     
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         self.flushPendingScrollWork()
         guard !decelerate else { return }
-        if scrollView === messagesCollectionView { resumeDeferredLatestViewportApplyIfNeeded() }
+        if scrollView === messagesCollectionView {
+            if atVisibleLiveBottom { unreadViewport.release() }
+            resumeDeferredLatestViewportApplyIfNeeded()
+        }
         self.requestTimelineBoundaryAfterDragIfNeeded(scrollView)
     }
     
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         (cell as? ChatOffscreenWorkManaging)?.resumeOnscreenWork()
+        if collectionView.window != nil { showUnreadTintIfNeeded(cell, at: indexPath) }
+        enqueueDataStoragePreloads(for: indexPath)
 
         self.enqueueScrollWork(
             visibleIndexPaths: self.currentVisibleIndexPaths(including: indexPath),
             work: [.updateFloatingDate, .advanceReadBoundary, .updateVoiceQueue]
         )
     }
+
+    func refreshVisibleUnreadTints() {
+        guard isViewLoaded else { return }
+        for indexPath in messagesCollectionView.indexPathsForVisibleItems {
+            if let cell = messagesCollectionView.cellForItem(at: indexPath) {
+                showUnreadTintIfNeeded(cell, at: indexPath)
+            }
+        }
+    }
+
+    private func showUnreadTintIfNeeded(_ cell: UICollectionViewCell, at indexPath: IndexPath) {
+        guard messagesCollectionView.window != nil, !showSkeletonObserver.value,
+              UIApplication.shared.applicationState == .active,
+              let cell = cell as? MessageContentCell,
+              let item = datasourceItem(at: indexPath), !item.isFakeMessage, !item.isOutgoing,
+              !item.isRead, ChatVisiblePositionPolicy.rowKind(for: item.kind) == .message,
+              !unreadViewport.faded.contains(item.primary) else { return }
+        cell.showUnreadTint(primary: item.primary, color: accountPallete.tint600) { [weak self] primary in
+            self?.unreadViewport.faded.insert(primary)
+        }
+    }
+
+    func enqueueDataStoragePreloads(for indexPath: IndexPath) {
+        if let message = datasourceItem(at: indexPath), !message.isOutgoing, DataStoragePreferences.shared.maximumBytes > 0 {
+            let kind = DataStorageChatKind(conversationType: conversationType)
+            let prefs = DataStoragePreferences.shared
+            let videos = message.videos.filter { !$0.isSensitive || $0.isSensitiveRevealed }.compactMap(\.downloadDescriptor).filter {
+                DataStorageMediaPolicy.shouldPreload(media: .video, kind: kind, preferences: prefs, bytes: $0.sizeInBytes)
+            }
+            let voices = message.audios.compactMap(\.downloadDescriptor).filter {
+                DataStorageMediaPolicy.shouldPreload(media: .voice, kind: kind, preferences: prefs, bytes: $0.sizeInBytes)
+            }
+            let files = message.files.compactMap { attachment -> ChatEncryptedAttachmentDescriptor? in
+                guard let descriptor = attachment.downloadDescriptor else { return nil }
+                let type: DataStorageDownloadKind = attachment.presentation.mimeType.lowercased().hasPrefix("audio/") ? .audio : .file
+                return DataStorageMediaPolicy.shouldPreload(media: type, kind: kind, preferences: prefs, bytes: descriptor.sizeInBytes) ? descriptor : nil
+            }
+            dataStoragePreloader.enqueue(videos + voices + files, limitMB: prefs.preloadMegabytes(kind))
+        }
+    }
     
     func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? MessageContentCell)?.stopUnreadTint()
         (cell as? ChatOffscreenWorkManaging)?.cancelOffscreenWork()
         self.enqueueScrollWork(
             visibleIndexPaths: self.currentVisibleIndexPaths(),
@@ -409,14 +459,7 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if scrollView === messagesCollectionView, timelineInteractionState.isUnlocked {
-            let shouldShow = ChatScrollDownButtonVisibilityPolicy.shouldShow(
-                contentOffsetY: scrollView.contentOffset.y,
-                isNearBottom: isNearBottom(),
-                isSearchMode: inSearchMode.value
-            )
-            if shouldShow != shouldShowScrollDownButton.value {
-                shouldShowScrollDownButton.accept(shouldShow)
-            }
+            refreshUnreadViewportControls()
         }
         if scrollView === messagesCollectionView,
            !archivePendingLiveIncomingPrimaryIDs.isEmpty,

@@ -36,6 +36,121 @@ final class ChatGroupMessageChromePolicyTests: XCTestCase {
         XCTAssertEqual(rows.row("a3").avatarUrl, "https://avatars.example.com/user-a.png")
     }
 
+    func testSkeletonPreservesReservedSpaceWithoutDrawingExtraAvatars() throws {
+        let controller = makeController()
+        let items = [
+            makeMessage(primary: "a1", userId: "a", nickname: "A", timestamp: 100),
+            makeMessage(primary: "a2", userId: "a", nickname: "A", timestamp: 101)
+        ]
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 390)
+        let mapped = controller.mapDataset(dataset: items, context: context)
+        let rows = ChatSkeletonRow.local(mapped)
+        let bubbles = rows.filter { $0.kind == .bubble }
+        XCTAssertEqual(bubbles.map(\.showsAvatar), [false, true])
+        XCTAssertEqual(bubbles.map(\.avatarWidth), [32, 32])
+        for (row, item) in zip(bubbles, items) {
+            let layout = try XCTUnwrap(mapped.layoutSnapshot.layout(forPrimary: item.primary))
+            XCTAssertEqual(row.containerSize, layout.messageContainerSize)
+            XCTAssertEqual(row.tail, layout.tail)
+        }
+    }
+
+    func testWideBubblesKeepTheDirectionOfTheMappedMessage() throws {
+        let controller = makeController()
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 320)
+        for outgoing in [false, true] {
+            let item = makeMessage(primary: "wide", userId: outgoing ? owner : "peer",
+                                   nickname: "A", outgoing: outgoing)
+            item.body = String(repeating: "wide message ", count: 8)
+            item.legacyBody = item.body
+            let mapped = controller.mapDataset(dataset: [item], context: context)
+            let message = try XCTUnwrap(mapped.datasource.first { $0.primary == item.primary })
+            let row = try XCTUnwrap(ChatSkeletonRow.local(mapped).first { $0.kind == .bubble })
+            let shapes = ChatSkeletonRow.shapes(rows: [row], size: CGSize(width: 320, height: row.height), section: .zero)
+            XCTAssertEqual(row.side, message.isOutgoing ? .right : .left)
+            XCTAssertFalse(shapes.isEmpty)
+            XCTAssertTrue(shapes.allSatisfy { $0.tone == (message.isOutgoing ? .outgoing : .incoming) })
+        }
+    }
+
+    func testNarrowingMeasuredSkeletonPreservesUnreadRowAndAvatarGutter() throws {
+        let controller = makeController()
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 768)
+        let items = (0..<6).map { index in
+            let item = makeMessage(primary: "row-\(index)", userId: "a", nickname: "A",
+                                   timestamp: TimeInterval(100 + index))
+            item.body = String(repeating: "wide text ", count: 15)
+            item.legacyBody = item.body
+            return item
+        }
+        let mapped = controller.mapDataset(dataset: items, context: context)
+        let window = ChatSkeletonRow.localWindow(mapped, target: items[1].primary)
+        let original = ChatSkeletonComposition(local: window.rows, context: context, height: 320,
+            section: .zero, targetIndex: window.index, alignment: .top)
+        let narrow = controller.captureDatasourceMappingContext(layoutWidthOverride: 320)
+        let resized = original.resized(context: narrow, height: 320, section: .zero, alignment: .top)
+        let index = try XCTUnwrap(window.index)
+        XCTAssertGreaterThan(original.local[index].containerSize.width, 320)
+        XCTAssertEqual(resized.local[index].avatarWidth, 32)
+        XCTAssertFalse(resized.local[index].showsAvatar)
+        XCTAssertEqual(resized.bottom - resized.local[index...].reduce(0) { $0 + $1.height }, 0, accuracy: 0.5)
+        let shapes = ChatSkeletonRow.shapes(rows: resized.rows, size: CGSize(square: 320),
+                                             section: .zero, alignedBottom: resized.bottom)
+        XCTAssertFalse(shapes.isEmpty)
+        XCTAssertTrue(shapes.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= 320 })
+    }
+
+    func testOpeningSkeletonAlignsMeasuredUnreadAndExactAnchors() throws {
+        let controller = makeController()
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 360)
+        let items = (0..<20).map { makeMessage(primary: "a" + String($0), userId: "a",
+            nickname: "A", timestamp: TimeInterval(100 + $0)) }
+        let local = ChatSkeletonRow.local(controller.mapDataset(dataset: items, context: context))
+        let index = 4
+        let below = local[index...].reduce(CGFloat.zero) { $0 + $1.height }
+        let top = ChatSkeletonComposition(local: local, context: context, height: 360,
+            section: .zero, targetIndex: index, alignment: .top)
+        XCTAssertEqual(top.bottom - below, 0, accuracy: 0.5)
+        let centered = ChatSkeletonComposition(local: local, context: context, height: 360,
+            section: .zero, targetIndex: index, alignment: .center)
+        XCTAssertEqual(centered.bottom - below + local[index].height / 2, 180, accuracy: 0.5)
+        let short = ChatSkeletonComposition(local: local, context: context, height: 360,
+            section: .zero, targetIndex: local.count - 1, alignment: .top)
+        XCTAssertEqual(short.bottom, 360)
+    }
+
+    func testShortHistoryAddsStableOlderRunsWithoutMovingMeasuredShapes() throws {
+        let controller = makeController()
+        let items = [
+            makeMessage(primary: "a1", userId: "a", nickname: "A", timestamp: 100),
+            makeMessage(primary: "a2", userId: "a", nickname: "A", timestamp: 101)
+        ]
+        for width: CGFloat in [320, 390, 768] {
+            let context = controller.captureDatasourceMappingContext(layoutWidthOverride: width)
+            let local = ChatSkeletonRow.local(controller.mapDataset(dataset: items, context: context))
+            let section = UIEdgeInsets(top: 2, left: 0, bottom: 3, right: 0)
+            let size = CGSize(width: width, height: 980)
+            let measured = ChatSkeletonRow.shapes(rows: local, size: size, section: section)
+            let composition = ChatSkeletonComposition(local: local, context: context, height: size.height, section: section)
+            let filled = ChatSkeletonRow.shapes(rows: composition.rows, size: size, section: section)
+            let extra = filled.dropFirst(measured.count)
+            XCTAssertTrue(extra.contains { $0.avatar == .message })
+            XCTAssertTrue(extra.contains { $0.tone == .incoming })
+            XCTAssertTrue(extra.contains { $0.tone == .outgoing })
+            XCTAssertLessThanOrEqual(extra.map(\.frame.minY).min() ?? .infinity, 8)
+            XCTAssertLessThanOrEqual(extra.map(\.frame.maxY).max() ?? .infinity,
+                                     measured.map(\.frame.minY).min() ?? 0)
+            XCTAssertEqual(filled.prefix(measured.count).map(\.frame), measured.map(\.frame))
+            let repeated = ChatSkeletonComposition(local: local, context: context, height: size.height, section: section)
+            XCTAssertEqual(filled.map(\.frame), ChatSkeletonRow.shapes(
+                rows: repeated.rows, size: size, section: section).map(\.frame))
+
+            let exact = local.reduce(CGFloat.zero) { $0 + $1.height + section.vertical }
+            let full = ChatSkeletonComposition(local: local, context: context, height: exact, section: section)
+            XCTAssertEqual(full.rows.count, local.count)
+        }
+    }
+
     func testOutgoingGroupMessageDoesNotDrawAuthorAvatarOrReserveAvatarSpace() throws {
         let controller = makeController()
         let message = makeMessage(

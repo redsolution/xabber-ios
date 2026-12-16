@@ -39,19 +39,19 @@ enum QuotaInfoCellPresentation {
         return used + " of ".localizeString(id: "of", arguments: []) + displayedQuota
     }
 
-    static func usageBytes(from item: AccountQuotaStorageItem) -> [CloudStorageOverviewCategory: Int] {
+    static func usageBytes(from item: AccountQuotaStorageItem, recordingBytes: Int) -> [CloudStorageOverviewCategory: Int] {
         return [
             .images: max(0, item.imagesBytes),
             .videos: max(0, item.videosBytes),
             .voice: max(0, item.voicesBytes),
-            .calls: max(0, item.audioBytes),
+            .calls: max(0, recordingBytes),
             .files: max(0, item.filesBytes),
             .avatars: max(0, item.avatarsBytes)
         ]
     }
 }
 
-private final class CloudStorageQuotaBarView: UIView {
+final class CloudStorageQuotaBarView: UIView {
     private var usage: [CloudStorageOverviewCategory: Int] = [:]
     private var quotaBytes = 0
 
@@ -274,14 +274,18 @@ final class QuotaInfoCell: UITableViewCell {
         increaseView.configure(action: nil)
     }
 
+    private var recordingBytes = 0
+
     func setup(
         title: String,
         owner: String,
         displayState: CloudStorageQuotaDisplayState = .loading,
+        recordingBytes: Int = 0,
         requiresDataFromServer: Bool = false,
         onIncreaseStorage: (() -> Void)? = nil
     ) {
         resetObservation()
+        self.recordingBytes = recordingBytes
         self.owner = owner
         titleLabel.text = title
         increaseView.configure(action: onIncreaseStorage)
@@ -438,7 +442,7 @@ final class QuotaInfoCell: UITableViewCell {
             quotaBytes: item.quotaBytes
         )
         quotaBar.configure(
-            usage: QuotaInfoCellPresentation.usageBytes(from: item),
+            usage: QuotaInfoCellPresentation.usageBytes(from: item, recordingBytes: recordingBytes),
             quotaBytes: item.quotaBytes
         )
     }

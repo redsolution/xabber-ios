@@ -44,7 +44,7 @@ final class LastChatsPremiumPromotionTests: XCTestCase {
             showsSpecialMessageBanners: true,
             dismissedInvitePrimaries: []
         )
-        let sections = LastChatsViewController.makeDatasourceSections(from: rows, showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
 
         XCTAssertEqual(rows.map(\.jid), ["peer@example.test"])
         XCTAssertFalse(rows.contains { $0.jid == promotionKey })
@@ -60,7 +60,7 @@ final class LastChatsPremiumPromotionTests: XCTestCase {
             showsSpecialMessageBanners: true,
             dismissedInvitePrimaries: []
         )
-        let sections = LastChatsViewController.makeDatasourceSections(from: rows, showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
 
         XCTAssertTrue(rows.isEmpty)
         XCTAssertEqual(sections.map(\.kind), [.chats])
@@ -98,13 +98,14 @@ final class LastChatsPremiumPromotionTests: XCTestCase {
             showsSpecialMessageBanners: true,
             dismissedInvitePrimaries: []
         )
-        let sections = LastChatsViewController.makeDatasourceSections(from: rows, showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
 
         XCTAssertEqual(rows.filter { $0.specialMessageKind == .contact }.count, 1)
         XCTAssertEqual(rows.filter { $0.specialMessageKind == .invite }.count, 1)
         XCTAssertEqual(rows.filter { $0.specialMessageKind == .none }.map(\.jid), ["peer@example.test"])
         XCTAssertFalse(rows.contains { $0.jid == promotionKey })
-        XCTAssertEqual(sections.map(\.kind), [.specialMessages, .chats])
+        XCTAssertEqual(sections.map(\.kind), [.chats])
+        XCTAssertEqual(sections.first?.rows.map(\.jid), ["peer@example.test"])
     }
 
     private func makeController(includeChat: Bool) throws -> LastChatsViewController {

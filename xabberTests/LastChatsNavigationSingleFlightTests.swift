@@ -1045,6 +1045,97 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactNotificationRetryKeepsPresentedChatUntilStableFrame() throws {
+        try withInterfaceType(.split) {
+            let host = try makeForegroundExpandedSplitHost(currentTarget: tybalt)
+            defer { releaseForegroundExpandedSplitHost(host) }
+            host.leftMenu.chatNavigationRouteResolver = { _ in .currentNavigationPush }
+            host.controller.chatNavigationRouteResolver = { _ in .currentNavigationPush }
+            let navigation = try XCTUnwrap(
+                host.splitViewController.viewController(for: .supplementary)
+                    as? UINavigationController
+            )
+            let destination = makeChat(for: romeo)
+            navigation.setViewControllers([host.controller, destination], animated: false)
+            let token = UUID()
+            _ = host.controller.chatNavigationSingleFlight.request(target: romeo, token: token)
+            XCTAssertTrue(host.controller.chatNavigationSingleFlight.markPushing(token: token, target: romeo))
+            XCTAssertTrue(host.controller.chatNavigationSingleFlight.markPresented(token: token, target: romeo))
+            host.controller.cancelPendingMessageNotificationRouteRetry()
+            var scheduled: [() -> Void] = []
+            host.controller.pendingMessageNotificationAsyncScheduler = { scheduled.append($0) }
+            let request = makeExactNotificationRequest(target: romeo, archivedId: "compact-notification-retry")
+
+            let acknowledged = host.leftMenu.openChatlistWithChat(
+                owner: romeo.owner,
+                jid: romeo.jid,
+                conversationType: romeo.conversationType,
+                openMessageRequest: request,
+                navigationSource: .notification,
+                configure: nil
+            )
+
+            XCTAssertFalse(acknowledged, "the notification must wait for the chat's stable frame")
+            XCTAssertTrue(host.splitViewController.viewController(for: .supplementary) === navigation)
+            XCTAssertTrue(navigation.topViewController === destination)
+            XCTAssertEqual(host.controller.chatNavigationSingleFlight.state?.token, token)
+            XCTAssertEqual(ownedOpenMessageRequest(in: destination), request)
+            guard navigation.topViewController === destination,
+                  host.controller.chatNavigationSingleFlight.state?.token == token else { return }
+
+            simulateCommittedStableChatOpenPresentation(on: destination)
+            XCTAssertTrue(host.leftMenu.openChatlistWithChat(
+                owner: romeo.owner,
+                jid: romeo.jid,
+                conversationType: romeo.conversationType,
+                openMessageRequest: request,
+                navigationSource: .notification,
+                configure: nil
+            ))
+            XCTAssertTrue(navigation.topViewController === destination)
+            host.controller.resetChatNavigationTransaction(cancelled: true)
+        }
+    }
+
+    @MainActor
+    func testPresentedNotificationWaitsForStableFrameWithoutPolling() throws {
+        try withInterfaceType(.tabs) {
+            let controller = LastChatsViewController()
+            let navigation = UINavigationController(rootViewController: controller)
+            let destination = makeChat(for: romeo)
+            navigation.setViewControllers([controller, destination], animated: false)
+            let token = UUID()
+            _ = controller.chatNavigationSingleFlight.request(target: romeo, token: token)
+            XCTAssertTrue(controller.chatNavigationSingleFlight.markPushing(token: token, target: romeo))
+            XCTAssertTrue(controller.chatNavigationSingleFlight.markPresented(token: token, target: romeo))
+            var scheduled: [() -> Void] = []
+            controller.pendingMessageNotificationAsyncScheduler = { scheduled.append($0) }
+            let request = makeExactNotificationRequest(target: romeo, archivedId: "no-poll-before-frame")
+
+            XCTAssertFalse(controller.stackNewChat(
+                owner: romeo.owner,
+                jid: romeo.jid,
+                conversationType: romeo.conversationType,
+                openMessageRequest: request,
+                navigationSource: .notification
+            ))
+            XCTAssertTrue(scheduled.isEmpty, "without a UIKit transition the stable-frame callback must wake the route")
+            XCTAssertTrue(navigation.topViewController === destination)
+
+            simulateCommittedStableChatOpenPresentation(on: destination)
+            XCTAssertTrue(controller.stackNewChat(
+                owner: romeo.owner,
+                jid: romeo.jid,
+                conversationType: romeo.conversationType,
+                openMessageRequest: request,
+                navigationSource: .notification
+            ))
+            XCTAssertTrue(navigation.topViewController === destination)
+            controller.resetChatNavigationTransaction(cancelled: true)
+        }
+    }
+
+    @MainActor
     func testInitialPushNotificationDefersUntilStableVisibleDestinationCanAcknowledge() throws {
         try withInterfaceType(.tabs) {
             let (host, controller) = try makeForegroundNavigationHost(rootFactory: {
@@ -1678,6 +1769,38 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
         XCTAssertEqual(detailNavigationController.viewControllers.count, 1)
         XCTAssertEqual(ownedOpenMessageRequest(in: matchingCurrentChat), exactRequest)
         XCTAssertNil(controller.chatNavigationSingleFlight.state)
+    }
+
+    @MainActor
+    func testForwardingKeepsExpandedSplitNavigationUsable() throws {
+        let originalInterface = CommonConfigManager.shared.config.interface_type
+        CommonConfigManager.shared.config.interface_type = CommonConfigManager.InterfaceType.split.rawValue
+        defer { CommonConfigManager.shared.config.interface_type = originalInterface }
+        let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
+        defer { releaseForegroundExpandedSplitHost(host) }
+        let presentation = ExpandedSplitChatPresentationProbe()
+        host.controller.expandedSplitChatPresentationHandler = presentation.present
+        host.controller.expandedSplitPreparedChatPresentationHandler = presentation.present
+
+        _ = host.controller.stackNewChat(owner: mercutio.owner, jid: mercutio.jid, conversationType: mercutio.conversationType)
+        XCTAssertTrue(presentation.commitAttempt(at: 0, in: host.splitViewController))
+        let source = presentation.attempts[0].destination
+        XCTAssertTrue(host.controller.currentChatVC === source)
+
+        source.open(owner: tybalt.owner, jid: tybalt.jid, conversationType: tybalt.conversationType, forwarded: ["message-1"])
+
+        XCTAssertEqual(presentation.attempts.count, 2, "forwarding must use the list navigation coordinator")
+        guard presentation.attempts.count == 2 else { return }
+        let forwarded = presentation.attempts[1].destination
+        XCTAssertEqual(forwarded.attachedMessagesIds.value, ["message-1"])
+        XCTAssertTrue(forwarded.lastChatsDisplayDelegate === host.controller)
+        XCTAssertTrue(presentation.commitAttempt(at: 1, in: host.splitViewController))
+        XCTAssertTrue(host.controller.currentChatVC === forwarded)
+
+        _ = host.controller.stackNewChat(owner: romeo.owner, jid: romeo.jid, conversationType: romeo.conversationType)
+        XCTAssertEqual(presentation.attempts.count, 3, "chat selection must remain available after forwarding")
+        guard presentation.attempts.count == 3 else { return }
+        XCTAssertTrue(presentation.commitAttempt(at: 2, in: host.splitViewController))
     }
 
     @MainActor

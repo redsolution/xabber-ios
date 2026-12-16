@@ -41,6 +41,10 @@ extension AppDelegate : UNUserNotificationCenterDelegate {
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         
+        if let options = RecordingUploadNotification.presentation(for: notification.request) {
+            completionHandler(options)
+            return
+        }
         let category = notification.request.content.categoryIdentifier
         let notificationInAppAlertLastChats = SettingManager.shared.get(bool: SettingsViewController.Datasource.Keys.notificationInAppAlertLastChats.rawValue)
         let notificationInAppSound = SettingManager.shared.get(bool: SettingsViewController.Datasource.Keys.notificationInAppSound.rawValue)

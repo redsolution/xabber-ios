@@ -27,11 +27,14 @@ extension LastCallsViewController: UITableViewDataSource {
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        guard let cell = tableView.dequeueReusableCell(withIdentifier: ItemCell.cellName, for: indexPath) as? ItemCell
+        return Self.historyCell(in: tableView, at: indexPath, item: datasource[indexPath.row])
+    }
+
+    static func historyCell(in tableView: UITableView, at indexPath: IndexPath, item: Datasource) -> UITableViewCell {
+        guard let cell = tableView.dequeueReusableCell(withIdentifier: LastCallsViewController.ItemCell.cellName, for: indexPath) as? LastCallsViewController.ItemCell
             else {
                 fatalError()
         }
-        let item = datasource[indexPath.row]
         cell.configure(
             owner: item.owner,
             jid: item.jid,
@@ -43,6 +46,7 @@ extension LastCallsViewController: UITableViewDataSource {
         )
         cell.setMask()
         cell.applyPlainGroupedSystemBackground()
+        cell.bindRecording(owner: item.owner, jid: item.jid, primary: item.messagePrimary)
         return cell
     }
     

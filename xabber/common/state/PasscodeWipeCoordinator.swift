@@ -1,5 +1,7 @@
 import Foundation
 import UIKit
+import WebKit
+import Cache
 import RealmSwift
 import Security
 import UserNotifications
@@ -122,13 +124,15 @@ final class PasscodeWipeCoordinator {
 
     private init() {}
 
+    var isSpecial: Bool { (try? marker.isSpecial()) ?? false }
+
     var isPending: Bool { marker.isPendingOrUnavailable }
 
     /// Persisted synchronously before scheduling any destructive work.
     @discardableResult
-    func beginWipe(completion: @escaping (Bool) -> Void = { _ in }) -> Bool {
+    func beginWipe(special: Bool = false, completion: @escaping (Bool) -> Void = { _ in }) -> Bool {
         do {
-            try marker.markPending()
+            try marker.markPending(special: special)
         } catch {
             DDLogError("Passcode wipe: unable to persist terminal marker")
             DispatchQueue.main.async { completion(false) }
@@ -139,7 +143,9 @@ final class PasscodeWipeCoordinator {
     }
 
     func resumeIfNeeded(completion: @escaping (Bool) -> Void) {
+        let special: Bool
         do {
+            special = try marker.isSpecial()
             guard try marker.readPending() else {
                 DispatchQueue.main.async { completion(true) }
                 return
@@ -158,28 +164,16 @@ final class PasscodeWipeCoordinator {
         guard shouldStart else { return }
 
         let stopAccounts = { [self] in
-            AccountManager.shared.prepareForPasscodeWipe()
+            AccountManager.shared.prepareForPasscodeWipe(sendAttemptNotice: !special)
+            VoIPManager.shared.endCall()
+            VoiceMessagePlaybackCoordinator.shared.resetForPasscodeWipe()
+            CallRecordingIndex.shared.remove()
+            UIApplication.shared.applicationIconBadgeNumber = 0
+            ImageDownloader.default.cancelAll()
             NotifyManager.shared.clearAllNotifications()
-            cleanupQueue.async { [self] in
-                let succeeded: Bool
-                do {
-                    let transaction = PasscodeWipeTransaction(marker: marker) {
-                        try self.clearLocalData()
-                    }
-                    try transaction.resumeIfNeeded()
-                    succeeded = true
-                } catch {
-                    DDLogError("Passcode wipe: local cleanup failed; will resume on next launch")
-                    succeeded = false
-                }
-                DispatchQueue.main.async { [self] in
-                    stateLock.lock()
-                    let callbacks = completions
-                    completions.removeAll()
-                    isRunning = false
-                    stateLock.unlock()
-                    callbacks.forEach { $0(succeeded) }
-                }
+            let webStore = WKWebsiteDataStore.default()
+            webStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [self] in
+                performCleanup()
             }
         }
         if Thread.isMainThread {
@@ -189,9 +183,36 @@ final class PasscodeWipeCoordinator {
         }
     }
 
+    private func performCleanup() {
+        cleanupQueue.async { [self] in
+            let succeeded: Bool
+            do {
+                let transaction = PasscodeWipeTransaction(marker: marker) {
+                    try self.clearLocalData()
+                }
+                try transaction.resumeIfNeeded()
+                succeeded = true
+            } catch {
+                DDLogError("Passcode wipe: local cleanup failed; will resume on next launch")
+                succeeded = false
+            }
+            DispatchQueue.main.async { [self] in
+                stateLock.lock()
+                let callbacks = completions
+                completions.removeAll()
+                isRunning = false
+                stateLock.unlock()
+                callbacks.forEach { $0(succeeded) }
+            }
+        }
+    }
+
     private func clearLocalData() throws {
+        ChatEncryptedAttachmentReceiver.shared.cancelForPasscodeWipe()
         try PasscodeWipeRealmCleaner.clear()
         try clearKeychainService()
+        URLCache.shared.removeAllCachedResponses()
+        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
         try clearOwnedFiles()
         try clearDefaults()
         try verifyNotificationsCleared()
@@ -208,7 +229,7 @@ final class PasscodeWipeCoordinator {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any
         ]
         let accessGroup = CredentialsManager.uniqueKeychainAccessGroup()
         guard !accessGroup.isEmpty else { return [base] }
@@ -258,6 +279,7 @@ final class PasscodeWipeCoordinator {
         let fileManager = FileManager.default
         try ScheduledMessageActionJournal.shared.invalidateAll()
         try ScheduledOMEMO2.removeAllPreviews()
+        try AudioManager.shared.storage?.removeAll()
         ImageCache.default.memoryStorage.removeAll()
         do {
             try ImageCache.default.diskStorage.removeAll()

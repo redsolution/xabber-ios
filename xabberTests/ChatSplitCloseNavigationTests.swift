@@ -327,7 +327,7 @@ final class ChatSplitCloseNavigationTests: XCTestCase {
             avatarUrl: nil, hasErrorInChat: false, updateTS: 0,
             isVerificationActionRequired: false, specialMessageKind: .none, avatars: []
         )
-        let sections = LastChatsViewController.makeDatasourceSections(from: [row], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [row])
         host.list.showSkeleton.accept(false)
         host.list.setDatasource([row], sections: sections, showsSkeleton: false)
         host.list.tableView.reloadData()

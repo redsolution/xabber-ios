@@ -93,25 +93,20 @@ extension SettingsViewController {
         }()
         
         internal var bag: DisposeBag = DisposeBag()
-        
-        internal func updateAvatar(_ jid: String, enabled: Bool) {
-            if enabled {
-                DefaultAvatarManager.shared.getAvatar(url: nil, jid: jid, owner: jid, size: 48) { image in
-                    if let image = image {
-                        self.avatarView.image = image
-                    } else {
-                        self.avatarView.image = UIImageView.getDefaultAvatar(for: jid, owner: jid, size: 48)
-                    }
-                }
-            } else {
-                DefaultAvatarManager.shared.getAvatar(url: nil, jid: jid, owner: jid, size: 48, callback: { image in
-                    if let image = image {
-                        self.avatarView.image = image.grayscale
-                    } else {
-                        self.avatarView.image = UIImageView.getDefaultAvatar(for: jid, owner: jid, size: 48)?.grayscale
-                        self.avatarView.image = self.avatarView.image?.grayscale
-                    }
-                })
+        var avatarLoader: (String?, String, String, CGFloat, @escaping (UIImage?) -> Void) -> Void = { url, jid, owner, size, completion in
+            DefaultAvatarManager.shared.getAvatar(url: url, jid: jid, owner: owner, size: size, deliverDownloadedImage: true, callback: completion)
+        }
+        private var avatarRequestID = UUID()
+
+        internal func updateAvatar(_ jid: String, enabled: Bool, avatarUrl: String?) {
+            let requestID = UUID()
+            avatarRequestID = requestID
+            let fallback = UIImageView.getDefaultAvatar(for: jid, owner: jid, size: 48)
+            avatarView.image = enabled ? fallback : fallback?.grayscale
+            avatarLoader(avatarUrl, jid, jid, 48) { [weak self] image in
+                guard let self = self, self.avatarRequestID == requestID else { return }
+                let resolved = image ?? fallback
+                self.avatarView.image = enabled ? resolved : resolved?.grayscale
             }
         }
         
@@ -124,12 +119,12 @@ extension SettingsViewController {
             ])
         }
         
-        open func configure(jid: String, username: String, status: ResourceStatus, statusText: String, enabled: Bool) {
+        open func configure(jid: String, username: String, status: ResourceStatus, statusText: String, enabled: Bool, avatarUrl: String?) {
             usernameLabel.text = username
             statusLabel.text = jid
             statusIndicator.border(0.1)
             statusIndicator.setStatus(status: status, entity: .contact)
-            updateAvatar(jid, enabled: enabled)
+            updateAvatar(jid, enabled: enabled, avatarUrl: avatarUrl)
             bag = DisposeBag()
         }
         
@@ -143,6 +138,7 @@ extension SettingsViewController {
         
         override func prepareForReuse() {
             super.prepareForReuse()
+            avatarRequestID = UUID()
             bag = DisposeBag()
             avatarView.image = nil
             if #available(iOS 13.0, *) {

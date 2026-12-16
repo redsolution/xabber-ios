@@ -611,7 +611,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testReconfigureVisibleRowAppliesImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com", message: "old")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
         controller.setDatasource([item], sections: sections, showsSkeleton: false)
@@ -627,7 +627,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testReloadTableViewOrDeferReloadsImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -640,10 +640,22 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
     }
 
-    func testCompactChatReturnClearsSelectedChatRow() throws {
+    func testSkeletonLeavesTableEmptyAndPreservesItsBackground() {
+        let controller = LastChatsViewController()
+        controller.loadViewIfNeeded()
+        controller.view.layoutIfNeeded()
+        let background = controller.tableView.backgroundColor
+        controller.showSkeleton.accept(true)
+        controller.setDatasource([], sections: [], showsSkeleton: true)
+        XCTAssertTrue(controller.skeletonView.isInstalled)
+        XCTAssertEqual(controller.tableView.backgroundColor, background)
+        XCTAssertFalse(controller.tableView.isScrollEnabled)
+    }
+
+    func testAppearingChatListClearsSelectedChatRow() throws {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -655,7 +667,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
         XCTAssertTrue(controller.isSelectedChat(item))
 
-        controller.clearSelectedChatSelectionOnReturnIfNeeded(route: .currentNavigationPush, animated: false)
+        controller.viewWillAppear(false)
 
         XCTAssertNil(controller.tableView.indexPathForSelectedRow)
         XCTAssertFalse(controller.isSelectedChat(item))
@@ -663,10 +675,85 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(cell.backgroundColor, .systemBackground)
     }
 
-    func testSplitDetailChatReturnKeepsSelectedChatRow() {
+    func testPINWindowWaitsForVisibleChatInsteadOfStartupSkeleton() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let prior = scene.windows.first(where: \.isKeyWindow)
+        let main = UIWindow(windowScene: scene)
+        let lock = PasscodeLockCoordinator()
+        main.rootViewController = UIViewController()
+        main.makeKeyAndVisible()
+        defer {
+            lock.sceneDidDisconnect(mainWindow: main)
+            main.isHidden = true
+            prior?.makeKeyAndVisible()
+        }
+        XCTAssertTrue(lock.show(animated: false, mainWindow: main, onUnlock: {}))
+        let pin = try XCTUnwrap(lock.visibleWindow)
+        let chats = LastChatsViewController()
+        let rows = [makeDatasource(jid: "romeo@example.com")]
+        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
+        lock.revealAfterUnlock {
+            let tabs = XabberTabBarViewController()
+            tabs.viewControllers = [UINavigationController(rootViewController: chats),
+                                    UIViewController(), UIViewController(), UIViewController(), UIViewController()]
+            main.rootViewController = MinimizedBotAppRootContainer(content: tabs)
+            main.layoutIfNeeded()
+            chats.setDatasource(rows, sections: sections, showsSkeleton: true)
+            chats.tableView.reloadData()
+            chats.tableView.layoutIfNeeded()
+            XCTAssertFalse(chats.tableView.visibleCells.isEmpty)
+        }
+        XCTAssertFalse(pin.isHidden)
+        chats.setDatasource(rows, sections: sections, showsSkeleton: false)
+        XCTAssertFalse(pin.isHidden)
+        chats.tableView.reloadData()
+        chats.tableView.layoutIfNeeded()
+        XCTAssertTrue(chats.tableView.visibleCells.first is ChatListTableViewCell)
+        XCTAssertTrue(pin.isHidden)
+    }
+
+    func testSwitchingChatsUpdatesBothHighlightsWhileResponsivenessGateIsActive() throws {
+        let controller = LastChatsViewController()
+        let first = makeDatasource(jid: "first@example.com")
+        let second = makeDatasource(jid: "second@example.com")
+        let items = [first, second]
+        let sections = LastChatsViewController.makeDatasourceSections(from: items)
+        let firstIndex = IndexPath(row: 0, section: 0)
+        let secondIndex = IndexPath(row: 1, section: 0)
+        controller.loadViewIfNeeded()
+        controller.showSkeleton.accept(false)
+        controller.setDatasource(items, sections: sections, showsSkeleton: false)
+        controller.tableView.reloadData()
+        controller.view.layoutIfNeeded()
+        let firstCell = try XCTUnwrap(controller.tableView.cellForRow(at: firstIndex) as? ChatListTableViewCell)
+        let secondCell = try XCTUnwrap(controller.tableView.cellForRow(at: secondIndex) as? ChatListTableViewCell)
+        controller.setSelectedChat(jid: first.jid, owner: first.owner, conversationType: first.conversationType, animated: false)
+        XCTAssertNotEqual(firstCell.backgroundColor, .systemBackground)
+        XCTAssertEqual(secondCell.backgroundColor, .systemBackground)
+
+        ChatUIResponsivenessGate.shared.activate(reason: .chatOpen, duration: 10)
+        controller.setSelectedChat(jid: second.jid, owner: second.owner, conversationType: second.conversationType, animated: false)
+
+        XCTAssertEqual(controller.tableView.indexPathForSelectedRow, secondIndex)
+        XCTAssertFalse(controller.isSelectedChat(first))
+        XCTAssertTrue(controller.isSelectedChat(second))
+        XCTAssertEqual(firstCell.backgroundColor, .systemBackground)
+        XCTAssertNotEqual(secondCell.backgroundColor, .systemBackground)
+
+        controller.setSelectedChat(jid: first.jid, owner: first.owner, conversationType: first.conversationType, animated: false)
+        XCTAssertNotEqual(firstCell.backgroundColor, .systemBackground)
+        XCTAssertEqual(secondCell.backgroundColor, .systemBackground)
+
+        controller.clearSelectedChatSelection(animated: false)
+        XCTAssertNil(controller.tableView.indexPathForSelectedRow)
+        XCTAssertEqual(firstCell.backgroundColor, .systemBackground)
+    }
+
+    func testDisappearingChatListClearsSelectedChatRow() throws {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let sections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let sections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -674,17 +761,20 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         controller.tableView.reloadData()
         controller.view.layoutIfNeeded()
         controller.setSelectedChat(jid: item.jid, owner: item.owner, conversationType: item.conversationType, animated: false)
+        let cell = try XCTUnwrap(controller.tableView.cellForRow(at: indexPath) as? ChatListTableViewCell)
+        XCTAssertNotEqual(cell.backgroundColor, .systemBackground)
 
-        controller.clearSelectedChatSelectionOnReturnIfNeeded(route: .splitDetailReplacement, animated: false)
+        controller.viewWillDisappear(false)
 
-        XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
-        XCTAssertTrue(controller.isSelectedChat(item))
+        XCTAssertNil(controller.tableView.indexPathForSelectedRow)
+        XCTAssertFalse(controller.isSelectedChat(item))
+        XCTAssertEqual(cell.backgroundColor, .systemBackground)
     }
 
     func testApplyReplacementUpdatesExecutesImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item])
         let indexPath = IndexPath(row: 0, section: 0)
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -711,7 +801,7 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testApplyStructuralUpdatesRunImmediately() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [item])
         let newSections: [LastChatsViewController.DatasourceSection] = []
         let done = expectation(description: "apply structural updates applied")
         controller.loadViewIfNeeded()
@@ -782,9 +872,9 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         let controller = LastChatsViewController()
         let oldItem = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
         let newItem = makeDatasource(jid: "juliet@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [oldItem], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [oldItem, newItem], showsSkeleton: false)
-        let staleVisibleSections = LastChatsViewController.makeDatasourceSections(from: [], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [oldItem])
+        let newSections = LastChatsViewController.makeDatasourceSections(from: [oldItem, newItem])
+        let staleVisibleSections = LastChatsViewController.makeDatasourceSections(from: [])
         let done = expectation(description: "quiet mode structural reload applied")
         controller.loadViewIfNeeded()
         controller.showSkeleton.accept(false)
@@ -817,8 +907,8 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
     func testApplyWithDisconnectedTableViewUpdatesDatasourceWithoutBatching() {
         let controller = LastChatsViewController()
         let item = makeDatasource(jid: "romeo@example.com", owner: "owner@example.com")
-        let oldSections = LastChatsViewController.makeDatasourceSections(from: [], showsSkeleton: false)
-        let newSections = LastChatsViewController.makeDatasourceSections(from: [item], showsSkeleton: false)
+        let oldSections = LastChatsViewController.makeDatasourceSections(from: [])
+        let newSections = LastChatsViewController.makeDatasourceSections(from: [item])
         let done = expectation(description: "disconnected table update applied")
         XCTAssertNil(controller.tableView.dataSource)
 
@@ -1057,6 +1147,55 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(row.message, L10n.text("chat__empty_conversation__encrypted_message_placeholder", fallback: "Write your encrypted messages here"))
         XCTAssertTrue(row.isSystemMessage)
         XCTAssertEqual(row.unread, 94)
+    }
+
+    func testKnownEncryptedLastMessageWithoutLocalContentIsNotAnEmptyChat() throws {
+        let fixture = try makeStaleFreshEncryptedPreviewFixture(linkMessage: false)
+        let store = LastChatListSyncPreviewStore.shared
+        store.removeAll(for: fixture.chat.owner)
+        defer { store.removeAll(for: fixture.chat.owner) }
+        let realm = try WRealm.safe()
+        try realm.write { realm.delete(fixture.message) }
+        let controller = LastChatsViewController()
+        controller.enabledAccounts.accept([fixture.chat.owner])
+        controller.showSkeleton.accept(false)
+        controller.runDatasetUpdateTask()
+
+        XCTAssertTrue(waitForLastChatsDataset(controller, containing: fixture.chat.jid))
+        let row = try XCTUnwrap(controller.datasource.first { $0.jid == fixture.chat.jid })
+        XCTAssertEqual(row.message, L10n.text("chat_list__preview__encrypted_message", fallback: "Encrypted message"))
+    }
+
+    func testKnownLastMessageDoesNotShowEmptyChatWhilePreviewLoads() throws {
+        let owner = "known-preview-owner@example.com"
+        let jid = "known-preview-peer@example.com"
+        let store = LastChatListSyncPreviewStore.shared
+        store.removeAll(for: owner)
+        defer { store.removeAll(for: owner) }
+        let chat = LastChatsStorageItem()
+        chat.jid = jid
+        chat.conversationType = .regular
+        chat.setPrimary(withOwner: owner)
+        chat.lastMessageId = "known-message"
+        let realm = try WRealm.safe()
+        try realm.write { realm.add(chat) }
+        let controller = LastChatsViewController()
+        controller.enabledAccounts.accept([owner])
+        controller.showSkeleton.accept(false)
+        controller.runDatasetUpdateTask()
+        XCTAssertTrue(waitForLastChatsDataset(controller, containing: jid))
+        XCTAssertEqual(controller.datasource.first { $0.jid == jid }?.message,
+                       L10n.text("chat_list__preview__message", fallback: "Message"))
+
+        store.apply([.upsert(.init(owner: owner, conversationPrimary: chat.primary,
+                                   lastMessageID: "known-message", text: "Actual last message"))], for: owner)
+        controller.runDatasetUpdateTask()
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline,
+              controller.datasource.first(where: { $0.jid == jid })?.message != "Actual last message" {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertEqual(controller.datasource.first { $0.jid == jid }?.message, "Actual last message")
     }
 
     private func makeStaleFreshEncryptedPreviewFixture(

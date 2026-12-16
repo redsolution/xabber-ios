@@ -19,6 +19,7 @@ final class ForwardAuthorLabel: MessageLabel {
 }
 
 class InlineMessageAttachmentView: ModernContainerView {
+    var allowsAutomaticPhotos = true
 
     let quoteLine: UIView = {
         let view = UIView(frame: .zero)
@@ -358,6 +359,7 @@ class InlineMessageAttachmentView: ModernContainerView {
             resetAttachmentContent()
         }
         self.messagePrimary = message.primary
+        imagesView.allowsAutomaticPhotos = allowsAutomaticPhotos || message.outgoing
         imagesView.updateContent(message.images, representedBy: message.primary, owner: message.owner)
         videosView.updateContent(message.videos, representedBy: message.primary, owner: message.owner)
         locationsView.updateContent(message.locations, representedBy: message.primary)
@@ -577,6 +579,7 @@ class InlineForwardsContainerView: InlineAttachmentView {
     private var representedMessages: [MessageAttachment] = []
     private var representedLayoutAttributes: MessagesCollectionViewLayoutAttributes?
 
+    var allowsAutomaticPhotos = true
     var representedMessageCount: Int { representedMessages.count }
 
     func layout(with attributes: MessagesCollectionViewLayoutAttributes) {
@@ -654,6 +657,7 @@ class InlineForwardsContainerView: InlineAttachmentView {
                 view.prepareForReuse()
             }
             view.delegate = delegate
+            view.allowsAutomaticPhotos = allowsAutomaticPhotos
             view.updateContent(message, palette: palette)
         }
     }
