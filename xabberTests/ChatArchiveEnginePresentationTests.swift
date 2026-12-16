@@ -3779,10 +3779,20 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
             XCTAssertEqual(controller.messagesCollectionView.numberOfSections, 0)
             let elapsed = ProcessInfo.processInfo.systemUptime - started
             print("Chat skeleton first frame in milliseconds = \(elapsed * 1_000)")
-            let bubbles = controller.skeletonPreparation?.rows?.filter { $0.kind == .bubble }
-            XCTAssertEqual(bubbles?.count, 1, "Only the visible archived message belongs in the mask")
+            let bubbles = controller.skeletonPreparation?.composition?.local.filter { $0.kind == .bubble }
+            XCTAssertEqual(bubbles?.count, 1, "Only the visible archived message belongs to the measured suffix")
+            let overlay = controller.skeletonView
+            XCTAssertLessThanOrEqual(overlay.shapes.map(\.frame.minY).min() ?? .infinity, 8,
+                                     "Short histories must cover the viewport up to the header")
+            let local = ChatSkeletonRow.shapes(rows: controller.skeletonPreparation?.composition?.local ?? [],
+                                                size: overlay.bounds.size, section: .zero)
+            XCTAssertGreaterThan(overlay.shapes.count, local.count)
+            XCTAssertEqual(Array(overlay.shapes.prefix(local.count)).map(\.frame), local.map(\.frame))
+            for (visible, measured) in zip(overlay.shapes, local) {
+                XCTAssertEqual(visible.path, measured.path)
+            }
             XCTAssertEqual(bubbles?.first?.side, .right)
-            XCTAssertTrue(controller.skeletonView.shapes.contains { $0.frame.midX > controller.skeletonView.bounds.midX })
+            XCTAssertEqual(overlay.shapes.first?.tone, .outgoing)
             ready.fulfill()
         }
         wait(for: [ready], timeout: 3)

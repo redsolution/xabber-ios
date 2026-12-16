@@ -2,15 +2,31 @@ import UIKit
 
 /// A sibling of the scroll view. Only the gradient moves, never the mask.
 final class ChatSkeletonView: UIView {
+    enum Tone: CaseIterable {
+        case incoming, outgoing
+
+        func color(in palette: AppearancePalette) -> UIColor {
+            switch self {
+            case .incoming: return palette.incomingBubble.uiColor
+            case .outgoing: return palette.outgoingBubble.uiColor
+            }
+        }
+    }
+
     struct Shape {
+        enum Avatar { case recents, message }
+
         let frame: CGRect
         let path: CGPath?
-        let isAvatar: Bool
+        let avatar: Avatar?
+        let tone: Tone
 
-        init(_ frame: CGRect, radius: CGFloat = 6, isAvatar: Bool = false, path: CGPath? = nil) {
+        init(_ frame: CGRect, radius: CGFloat = 6, avatar: Avatar? = nil,
+             path: CGPath? = nil, tone: Tone = .outgoing) {
             self.frame = frame
-            self.isAvatar = isAvatar
-            self.path = isAvatar ? nil : path ?? UIBezierPath(
+            self.tone = tone
+            self.avatar = avatar
+            self.path = avatar != nil ? nil : path ?? UIBezierPath(
                 roundedRect: CGRect(origin: .zero, size: frame.size), cornerRadius: radius
             ).cgPath
         }
@@ -44,7 +60,7 @@ final class ChatSkeletonView: UIView {
         surface.addSublayer(fill)
         surface.addSublayer(gradient)
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification,
-                     UIAccessibility.reduceMotionStatusDidChangeNotification] {
+                     UIAccessibility.reduceMotionStatusDidChangeNotification, .appearanceDidChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(environmentChanged(_:)),
                                                    name: name, object: nil)
         }
@@ -88,6 +104,7 @@ final class ChatSkeletonView: UIView {
         scrollView = nil
         originalInteraction = nil
         shapes.removeAll()
+        fill.sublayers = nil
         silhouette.sublayers = nil
         removeFromSuperview()
     }
@@ -97,14 +114,26 @@ final class ChatSkeletonView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         surface.frame = bounds
-        // Keep patterned wallpaper from overwhelming the fill inside the shapes.
-        surface.backgroundColor = UIColor.systemBackground.resolvedColor(with: traitCollection)
-            .withAlphaComponent(0.62).cgColor
         fill.frame = bounds
+        let document = AppearanceSettingsStore()?.load()
+            ?? AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
+        let palette = AppearanceResolver.resolve(document: document, traitStyle: traitCollection.userInterfaceStyle).palette
+        // The shared mask clips all tints and the single highlight. A bubble and
+        // its tail share a fill, so their overlap never gets a darker seam.
+        fill.sublayers = Tone.allCases.compactMap { tone in
+            let areas = CGMutablePath()
+            for shape in shapes where shape.tone == tone { areas.addRect(shape.frame) }
+            guard !areas.isEmpty else { return nil }
+            let tint = CAShapeLayer()
+            tint.frame = bounds
+            tint.path = areas
+            tint.fillColor = tone.color(in: palette).cgColor
+            tint.opacity = tone == .outgoing && traitCollection.userInterfaceStyle == .dark ? 0.40 : 0.62
+            return tint
+        }
         silhouette.frame = bounds
         let waveWidth = bounds.width * 0.35
         gradient.frame = CGRect(x: -waveWidth, y: 0, width: waveWidth, height: bounds.height)
-        fill.backgroundColor = UIColor.systemFill.resolvedColor(with: traitCollection).cgColor
         let highlight = UIColor.white.withAlphaComponent(traitCollection.userInterfaceStyle == .dark ? 0.32 : 0.48)
         let edge = highlight.withAlphaComponent(0).cgColor
         gradient.colors = [edge, highlight.cgColor, edge]
@@ -122,7 +151,7 @@ final class ChatSkeletonView: UIView {
             }
             let avatar = CALayer()
             avatar.frame = shape.frame
-            let name = shape.frame.width > 32 ? masks.mask56pt : masks.mask32pt
+            let name = shape.avatar == .recents ? masks.mask56pt : masks.mask32pt
             if !square, let image = UIImage(named: name)?.cgImage {
                 avatar.contents = image
             } else {
@@ -146,7 +175,9 @@ final class ChatSkeletonView: UIView {
     }
 
     @objc private func environmentChanged(_ note: Notification) {
-        if note.name == UIApplication.willResignActiveNotification {
+        if note.name == .appearanceDidChange {
+            if isInstalled { drawMask() }
+        } else if note.name == UIApplication.willResignActiveNotification {
             gradient.removeAllAnimations()
         } else {
             refreshAnimation()
@@ -188,7 +219,7 @@ final class ChatSkeletonView: UIView {
         for row in 0..<Int(ceil(size.height / 84)) {
             let y = CGFloat(row * 84)
             let i = row % names.count
-            result.append(Shape(CGRect(x: 16, y: y + 10, width: 64, height: 64), isAvatar: true))
+            result.append(Shape(CGRect(x: 16, y: y + 10, width: 64, height: 64), avatar: .recents))
             result.append(Shape(CGRect(x: 96, y: y + 13, width: (width - 48) * names[i], height: 15)))
             result.append(Shape(CGRect(x: size.width - 52, y: y + 15, width: 36, height: 11)))
             result.append(Shape(CGRect(x: 96, y: y + 38, width: width * previews[i], height: 12)))
@@ -197,6 +228,27 @@ final class ChatSkeletonView: UIView {
             }
         }
         return result
+    }
+}
+
+/// Historical rows remain anchored at the composer. Supplement only the gap
+/// above the oldest measured row, including any date separator it already has.
+struct ChatSkeletonComposition {
+    let local: [ChatSkeletonRow]
+    let rows: [ChatSkeletonRow]
+
+    init(local: [ChatSkeletonRow], context: ChatDatasourceMappingContext,
+         height: CGFloat, section: UIEdgeInsets) {
+        self.local = local
+        let occupied = local.reduce(CGFloat.zero) { $0 + $1.height + section.vertical }
+        guard occupied < height else {
+            rows = local
+            return
+        }
+        let oldest = local.first { $0.kind != .service }
+        let older = ChatSkeletonRow.sample(context: context, height: height - occupied,
+                                           section: section, before: oldest?.side)
+        rows = older + local
     }
 }
 
@@ -242,19 +294,23 @@ struct ChatSkeletonRow {
     }
 
     /// The sample describes runs of messages, never text or fake datasource records.
-    static func sample(context: ChatDatasourceMappingContext, height: CGFloat) -> [Self] {
+    static func sample(context: ChatDatasourceMappingContext, height: CGFloat,
+                       section: UIEdgeInsets = .zero, before side: MessageSide? = nil) -> [Self] {
         let config = context.layoutContext
         let group = context.conversationType == .group
         let top = config.avatarMode == "top"
         let line = (context.bodyTextAttributes[.font] as? UIFont)?.lineHeight ?? 20
         let sample: [(author: Int, fraction: CGFloat, lines: Int)] = [
-            (0, 0.41, 1), (1, 0.83, 2), (1, 0.62, 1), (0, 0.77, 2),
-            (0, 0.36, 1), (2, 0.7, 0), (1, 0.56, 1), (0, 0.86, 3), (2, 0.65, 2)
+            (0, 0.41, 1), (1, 0.53, 1), (1, 0.76, 2), (0, 0.67, 2),
+            (0, 0.32, 1), (2, 0.62, 0), (1, 0.44, 1), (0, 0.81, 3),
+            (2, 0.65, 2), (2, 0.39, 1), (0, 0.58, 1), (1, 0.72, 2)
         ]
         var rows: [Self] = []
         var remaining = height
+        // Start on the opposite side to avoid joining a measured author run.
+        let start = side == .right ? 1 : 0
         while remaining > 0 {
-            let i = rows.count % sample.count
+            let i = (start + rows.count) % sample.count
             let item = sample[i]
             let outgoing = item.author == 0
             let incomingGroup = group && !outgoing
@@ -263,9 +319,9 @@ struct ChatSkeletonRow {
             let separate = group && outgoing
             let last = separate || i == 0 || sample[i - 1].author != item.author
             let first = separate || i == sample.count - 1 || sample[i + 1].author != item.author
-            let width = max(1, min(config.width - 64 - avatar, config.width * item.fraction))
             let image = item.lines == 0
-            let rowHeight = image ? min(width, 230) + 8
+            let width = max(1, min(config.width - 64 - avatar, min(config.width, image ? 460 : 600) * item.fraction))
+            let rowHeight = image ? (width * 0.7).rounded() + 8
                 : line * CGFloat(item.lines) + 20 + (incomingGroup && first ? line : 0)
             rows.append(Self(kind: .bubble, height: rowHeight,
                 containerSize: CGSize(width: width, height: rowHeight),
@@ -274,7 +330,7 @@ struct ChatSkeletonRow {
                 radius: config.cornerRadius, image: image, avatarWidth: avatar,
                 showsAvatar: incomingGroup && last,
                 avatarPosition: AvatarPosition(horizontal: .cellLeading, vertical: top ? .messageTop : .cellBottom)))
-            remaining -= rowHeight
+            remaining -= rowHeight + section.vertical
         }
         return rows.reversed()
     }
@@ -289,13 +345,14 @@ struct ChatSkeletonRow {
             let frame = ChatMessageBubbleGeometry.containerFrame(width: width, size: row.containerSize,
                 margin: row.margin, side: row.side, avatarWidth: row.avatarWidth)
             let placed = frame.offsetBy(dx: section.left, dy: bottom)
+            let tone: ChatSkeletonView.Tone = row.side == .left ? .incoming : .outgoing
             switch row.kind {
             case .service:
                 let rect = CGRect(x: (size.width - row.containerSize.width) / 2, y: bottom,
                                   width: row.containerSize.width, height: row.containerSize.height)
-                result.append(.init(rect, radius: rect.height / 2))
+                result.append(.init(rect, radius: rect.height / 2, tone: .outgoing))
             case .sticker(let image):
-                result.append(.init(image.offsetBy(dx: placed.minX, dy: placed.minY), radius: 12))
+                result.append(.init(image.offsetBy(dx: placed.minX, dy: placed.minY), radius: 12, tone: tone))
             case .bubble:
                 let radius = ChatMessageBubbleGeometry.radius(tail: row.tail, cornerRadius: row.radius,
                                                               isImageMessage: row.image)
@@ -309,15 +366,15 @@ struct ChatSkeletonRow {
                 transform.ty = transform.d < 0 ? frame.height : 0
                 let path = CGMutablePath()
                 path.addPath(shape.drawPath().cgPath, transform: transform)
-                result.append(.init(placed, path: path))
+                result.append(.init(placed, path: path, tone: tone))
                 if let tail = shape.drawTail(name: row.tail) {
-                    result.append(.init(placed, path: tail.copy(using: &transform)))
+                    result.append(.init(placed, path: tail.copy(using: &transform), tone: tone))
                 }
             }
             if row.kind == .bubble && row.showsAvatar && row.avatarWidth > 0 {
                 let avatar = ChatMessageBubbleGeometry.avatarFrame(cellSize: cell, size: CGSize(square: row.avatarWidth),
                     position: row.avatarPosition, bubble: frame)
-                result.append(.init(avatar.offsetBy(dx: section.left, dy: bottom), isAvatar: true))
+                result.append(.init(avatar.offsetBy(dx: section.left, dy: bottom), avatar: .message, tone: tone))
             }
             bottom -= section.top
         }

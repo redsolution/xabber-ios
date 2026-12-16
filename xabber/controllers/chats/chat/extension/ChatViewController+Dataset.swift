@@ -9193,7 +9193,7 @@ final class ChatSkeletonPreparation {
     let layout: ChatMessageLayoutContext
     let height: CGFloat
     let token = ChatDatasetMappingCancellationToken(generation: 0, cancellationCheckInterval: 1)
-    var rows: [ChatSkeletonRow]?
+    var composition: ChatSkeletonComposition?
 
     init(conversation: ChatTimelineConversationKey, intentID: UUID?,
          layout: ChatMessageLayoutContext, height: CGFloat) {
@@ -9215,7 +9215,7 @@ extension ChatViewController {
 
     var hasPreparedOpeningSkeleton: Bool {
         guard let job = skeletonPreparation else { return false }
-        return job.rows != nil && job.conversation == chatTimelineConversationKey &&
+        return job.composition != nil && job.conversation == chatTimelineConversationKey &&
             job.intentID == archiveWindowIntent?.id && skeletonView.isInstalled &&
             skeletonView.frame == openingSkeletonFrame
     }
@@ -9247,7 +9247,7 @@ extension ChatViewController {
             layout.avatarMode != avatarVerticalPosition ||
             layout.contentSizeCategory != traitCollection.preferredContentSizeCategory.rawValue {
             prepareOpeningSkeletonIfNeeded()
-        } else if let rows = job.rows, skeletonView.frame != frame || !skeletonView.isInstalled {
+        } else if let rows = job.composition?.rows, skeletonView.frame != frame || !skeletonView.isInstalled {
             installOpeningSkeleton(rows: rows)
             finishOrdinaryStackedPreparationIfReady()
         }
@@ -9302,8 +9302,9 @@ extension ChatViewController {
                       self.archiveWindowIntent?.id == intent, self.showSkeletonObserver.value,
                       self.shouldPresentArchiveOpeningSkeleton, !self.isStackedNavigationPresentationPreparationCancelled
                 else { return }
-                let visibleRows = rows.isEmpty ? ChatSkeletonRow.sample(context: context, height: job.height) : rows
-                job.rows = visibleRows
+                let composition = ChatSkeletonComposition(local: rows, context: context,
+                    height: job.height, section: self.skeletonSectionInset)
+                job.composition = composition
                 #if DEBUG || CHAT_PERFORMANCE_LAB
                 let measureStableFrame = self.performanceFixtureAllowsSkeletonStableFrame
                 #else
@@ -9311,7 +9312,7 @@ extension ChatViewController {
                 #endif
                 self.performChatOpenPerformancePresentationTransaction(receipt: .skeleton,
                     schedulesStableFrame: measureStableFrame) {
-                    self.installOpeningSkeleton(rows: visibleRows)
+                    self.installOpeningSkeleton(rows: composition.rows)
                 }
                 self.finishOrdinaryStackedPreparationIfReady()
             }

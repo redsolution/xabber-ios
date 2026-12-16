@@ -29378,7 +29378,7 @@ final class ChatSkeletonViewTests: XCTestCase {
         for width: CGFloat in [260, 390, 512, 280] {
             let size = CGSize(width: width, height: 900)
             let shapes = ChatSkeletonView.recents(size: size)
-            XCTAssertEqual(shapes.filter { $0.isAvatar }.count, 11)
+            XCTAssertEqual(shapes.filter { $0.avatar == .recents }.count, 11)
             XCTAssertEqual(shapes.first?.frame, CGRect(x: 16, y: 10, width: 64, height: 64))
             XCTAssertTrue(shapes.allSatisfy { $0.frame.minX >= 16 && $0.frame.maxX <= width - 16 })
             XCTAssertEqual(shapes.map(\.frame), ChatSkeletonView.recents(size: size).map(\.frame))
@@ -29400,7 +29400,7 @@ final class ChatSkeletonViewTests: XCTestCase {
                 let rows = ChatSkeletonRow.sample(context: context, height: 640)
                 let shapes = ChatSkeletonRow.shapes(rows: rows, size: CGSize(width: 390, height: 640), section: .zero)
                 XCTAssertEqual(rows.last?.tail, controller.messageCorner.rawValue)
-                XCTAssertTrue(shapes.contains { $0.isAvatar })
+                XCTAssertTrue(shapes.contains { $0.avatar == .message })
                 XCTAssertEqual(shapes.first?.frame.maxY ?? 0, 636, accuracy: 0.5)
                 let first = try XCTUnwrap(shapes.first)
                 let row = try XCTUnwrap(rows.last)
@@ -29417,6 +29417,18 @@ final class ChatSkeletonViewTests: XCTestCase {
         }
     }
 
+    func testLoadingColorsUseResolvedBubblesAndKeepWallpaperVisible() {
+        let document = AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let palette = AppearanceResolver.resolve(document: document, traitStyle: style).palette
+            let incoming = ChatSkeletonView.Tone.incoming.color(in: palette)
+            let outgoing = ChatSkeletonView.Tone.outgoing.color(in: palette)
+            XCTAssertEqual(incoming, palette.incomingBubble.uiColor)
+            XCTAssertEqual(outgoing, palette.outgoingBubble.uiColor)
+            XCTAssertNotEqual(incoming, outgoing)
+        }
+    }
+
     func testLightAndDarkSkeletonRendering() throws {
         let controller = ChatViewController()
         controller.owner = "me@example.org"
@@ -29427,8 +29439,25 @@ final class ChatSkeletonViewTests: XCTestCase {
         controller.messageCorner = .smooth
         let size = CGSize(width: 390, height: 640)
         let context = controller.captureDatasourceMappingContext(layoutWidthOverride: size.width)
-        let sample = ChatSkeletonRow.sample(context: context, height: size.height)
-        let chat = ChatSkeletonRow.shapes(rows: sample, size: size, section: .zero)
+        let message = MessageStorageItem()
+        message.owner = controller.owner
+        message.opponent = controller.jid
+        message.conversationType = .group
+        message.primary = "one-local-row"
+        message.body = "Local message with a short second line for layout"
+        message.legacyBody = message.body
+        let mapped = controller.mapDataset(dataset: [message], context: context)
+        let local = ChatSkeletonRow.local(mapped)
+        let composition = ChatSkeletonComposition(local: local, context: context, height: size.height, section: .zero)
+        XCTAssertEqual(local.filter { $0.kind == .bubble }.count, 1)
+        XCTAssertGreaterThan(composition.rows.count, local.count)
+        let chat = ChatSkeletonRow.shapes(rows: composition.rows, size: size, section: .zero)
+        let date = try XCTUnwrap(local.first { $0.kind == .service })
+        let outgoing = try XCTUnwrap(composition.rows.first { $0.kind == .bubble && $0.side == .right })
+        let dateShape = try XCTUnwrap(ChatSkeletonRow.shapes(rows: [date], size: size, section: .zero).first)
+        let bubble = try XCTUnwrap(ChatSkeletonRow.shapes(rows: [outgoing], size: size, section: .zero).first)
+        XCTAssertEqual(bubble.tone, .outgoing)
+        XCTAssertEqual(dateShape.tone, bubble.tone, "The date must share the outgoing tint and opacity")
         for style in [UIUserInterfaceStyle.light, .dark] {
             let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
             let window = UIWindow(windowScene: scene)

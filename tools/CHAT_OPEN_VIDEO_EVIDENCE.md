@@ -174,8 +174,10 @@ fit to unrelated frames. Free text and identifiers are rejected.
 
 For a dirty latest-window opening, a loading frame is ready when the stationary
 overlay for the current conversation and intent fills the message viewport.
-Wait for local layout before the push. Use the sample only if no displayable
-local history is available. If content wins, a direct content frame is valid.
+Wait for local layout before the push. Keep the measured suffix anchored to
+the composer, including its date separators. Fill only the remaining space
+above it with deterministic silhouettes. With no displayable history the
+sample fills the viewport. If content wins, a direct content frame is valid.
 
 The fixture reports zero or one installed overlay. Record its generation and
 shape frames independently of datasource applies. Only the highlight may move.
