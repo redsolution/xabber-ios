@@ -4,9 +4,8 @@ import RealmSwift
 
 final class ChatArchiveEnginePresentationTests: XCTestCase {
     @MainActor
-    func testScrollDownVisibilityChangesBeforeScrollingStops() {
-        let controller = ChatViewController()
-        controller.view = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 500))
+    func testScrollDownVisibilityChangesBeforeScrollingStops() throws {
+        let controller = try controllerWithCommittedMessage()
         let collection = controller.messagesCollectionView
         collection.frame = controller.view.bounds
         collection.contentSize = CGSize(width: 390, height: 2_000)
@@ -20,7 +19,29 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertFalse(controller.shouldShowScrollDownButton.value)
     }
 
-    func testOnlyKnownDirtyLatestOpeningCanShowFullSkeleton() {
+    func testOpeningRequiresOnlyMissingVisibleContext() {
+        XCTAssertEqual(ChatOpeningWindowPolicy.missingSide(before: 100, after: 140,
+            height: 600, reachesStart: false, reachesEnd: true, alignment: .top), .older)
+        XCTAssertNil(ChatOpeningWindowPolicy.missingSide(before: 100, after: 140,
+            height: 600, reachesStart: true, reachesEnd: true, alignment: .top))
+        XCTAssertNil(ChatOpeningWindowPolicy.missingSide(before: 0, after: 700,
+            height: 600, reachesStart: false, reachesEnd: false, alignment: .top))
+        XCTAssertEqual(ChatOpeningWindowPolicy.missingSide(before: 700, after: 140,
+            height: 600, reachesStart: true, reachesEnd: false, alignment: .top), .newer)
+    }
+
+    func testUnverifiedOpeningIncludesFirstUnreadExactAndContextGaps() throws {
+        let cursor = try XCTUnwrap(ArchiveCursor(rawValue: "opaque:α"))
+        for target in [ArchiveWindowLocator.firstUnread(after: cursor), .archiveID(cursor), .latest] {
+            let state = ArchiveWindowState.skeleton(reason: .boundaryGap, target: target)
+            XCTAssertTrue(ChatArchiveWindowPresentationPolicy.shouldPresentOpeningSkeleton(
+                state: state, hasDirtyLatest: false, isAlreadyPresenting: false, isSuppressed: false))
+            XCTAssertFalse(ChatArchiveWindowPresentationPolicy.shouldPresentOpeningSkeleton(
+                state: state, hasDirtyLatest: true, isAlreadyPresenting: true, isSuppressed: true))
+        }
+    }
+
+    func testOpeningSkeletonRequiresPendingWindowOrDirtyLatest() {
         let opening = ArchiveWindowState.skeleton(reason: .opening, target: .latest)
         func shows(_ state: ArchiveWindowState, dirty: Bool = true,
                    alreadyPresenting: Bool = false, suppressed: Bool = false) -> Bool {
@@ -36,7 +57,7 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         XCTAssertFalse(shows(.skeleton(reason: .loadingTarget, target: .latest)))
         XCTAssertFalse(shows(.skeleton(reason: .offline, target: .latest)))
         XCTAssertTrue(shows(.skeleton(reason: .offline, target: .latest), alreadyPresenting: true))
-        XCTAssertFalse(shows(.skeleton(reason: .boundaryGap, target: .latest)))
+        XCTAssertTrue(shows(.skeleton(reason: .boundaryGap, target: .latest)))
         let terminal = ArchiveRetryableFailure(message: "terminal", retryCount: 4, canRetry: false)
         XCTAssertFalse(shows(.retryableFailure(terminal, target: .latest), alreadyPresenting: true))
         let token = ArchiveFreshnessToken.sessionMAM(connectionGeneration: 1, queryID: "empty")
@@ -3631,9 +3652,16 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
         if hasSyncHead {
             chat.archiveSyncHead = .init(stanzaID: newest.archivedId, messageID: newest.messageId, awaitsFirstPage: false)
         }
+        let segment = try XCTUnwrap(ArchiveCoverageSegment(
+            orderedArchiveIDs: rows.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) },
+            reachesArchiveStart: true, reachesLiveEdge: true, fingerprint: "session:1", isVerified: true))
         try realm.write {
             realm.add(rows)
             realm.add(chat)
+            let storage = ConversationArchiveCoverageStorageItem.ensure(key: conversation, in: realm)
+            storage.archiveFreshnessFingerprint = segment.fingerprint
+            storage.coverageGeneration = 1
+            storage.segments = [segment]
         }
 
         let controller = ChatViewController()
@@ -3727,6 +3755,41 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
 
         XCTAssertFalse(controller.isPreparingStackedNavigationPresentation)
         XCTAssertEqual(completionCount, 0, "Late cached rows cannot push a cancelled destination")
+    }
+
+    @MainActor
+    func testUnreadGapReleasesNavigationWithInstalledOverlayButRetainsTarget() throws {
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = conversation.conversationType
+        controller.loadViewIfNeeded()
+        controller.stopArchiveEnginePresentationSubscription()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "unread-gap-test")
+        let locator = ArchiveWindowLocator.firstUnread(after: try XCTUnwrap(ArchiveCursor(rawValue: "mam:α")))
+        controller.archiveWindowIntent = .init(conversation: conversation, locator: locator,
+            contextBefore: 30, contextAfter: 30, priority: .target)
+        controller.pendingOpenMessageRequest = request
+        controller.archiveWindowTargetOpenRequest = request
+        controller.isPreparingStackedNavigationPresentation = true
+        controller.archiveWindowState = .skeleton(reason: .boundaryGap, target: locator)
+        let ready = expectation(description: "Installed unread skeleton")
+        controller.initialTargetFirstFrameContext = .init(request: request) {
+            XCTAssertTrue(controller.hasPreparedOpeningSkeleton)
+            XCTAssertFalse(controller.messagesCollectionView.isScrollEnabled)
+            XCTAssertTrue(controller.datasource.isEmpty)
+            ready.fulfill()
+        }
+        controller.setSkeletonVisible(true)
+        XCTAssertTrue(controller.commitArchiveEngineOpeningSkeletonSynchronously())
+        wait(for: [ready], timeout: 5)
+        XCTAssertEqual(controller.pendingOpenMessageRequest, request)
+        XCTAssertFalse(controller.initialTargetFirstFrameContext?.isAwaitingPreparationCompletion ?? true)
+        controller.dismissOpeningSkeleton()
+        XCTAssertFalse(controller.skeletonView.isInstalled)
     }
 
     @MainActor

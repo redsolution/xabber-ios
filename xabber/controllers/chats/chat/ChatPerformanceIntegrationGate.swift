@@ -2164,6 +2164,10 @@ struct ChatOpenRealPipelineFixturePlan: Equatable {
 
     var expectedFinalRealRowCount: Int {
         switch scenario {
+        case .unreadBoundaryLocal, .lastChatsSeededMentionExact:
+            return ArchivePageSizing.anchorBefore + ArchivePageSizing.anchorAfter
+        case .savedPositionLocal:
+            return ArchivePageSizing.anchorBefore + 1 + ArchivePageSizing.anchorAfter
         case .confirmedEmpty, .bootstrapEmptyToTrustedEmpty,
              .bootstrapHeldOverWatchdog, .bootstrapTerminalFailureRetry:
             return 0

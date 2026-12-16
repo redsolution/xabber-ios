@@ -475,6 +475,37 @@ enum ChatInitialTargetFirstFramePlan: Equatable {
     }
 }
 
+enum ChatOpeningAlignmentPolicy: Equatable {
+    case top, center, bottom
+
+    init(_ request: ChatOpenMessageRequest?) {
+        guard let request else { self = .bottom; return }
+        if case .firstIncomingAfterBoundary = request.targetResolution { self = .top }
+        else { self = .center }
+    }
+
+    func relativeY(height: CGFloat, targetHeight: CGFloat, insets: UIEdgeInsets) -> CGFloat {
+        switch self {
+        case .top: return insets.top
+        case .center: return ChatAnchorCenteringPolicy.viewportRelativeMinY(viewportHeight: height, targetHeight: targetHeight)
+        case .bottom: return height - insets.bottom - targetHeight
+        }
+    }
+}
+
+/// Distances measured to the alignment point, not message counts. A proved edge
+/// lets the opposite side supply the rest of the viewport.
+enum ChatOpeningWindowPolicy {
+    static func missingSide(before: CGFloat, after: CGFloat, height: CGFloat,
+                            reachesStart: Bool, reachesEnd: Bool,
+                            alignment: ChatOpeningAlignmentPolicy) -> ChatHistoryPageDirection? {
+        let desiredBefore: CGFloat = alignment == .top ? 0 : (alignment == .bottom ? height : height / 2)
+        if !reachesEnd && after < height - min(desiredBefore, reachesStart ? before : height) { return .newer }
+        if !reachesStart && before < max(desiredBefore, reachesEnd ? height - after : 0) { return .older }
+        return nil
+    }
+}
+
 enum ChatInitialTargetFirstFramePolicy {
     static func owns(
         request: ChatOpenMessageRequest?,
@@ -497,7 +528,8 @@ enum ChatInitialTargetFirstFramePolicy {
         conversationType: ClientSynchronizationManager.ConversationType,
         resolvedTargetPrimary: String?,
         viewportHeight: CGFloat,
-        targetHeight: CGFloat?
+        targetHeight: CGFloat?,
+        insets: UIEdgeInsets = .zero
     ) -> ChatInitialTargetFirstFramePlan {
         guard owns(
             request: request,
@@ -517,11 +549,8 @@ enum ChatInitialTargetFirstFramePolicy {
         return .aligned(
             ChatViewportAnchor(
                 primary: resolvedTargetPrimary,
-                viewportRelativeMinY:
-                    ChatAnchorCenteringPolicy.viewportRelativeMinY(
-                        viewportHeight: viewportHeight,
-                        targetHeight: targetHeight
-                    )
+                viewportRelativeMinY: ChatOpeningAlignmentPolicy(request).relativeY(
+                    height: viewportHeight, targetHeight: targetHeight, insets: insets)
             )
         )
     }
@@ -618,15 +647,27 @@ final class ChatInitialTargetFirstFrameContext {
     }
 }
 
+struct ChatUnreadViewportState {
+    var primary: String?
+    var boundary: String?
+    var followsArrivals = false
+    var faded = Set<String>()
+
+    mutating func release() {
+        primary = nil
+        boundary = nil
+        followsArrivals = false
+    }
+}
+
 enum ChatScrollDownButtonVisibilityPolicy {
-    static let contentOffsetThreshold: CGFloat = 44
 
     static func shouldShow(
         contentOffsetY: CGFloat,
         isNearBottom: Bool,
         isSearchMode: Bool
     ) -> Bool {
-        contentOffsetY > contentOffsetThreshold && !isNearBottom && !isSearchMode
+        !isNearBottom && !isSearchMode
     }
 }
 
@@ -651,20 +692,19 @@ enum ChatScrollDownTargetPolicy {
 
     static func target(
         chat: ChatState,
-        visibleMessages: [VisibleMessage]
+        visibleMessages: [VisibleMessage],
+        firstUnreadIsAtOrAboveViewport: Bool = false
     ) -> Target {
         guard chat.unread > 0, chat.syncUnreadCount > 0,
-              let boundaryId = nonemptyReference(chat.syncUnreadAfterId) ?? nonemptyReference(chat.lastReadId) else { return .latest }
+              !firstUnreadIsAtOrAboveViewport,
+              let boundaryId = ChatInitialPositionPolicy.normalizedUnreadBoundaryId(chat.syncUnreadAfterId) else { return .latest }
         let boundaryIsVisible = visibleMessages.contains {
             $0.rowKind == .message && !$0.isFakeMessage && $0.archivedId == boundaryId
         }
         return boundaryIsVisible ? .latest : .unreadBoundary(boundaryId)
     }
 
-    private static func nonemptyReference(_ value: String?) -> String? {
-        guard let value, !value.isEmpty else { return nil }
-        return value
-    }
+
 
 }
 
@@ -2164,6 +2204,7 @@ struct ChatTimelineStoreUIKitApplyToken: Equatable {
 /// Process-local evidence emitted only by an ArchiveEngine transaction that
 /// remained current through its winning atomic UIKit apply.
 struct ChatPerformanceWinningArchiveUIKitApplyReceipt: Equatable {
+    var mappingOnMain: Bool? = nil
     let conversationKey: ChatTimelineConversationKey
     let applyGeneration: UInt64
     let sessionGeneration: UInt64
@@ -2708,8 +2749,12 @@ class ChatViewController: MessagesViewController {
         didSet { refreshBotStartVisibility() }
     }
     var archiveWindowActivity: ArchiveWindowActivity = .idle
+    var openingRepairAttempts = Set<ArchiveWindowLocator>()
     var archiveWindowIntent: ArchiveWindowIntent? {
-        didSet { refreshBotStartVisibility() }
+        didSet {
+            if oldValue?.id != archiveWindowIntent?.id { openingRepairAttempts.removeAll() }
+            refreshBotStartVisibility()
+        }
     }
     var archiveWindowApplyGeneration: UInt64 = 0
     var archiveWindowAuthoritativeEmptyApplyGeneration: UInt64?
@@ -3042,6 +3087,7 @@ class ChatViewController: MessagesViewController {
     internal let anchorTransactionGate = ChatAnchorTransactionGate()
     internal var anchorTransactionTokenByQueryId: [String: ChatAnchorTransactionToken] = [:]
     internal var anchorTransactionTimeoutWorkItems: [String: DispatchWorkItem] = [:]
+    var unreadViewport = ChatUnreadViewportState()
     internal var retainedMessageAnchor: ChatRetainedMessageAnchor? = nil
     var isExecutingOpenMessageRequest: Bool = false
     var isMessageAnchorNavigationInFlight: Bool = false
@@ -3295,6 +3341,8 @@ class ChatViewController: MessagesViewController {
                 self.archiveHistoryFailureFallbackIsVisible = false
                 self.retainArchiveHistoryVisibleMessages()
                 self.finishUnavailableArchiveTargetPreparationIfNeeded()
+                self.refreshUnreadViewportControls()
+                self.refreshVisibleUnreadTints()
             }
             self.refreshArchiveHistoryRecoveryPresentation()
             if !isVisible {
@@ -4676,16 +4724,7 @@ class ChatViewController: MessagesViewController {
         }
     }
 
-    internal enum ScrollDownButtonStartupVisibilityPolicy {
-        static let suppressionInterval: TimeInterval = 2.0
 
-        static func isSuppressed(now: Date = Date(), until suppressedUntil: Date?) -> Bool {
-            guard let suppressedUntil else {
-                return false
-            }
-            return now < suppressedUntil
-        }
-    }
     
     internal let scrollDownButton: UIButton = {
         let button = UIButton(frame: CGRect(square: NativeGlassBarStyle.buttonSize))
@@ -4698,8 +4737,7 @@ class ChatViewController: MessagesViewController {
         return button
     }()
     private var hasPositionedScrollDownButton = false
-    private var scrollDownButtonVisibilitySuppressedUntil: Date? = nil
-    private var scrollDownButtonVisibilitySuppressionWorkItem: DispatchWorkItem? = nil
+
 
     internal let unreadMentionsNavigatorView: UnreadMentionsNavigatorView = {
         let view = UnreadMentionsNavigatorView(frame: .zero)
@@ -4799,8 +4837,6 @@ class ChatViewController: MessagesViewController {
     
     @objc
     internal func onScrollDownChatButtonTouchUpInside(_ sender: UIButton) {
-        self.requestScrollDownButtonHide(animated: true)
-
         switch self.scrollDownButtonTarget() {
         case .unreadBoundary(let boundaryId):
             let request = self.makeScrollDownUnreadBoundaryRequest(boundaryId: boundaryId)
@@ -4813,7 +4849,7 @@ class ChatViewController: MessagesViewController {
                         self?.scrollToLatestFromScrollDownButton(animated: true)
                     },
                     onPositioned: { [weak self] in
-                        self?.requestScrollDownButtonHide(animated: true)
+                        self?.refreshUnreadViewportControls()
                     }
                 )
             )
@@ -4822,29 +4858,7 @@ class ChatViewController: MessagesViewController {
         }
     }
 
-    internal func suppressScrollDownButtonVisibilityAfterAppearance() {
-        self.scrollDownButtonVisibilitySuppressionWorkItem?.cancel()
 
-        let suppressedUntil = Date().addingTimeInterval(ScrollDownButtonStartupVisibilityPolicy.suppressionInterval)
-        self.scrollDownButtonVisibilitySuppressedUntil = suppressedUntil
-        self.scrollDownButton.isHidden = true
-        self.scrollDownButton.isUserInteractionEnabled = false
-        self.updateScrollDownButtonFrame(animated: false)
-
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self else {
-                return
-            }
-            self.scrollDownButtonVisibilitySuppressedUntil = nil
-            self.scrollDownButtonVisibilitySuppressionWorkItem = nil
-            self.updateScrollDownButtonFrame(animated: true)
-        }
-        self.scrollDownButtonVisibilitySuppressionWorkItem = workItem
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + ScrollDownButtonStartupVisibilityPolicy.suppressionInterval,
-            execute: workItem
-        )
-    }
 
     internal func floatingControlsInputHeight() -> CGFloat {
         var inputHeight = self.currentChatComposerKeyboardLayoutMetrics()
@@ -4935,10 +4949,7 @@ class ChatViewController: MessagesViewController {
             requested: self.shouldShowScrollDownButton.value,
             navigatorVisible: self.shouldShowUnreadMentionsNavigator.value
         )
-        let isVisibilitySuppressed = ScrollDownButtonStartupVisibilityPolicy.isSuppressed(
-            until: self.scrollDownButtonVisibilitySuppressedUntil
-        )
-        let shouldShowButton = requestedShowButton && !isVisibilitySuppressed
+        let shouldShowButton = requestedShowButton && canShowTimelineControls
 
         guard self.view.bounds.width > 0, self.view.bounds.height > 0 else {
             self.hasPositionedScrollDownButton = false
@@ -4961,7 +4972,7 @@ class ChatViewController: MessagesViewController {
         let frame = shouldShowButton ? visibleFrame : hiddenFrame
         let shouldAnimate = animated &&
             self.hasPositionedScrollDownButton &&
-            !isVisibilitySuppressed
+            self.canShowTimelineControls
         let updates = {
 #if DEBUG || CHAT_PERFORMANCE_LAB
             self.scrollDownButtonFrameWriteObserverForTests?()
@@ -4993,14 +5004,63 @@ class ChatViewController: MessagesViewController {
         }
     }
 
-    internal func scrollDownButtonTarget() -> ChatScrollDownTargetPolicy.Target {
-        ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(
-            ChatScrollDownTargetPolicy.target(
-                chat: self.scrollDownButtonChatState(),
-                visibleMessages: self.scrollDownButtonVisibleMessages()
-            )
-        )
+    var canShowTimelineControls: Bool {
+        !showSkeletonObserver.value && !datasource.isEmpty && !isPreparingStackedNavigationPresentation &&
+            !inSearchMode.value && !isStackedNavigationPresentationPreparationCancelled
     }
+
+    var atVisibleLiveBottom: Bool {
+        isNearBottom(threshold: 1) && (virtualTimelineState.isResidentAtLiveTail ||
+            (timelineSession?.verifiedScope == nil && archiveWindowIntent?.locator == .latest))
+    }
+
+    func unreadRowFrame() -> CGRect? {
+        guard let primary = unreadViewport.primary, let section = datasourceSnapshot.primaryIndex[primary] else { return nil }
+        return messagesCollectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: section))?.frame
+    }
+
+    func refreshUnreadViewportControls() {
+        guard isViewLoaded else { return }
+        let visible = canShowTimelineControls && ChatScrollDownButtonVisibilityPolicy.shouldShow(
+            contentOffsetY: messagesCollectionView.contentOffset.y,
+            isNearBottom: atVisibleLiveBottom, isSearchMode: inSearchMode.value)
+        if visible != shouldShowScrollDownButton.value { shouldShowScrollDownButton.accept(visible) }
+        let active = visible && unreadRowFrame().map {
+            abs($0.minY - messagesCollectionView.contentOffset.y - skeletonViewportInsets.top) <= 1
+        } == true
+        if scrollDownButton.isSelected != active {
+            scrollDownButton.isSelected = active
+            scrollDownButton.tintColor = active ? .white : accountPallete.tint600
+            scrollDownButton.backgroundColor = active ? accountPallete.tint600 : .clear
+        }
+    }
+
+    private func hasReachedUnread(_ state: ChatScrollDownTargetPolicy.ChatState) -> Bool {
+        let collection = messagesCollectionView
+        let top = collection.contentOffset.y + skeletonViewportInsets.top
+        if let frame = unreadRowFrame(), unreadViewport.followsArrivals || unreadViewport.boundary == state.syncUnreadAfterId {
+            return frame.minY <= top + 1
+        }
+        guard let boundary = state.syncUnreadAfterId else { return false }
+        if let index = datasource.firstIndex(where: { !$0.isFakeMessage && $0.archivedId == boundary }),
+           let first = datasource.indices.dropFirst(index + 1).first(where: {
+               !datasource[$0].isFakeMessage && !datasource[$0].isOutgoing &&
+                   ChatVisiblePositionPolicy.rowKind(for: datasource[$0].kind) == .message
+           }), let frame = collection.layoutAttributesForItem(at: IndexPath(item: 0, section: first))?.frame {
+            return frame.minY <= top + 1
+        }
+        guard let scope = timelineSession?.verifiedScope,
+              let cursor = localUnreadBoundaryArchiveCursor(boundaryId: boundary),
+              let first = virtualTimelineState.oldest?.archiveCursor else { return false }
+        return scope.isBefore(cursor, first)
+    }
+
+    internal func scrollDownButtonTarget() -> ChatScrollDownTargetPolicy.Target {
+        let state = scrollDownButtonChatState()
+        return ChatScrollDownTargetPolicy.target(chat: state, visibleMessages: [],
+            firstUnreadIsAtOrAboveViewport: hasReachedUnread(state))
+    }
+
 
     internal func scrollDownButtonChatState() -> ChatScrollDownTargetPolicy.ChatState {
         do {
@@ -5033,24 +5093,6 @@ class ChatViewController: MessagesViewController {
                 lastReadId: nil
             )
         }
-    }
-
-    internal func scrollDownButtonVisibleMessages() -> [ChatScrollDownTargetPolicy.VisibleMessage] {
-        self.messagesCollectionView.indexPathsForVisibleItems
-            .sorted {
-                if $0.section != $1.section {
-                    return $0.section < $1.section
-                }
-                return $0.item < $1.item
-            }
-            .compactMap { indexPath in
-                guard let item = self.datasourceItem(at: indexPath) else { return nil }
-                return ChatScrollDownTargetPolicy.VisibleMessage(
-                    archivedId: item.archivedId,
-                    rowKind: ChatVisiblePositionPolicy.rowKind(for: item.kind),
-                    isFakeMessage: item.isFakeMessage
-                )
-            }
     }
 
     internal func makeScrollDownUnreadBoundaryRequest(boundaryId: String) -> ChatOpenMessageRequest {
@@ -5151,6 +5193,8 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func scrollToLatestFromScrollDownButton(animated: Bool) {
+        unreadViewport.release()
+        retainedMessageAnchor = nil
         self.scrollToLatestTimeline(animated: animated)
     }
 
@@ -5171,7 +5215,7 @@ class ChatViewController: MessagesViewController {
             navigatorVisible: self.shouldShowUnreadMentionsNavigator.value
         )
         let showsScrollDownButton = requestedShowsScrollDownButton &&
-            !ScrollDownButtonStartupVisibilityPolicy.isSuppressed(until: self.scrollDownButtonVisibilitySuppressedUntil)
+            canShowTimelineControls
         let scrollButtonFrame = showsScrollDownButton
             ? self.scrollDownButtonVisibleFrame(trailingActionFrame: sendButtonFrame)
             : nil
@@ -6434,6 +6478,7 @@ class ChatViewController: MessagesViewController {
             self.cancelActiveAnchorExecutionForLifecycle()
         }
         self.retainedMessageAnchor = nil
+        self.unreadViewport = ChatUnreadViewportState()
         if let request = self.pendingOpenMessageRequest,
            request.owner != conversationKey.owner ||
             request.chatJid != conversationKey.jid ||
@@ -7233,7 +7278,11 @@ class ChatViewController: MessagesViewController {
             return view.safeAreaInsets.top
         }
 
-        var navbarHeight = navigationController?.navigationBar.frame.height ?? 44
+        // The pushed controller is detached during first-frame preparation.
+        // Measure the compact bar using UIKit's current metrics.
+        let width = view.bounds.width
+        var navbarHeight = navigationController?.navigationBar.frame.height ??
+            UINavigationBar().sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         if let topInset = (UIApplication.shared.delegate as? AppDelegate)?.window?.safeAreaInsets.top {
             navbarHeight += topInset
         }
@@ -8848,6 +8897,7 @@ class ChatViewController: MessagesViewController {
 
     @objc
     internal func didBecomeActive() {
+        refreshVisibleUnreadTints()
         self.sendCanonicalGroupChatPresence(.active)
         DispatchQueue.main.async { [weak self] in
             guard let self else {
@@ -8960,6 +9010,9 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func handleApplicationDidEnterBackground() {
+        if isViewLoaded {
+            messagesCollectionView.visibleCells.compactMap { $0 as? MessageContentCell }.forEach { $0.stopUnreadTint() }
+        }
         self.pauseArchiveAutomaticRecovery()
         self.sendCanonicalGroupChatPresence(.inactive)
         self.composerFirstFocusRecoveryState.noteEditingEnded()
@@ -9104,6 +9157,15 @@ class ChatViewController: MessagesViewController {
         return view
     }()
     
+    // Direct presentation from contacts, split restoration and other non-recents routes.
+    private func resolveDefaultChatOpeningIfNeeded() {
+        guard pendingOpenMessageRequest == nil, !pendingForceLatestOpen, archiveWindowIntent == nil,
+              !owner.isEmpty, !jid.isEmpty, let realm = try? WRealm.safe(),
+              let request = LastChatsViewController.initialOpenRequest(owner: owner, jid: jid,
+                conversationType: conversationType, explicitOpenMessageRequest: nil, in: realm) else { return }
+        pendingOpenMessageRequest = request
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         self.configure()
@@ -9247,6 +9309,7 @@ class ChatViewController: MessagesViewController {
             self.isHandlingCancelledInteractiveReappearance = true
             return
         }
+        if datasource.isEmpty { resolveDefaultChatOpeningIfNeeded() }
         self.ensureTimelineStoreSnapshotBindingForCurrentAppearance()
         self.bindChatInputInteractions()
         self.recordChatOpenTimingViewWillAppear()
@@ -9362,7 +9425,8 @@ class ChatViewController: MessagesViewController {
         } else {
             self.refreshNavigationAvatarImage()
         }
-        self.suppressScrollDownButtonVisibilityAfterAppearance()
+        self.refreshUnreadViewportControls()
+        self.refreshVisibleUnreadTints()
         self.recordChatOpenTimingViewDidAppear()
         AccountManager.shared.find(for: self.owner)?
             .requestForegroundConnectionRecovery(trigger: .uiActionOpen)
@@ -9539,8 +9603,6 @@ class ChatViewController: MessagesViewController {
         self.visibleUnreadMentionReconciliationWorkItem = nil
         self.readVisibleStableLayoutRetryWorkItem?.cancel()
         self.readVisibleStableLayoutRetryWorkItem = nil
-        self.scrollDownButtonVisibilitySuppressionWorkItem?.cancel()
-        self.scrollDownButtonVisibilitySuppressionWorkItem = nil
 
         self.refreshChatStateTimer?.invalidate()
         self.refreshChatStateTimer = nil
@@ -9599,8 +9661,7 @@ class ChatViewController: MessagesViewController {
             anchorTimeouts: self.anchorTransactionTimeoutWorkItems.count,
             searchWorkItems: self.searchSessionDebounceWorkItem == nil ? 0 : 1,
             retryWorkItems: [
-                self.visibleUnreadMentionReconciliationWorkItem,
-                self.scrollDownButtonVisibilitySuppressionWorkItem
+                self.visibleUnreadMentionReconciliationWorkItem
             ].compactMap { $0 }.count,
             remoteDispatchers: 0,
             activeRemoteQueries: 0,
@@ -9960,6 +10021,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         self.isStackedNavigationPresentationPreparationCancelled = false
         self.isPreparingStackedNavigationPresentation = true
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = true
+        self.resolveDefaultChatOpeningIfNeeded()
         self.prepareArchiveEngineRequestBeforeLoadingViewIfNeeded()
         self.loadViewIfNeeded()
 
@@ -10005,6 +10067,14 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
     }
 
     internal func finishOrdinaryStackedPreparationIfReady(allowsUnavailableFrame: Bool = false) {
+        if isPreparingStackedNavigationPresentation, !isStackedNavigationPresentationPreparationCancelled,
+           let context = initialTargetFirstFrameContext, context.request == pendingOpenMessageRequest,
+           shouldPresentArchiveOpeningSkeleton, hasPreparedOpeningSkeleton {
+            // Release the push once. The request still owns the atomic content transaction.
+            isPreparingStackedNavigationPresentation = false
+            _ = context.finishPreparationIfNeeded()
+            return
+        }
         guard self.isPreparingStackedNavigationPresentation,
               !self.isStackedNavigationPresentationPreparationCancelled,
               let preparation = self.ordinaryStackedFirstFramePreparation,
@@ -10066,6 +10136,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         // the successful anchor terminal and navigation release.
         self.initialTargetFirstFrameContext = nil
         self.isPreparingStackedNavigationPresentation = false
+        refreshUnreadViewportControls()
         let deferredPostProtectionDrain =
             self.deferUntilNavigationTransitionCompletesIfNeeded { [weak self] in
                 self?.drainTimelinePresentationLanesAfterAnchorTerminal()

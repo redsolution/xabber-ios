@@ -8,6 +8,22 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
     private let conversationType =
         ClientSynchronizationManager.ConversationType.regular
 
+    @MainActor
+    func testFirstUnreadUsesVisibleTopAndClampsShortTail() {
+        let controller = ChatViewController()
+        controller.owner = owner
+        controller.jid = jid
+        controller.conversationType = conversationType
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "uid:β")
+        let plan = ChatInitialTargetFirstFramePolicy.plan(request: request, owner: owner, jid: jid,
+            conversationType: conversationType, resolvedTargetPrimary: "first", viewportHeight: 800, targetHeight: 120)
+        XCTAssertEqual(plan.restoreAnchor?.viewportRelativeMinY, 0)
+        if let anchor = plan.restoreAnchor {
+            XCTAssertEqual(ChatViewportTransactionTargetPolicy.targetContentOffsetY(anchor: anchor,
+                resolvedAnchorMinY: 620, minimumContentOffsetY: -80, maximumContentOffsetY: 180), 180)
+        }
+    }
+
     func testMappedTargetProducesCenteredAtomicAnchor() {
         let request = makeRequest(archivedID: "200")
 
@@ -874,9 +890,17 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
         chat.isInitialArchiveLoaded = true
         chat.archiveSyncHead = .init(stanzaID: newest.archivedId, messageID: newest.messageId,
             awaitsFirstPage: false)
+        let segment = try XCTUnwrap(ArchiveCoverageSegment(
+            orderedArchiveIDs: rows.compactMap { ArchiveCursor(rawValue: $0.mamArchiveId) },
+            reachesArchiveStart: true, reachesLiveEdge: true, fingerprint: "session:1", isVerified: true))
         try realm.write {
             realm.add(rows)
             realm.add(chat)
+            let key = ArchiveConversationKey(owner: accountOwner, jid: jid, conversationType: conversationType)
+            let storage = ConversationArchiveCoverageStorageItem.ensure(key: key, in: realm)
+            storage.archiveFreshnessFingerprint = segment.fingerprint
+            storage.coverageGeneration = 1
+            storage.segments = [segment]
         }
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
 
@@ -1890,9 +1914,9 @@ final class ChatInitialTargetFirstFrameTests: XCTestCase {
             if let section = controller.datasourceSnapshot.primaryIndex[rows[101].primary],
                let attributes = controller.messagesCollectionView.layoutAttributesForItem(at: .init(item: 0, section: section)) {
                 let collection = controller.messagesCollectionView
-                let expected = ChatAnchorContentOffsetPolicy.centeredOffsetY(targetMidY: attributes.frame.midY,
-                    viewportHeight: collection.bounds.height, contentHeight: collection.contentSize.height,
-                    adjustedContentInsets: collection.adjustedContentInset)
+                let expected = max(-collection.adjustedContentInset.top, min(
+                    attributes.frame.minY - collection.adjustedContentInset.top,
+                    collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom))
                 XCTAssertEqual(collection.contentOffset.y, expected, accuracy: 1)
             } else {
                 XCTFail("Winning first unread target must have actual committed layout")

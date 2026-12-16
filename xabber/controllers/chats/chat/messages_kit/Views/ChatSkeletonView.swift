@@ -236,17 +236,26 @@ final class ChatSkeletonView: UIView {
 struct ChatSkeletonComposition {
     let local: [ChatSkeletonRow]
     let rows: [ChatSkeletonRow]
+    let bottom: CGFloat
 
     init(local: [ChatSkeletonRow], context: ChatDatasourceMappingContext,
-         height: CGFloat, section: UIEdgeInsets) {
+         height: CGFloat, section: UIEdgeInsets, targetIndex: Int? = nil,
+         alignment: ChatOpeningAlignmentPolicy = .bottom) {
         self.local = local
+        if let index = targetIndex, local.indices.contains(index), alignment != .bottom {
+            let below = local[index...].reduce(CGFloat.zero) { $0 + $1.height + section.vertical }
+            let targetY = alignment.relativeY(height: height, targetHeight: local[index].height, insets: .zero)
+            bottom = max(height, targetY + below - section.top)
+        } else {
+            bottom = height
+        }
         let occupied = local.reduce(CGFloat.zero) { $0 + $1.height + section.vertical }
-        guard occupied < height else {
+        guard occupied < bottom else {
             rows = local
             return
         }
         let oldest = local.first { $0.kind != .service }
-        let older = ChatSkeletonRow.sample(context: context, height: height - occupied,
+        let older = ChatSkeletonRow.sample(context: context, height: bottom - occupied,
                                            section: section, before: oldest?.side)
         rows = older + local
     }
@@ -268,7 +277,13 @@ struct ChatSkeletonRow {
     let avatarPosition: AvatarPosition
 
     static func local(_ mapped: ChatDatasourceMappingResult) -> [Self] {
-        mapped.datasource.compactMap { item in
+        localWindow(mapped, target: nil).rows
+    }
+
+    static func localWindow(_ mapped: ChatDatasourceMappingResult, target: String?) -> (rows: [Self], index: Int?) {
+        var index: Int?
+        var count = 0
+        let rows: [Self] = mapped.datasource.compactMap { item in
             guard let layout = mapped.layoutSnapshot.layout(forPrimary: item.primary) else { return nil }
             let kind: Kind
             var size = layout.messageContainerSize
@@ -285,12 +300,15 @@ struct ChatSkeletonRow {
                 kind = .sticker(image: CGRect(origin: CGPoint(x: x, y: 0), size: image))
             case .attributedText, .emoji: kind = .bubble
             }
+            if target == item.primary { index = count }
+            count += 1
             return Self(kind: kind, height: layout.cellSize.height, containerSize: size,
                         margin: layout.messageContainerMargin, side: layout.side, tail: layout.tail,
                         radius: layout.cornerRadius, image: layout.isImageMessage,
                         avatarWidth: layout.avatarSize.width, showsAvatar: item.withAvatar,
                         avatarPosition: layout.avatarPosition)
         }
+        return (rows, index)
     }
 
     /// The sample describes runs of messages, never text or fake datasource records.
@@ -335,12 +353,16 @@ struct ChatSkeletonRow {
         return rows.reversed()
     }
 
-    static func shapes(rows: [Self], size: CGSize, section: UIEdgeInsets) -> [ChatSkeletonView.Shape] {
-        var bottom = size.height
+    static func shapes(rows: [Self], size: CGSize, section: UIEdgeInsets, alignedBottom: CGFloat? = nil) -> [ChatSkeletonView.Shape] {
+        var bottom = alignedBottom ?? size.height
         var result: [ChatSkeletonView.Shape] = []
         for row in rows.reversed() where bottom > 0 {
             let width = size.width - section.horizontal
             bottom -= row.height + section.bottom
+            if bottom >= size.height {
+                bottom -= section.top
+                continue
+            }
             let cell = CGSize(width: width, height: row.height)
             let frame = ChatMessageBubbleGeometry.containerFrame(width: width, size: row.containerSize,
                 margin: row.margin, side: row.side, avatarWidth: row.avatarWidth)

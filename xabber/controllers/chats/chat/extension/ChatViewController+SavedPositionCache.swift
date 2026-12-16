@@ -213,13 +213,17 @@ extension ChatViewController {
                     return
                 }
                 recordSavedCacheStage(10, conversation: diagnosticConversation, context: diagnosticContext)
+                guard self.missingOpeningContext(mapped, primary: window.anchorPrimary, alignment: .center,
+                    reachesStart: window.segment?.reachesArchiveStart == true,
+                    reachesEnd: window.segment?.reachesLiveEdge == true) == nil else { return }
                 let plan = ChatInitialTargetFirstFramePolicy.plan(request: request,
                     owner: self.owner, jid: self.jid, conversationType: self.conversationType,
                     resolvedTargetPrimary: mapped.datasource.contains(where: {
                         $0.primary == window.anchorPrimary && !$0.isFakeMessage
                     }) ? window.anchorPrimary : nil,
                     viewportHeight: self.messagesCollectionView.bounds.height,
-                    targetHeight: mapped.layoutSnapshot.layout(forPrimary: window.anchorPrimary)?.cellSize.height)
+                    targetHeight: mapped.layoutSnapshot.layout(forPrimary: window.anchorPrimary)?.cellSize.height,
+                    insets: self.skeletonViewportInsets)
                 guard plan.canCompletePreparation, let anchor = plan.restoreAnchor else {
                     recordSavedCacheStage(12, rejectionMask: 1,
                         conversation: diagnosticConversation, context: diagnosticContext)

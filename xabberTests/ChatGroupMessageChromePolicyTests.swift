@@ -73,6 +73,25 @@ final class ChatGroupMessageChromePolicyTests: XCTestCase {
         }
     }
 
+    func testOpeningSkeletonAlignsMeasuredUnreadAndExactAnchors() throws {
+        let controller = makeController()
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 360)
+        let items = (0..<20).map { makeMessage(primary: "a" + String($0), userId: "a",
+            nickname: "A", timestamp: TimeInterval(100 + $0)) }
+        let local = ChatSkeletonRow.local(controller.mapDataset(dataset: items, context: context))
+        let index = 4
+        let below = local[index...].reduce(CGFloat.zero) { $0 + $1.height }
+        let top = ChatSkeletonComposition(local: local, context: context, height: 360,
+            section: .zero, targetIndex: index, alignment: .top)
+        XCTAssertEqual(top.bottom - below, 0, accuracy: 0.5)
+        let centered = ChatSkeletonComposition(local: local, context: context, height: 360,
+            section: .zero, targetIndex: index, alignment: .center)
+        XCTAssertEqual(centered.bottom - below + local[index].height / 2, 180, accuracy: 0.5)
+        let short = ChatSkeletonComposition(local: local, context: context, height: 360,
+            section: .zero, targetIndex: local.count - 1, alignment: .top)
+        XCTAssertEqual(short.bottom, 360)
+    }
+
     func testShortHistoryAddsStableOlderRunsWithoutMovingMeasuredShapes() throws {
         let controller = makeController()
         let items = [

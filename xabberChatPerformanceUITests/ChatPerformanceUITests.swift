@@ -633,7 +633,7 @@ final class ChatPerformanceUITests: XCTestCase {
             phase: "content",
             target: "anchor",
             initialSkeleton: 0,
-            realRows: 80,
+            realRows: 60,
             datasourceApplies: 1,
             seededMessages: 320,
             seededDurable: true
@@ -649,8 +649,9 @@ final class ChatPerformanceUITests: XCTestCase {
         XCTAssertEqual(metrics["cursor"], "none")
         XCTAssertEqual(intMetric("postCommitOffsets", in: metrics), 0)
         XCTAssertEqual(metrics["bottomMilli"], "-")
-        XCTAssertLessThanOrEqual(intMetric("anchorMilli", in: metrics), 1_000)
-        assertLocalRouteProductionProof(metrics)
+        XCTAssertLessThanOrEqual(intMetric("anchorMilli", in: metrics), 1_000,
+            "The live first unread row must align with the visible top without a second scroll")
+        assertLocalArchiveCommit(metrics)
     }
 
     func testChatOpenN08SavedPositionLocalVideoRoute() {
@@ -663,7 +664,7 @@ final class ChatPerformanceUITests: XCTestCase {
             phase: "content",
             target: "anchor",
             initialSkeleton: 0,
-            realRows: 80,
+            realRows: 61,
             datasourceApplies: 1,
             seededMessages: 320,
             seededDurable: true
@@ -680,7 +681,7 @@ final class ChatPerformanceUITests: XCTestCase {
         XCTAssertEqual(intMetric("postCommitOffsets", in: metrics), 0)
         XCTAssertEqual(metrics["bottomMilli"], "-")
         XCTAssertLessThanOrEqual(intMetric("anchorMilli", in: metrics), 1_000)
-        assertLocalRouteProductionProof(metrics)
+        assertLocalArchiveCommit(metrics)
     }
 
     func testChatOpenG02LatestWithUnrelatedOlderGapVideoRoute() {
@@ -992,7 +993,7 @@ final class ChatPerformanceUITests: XCTestCase {
             phase: "content",
             target: "anchor",
             initialSkeleton: 0,
-            realRows: 80,
+            realRows: 60,
             datasourceApplies: 1,
             seededMessages: 320,
             seededDurable: true,
@@ -1034,13 +1035,14 @@ final class ChatPerformanceUITests: XCTestCase {
         XCTAssertEqual(metrics["mentionUnreadAtInitialCommit"], "true")
         XCTAssertEqual(metrics["mentionReadAtTerminal"], "false")
         XCTAssertEqual(metrics["bottomMilli"], "-")
-        XCTAssertLessThanOrEqual(intMetric("anchorMilli", in: metrics), 1_000)
+        XCTAssertLessThanOrEqual(intMetric("anchorMilli", in: metrics), 1_000,
+            "The live first unread row must align with the visible top without a second scroll")
         assertRouteHostFields(
             metrics,
             coldPendingBeforeRoot: 0,
             coldConsumesAfterStable: 0
         )
-        assertLocalRouteProductionProof(metrics)
+        assertLocalArchiveCommit(metrics)
     }
 
     func testChatOpenP09NotificationKnownGapTargetVideoRoute() {
@@ -1855,6 +1857,25 @@ final class ChatPerformanceUITests: XCTestCase {
         XCTAssertEqual(intMetric("activeWork", in: metrics), 0)
         XCTAssertEqual(intMetric("transportMainViolations", in: metrics), 0)
         XCTAssertEqual(intMetric("transportUIOffMain", in: metrics), 0)
+    }
+
+    private func assertLocalArchiveCommit(_ metrics: [String: String]) {
+        let operations = storeOperationMetrics("initialStoreOps", in: metrics)
+        // The current archive engine resolves individual stanza identities and
+        // materializes the verified resident window once on the mapping queue.
+        XCTAssertEqual(operations["resident"], 1)
+        XCTAssertLessThanOrEqual(operations["message"] ?? 0, 4)
+        XCTAssertEqual(intMetric("storeQueries", in: metrics), (operations["message"] ?? 0) + 1)
+        XCTAssertLessThanOrEqual(intMetric("mainThreadStoreQueries", in: metrics), operations["message"] ?? 0)
+        XCTAssertEqual(intMetric("fullScans", in: metrics), 0)
+        XCTAssertLessThanOrEqual(intMetric("maxCandidates", in: metrics), 80)
+        XCTAssertEqual(metrics["preparedOnMain"], "false")
+        XCTAssertEqual(metrics["mappedOnMain"], "false")
+        XCTAssertEqual(intMetric("realApplies", in: metrics), 1)
+        XCTAssertEqual(intMetric("layoutCommits", in: metrics), 1)
+        XCTAssertEqual(intMetric("committedRoutes", in: metrics), 1)
+        XCTAssertEqual(metrics["committedTarget"], "anchor")
+        XCTAssertEqual(intMetric("archiveRequests", in: metrics), 0)
     }
 
     private func assertLocalRouteProductionProof(

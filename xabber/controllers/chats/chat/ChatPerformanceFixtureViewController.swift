@@ -223,7 +223,45 @@ final class ChatPerformanceVideoMarkerView: UIView {
     }
 }
 
+/// Only the isolated, in-memory local position scenarios use this endpoint.
+/// Any attempt to resolve or fetch over the wire fails the scenario.
+private actor LocalOpeningFixtureEndpoint: ArchiveTransport, ArchiveConversationAdmissionProviding {
+    let key: ArchiveConversationKey
+    let unexpectedRequest: @Sendable () -> Void
+    init(key: ArchiveConversationKey, unexpectedRequest: @escaping @Sendable () -> Void) {
+        self.key = key
+        self.unexpectedRequest = unexpectedRequest
+    }
+    func connectionDidBecomeReady(generation: UInt64) {}
+    func connectionDidDisconnect() {}
+    func admit(_ conversation: ArchiveConversationKey, connectionGeneration: UInt64) throws -> ArchiveConversationAdmissionResult {
+        guard conversation == key, key.owner.hasSuffix("@invalid"), connectionGeneration == 1 else {
+            throw ArchiveConversationAdmissionError.ownerMismatch
+        }
+        return key.conversationType == .group ? .admitted : .notRequired
+    }
+    func request(_ request: ArchiveTransportRequest, priority: ArchiveIntentPriority) throws -> ArchiveTransportReceipt {
+        unexpectedRequest()
+        throw ArchiveTransportError.protocolViolation
+    }
+    func resolveStanzaReference(_ request: ArchiveStanzaReferenceResolutionRequest,
+                                priority: ArchiveIntentPriority) throws -> ArchiveCursor? {
+        unexpectedRequest()
+        throw ArchiveTransportError.protocolViolation
+    }
+    func promote(descriptor: ArchiveIntentDescriptor, connectionGeneration: UInt64, to priority: ArchiveIntentPriority) {}
+    func searchPage(_ request: ArchiveSearchTransportRequest, priority: ArchiveIntentPriority) throws -> ArchiveSearchTransportReceipt {
+        unexpectedRequest()
+        throw ArchiveTransportError.protocolViolation
+    }
+}
+
 final class ChatPerformanceFixtureViewController: ChatViewController {
+    private var localOpeningAccount: Account?
+    private var localOpeningRequest: ChatOpenMessageRequest?
+    private var winningMappingOnMain: Bool?
+    private var initialStoreSnapshot: ChatTimelineStoreDiagnosticsSnapshot?
+
     private struct OpenScenarioSkeletonPresentationSnapshot: Equatable {
         let datasourceGeneration: Int
         let viewport: CGRect
@@ -950,6 +988,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         dispatchPrecondition(condition: .onQueue(.main))
         guard !openScenarioTerminalTeardownCompleted else { return }
         openScenarioTerminalTeardownCompleted = true
+        if let localOpeningAccount {
+            AccountManager.shared.users.removeAll { $0 === localOpeningAccount }
+            self.localOpeningAccount = nil
+        }
         openScenarioLifecycleGeneration &+= 1
 
         // Close DEBUG observation before invalidating coordinator work.
@@ -1371,7 +1413,13 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                     .joined(separator: " ")
             )
             self.openScenarioRouteMeasurementHasStarted = true
-            self.loadInitialDatasource(performPendingOpenMessageRequest: false)
+            self.localOpeningRequest = self.pendingOpenMessageRequest ?? self.archiveWindowTargetOpenRequest
+            if self.localOpeningAccount != nil, self.chatOpenPerformanceTraceContext == nil {
+                // Exercise the real navigation preparation and its first-frame owner.
+                self.prepareForStackedNavigationPresentation(targetBounds: self.view.bounds)
+            } else {
+                self.loadInitialDatasource(performPendingOpenMessageRequest: false)
+            }
             if plan.requiresRemoteInjection {
                 self.startArchiveEnginePresentationIfNeeded()
             }
@@ -1435,6 +1483,9 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         // Later paging/store applies and late callbacks from replaced sessions
         // cannot mutate the initial-frame receipt.
         performanceFixtureWinningArchiveUIKitApplyHandler = nil
+        winningMappingOnMain = receipt.mappingOnMain
+        initialStoreSnapshot = timelineSession?.routeStoreDiagnosticsSnapshot.routeDelta(
+            since: openScenarioRouteStoreDiagnosticsBaseline)
         openScenarioViewportDiagnostics = receipt.viewportDiagnostics
         openScenarioProductionVisualCommitCount = 1
         switch receipt.viewportDiagnostics.anchorStrategy {
@@ -1564,7 +1615,15 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             ordinals = Array(0..<plan.initialLocalMessageCount)
         }
         let messages = ordinals.map(makeOpenScenarioMessage)
-        let coverageFingerprint = "fixture:\(plan.scenario.rawValue)"
+        let localAnchor = plan.scenario == .unreadBoundaryLocal || plan.scenario == .savedPositionLocal ||
+            plan.scenario == .lastChatsSeededMentionExact
+        let coverageFingerprint = localAnchor ? "session:1" : "fixture:\(plan.scenario.rawValue)"
+        if localAnchor {
+            for (index, message) in messages.enumerated() {
+                message.mamArchiveId = "fixture-mam-\(index)"
+                message.historyPositionOrdinal = Int64(index + 1)
+            }
+        }
         let coverageRanges: [(oldest: Int, newest: Int, start: Bool, live: Bool)]
         if plan.startsWithoutDurableReadiness || messages.isEmpty {
             coverageRanges = []
@@ -1577,6 +1636,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             coverageRanges = [(0, ordinals.last ?? 0, true, true)]
         }
         let coverageSegments: [ArchiveCoverageSegment] = coverageRanges.compactMap { range in
+            if localAnchor {
+                return ArchiveCoverageSegment(orderedArchiveIDs: messages.compactMap {
+                    ArchiveCursor(rawValue: $0.mamArchiveId)
+                }, reachesArchiveStart: true, reachesLiveEdge: true,
+                   fingerprint: coverageFingerprint, isVerified: true)
+            }
             guard let oldest = ArchiveCursor(rawValue: openArchiveId(range.oldest)),
                   let newest = ArchiveCursor(rawValue: openArchiveId(range.newest)) else {
                 return nil
@@ -1901,6 +1966,20 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 notification.linkedAt = openDate(targetOrdinal)
                 realm.add(notification, update: .modified)
             }
+        }
+
+        if localAnchor, ProcessInfo.processInfo.environment["XABBER_CHAT_PERFORMANCE_UI_TEST"] == "1",
+           AccountManager.shared.find(for: owner) == nil {
+            let account = Account(jid: owner, queue: DispatchQueue(label: "chat.ui.local-archive"))
+            let endpoint = LocalOpeningFixtureEndpoint(key: archiveEngineConversationKey) { [weak self] in
+                DispatchQueue.main.async { self?.openScenarioArchiveRequestCount += 1 }
+            }
+            let engine = AccountArchiveEngine(owner: owner, repository: RealmArchiveCoverageRepository(),
+                transport: endpoint, admissionProvider: endpoint)
+            account.archiveEngine = engine
+            localOpeningAccount = account
+            AccountManager.shared.users.append(account)
+            Task { await engine.connectionDidBecomeReady(generation: 1) }
         }
 
         switch plan.scenario {
@@ -2995,6 +3074,24 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             bottomDistanceMilliPoints = nil
         }
         let viewportDiagnostics = openScenarioViewportDiagnostics
+        // A self-consistent centered transaction would otherwise report zero
+        // error. Independently sample the actual visible edge for unread routes.
+        var measuredAnchorError = viewportDiagnostics?.anchorError
+        if phase == .content, plan.scenario == .unreadBoundaryLocal || plan.scenario == .lastChatsSeededMentionExact {
+            let ordinal = plan.scenario == .unreadBoundaryLocal ? plan.expectedTargetOrdinal : plan.p14UnreadTargetOrdinal
+            if let ordinal, let section = datasourceSnapshot.primaryIndex[openPrimary(ordinal)],
+               let frame = messagesCollectionView.layoutAttributesForItem(at: .init(item: 0, section: section))?.frame {
+                let top = messagesCollectionView.contentOffset.y + messagesCollectionView.adjustedContentInset.top
+                measuredAnchorError = max(abs(measuredAnchorError ?? 0), abs(frame.minY - top))
+                if abs(frame.minY - top) > 1 {
+                    NSLog("CHAT_OPEN_FIXTURE_EDGE row=%f inset=%f header=%f safe=%f",
+                        frame.minY - messagesCollectionView.contentOffset.y,
+                        messagesCollectionView.adjustedContentInset.top, skeletonViewportInsets.top, view.safeAreaInsets.top)
+                }
+            } else {
+                measuredAnchorError = nil
+            }
+        }
         // Sample the same route recorder at terminal publication as well as
         // at commit. A late target lookup, observer refresh or main-thread
         // provider call must invalidate the final proof instead of being
@@ -3012,7 +3109,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let terminalGapRequestCount = openScenarioGapRequestCount
         let initialArchiveRequestCount = 0
         let initialGapRequestCount = 0
-        let capturedInitialRouteDiagnostics: ChatTimelineStoreDiagnosticsSnapshot? = nil
+        let capturedInitialRouteDiagnostics = initialStoreSnapshot
         let causalInitialStoreOperationSummary =
             ChatOpenRealPipelineFixtureStoreOperationSummary(
                 operationCounts:
@@ -3089,12 +3186,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 openScenarioOffsetMutationEvidence.postCommitMutationCount,
             correctionCount: viewportDiagnostics?.nextRunLoopCorrectionCount ?? 0,
             bottomDistanceMilliPoints: bottomDistanceMilliPoints,
-            anchorErrorMilliPoints: viewportDiagnostics?.anchorError.map {
+            anchorErrorMilliPoints: measuredAnchorError.map {
                 Int((abs($0) * 1_000).rounded())
             },
-            requestSource: nil,
-            requestHighlight: false,
-            requestMarkReadOnVisible: nil,
+            requestSource: localOpeningRequest?.source,
+            requestHighlight: localOpeningRequest?.highlight ?? false,
+            requestMarkReadOnVisible: localOpeningRequest?.markReadOnVisible,
             resolvedTargetOrdinal: openScenarioResolvedTargetOrdinal,
             targetMatchCount: openScenarioTargetMatchCount,
             latestVisualCommitCount: openScenarioLatestVisualCommitCount,
@@ -3179,12 +3276,12 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 routeDiagnostics?.observation.catchUpMutationCount ?? -1,
             observerPendingWorkCount:
                 routeDiagnostics?.observation.pendingWorkCount ?? -1,
-            preparedOnMainThread: true,
-            mappedOnMainThread: true,
-            realDatasourceApplyCount: 0,
-            atomicLayoutCommitCount: 0,
+            preparedOnMainThread: winningMappingOnMain ?? true,
+            mappedOnMainThread: winningMappingOnMain ?? true,
+            realDatasourceApplyCount: realRows > 0 ? operationSnapshot[.datasourceApplies] : 0,
+            atomicLayoutCommitCount: openScenarioViewportDiagnostics == nil ? 0 : openScenarioProductionVisualCommitCount,
             committedRouteCount: openScenarioProductionVisualCommitCount,
-            committedTargetKind: nil,
+            committedTargetKind: openScenarioTargetMatchCount == 1 ? .anchor : nil,
             productionBootstrapLeaseStartCount: 0,
             productionBootstrapLeaseJoinCount: 0,
             productionBootstrapActiveLeaseCount: 0,

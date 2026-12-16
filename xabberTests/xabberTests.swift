@@ -21939,10 +21939,10 @@ final class ChatOpenMessageRequestHandlingPolicyTests: XCTestCase {
         XCTAssertTrue(ChatOpenMessageRequestHandlingPolicy.shouldRestoreSavedFirstFramePosition())
     }
 
-    func testScrollDownUnreadBoundaryTargetIsNormalizedToLatest() {
+    func testScrollDownUnreadBoundaryIsPreserved() {
         XCTAssertEqual(
             ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(.unreadBoundary("300")),
-            .latest
+            .unreadBoundary("300")
         )
         XCTAssertEqual(
             ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(.latest),
@@ -37113,15 +37113,15 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         )
     }
 
-    func testVisibilityPolicyShowsOnlyBeyondFortyFourWhenNotNearBottomOrSearch() {
-        XCTAssertFalse(
+    func testVisibilityPolicyWorksAtTopWhenNotNearBottomOrSearch() {
+        XCTAssertTrue(
             ChatScrollDownButtonVisibilityPolicy.shouldShow(
                 contentOffsetY: 43.99,
                 isNearBottom: false,
                 isSearchMode: false
             )
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             ChatScrollDownButtonVisibilityPolicy.shouldShow(
                 contentOffsetY: 44,
                 isNearBottom: false,
@@ -37163,7 +37163,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         XCTAssertEqual(target, .unreadBoundary("300"))
     }
 
-    func testEffectiveTargetSuppressesUnreadBoundaryWhileMessageAnchorsAreDisabled() {
+    func testEffectiveTargetPreservesServerUnreadBoundary() {
         let target = ChatScrollDownTargetPolicy.target(
             chat: chatState(syncUnreadAfterId: "300"),
             visibleMessages: [
@@ -37173,7 +37173,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         )
 
         XCTAssertEqual(target, .unreadBoundary("300"))
-        XCTAssertEqual(ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(target), .latest)
+        XCTAssertEqual(ChatOpenMessageRequestHandlingPolicy.effectiveScrollDownTarget(target), .unreadBoundary("300"))
     }
 
     func testTargetPolicyFallsBackToLatestWhenBoundaryIsOlderOrEqualToVisibleRealMessage() {
@@ -37187,7 +37187,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         XCTAssertEqual(
             ChatScrollDownTargetPolicy.target(
                 chat: chatState(syncUnreadAfterId: "300"),
-                visibleMessages: [visibleMessage(archivedId: "301")]
+                visibleMessages: [visibleMessage(archivedId: "301")], firstUnreadIsAtOrAboveViewport: true
             ),
             .latest
         )
@@ -37217,7 +37217,7 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
     }
 
     func testTargetPolicyFallsBackToLatestForInvalidBoundary() {
-        let invalidBoundaries: [String?] = [nil, "", "   ", "abc", "0", "-1"]
+        let invalidBoundaries: [String?] = [nil, "", "   "]
 
         for boundary in invalidBoundaries {
             XCTAssertEqual(
@@ -37231,13 +37231,13 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         }
     }
 
-    func testTargetPolicyFallsBackToLastReadIdWhenSyncUnreadAfterIdIsMissing() {
+    func testTargetPolicyRejectsLastReadIdWhenSyncUnreadAfterIdIsMissing() {
         let target = ChatScrollDownTargetPolicy.target(
             chat: chatState(syncUnreadAfterId: nil, lastReadId: "300"),
             visibleMessages: [visibleMessage(archivedId: "100")]
         )
 
-        XCTAssertEqual(target, .unreadBoundary("300"))
+        XCTAssertEqual(target, .latest)
     }
 
     func testTargetPolicyIgnoresFakeAndNonMessageVisibleRows() {
@@ -37287,13 +37287,13 @@ final class ChatScrollDownButtonPolicyTests: XCTestCase {
         )
     }
 
-    func testTargetPolicyFallsBackToLatestWhenVisibleRealMessageHasNonNumericArchiveId() {
+    func testOpaqueIDsDoNotImplyOrder() {
         let target = ChatScrollDownTargetPolicy.target(
             chat: chatState(syncUnreadAfterId: "300"),
             visibleMessages: [visibleMessage(archivedId: "not-a-number")]
         )
 
-        XCTAssertEqual(target, .latest)
+        XCTAssertEqual(target, .unreadBoundary("300"))
     }
 
     func testLayoutPolicyAlignsScrollButtonWithSendButtonAndTracksMovement() throws {
@@ -39544,24 +39544,12 @@ final class ChatUnreadMentionsTests: XCTestCase {
         XCTAssertFalse(controller.scrollDownButton.isUserInteractionEnabled)
     }
 
-    func testScrollDownButtonStartupVisibilityPolicySuppressesForTwoSeconds() {
-        let start = Date(timeIntervalSince1970: 100)
-        let suppressedUntil = start.addingTimeInterval(
-            ChatViewController.ScrollDownButtonStartupVisibilityPolicy.suppressionInterval
-        )
-
-        XCTAssertTrue(
-            ChatViewController.ScrollDownButtonStartupVisibilityPolicy.isSuppressed(
-                now: start.addingTimeInterval(1.99),
-                until: suppressedUntil
-            )
-        )
-        XCTAssertFalse(
-            ChatViewController.ScrollDownButtonStartupVisibilityPolicy.isSuppressed(
-                now: start.addingTimeInterval(2.0),
-                until: suppressedUntil
-            )
-        )
+    func testUnreadRevealStopsAtVisibleTop() {
+        let anchor = ChatViewportAnchor(primary: "first", viewportRelativeMinY: 90)
+        for (bottom, expected) in [(CGFloat(600), CGFloat(310)), (120, 120)] {
+            XCTAssertEqual(ChatViewportTransactionTargetPolicy.targetContentOffsetY(anchor: anchor,
+                resolvedAnchorMinY: 400, minimumContentOffsetY: -90, maximumContentOffsetY: bottom), expected)
+        }
     }
 
     func testChatMentionReadOnVisiblePolicyReturnsMatchingUnreadMentionWhenTargetIsVisible() throws {

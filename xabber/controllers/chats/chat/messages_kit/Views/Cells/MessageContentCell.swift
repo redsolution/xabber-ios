@@ -186,7 +186,41 @@ public class MessageContentCell: MessageCollectionViewCell {
         self.contentView.addGestureRecognizer(panGesture)
     }
 
+    private var unreadTint: UIView?
+    private var unreadPrimary: String?
+
+    func stopUnreadTint() {
+        unreadTint?.layer.removeAllAnimations()
+        unreadTint?.removeFromSuperview()
+        unreadTint = nil
+        unreadPrimary = nil
+    }
+
+    /// The tint is decorative. Its lifetime never advances the read boundary.
+    func showUnreadTint(primary: String, color: UIColor, faded: @escaping (String) -> Void) {
+        guard unreadPrimary != primary else { return }
+        stopUnreadTint()
+        unreadPrimary = primary
+        let tint = UIView(frame: contentView.bounds)
+        tint.isUserInteractionEnabled = false
+        tint.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        tint.backgroundColor = color.withAlphaComponent(0.13)
+        contentView.insertSubview(tint, at: 0)
+        unreadTint = tint
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak tint] in
+            guard let self, let tint, self.unreadTint === tint, self.window != nil,
+                  UIApplication.shared.applicationState == .active else { return }
+            faded(primary)
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25) {
+                tint.alpha = 0
+            } completion: { [weak self] _ in
+                if self?.unreadTint === tint { self?.stopUnreadTint() }
+            }
+        }
+    }
+
     public override func prepareForReuse() {
+        stopUnreadTint()
         super.prepareForReuse()
         accessibilityIdentifier = nil
         isSelectedMessage = false
@@ -232,6 +266,7 @@ public class MessageContentCell: MessageCollectionViewCell {
     }
 
     private func applyBaseContent(with message: MessageType, at indexPath: IndexPath, and messagesCollectionView: MessagesCollectionView) {
+        if unreadPrimary != message.primary { stopUnreadTint() }
         accessibilityIdentifier = "chat.message.\(Data(message.messageId.utf8).base64EncodedString()).\(Data(message.primary.utf8).base64EncodedString())"
         guard let dataSource = messagesCollectionView.messagesDataSource else {
             fatalError(MessageKitError.nilMessagesDataSource)
