@@ -394,6 +394,8 @@ class CloudStorageGalleryViewController: CloudStorageShowFilesViewController {
                         page: page,
                         completion: completion
                     )
+                } else if self.category == .calls {
+                    cancellation = user.cloudStorage.loadCallGallery(completion: completion)
                 } else if let filter = self.category.fileFilter {
                     cancellation = user.cloudStorage.getFilesPage(
                         filter: filter,

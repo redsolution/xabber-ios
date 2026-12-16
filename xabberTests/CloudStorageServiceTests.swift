@@ -98,6 +98,44 @@ final class CloudStorageServiceTests: XCTestCase {
         }
     }
 
+    func testCallGalleryUsesContextThenFindsLegacyRecordingsWithoutCountingOtherAudio() throws {
+        let request = try XCTUnwrap(AlamofireCloudStorageQuotaAPIClient.filesRequest(
+            baseURL: baseURL, token: "token", filter: .calls, page: 2, traceID: "test"))
+        XCTAssertEqual(request.url?.query, "contexts=call&page=2")
+        let all = try XCTUnwrap(AlamofireCloudStorageQuotaAPIClient.filesRequest(
+            baseURL: baseURL, token: "token", filter: .allFiles, page: 1, traceID: "test"))
+        XCTAssertEqual(all.url?.query, "page=1")
+        client.fileResponse = .response(statusCode: 200, value: ["items": [
+            ["id": 1, "context": "call", "size": 20],
+            ["id": 2, "context": "voice", "size": 500],
+            ["id": 3, "context": "file", "media_type": "audio/ogg", "size": "30", "file": "https://storage.example/old.ogg",
+             "metadata": #"{"type":"call-recording","callSid":"old"}"#],
+            ["id": 4, "context": "file", "media_type": "audio/mpeg", "size": 900]
+        ]])
+        var result: Result<CloudStorageListPage, CloudStorageListLoadError>?
+        manager.loadCallGallery { result = $0 }
+        let page = try XCTUnwrap(result).get()
+        XCTAssertEqual(client.fileCalls.map(\.filter), [.calls, .allFiles])
+        XCTAssertEqual(page.items.compactMap { $0["id"] as? Int }, [1, 3])
+        XCTAssertEqual(page.recordingBytes, 50)
+    }
+
+    func testCallGalleryPaginatesEachSourceAndDeduplicatesFileIDs() throws {
+        client.fileHandler = { filter, page in
+            let id = filter == .calls ? page : page + 1
+            let row: NSDictionary = ["id": id, "size": 10, "context": filter == .calls ? "call" : "file",
+                "media_type": "audio/ogg", "file": "https://storage.example/record.ogg",
+                "metadata": ["type": "call-recording", "callSid": "old"]]
+            return .response(statusCode: 200, value: ["results": [row], "total_pages": 2])
+        }
+        var result: Result<CloudStorageListPage, CloudStorageListLoadError>?
+        manager.loadCallGallery { result = $0 }
+        let page = try XCTUnwrap(result).get()
+        XCTAssertEqual(client.fileCalls.map(\.page), [1, 2, 1, 2])
+        XCTAssertEqual(page.totalObjects, 3)
+        XCTAssertEqual(page.recordingBytes, 30)
+    }
+
     func testCallsAndVoiceUseIndependentGalleryFilters() {
         var voiceResult: Result<CloudStorageListPage, CloudStorageListLoadError>?
         var callsResult: Result<CloudStorageListPage, CloudStorageListLoadError>?
@@ -108,7 +146,7 @@ final class CloudStorageServiceTests: XCTestCase {
         XCTAssertNotNil(try? voiceResult?.get())
         XCTAssertNotNil(try? callsResult?.get())
         XCTAssertEqual(client.fileCalls.map(\.filter), [.voice, .calls])
-        XCTAssertEqual(client.fileCalls.map(\.filter.rawValue), ["voice", "audio"])
+        XCTAssertEqual(client.fileCalls.map(\.filter.rawValue), ["voice", "call"])
         XCTAssertEqual(client.fileCalls.map(\.page), [1, 2])
     }
 
@@ -400,6 +438,7 @@ private final class CloudStorageServiceFakeAPIClient: CloudStorageQuotaAPIClient
         let percent: Int
     }
 
+    var fileHandler: ((CloudStorageFileFilter, Int) -> CloudStorageQuotaAPIResponse)?
     var fileResponse: CloudStorageQuotaAPIResponse = .response(statusCode: 200, value: ["items": []])
     var avatarResponse: CloudStorageQuotaAPIResponse = .response(statusCode: 200, value: ["items": []])
     var cleanupResponse: CloudStorageQuotaAPIResponse = .response(statusCode: 200, value: ["items": []])
@@ -454,7 +493,7 @@ private final class CloudStorageServiceFakeAPIClient: CloudStorageQuotaAPIClient
 
     func getFiles(baseURL: URL, token: String, filter: CloudStorageFileFilter, page: Int, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) {
         fileCalls.append(.init(baseURL: baseURL, token: token, filter: filter, page: page))
-        completion(fileResponse)
+        completion(fileHandler?(filter, page) ?? fileResponse)
     }
 
     func getAvatars(baseURL: URL, token: String, page: Int, completion: @escaping (CloudStorageQuotaAPIResponse) -> Void) {

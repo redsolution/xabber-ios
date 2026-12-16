@@ -1594,7 +1594,7 @@
           "argumentCount": 0,
           "fallback": "Cloud Storage",
           "formatSignature": [],
-          "line": 464,
+          "line": 489,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -3326,7 +3326,7 @@
           "argumentCount": 0,
           "fallback": "Media Gallery",
           "formatSignature": [],
-          "line": 484,
+          "line": 509,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -13233,7 +13233,7 @@
           "argumentCount": 0,
           "fallback": "Announce recording to the other party",
           "formatSignature": [],
-          "line": 439,
+          "line": 412,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13269,7 +13269,7 @@
           "argumentCount": 0,
           "fallback": "The other person hears a spoken notice once per call when recording starts. If muted, the notice waits until you unmute.",
           "formatSignature": [],
-          "line": 486,
+          "line": 459,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13305,7 +13305,7 @@
           "argumentCount": 0,
           "fallback": "Record all calls automatically",
           "formatSignature": [],
-          "line": 438,
+          "line": 411,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13341,7 +13341,7 @@
           "argumentCount": 0,
           "fallback": "Recording starts when a call connects. Recordings are saved on this device and uploaded to your gallery when available. Ask for consent before recording.",
           "formatSignature": [],
-          "line": 485,
+          "line": 458,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13377,7 +13377,7 @@
           "argumentCount": 0,
           "fallback": "Record this call?",
           "formatSignature": [],
-          "line": 475,
+          "line": 448,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13637,7 +13637,7 @@
           "argumentCount": 0,
           "fallback": "Both voices will be saved in Files. The other person will hear a recording notice. Ask for their consent first.",
           "formatSignature": [],
-          "line": 469,
+          "line": 442,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13709,7 +13709,7 @@
           "argumentCount": 0,
           "fallback": "Call recording",
           "formatSignature": [],
-          "line": 380,
+          "line": 353,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13759,7 +13759,7 @@
           "argumentCount": 0,
           "fallback": "Call recording requires a Premium subscription.",
           "formatSignature": [],
-          "line": 313,
+          "line": 285,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13773,7 +13773,7 @@
           "argumentCount": 0,
           "fallback": "Call recording requires a Premium subscription.",
           "formatSignature": [],
-          "line": 448,
+          "line": 421,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13859,7 +13859,7 @@
           "argumentCount": 0,
           "fallback": "Record",
           "formatSignature": [],
-          "line": 402,
+          "line": 375,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -13895,7 +13895,7 @@
           "argumentCount": 0,
           "fallback": "You are responsible for following local laws on call recording.",
           "formatSignature": [],
-          "line": 481,
+          "line": 454,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -14003,7 +14003,7 @@
           "argumentCount": 0,
           "fallback": "Both voices will be saved in Files. No announcement will be played. Ask for consent before recording.",
           "formatSignature": [],
-          "line": 470,
+          "line": 443,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -14089,7 +14089,7 @@
           "argumentCount": 0,
           "fallback": "Start recording",
           "formatSignature": [],
-          "line": 406,
+          "line": 379,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -31085,7 +31085,7 @@
           "argumentCount": 0,
           "fallback": "File",
           "formatSignature": [],
-          "line": 690,
+          "line": 692,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -31099,7 +31099,7 @@
           "argumentCount": 0,
           "fallback": "File",
           "formatSignature": [],
-          "line": 618,
+          "line": 624,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageShowFilesViewController.swift",
           "surfaces": [
@@ -31243,7 +31243,7 @@
           "argumentCount": 0,
           "fallback": "Couldn't load Cloud Storage. Tap to retry.",
           "formatSignature": [],
-          "line": 589,
+          "line": 591,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -31459,7 +31459,7 @@
           "argumentCount": 0,
           "fallback": "Select files",
           "formatSignature": [],
-          "line": 892,
+          "line": 894,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -31561,7 +31561,7 @@
           "argumentCount": 0,
           "fallback": "Free up space",
           "formatSignature": [],
-          "line": 493,
+          "line": 518,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -31809,7 +31809,7 @@
           "argumentCount": 0,
           "fallback": "Cloud Storage is unavailable.",
           "formatSignature": [],
-          "line": 715,
+          "line": 742,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -31823,7 +31823,7 @@
           "argumentCount": 0,
           "fallback": "Cloud Storage is unavailable.",
           "formatSignature": [],
-          "line": 718,
+          "line": 745,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageViewController.swift",
           "surfaces": [
@@ -31837,7 +31837,7 @@
           "argumentCount": 0,
           "fallback": "Cloud Storage is unavailable.",
           "formatSignature": [],
-          "line": 293,
+          "line": 297,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/QuotaInfoCell.swift",
           "surfaces": [
@@ -31887,7 +31887,7 @@
           "argumentCount": 0,
           "fallback": "Audio message",
           "formatSignature": [],
-          "line": 654,
+          "line": 656,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -32552,7 +32552,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 912,
+          "line": 914,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/info_screens/account_info/quota/CloudStorageGalleryViewController.swift",
           "surfaces": [
@@ -65455,7 +65455,7 @@
           "argumentCount": 0,
           "fallback": "Choose preferred push content. Full can include the message; partial loads it when needed.",
           "formatSignature": [],
-          "line": 185,
+          "line": 156,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -65491,7 +65491,7 @@
           "argumentCount": 0,
           "fallback": "Full",
           "formatSignature": [],
-          "line": 188,
+          "line": 159,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -65527,7 +65527,7 @@
           "argumentCount": 0,
           "fallback": "Partial",
           "formatSignature": [],
-          "line": 191,
+          "line": 162,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70423,7 +70423,7 @@
           "argumentCount": 0,
           "fallback": "Device metadata",
           "formatSignature": [],
-          "line": 133,
+          "line": 104,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70459,7 +70459,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode",
           "formatSignature": [],
-          "line": 156,
+          "line": 127,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70495,7 +70495,7 @@
           "argumentCount": 0,
           "fallback": "Privacy settings",
           "formatSignature": [],
-          "line": 223,
+          "line": 194,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70531,7 +70531,7 @@
           "argumentCount": 0,
           "fallback": "Send typing notifications",
           "formatSignature": [],
-          "line": 173,
+          "line": 144,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70567,7 +70567,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts",
           "formatSignature": [],
-          "line": 140,
+          "line": 111,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70603,7 +70603,7 @@
           "argumentCount": 0,
           "fallback": "Server Only",
           "formatSignature": [],
-          "line": 148,
+          "line": 119,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70639,7 +70639,7 @@
           "argumentCount": 0,
           "fallback": "Typing Notifications",
           "formatSignature": [],
-          "line": 166,
+          "line": 137,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70675,7 +70675,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode offers maximum privacy by not sharing any device details. Both the server and your contacts will see only anonymized data, even in the context of device management. This setting ensures your device information remains completely private, prioritizing user anonymity over personalized device management.",
           "formatSignature": [],
-          "line": 158,
+          "line": 129,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70711,7 +70711,7 @@
           "argumentCount": 0,
           "fallback": "Incognito Mode text description",
           "formatSignature": [],
-          "line": 135,
+          "line": 106,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70747,7 +70747,7 @@
           "argumentCount": 0,
           "fallback": "Server and Contacts text description",
           "formatSignature": [],
-          "line": 175,
+          "line": 146,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70783,7 +70783,7 @@
           "argumentCount": 0,
           "fallback": "This option shares your device information (type and OS) with both the server and your contacts, allowing users to see which devices are connected to their account. Your contacts will also see information about your device, enhancing the user experience at the cost of some privacy.",
           "formatSignature": [],
-          "line": 142,
+          "line": 113,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70819,7 +70819,7 @@
           "argumentCount": 0,
           "fallback": "typing notifications text description",
           "formatSignature": [],
-          "line": 168,
+          "line": 139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -70855,7 +70855,7 @@
           "argumentCount": 0,
           "fallback": "With this setting, your device information is shared only with the server for device management, ensuring users can manage their connected devices. Contacts, however, will see anonymized data instead, preserving your privacy. This setting provides a balance between functional device management and personal privacy.",
           "formatSignature": [],
-          "line": 150,
+          "line": 121,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -84033,7 +84033,7 @@
           "argumentCount": 0,
           "fallback": "Push notifications",
           "formatSignature": [],
-          "line": 183,
+          "line": 154,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/privacy/PrivacySettingsViewController.swift",
           "surfaces": [
@@ -89924,7 +89924,7 @@
           "argumentCount": 0,
           "fallback": "Bad gateway: server error (502)",
           "formatSignature": [],
-          "line": 3450,
+          "line": 3454,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89960,7 +89960,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be encrypted. Please try again.",
           "formatSignature": [],
-          "line": 3292,
+          "line": 3296,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -89974,7 +89974,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be encrypted. Please try again.",
           "formatSignature": [],
-          "line": 3304,
+          "line": 3308,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90010,7 +90010,7 @@
           "argumentCount": 0,
           "fallback": "File upload failed. Please try again.",
           "formatSignature": [],
-          "line": 3340,
+          "line": 3344,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90024,7 +90024,7 @@
           "argumentCount": 0,
           "fallback": "File upload failed. Please try again.",
           "formatSignature": [],
-          "line": 3393,
+          "line": 3397,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90060,7 +90060,7 @@
           "argumentCount": 0,
           "fallback": "File is too large",
           "formatSignature": [],
-          "line": 3449,
+          "line": 3453,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90096,7 +90096,7 @@
           "argumentCount": 0,
           "fallback": "Incorrect token: unauthorized by server",
           "formatSignature": [],
-          "line": 3447,
+          "line": 3451,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90132,7 +90132,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3266,
+          "line": 3270,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90146,7 +90146,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3316,
+          "line": 3320,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90160,7 +90160,7 @@
           "argumentCount": 0,
           "fallback": "Selected file is unavailable. Please choose it again.",
           "formatSignature": [],
-          "line": 3414,
+          "line": 3418,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90196,7 +90196,7 @@
           "argumentCount": 0,
           "fallback": "Selected file has unsupported media metadata. Please choose it again.",
           "formatSignature": [],
-          "line": 3236,
+          "line": 3240,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90232,7 +90232,7 @@
           "argumentCount": 0,
           "fallback": "No file attached",
           "formatSignature": [],
-          "line": 3446,
+          "line": 3450,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90268,7 +90268,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3184,
+          "line": 3188,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90282,7 +90282,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3228,
+          "line": 3232,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90296,7 +90296,7 @@
           "argumentCount": 0,
           "fallback": "Selected file could not be prepared. Please choose it again.",
           "formatSignature": [],
-          "line": 3419,
+          "line": 3423,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90332,7 +90332,7 @@
           "argumentCount": 0,
           "fallback": "Quota exceeded",
           "formatSignature": [],
-          "line": 3448,
+          "line": 3452,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90368,7 +90368,7 @@
           "argumentCount": 0,
           "fallback": "Server unavailable",
           "formatSignature": [],
-          "line": 3451,
+          "line": 3455,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90404,7 +90404,7 @@
           "argumentCount": 0,
           "fallback": "Upload finished, but the message could not be updated. Please try again.",
           "formatSignature": [],
-          "line": 3381,
+          "line": 3385,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90440,7 +90440,7 @@
           "argumentCount": 0,
           "fallback": "Undefined upload error",
           "formatSignature": [],
-          "line": 3444,
+          "line": 3448,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [
@@ -90454,7 +90454,7 @@
           "argumentCount": 0,
           "fallback": "Undefined upload error",
           "formatSignature": [],
-          "line": 3452,
+          "line": 3456,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/upload/cloud_storage/XabberUploadManager.swift",
           "surfaces": [

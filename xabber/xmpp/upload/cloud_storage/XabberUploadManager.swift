@@ -990,7 +990,8 @@ enum CloudStorageFileFilter: String, CaseIterable {
     case images = "image"
     case videos = "video"
     case voice = "voice"
-    case calls = "audio"
+    case calls = "call"
+    case allFiles = "all"
     case files = "file"
 
     init?(legacyType: MimeIconTypes) {
@@ -1016,7 +1017,7 @@ enum CloudStorageFileFilter: String, CaseIterable {
             return .video
         case .voice, .calls:
             return .audio
-        case .files:
+        case .files, .allFiles:
             return .file
         }
     }
@@ -1689,10 +1690,13 @@ final class AlamofireCloudStorageQuotaAPIClient: CloudStorageQuotaAPIClient {
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return nil
         }
-        components.queryItems = [
-            URLQueryItem(name: "type", value: typeValue),
-            URLQueryItem(name: "page", value: String(page))
-        ]
+        var query = [URLQueryItem(name: "page", value: String(page))]
+        if typeValue == CloudStorageFileFilter.calls.rawValue {
+            query.insert(URLQueryItem(name: "contexts", value: "call"), at: 0)
+        } else if typeValue != CloudStorageFileFilter.allFiles.rawValue {
+            query.insert(URLQueryItem(name: "type", value: typeValue), at: 0)
+        }
+        components.queryItems = query
         guard let requestURL = components.url,
               var request = try? URLRequest(
                 url: requestURL,
@@ -2752,7 +2756,7 @@ class XabberUploadManager: AbstractXMPPManager {
             if page < min(3, list.totalPages) {
                 self.scanRecordings(context, filter: filter, page: page + 1)
             } else if filter == .calls {
-                self.scanRecordings(context, filter: .files, page: 1)
+                self.scanRecordings(context, filter: .allFiles, page: 1)
             } else {
                 self.recordingScan = nil
             }
@@ -2832,7 +2836,7 @@ class XabberUploadManager: AbstractXMPPManager {
                 } else if page < min(3, list.totalPages) {
                     reconcile(filter, page: page + 1)
                 } else if filter == .calls {
-                    reconcile(.files, page: 1)
+                    reconcile(.allFiles, page: 1)
                 } else {
                     requestSlot()
                 }
@@ -4130,6 +4134,53 @@ class XabberUploadManager: AbstractXMPPManager {
             }
             completion(self.listPageResult(from: response, context: context, requestedPage: page))
         }
+    }
+
+    // The stats audio bucket includes voice messages and ordinary attachments.
+    // Use the same deduplicated list for the Calls tile and the gallery.
+    @discardableResult
+    func loadCallGallery(
+        completion: @escaping (Result<CloudStorageListPage, CloudStorageListLoadError>) -> Void
+    ) -> CloudStorageRequestCancelling? {
+        guard let context = currentGalleryRequestContext() else {
+            completion(.failure(.unavailable))
+            return nil
+        }
+        let cancellation = CloudStorageDeferredRequestCancellation()
+        var callPages: Int?
+        CloudStoragePagedLoader().loadAll(fetchPage: { [weak self] index, receive in
+            guard let self, self.currentGalleryRequestContext() == context else {
+                receive(.failure(.staleSelection))
+                return
+            }
+            let legacy = index > (callPages ?? Int.max)
+            let page = legacy ? index - (callPages ?? 0) : index
+            let pending = CloudStorageDeferredRequestCancellation()
+            cancellation.install(pending)
+            pending.install(self.getFilesPage(filter: legacy ? .allFiles : .calls, page: page) { result in
+                receive(result.flatMap { batch in
+                    guard batch.totalPages <= Int.max / 2 else { return .failure(.invalidResponse) }
+                    if callPages == nil { callPages = batch.totalPages }
+                    let items = batch.items.filter { item in
+                        guard item["id"] != nil else { return false }
+                        let kind = item["context"] as? String
+                        if !legacy { return kind == nil || kind == "call" }
+                        guard kind == nil || kind == "file",
+                              (item["media_type"] as? String)?.hasPrefix("audio/") == true else { return false }
+                        return RecordingSignal.galleryItem(item, gallery: context.baseURL) != nil
+                    }
+                    return .success(CloudStorageListPage(items: items, totalObjects: items.count,
+                        objectsPerPage: batch.objectsPerPage,
+                        totalPages: (callPages ?? 1) + (legacy ? batch.totalPages : 1), page: index))
+                })
+            })
+        }, completion: { result in
+            completion(result.map { items in
+                CloudStorageListPage(items: items, totalObjects: items.count,
+                    objectsPerPage: max(1, items.count), totalPages: 1, page: 1)
+            })
+        })
+        return cancellation
     }
 
     @discardableResult
