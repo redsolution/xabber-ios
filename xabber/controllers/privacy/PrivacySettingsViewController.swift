@@ -11,34 +11,6 @@ import UIKit
 
 class PrivacySettingsViewController: SimpleBaseViewController {
     
-    class CheckmarkCell: UITableViewCell {
-        static let cellName: String = "PrivacySettingsViewControllerCheckmarkCell"
-
-        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-            super.init(style: style, reuseIdentifier: reuseIdentifier)
-            selectionStyle = .none
-            textLabel?.font = .preferredFont(forTextStyle: .body)
-            textLabel?.adjustsFontForContentSizeCategory = true
-            textLabel?.numberOfLines = 0
-            textLabel?.isAccessibilityElement = false
-            isAccessibilityElement = true
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        func configure(title: String, key: String, isSelected: Bool) {
-            textLabel?.text = title
-            let configuration = UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
-            imageView?.image = UIImage(systemName: isSelected ? "largecircle.fill.circle" : "circle", withConfiguration: configuration)
-            imageView?.tintColor = isSelected ? .systemTeal : .secondaryLabel
-            imageView?.isAccessibilityElement = false
-            accessoryType = .none
-            accessibilityIdentifier = "privacy.deviceMetadata.\(key)"
-            accessibilityLabel = title
-            accessibilityTraits = isSelected ? [.button, .selected] : [.button]
-        }
-    }
-    
     class BoolCell: UITableViewCell {
         static let cellName: String = "PrivacySettingsViewControllerBoolkCell"
         
@@ -85,9 +57,8 @@ class PrivacySettingsViewController: SimpleBaseViewController {
     let tableView: UITableView = {
         let view = UITableView(frame: .zero, style: .insetGrouped)
         
-        view.register(CheckmarkCell.self, forCellReuseIdentifier: CheckmarkCell.cellName)
         view.register(BoolCell.self, forCellReuseIdentifier: BoolCell.cellName)
-        view.register(PrivacyPushChoiceCell.self, forCellReuseIdentifier: PrivacyPushChoiceCell.reuseIdentifier)
+        view.register(PrivacyChoiceCell.self, forCellReuseIdentifier: PrivacyChoiceCell.reuseIdentifier)
         view.estimatedRowHeight = 44
         
         return view
@@ -257,13 +228,14 @@ extension PrivacySettingsViewController: UITableViewDataSource {
                 cell.accessibilityIdentifier = "privacy.callRecording"
                 return cell
             case .checkobox:
-                guard let cell = tableView.dequeueReusableCell(withIdentifier: CheckmarkCell.cellName, for: indexPath) as? CheckmarkCell else {
+                guard let cell = tableView.dequeueReusableCell(withIdentifier: PrivacyChoiceCell.reuseIdentifier, for: indexPath) as? PrivacyChoiceCell else {
                     fatalError()
                 }
-                cell.configure(title: item.title, key: item.key, isSelected: selectedValue == item.key)
+                cell.configure(title: item.title, isSelected: selectedValue == item.key,
+                               accessibilityIdentifier: "privacy.deviceMetadata.\(item.key)")
                 return cell
             case .payloadChoice:
-                guard let cell = tableView.dequeueReusableCell(withIdentifier: PrivacyPushChoiceCell.reuseIdentifier, for: indexPath) as? PrivacyPushChoiceCell,
+                guard let cell = tableView.dequeueReusableCell(withIdentifier: PrivacyChoiceCell.reuseIdentifier, for: indexPath) as? PrivacyChoiceCell,
                       let mode = PushPayloadMode(rawValue: item.key) else { return UITableViewCell() }
                 cell.configure(title: item.title, isSelected: payloadModeProvider() == mode,
                                accessibilityIdentifier: mode == .full ? "notifications.payloadMode.full" : "notifications.payloadMode.partial")
@@ -317,6 +289,7 @@ extension PrivacySettingsViewController: UITableViewDelegate {
             return
         }
         if item.section == .privacy {
+            tableView.deselectRow(at: indexPath, animated: true)
             self.selectedValue = item.childs[indexPath.row].key
             tableView.reloadSections(IndexSet([indexPath.section]), with: .none)
             SettingManager.shared.saveItem(key: "privacy_level", string: self.selectedValue)
@@ -332,8 +305,8 @@ extension PrivacySettingsViewController: UITableViewDelegate {
 
 
 
-private final class PrivacyPushChoiceCell: UITableViewCell {
-    static let reuseIdentifier = "PrivacyPushChoiceCell"
+private final class PrivacyChoiceCell: UITableViewCell {
+    static let reuseIdentifier = "PrivacyChoiceCell"
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: .default, reuseIdentifier: reuseIdentifier)

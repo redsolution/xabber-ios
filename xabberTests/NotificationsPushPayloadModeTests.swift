@@ -192,7 +192,7 @@ final class PrivacyDeviceMetadataTests: XCTestCase {
     }
 
     @MainActor
-    func testDeviceMetadataChoicesShowLeadingRadioAndAccessibleSelection() throws {
+    func testDeviceMetadataChoicesShowCheckmarkAndAccessibleSelection() throws {
         let controller = makeController()
         controller.selectedValue = SettingManager.PrivacyLevel.serverContacts.rawValue
         controller.tableView.reloadData()
@@ -200,18 +200,14 @@ final class PrivacyDeviceMetadataTests: XCTestCase {
         controller.tableView.layoutIfNeeded()
         let first = try XCTUnwrap(controller.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
         let second = try XCTUnwrap(controller.tableView.cellForRow(at: IndexPath(row: 1, section: 0)))
-        XCTAssertEqual(first.accessoryType, .none)
+        XCTAssertEqual(first.accessoryType, .checkmark)
         XCTAssertEqual(second.accessoryType, .none)
-        XCTAssertNotNil(first.imageView?.image)
-        XCTAssertNotNil(second.imageView?.image)
-        XCTAssertFalse(first.imageView?.image?.isEqual(second.imageView?.image) ?? true)
+        XCTAssertNil(first.imageView?.image)
+        XCTAssertNil(second.imageView?.image)
         XCTAssertTrue(first.accessibilityTraits.contains(.selected))
         XCTAssertFalse(second.accessibilityTraits.contains(.selected))
         XCTAssertTrue(first.isAccessibilityElement)
         XCTAssertEqual(first.accessibilityLabel, controller.datasource[0].childs[0].title)
-        let icon = try XCTUnwrap(first.imageView)
-        let title = try XCTUnwrap(first.textLabel)
-        XCTAssertTrue(icon.frame.maxX < title.frame.minX)
         XCTAssertTrue(first.textLabel?.adjustsFontForContentSizeCategory == true)
         XCTAssertEqual(first.textLabel?.numberOfLines, 0)
         XCTAssertEqual(controller.tableView(controller.tableView, heightForRowAt: IndexPath(row: 0, section: 0)), UITableView.automaticDimension)
@@ -229,6 +225,10 @@ final class PrivacyDeviceMetadataTests: XCTestCase {
         for (row, value) in [(1, SettingManager.PrivacyLevel.server.rawValue), (2, SettingManager.PrivacyLevel.incognito.rawValue), (0, SettingManager.PrivacyLevel.serverContacts.rawValue)] {
             controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: row, section: 0))
             XCTAssertEqual(defaults.string(forKey: "privacy_level"), value)
+            for index in controller.datasource[0].childs.indices {
+                let cell = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: index, section: 0))
+                XCTAssertEqual(cell.accessoryType, index == row ? .checkmark : .none)
+            }
             XCTAssertEqual(controller.tableView(controller.tableView, titleForFooterInSection: 0), controller.datasource[0].childs[row].footerLabel)
         }
     }
