@@ -1596,37 +1596,6 @@ enum ChatWidthTransitionBoundsAdjustmentPolicy {
     }
 }
 
-struct ChatSkeletonDescriptor {
-    let primary: String
-    let messageId: String
-    let text: NSAttributedString
-    let sentDate: Date
-    let outgoing: Bool
-}
-
-enum ChatSkeletonTemplate {
-    private static let wordBank = [
-        "message", "history", "loading", "conversation", "preview", "secure", "contact", "reply"
-    ]
-    private static let wordCounts = [
-        3, 7, 5, 11, 4, 8, 6, 9, 5, 12,
-        4, 7, 10, 6, 8, 3, 11, 5, 9, 7,
-        4, 10, 6, 8, 5, 12, 3, 9, 7, 5
-    ]
-    private static let referenceDate = Date(timeIntervalSince1970: 978_307_200)
-
-    static let descriptors: [ChatSkeletonDescriptor] = wordCounts.enumerated().map { index, count in
-        let words = (0..<count).map { wordBank[(index + $0) % wordBank.count] }
-        return ChatSkeletonDescriptor(
-            primary: "chat-skeleton-\(index)",
-            messageId: "chat-skeleton-message-\(index)",
-            text: NSAttributedString(string: words.joined(separator: " ")),
-            sentDate: referenceDate.addingTimeInterval(TimeInterval(index * 60)),
-            outgoing: index.isMultiple(of: 3)
-        )
-    }
-}
-
 struct ChatDatasourceMappingResult {
     let datasource: [ChatViewController.Datasource]
     let editedMessagePrimariesNeedingLayoutInvalidation: [String]
@@ -1742,7 +1711,6 @@ final class ChatCachedDisplayModel {
         case .attributedText(let text),
                 .system(let text),
                 .initial(let text),
-                .skeleton(let text),
                 .date(let text),
                 .unread(let text):
             return text.string
@@ -1760,7 +1728,6 @@ final class ChatCachedDisplayModel {
         case .attributedText(let text),
                 .system(let text),
                 .initial(let text),
-                .skeleton(let text),
                 .date(let text),
                 .unread(let text):
             guard text.length > 0 else { return nil }
@@ -4017,7 +3984,7 @@ enum ChatBottomAlignmentTargetPolicy {
         }
 
         switch item.kind {
-        case .date(_), .unread(_), .initial(_), .skeleton(_):
+        case .date(_), .unread(_), .initial(_):
             return false
         default:
             return true
@@ -4228,7 +4195,6 @@ struct ChatMessageLayoutSignature: Equatable {
         case call(String)
         case system
         case initial
-        case skeleton
         case date
         case unread
     }
@@ -4305,7 +4271,7 @@ struct ChatMessageLayoutSignature: Equatable {
 
     private static func cellKind(for kind: MessageKind) -> CellKind {
         switch kind {
-        case .attributedText, .emoji, .skeleton:
+        case .attributedText, .emoji:
             return .text
         case .system, .date, .unread, .call:
             return .system
@@ -4330,8 +4296,6 @@ struct ChatMessageLayoutSignature: Equatable {
             return .system
         case .initial:
             return .initial
-        case .skeleton:
-            return .skeleton
         case .date:
             return .date
         case .unread:
@@ -4408,7 +4372,6 @@ enum ChatMessageKindContentSignature: Equatable, CustomStringConvertible {
     case call(primary: String, incoming: Bool, missed: Bool)
     case system(String)
     case initial(String)
-    case skeleton(String)
     case date(String)
     case unread(String)
 
@@ -4426,8 +4389,6 @@ enum ChatMessageKindContentSignature: Equatable, CustomStringConvertible {
             return "system(length:\(text.count))"
         case .initial(let text):
             return "initial(length:\(text.count))"
-        case .skeleton(let text):
-            return "skeleton(length:\(text.count))"
         case .date(let text):
             return "date(length:\(text.count))"
         case .unread(let text):
@@ -4745,8 +4706,6 @@ private final class ChatDiffSignatureBuilder {
             return .system(textString(text))
         case .initial(let text):
             return .initial(textString(text))
-        case .skeleton(let text):
-            return .skeleton(textString(text))
         case .date(let text):
             return .date(textString(text))
         case .unread(let text):
@@ -5197,8 +5156,6 @@ enum ChatObserverModelOnlyAssimilationPolicy {
         case let (.system(lhs), .system(rhs)):
             return lhs.isEqual(to: rhs)
         case let (.initial(lhs), .initial(rhs)):
-            return lhs.isEqual(to: rhs)
-        case let (.skeleton(lhs), .skeleton(rhs)):
             return lhs.isEqual(to: rhs)
         case let (.date(lhs), .date(rhs)):
             return lhs.isEqual(to: rhs)
@@ -5668,91 +5625,21 @@ extension ChatViewController {
         )
     }
 
-    /// Builds the deterministic opening placeholder entirely from immutable
-    /// presentation values. It neither reads Realm nor owns any archive work.
-    private func makeArchiveEngineOpeningSkeletonMappingResult()
-        -> ChatDatasourceMappingResult {
-        let context = captureDatasourceMappingContext()
-        let items = ChatSkeletonTemplate.descriptors.map { descriptor in
-            let text = NSMutableAttributedString(
-                attributedString: descriptor.text
-            )
-            text.addAttributes(
-                context.bodyTextAttributes(outgoing: descriptor.outgoing),
-                range: NSRange(location: 0, length: text.length)
-            )
-            return Datasource(
-                primary: descriptor.primary,
-                jid: context.jid,
-                owner: context.owner,
-                outgoing: descriptor.outgoing,
-                sender: context.opponentSender,
-                messageId: descriptor.messageId,
-                sentDate: descriptor.sentDate,
-                editDate: nil,
-                kind: .skeleton(text),
-                withAuthor: false,
-                withAvatar: false,
-                error: false,
-                errorType: "",
-                canPinMessage: false,
-                canEditMessage: false,
-                canDeleteMessage: false,
-                forwards: [],
-                isOutgoing: descriptor.outgoing,
-                isEdited: false,
-                groupchatAuthorRole: "",
-                groupchatAuthorId: "",
-                groupchatAuthorNickname: "",
-                groupchatAuthorBadge: "",
-                isHasAttachedMessages: false,
-                isDownloaded: true,
-                state: .read,
-                searchString: nil,
-                errorMetadata: [:],
-                burnDate: -1,
-                afterburnInterval: -1,
-                isRead: true,
-                isFakeMessage: true,
-                images: [],
-                videos: [],
-                files: [],
-                audios: [],
-                timeMarkerText: NSAttributedString(),
-                indicator: .none
-            )
-        }
-        let layouts = ChatMessageLayoutPrewarmer.prewarm(
-            items: items,
-            context: context.layoutContext,
-            reuse: context.layoutReuseSnapshot,
-            capacity: context.layoutCacheCapacity,
-            operationCounter: context.layoutOperationCounter
-        )
-        return ChatDatasourceMappingResult(
-            datasource: items,
-            editedMessagePrimariesNeedingLayoutInvalidation: [],
-            layoutSnapshot: layouts
-        )
-    }
-
     internal func removeArchiveOpeningPlaceholderRowsIfNeeded() {
         guard isViewLoaded, datasource.contains(where: { item in
-            if case .skeleton = item.kind { return true }
             return !item.isFakeMessage && (item.owner != owner || item.jid != jid)
         }) else { return }
         applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
             suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
     }
 
-    /// Commits the opening skeleton atomically when eligible. A cache or
-    /// empty/pending presentation needs no placeholder commit to submit MAM.
+    /// Admit preparation synchronously without delaying the archive subscription.
     @discardableResult
     internal func commitArchiveEngineOpeningSkeletonSynchronously() -> Bool {
         assert(Thread.isMainThread, "Opening skeleton commits are main-owned")
         guard shouldPresentArchiveOpeningSkeleton else {
             if showSkeletonObserver.value {
-                showSkeletonObserver.accept(false)
+                dismissOpeningSkeleton()
                 recordArchiveSkeletonTerminalIfNeeded()
             }
             removeArchiveOpeningPlaceholderRowsIfNeeded()
@@ -5769,56 +5656,10 @@ extension ChatViewController {
         }
         if hasVisibleArchiveFallbackAwaitingCommit { return true }
         if restoreArchiveHistoryFailurePresentationIfNeeded() { return true }
-        let expectedPrimaries = ChatSkeletonTemplate.descriptors.map(\.primary)
-        let alreadyCommitted =
-            datasource.map(\.primary) == expectedPrimaries &&
-            datasource.count == ChatSkeletonTemplate.descriptors.count &&
-            datasource.allSatisfy { item in
-                guard item.isFakeMessage else { return false }
-                if case .skeleton = item.kind { return true }
-                return false
-            } &&
-            datasourceSnapshot.items.map(\.primary) == expectedPrimaries &&
-            messagesCollectionView.numberOfSections == expectedPrimaries.count
-        if alreadyCommitted {
-            setShouldShowInitialMessage(false)
-            return true
-        }
-
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
-        messagesCollectionView.setNeedsLayout()
-        messagesCollectionView.layoutIfNeeded()
-        let mapping = makeArchiveEngineOpeningSkeletonMappingResult()
-        var transactionCommitted = false
-        applyChatDatasource(
-            mapping.datasource,
-            mode: .fullReload(keepOffset: false),
-            animated: false,
-            invalidateLayout: false,
-            preparedLayouts: mapping.layoutSnapshot,
-            suppressDefaultBottomScroll: true,
-            presentationOwner: .archiveEngine,
-            presentationCommitMode: .atomicInitialFrame,
-            transactionCompletion: { result in
-                if case .committed = result {
-                    transactionCommitted = true
-                }
-            }
-        )
-        let didCommitExpectedRows =
-            transactionCommitted &&
-            datasource.map(\.primary) == expectedPrimaries &&
-            datasourceSnapshot.items.map(\.primary) == expectedPrimaries &&
-            messagesCollectionView.numberOfSections == expectedPrimaries.count
-        if didCommitExpectedRows {
-            setShouldShowInitialMessage(false)
-            ChatArchiveDebugTrace.log(
-                "archiveEngineOpeningSkeletonCommitted",
-                [("count", expectedPrimaries.count)]
-            )
-        }
-        return didCommitExpectedRows
+        setShouldShowInitialMessage(false)
+        prepareOpeningSkeletonIfNeeded()
+        // The archive may proceed while layout is pending. Navigation checks the installed view.
+        return true
     }
 
     internal func prepareAndApplyCurrentDatasourceLayouts(
@@ -5831,6 +5672,11 @@ extension ChatViewController {
             keepingCapacity: true
         )
         guard isViewLoaded else {
+            completion?()
+            return
+        }
+        if showSkeletonObserver.value, datasource.isEmpty, skeletonPreparation != nil {
+            prepareOpeningSkeletonIfNeeded()
             completion?()
             return
         }
@@ -9337,5 +9183,138 @@ extension ChatViewController {
         }
 
         self.scrollToLatestTimeline(animated: shouldAnimateScroll)
+    }
+}
+
+/// Independent of the archive mapper: cancelling this read must never cancel actual content.
+final class ChatSkeletonPreparation {
+    let conversation: ChatTimelineConversationKey
+    let intentID: UUID?
+    let layout: ChatMessageLayoutContext
+    let height: CGFloat
+    let token = ChatDatasetMappingCancellationToken(generation: 0, cancellationCheckInterval: 1)
+    var rows: [ChatSkeletonRow]?
+
+    init(conversation: ChatTimelineConversationKey, intentID: UUID?,
+         layout: ChatMessageLayoutContext, height: CGFloat) {
+        self.conversation = conversation
+        self.intentID = intentID
+        self.layout = layout
+        self.height = height
+    }
+}
+
+extension ChatViewController {
+    private var openingSkeletonFrame: CGRect {
+        let collection = messagesCollectionView
+        // Content insets also pad short timelines to the bottom. Only the indicator
+        // insets describe chrome and composer when the collection is empty.
+        let viewport = collection.bounds.inset(by: skeletonViewportInsets)
+        return collection.convert(viewport, to: collection.superview)
+    }
+
+    var hasPreparedOpeningSkeleton: Bool {
+        guard let job = skeletonPreparation else { return false }
+        return job.rows != nil && job.conversation == chatTimelineConversationKey &&
+            job.intentID == archiveWindowIntent?.id && skeletonView.isInstalled &&
+            skeletonView.frame == openingSkeletonFrame
+    }
+
+    func discardOpeningSkeleton() {
+        openingSkeletonNeedsBounds = false
+        skeletonPreparation?.token.cancel()
+        skeletonPreparation = nil
+        skeletonView.hide()
+    }
+
+    func dismissOpeningSkeleton() {
+        discardOpeningSkeleton()
+        showSkeletonObserver.accept(false)
+    }
+
+    func refreshOpeningSkeletonLayout() {
+        guard showSkeletonObserver.value else { return }
+        if openingSkeletonNeedsBounds {
+            if shouldPresentArchiveOpeningSkeleton { prepareOpeningSkeletonIfNeeded() }
+            return
+        }
+        guard let job = skeletonPreparation else { return }
+        let frame = openingSkeletonFrame
+        guard !frame.isEmpty else { return }
+        let layout = job.layout
+        if abs(frame.width - skeletonSectionInset.horizontal - layout.width) > 0.5 || frame.height > job.height + 0.5 ||
+            layout.messageStyle != messageCorner.rawValue || layout.cornerRadius != cornerRadius ||
+            layout.avatarMode != avatarVerticalPosition ||
+            layout.contentSizeCategory != traitCollection.preferredContentSizeCategory.rawValue {
+            prepareOpeningSkeletonIfNeeded()
+        } else if let rows = job.rows, skeletonView.frame != frame || !skeletonView.isInstalled {
+            installOpeningSkeleton(rows: rows)
+            finishOrdinaryStackedPreparationIfReady()
+        }
+    }
+
+    private var skeletonSectionInset: UIEdgeInsets {
+        (messagesCollectionView.collectionViewLayout as? UICollectionViewFlowLayout)?.sectionInset ?? .zero
+    }
+
+    func installOpeningSkeleton(rows: [ChatSkeletonRow]) {
+        let frame = openingSkeletonFrame
+        let shapes = ChatSkeletonRow.shapes(rows: rows, size: frame.size, section: skeletonSectionInset)
+        skeletonView.show(over: messagesCollectionView, frame: frame, shapes: shapes)
+    }
+
+    private func prepareOpeningSkeletonIfNeeded() {
+        guard isViewLoaded, showSkeletonObserver.value, !isStackedNavigationPresentationPreparationCancelled,
+              !datasource.contains(where: { !$0.isFakeMessage }) else { return }
+        let frame = openingSkeletonFrame
+        openingSkeletonNeedsBounds = frame.isEmpty
+        guard !openingSkeletonNeedsBounds else { return }
+        let context = captureDatasourceMappingContext(layoutWidthOverride: frame.width - skeletonSectionInset.horizontal)
+        let key = chatTimelineConversationKey
+        let intent = archiveWindowIntent?.id
+        if let current = skeletonPreparation, current.conversation == key,
+           current.intentID == intent, current.layout == context.layoutContext,
+           current.height >= frame.height { return }
+
+        skeletonPreparation?.token.cancel()
+        let job = ChatSkeletonPreparation(conversation: key, intentID: intent,
+            layout: context.layoutContext, height: frame.height)
+        skeletonPreparation = job
+        let limit = min(40, max(24, Int(ceil(frame.height / 32))))
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self, !job.token.isCancelled else { return }
+            let rows: [ChatSkeletonRow] = autoreleasepool {
+                guard let realm = try? WRealm.safe() else { return [] }
+                let now = Date().timeIntervalSince1970
+                let messages = ChatLocalHistoryPageProvider(realm: realm, owner: key.owner, jid: key.jid,
+                    conversationType: context.conversationType, isCancelled: { job.token.isCancelled })
+                    .initialLatestWindow(limit: limit).filter {
+                        !$0.isDeleted && !$0.isLocallyHiddenByReport && $0.deleteState == .visible &&
+                            ($0.effectiveAutoDeleteExpiresAt <= 0 || $0.effectiveAutoDeleteExpiresAt > now)
+                    }
+                guard !messages.isEmpty, !job.token.isCancelled else { return [] }
+                let mapped = self.mapDataset(dataset: messages, context: context, cancellationToken: job.token)
+                return mapped.wasCancelled ? [] : ChatSkeletonRow.local(mapped)
+            }
+            guard !job.token.isCancelled else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.skeletonPreparation === job, self.chatTimelineConversationKey == key,
+                      self.archiveWindowIntent?.id == intent, self.showSkeletonObserver.value,
+                      self.shouldPresentArchiveOpeningSkeleton, !self.isStackedNavigationPresentationPreparationCancelled
+                else { return }
+                let visibleRows = rows.isEmpty ? ChatSkeletonRow.sample(context: context, height: job.height) : rows
+                job.rows = visibleRows
+                #if DEBUG || CHAT_PERFORMANCE_LAB
+                let measureStableFrame = self.performanceFixtureAllowsSkeletonStableFrame
+                #else
+                let measureStableFrame = false
+                #endif
+                self.performChatOpenPerformancePresentationTransaction(receipt: .skeleton,
+                    schedulesStableFrame: measureStableFrame) {
+                    self.installOpeningSkeleton(rows: visibleRows)
+                }
+                self.finishOrdinaryStackedPreparationIfReady()
+            }
+        }
     }
 }

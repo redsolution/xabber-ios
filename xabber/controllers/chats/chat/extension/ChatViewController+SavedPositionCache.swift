@@ -295,7 +295,7 @@ extension ChatViewController {
                                 datasourceGeneration: self.scrollResidentMetadataGeneration)
                             self.recordArchiveSkeletonTerminalIfNeeded()
                             // A cached frame does not grant read or paging authority.
-                            if self.showSkeletonObserver.value { self.showSkeletonObserver.accept(false) }
+                            if self.showSkeletonObserver.value { self.dismissOpeningSkeleton() }
                             self.setDatasourceLoadingEnabled(true)
                             self.refreshArchiveHistoryRecoveryPresentation()
                             self.endArchiveInteractiveCriticalSection()
@@ -327,7 +327,7 @@ extension ChatViewController {
                   !datasource[index.section].isFakeMessage,
                   mappedPrimaries.contains(datasource[index.section].primary) else { continue }
             switch datasource[index.section].kind {
-            case .date, .unread, .initial, .skeleton: continue
+            case .date, .unread, .initial: continue
             default: break
             }
             let frame = messagesCollectionView.layoutAttributesForItem(at: index)?.frame

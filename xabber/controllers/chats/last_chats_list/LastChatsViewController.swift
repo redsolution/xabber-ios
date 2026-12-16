@@ -1785,7 +1785,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         
         view.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
         view.register(ArchivedCell.self, forCellReuseIdentifier: ArchivedCell.cellName)
-        view.register(SkeletonCell.self, forCellReuseIdentifier: SkeletonCell.cellName)
         view.contentInsetAdjustmentBehavior = .scrollableAxes
         
         view.backgroundColor = .clear
@@ -2051,7 +2050,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     internal let updateQueue: DispatchQueue = DispatchQueue(label: "com.xabber.background.lastchats", qos: .background)
     internal var isDatasetUpdateInFlight: Bool = false
     internal var needsDatasetRefresh: Bool = false
-    internal var skeletonItemsCount: Int = 10
+    let skeletonView = ChatSkeletonView()
     internal var startupRecentsPresentation = LastChatsStartupPresentation.shared
     
     #if DEBUG
@@ -3679,6 +3678,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         self.datasource = newDatasource
         self.datasourceSections = newSections
         self.datasourceShowsSkeleton = showsSkeleton
+        updateRecentsSkeleton()
         self.notificationBannerItems = newDatasource.filter { $0.specialMessageKind != .none }
         self.datasourceIndexByKey = Dictionary(
             newDatasource.enumerated().compactMap { (index, item) in
@@ -3763,43 +3763,19 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         updateStartupRecentsSkeleton(for: filter.value)
         guard showSkeleton.value, datasource.isEmpty, !datasourceShowsSkeleton,
               !isDatasetUpdateInFlight else { return }
-        installStartupRecentsRows(makeSkeletonRows(), showsSkeleton: true)
+        installStartupRecentsRows([], showsSkeleton: true)
     }
 
-    private func makeSkeletonRows() -> [Datasource] {
-        (0..<skeletonItemsCount).map {
-            Datasource(
-                jid: "\($0)",
-                owner: "",
-                username: "",
-                attributedUsername: nil,
-                message: "",
-                date: .distantPast,
-                state: nil,
-                isMute: false,
-                isSynced: false,
-                status: .away,
-                entity: .bot,
-                conversationType: .axolotl,
-                unread: 0,
-                unreadString: nil,
-                hasUnreadMention: false,
-                color: .white,
-                isDraft: false,
-                hasAttachment: false,
-                userNickname: nil,
-                isSystemMessage: false,
-                isPinned: false,
-                subRequest: false,
-                isEncrypted: false,
-                avatarUrl: nil,
-                hasErrorInChat: false,
-                updateTS: 0,
-                isVerificationActionRequired: false,
-                specialMessageKind: .none,
-                avatars: []
-            )
+    func updateRecentsSkeleton() {
+        guard datasourceShowsSkeleton, isViewLoaded, !isShowingSearchResults,
+              tableView.superview != nil else {
+            skeletonView.hide()
+            return
         }
+        let frame = ChatSkeletonView.viewport(of: tableView)
+        guard !frame.isEmpty else { return }
+        guard !skeletonView.isInstalled || skeletonView.frame != frame else { return }
+        skeletonView.show(over: tableView, frame: frame, shapes: ChatSkeletonView.recents(size: frame.size))
     }
 
     private func installStartupRecentsRows(_ rows: [Datasource], showsSkeleton: Bool) {
@@ -3929,7 +3905,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     internal final func refreshEmptyStateVisibility(isSearchActive: Bool? = nil) {
         let shouldShow = Self.shouldShowEmptyState(
             filter: filter.value,
-            isLoading: showSkeleton.value,
+            isLoading: showSkeleton.value || datasourceShowsSkeleton,
             isSearchActive: isSearchActive ?? (bottomSearchHostView.isExpanded || searchController.isActive),
             datasourceIsEmpty: datasource.isEmpty
         )
@@ -4282,7 +4258,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
         if showsSkeleton ?? self.showSkeleton.value {
             syncLatencyWorkCounter.record(.fullDatasetBuild)
-            return makeSkeletonRows()
+            return []
         }
         do {
             let realm = Self.makeDatasetReadSnapshot(from: try readRealm ?? WRealm.safe())
@@ -5415,7 +5391,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             self.finishDatasetUpdateCycle()
             return
         }
-        if oldShowsSkeleton && !newShowsSkeleton {
+        if oldShowsSkeleton != newShowsSkeleton {
             UIView.performWithoutAnimation {
                 prepare()
                 self.tableView.reloadData()
@@ -6471,6 +6447,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        defer { updateRecentsSkeleton() }
         configureChatBackground()
         updatePinnedBannerGeometry()
         updateTableInsetsForPinnedBanners()
@@ -6512,6 +6489,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        skeletonView.screenActive = true
         clearSelectedChatSelection(animated: false)
         prepareStartupRecentsFirstFrame()
         ContinuousSplitBackgroundExperiment.configureTransparentColumn(self)
@@ -6608,6 +6586,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        skeletonView.screenActive = false
         completePendingBottomSearchDismissalAfterRoute()
         endLeftMenuFirstPresentationQuietMode()
         unsubscribe()

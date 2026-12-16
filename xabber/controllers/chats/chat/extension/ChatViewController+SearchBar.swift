@@ -272,8 +272,6 @@ enum ChatVisiblePositionPolicy {
             return .unread
         case .initial:
             return .initial
-        case .skeleton:
-            return .skeleton
         default:
             return .message
         }
@@ -697,7 +695,7 @@ enum ChatLoadedMessageNavigationPolicy {
             return value.string
         case .emoji(let value):
             return value
-        case .sticker, .call, .skeleton, .date, .unread:
+        case .sticker, .call, .date, .unread:
             return nil
         }
     }
@@ -723,7 +721,7 @@ enum ChatLoadedMessageNavigationPolicy {
         }
 
         switch item.kind {
-        case .date(_), .unread(_), .initial(_), .skeleton(_):
+        case .date(_), .unread(_), .initial(_):
             return false
         default:
             return true
@@ -752,7 +750,7 @@ enum ChatForwardPreviewNavigationPolicy {
         }
 
         switch item.kind {
-        case .date(_), .unread(_), .initial(_), .skeleton(_):
+        case .date(_), .unread(_), .initial(_):
             return false
         default:
             return true
@@ -780,7 +778,7 @@ enum ChatEditPreviewNavigationPolicy {
         }
 
         switch item.kind {
-        case .date(_), .unread(_), .initial(_), .skeleton(_):
+        case .date(_), .unread(_), .initial(_):
             return false
         default:
             return true

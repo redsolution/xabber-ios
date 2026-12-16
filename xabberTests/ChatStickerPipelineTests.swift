@@ -350,6 +350,26 @@ final class ChatStickerPipelineTests: XCTestCase {
         XCTAssertNotEqual(identicalKey.revision, changedKey.revision)
     }
 
+    func testSkeletonUsesStickerImageFrameWhenMarkerIsWiderThanImage() throws {
+        var message = datasource(sticker: ImageAttachment(primary: "small", size: CGSize(width: 6, height: 12)))
+        message.isOutgoing = true
+        message.timeMarkerText = NSAttributedString(string: "12:00:00")
+        let layout = ChatMessageLayoutCalculator.measure(message, stickerLayoutContext)
+        let mapped = ChatDatasourceMappingResult(datasource: [message],
+            editedMessagePrimariesNeedingLayoutInvalidation: [],
+            layoutSnapshot: .single(key: ChatMessageLayoutKey(message: message, context: stickerLayoutContext),
+                                    layout: layout))
+        let shapes = ChatSkeletonRow.shapes(rows: ChatSkeletonRow.local(mapped), size: layout.cellSize, section: .zero)
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        layout.apply(to: attributes)
+        attributes.frame = CGRect(origin: .zero, size: layout.cellSize)
+        let cell = StickerMessageCell(frame: attributes.frame)
+        cell.apply(attributes)
+        XCTAssertEqual(try XCTUnwrap(shapes.first).frame,
+                       cell.imageView.frame.offsetBy(dx: cell.messageContainerView.frame.minX,
+                                                    dy: cell.messageContainerView.frame.minY))
+    }
+
     func testTinyStickerTimeMarkerFitsAboveWarningWithoutResizingImage() {
         var message = datasource(sticker: ImageAttachment(primary: "small", size: CGSize(width: 6, height: 12)))
         message.messageWarningText = "Warning"

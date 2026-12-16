@@ -188,19 +188,19 @@ final class ChatPerformanceLabTests: XCTestCase {
         ))
     }
 
-    func testDarwinSkeletonAcknowledgementRequiresCommittedPendingThirtyRowSkeleton() {
+    func testDarwinSkeletonAcknowledgementRequiresCommittedPendingSkeletonOverlay() {
         func shouldConsume(
             pending: Bool = true,
             committed: Bool = true,
             showsSkeleton: Bool = true,
-            rows: Int = 30
+            overlays: Int = 1
         ) -> Bool {
             ChatOpenRealPipelineFixtureAcknowledgementAdmissionPolicy.shouldConsume(
                 hasPendingRemoteInjection: pending,
                 hasCommittedBootstrapSkeleton: committed,
                 loadingStateShowsSkeleton: showsSkeleton,
-                observedSkeletonRows: rows,
-                expectedSkeletonRows: 30
+                observedSkeletonOverlays: overlays,
+                expectedSkeletonOverlays: 1
             )
         }
 
@@ -208,14 +208,14 @@ final class ChatPerformanceLabTests: XCTestCase {
         XCTAssertFalse(shouldConsume(pending: false))
         XCTAssertFalse(shouldConsume(committed: false))
         XCTAssertFalse(shouldConsume(showsSkeleton: false))
-        XCTAssertFalse(shouldConsume(rows: 29))
+        XCTAssertFalse(shouldConsume(overlays: 0))
     }
 
     func testRealPipelineSkeletonContinuationWaitsForUIAcknowledgementAfterObservation() {
         XCTAssertEqual(
             ChatOpenRealPipelineFixtureSkeletonContinuationPolicy.action(
-                observedSkeletonRows: 0,
-                expectedSkeletonRows: 30,
+                observedSkeletonOverlays: 0,
+                expectedSkeletonOverlays: 1,
                 requiresExternalAcknowledgement: true,
                 didReceiveExternalAcknowledgement: false
             ),
@@ -223,8 +223,8 @@ final class ChatPerformanceLabTests: XCTestCase {
         )
         XCTAssertEqual(
             ChatOpenRealPipelineFixtureSkeletonContinuationPolicy.action(
-                observedSkeletonRows: 30,
-                expectedSkeletonRows: 30,
+                observedSkeletonOverlays: 1,
+                expectedSkeletonOverlays: 1,
                 requiresExternalAcknowledgement: true,
                 didReceiveExternalAcknowledgement: false
             ),
@@ -232,8 +232,8 @@ final class ChatPerformanceLabTests: XCTestCase {
         )
         XCTAssertEqual(
             ChatOpenRealPipelineFixtureSkeletonContinuationPolicy.action(
-                observedSkeletonRows: 30,
-                expectedSkeletonRows: 30,
+                observedSkeletonOverlays: 1,
+                expectedSkeletonOverlays: 1,
                 requiresExternalAcknowledgement: true,
                 didReceiveExternalAcknowledgement: true
             ),
@@ -241,8 +241,8 @@ final class ChatPerformanceLabTests: XCTestCase {
         )
         XCTAssertEqual(
             ChatOpenRealPipelineFixtureSkeletonContinuationPolicy.action(
-                observedSkeletonRows: 30,
-                expectedSkeletonRows: 30,
+                observedSkeletonOverlays: 1,
+                expectedSkeletonOverlays: 1,
                 requiresExternalAcknowledgement: false,
                 didReceiveExternalAcknowledgement: false
             ),
@@ -274,7 +274,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             held.acknowledgedRemoteAction,
             .holdActiveDwellThenCancel
         )
-        XCTAssertEqual(held.expectedFinalSkeletonRowCount, 30)
+        XCTAssertEqual(held.expectedFinalSkeletonOverlayCount, 1)
         XCTAssertFalse(held.expectsRetry)
 
         let failure = ChatOpenRealPipelineFixturePlan(
@@ -284,7 +284,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             failure.acknowledgedRemoteAction,
             .injectTypedTerminalFailure
         )
-        XCTAssertEqual(failure.expectedFinalSkeletonRowCount, 30)
+        XCTAssertEqual(failure.expectedFinalSkeletonOverlayCount, 1)
         XCTAssertTrue(failure.expectsRetry)
         XCTAssertFalse(failure.successfulArchiveFinalIsComplete)
     }
@@ -1006,14 +1006,14 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .preloadedLatest
         )
         XCTAssertEqual(preloaded.initialLocalMessageCount, 320)
-        XCTAssertEqual(preloaded.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(preloaded.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(preloaded.expectedFinalRealRowCount, 80)
         XCTAssertFalse(preloaded.requiresRemoteInjection)
         XCTAssertEqual(preloaded.targetKind, .latest)
 
         let empty = ChatOpenRealPipelineFixturePlan(scenario: .confirmedEmpty)
         XCTAssertEqual(empty.initialLocalMessageCount, 0)
-        XCTAssertEqual(empty.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(empty.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(empty.expectedFinalRealRowCount, 0)
         XCTAssertTrue(empty.expectsConfirmedEmpty)
         XCTAssertFalse(empty.requiresRemoteInjection)
@@ -1023,7 +1023,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .bootstrapEmptyToContent
         )
         XCTAssertEqual(bootstrap.initialLocalMessageCount, 0)
-        XCTAssertEqual(bootstrap.expectedInitialSkeletonRowCount, 30)
+        XCTAssertEqual(bootstrap.expectedInitialSkeletonOverlayCount, 1)
         XCTAssertEqual(bootstrap.expectedFinalRealRowCount, 80)
         XCTAssertTrue(bootstrap.requiresRemoteInjection)
         XCTAssertEqual(bootstrap.remoteInjectionOrdinalRange, 0..<80)
@@ -1033,7 +1033,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .notificationExactLocal
         )
         XCTAssertEqual(push.initialLocalMessageCount, 320)
-        XCTAssertEqual(push.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(push.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(push.expectedFinalRealRowCount, 80)
         XCTAssertFalse(push.requiresRemoteInjection)
         XCTAssertEqual(push.targetKind, .anchor)
@@ -1043,7 +1043,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .searchExactLocal
         )
         XCTAssertEqual(search.initialLocalMessageCount, 320)
-        XCTAssertEqual(search.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(search.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(search.expectedFinalRealRowCount, 80)
         XCTAssertFalse(search.requiresRemoteInjection)
         XCTAssertEqual(search.targetKind, .anchor)
@@ -1053,7 +1053,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .knownGapMissingTarget
         )
         XCTAssertEqual(gap.initialLocalMessageCount, 160)
-        XCTAssertEqual(gap.expectedInitialSkeletonRowCount, 30)
+        XCTAssertEqual(gap.expectedInitialSkeletonOverlayCount, 1)
         XCTAssertEqual(gap.expectedFinalRealRowCount, 80)
         XCTAssertTrue(gap.requiresRemoteInjection)
         XCTAssertEqual(gap.remoteInjectionOrdinalRange, 120..<200)
@@ -1160,9 +1160,9 @@ final class ChatPerformanceLabTests: XCTestCase {
         XCTAssertEqual(plan.videoMatrixRouteCode, "E04")
         XCTAssertEqual(plan.initialLocalMessageCount, 320)
         XCTAssertTrue(plan.startsWithoutDurableReadiness)
-        XCTAssertEqual(plan.expectedInitialSkeletonRowCount, 30)
+        XCTAssertEqual(plan.expectedInitialSkeletonOverlayCount, 1)
         XCTAssertEqual(plan.expectedFinalRealRowCount, 80)
-        XCTAssertEqual(plan.expectedDatasourceApplyCount, 2)
+        XCTAssertEqual(plan.expectedDatasourceApplyCount, 1)
         XCTAssertTrue(plan.requiresRemoteInjection)
         XCTAssertTrue(plan.usesFixtureArchiveTransport)
         XCTAssertEqual(plan.remoteInjectionOrdinalRange, 240..<320)
@@ -1294,7 +1294,7 @@ final class ChatPerformanceLabTests: XCTestCase {
         XCTAssertFalse(plan.usesFixtureArchiveTransport)
         XCTAssertFalse(plan.hasKnownGapTopology)
         XCTAssertFalse(plan.requiresPostInitialInteraction)
-        XCTAssertEqual(plan.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(plan.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(plan.expectedDatasourceApplyCount, 1)
 
         let p13 = ChatOpenRealPipelineFixturePlan(
@@ -1311,7 +1311,7 @@ final class ChatPerformanceLabTests: XCTestCase {
         XCTAssertEqual(p13.p13NextValidMentionOrdinal, 160)
         XCTAssertEqual(p13.initialLocalMessageCount, 320)
         XCTAssertFalse(p13.requiresRemoteInjection)
-        XCTAssertEqual(p13.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(p13.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(p13.expectedDatasourceApplyCount, 1)
         XCTAssertEqual(p13.artifactTraceContract, .initialLocalContent)
     }
@@ -1437,7 +1437,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             descriptor: descriptor
         )
         let tabController = try XCTUnwrap(
-            window.rootViewController as? XabberTabBarViewController
+            (window.rootViewController as? MinimizedBotAppRootContainer)?.content as? XabberTabBarViewController
         )
         let chatsNavigationController = try XCTUnwrap(
             tabController.viewControllers?.first as? UINavigationController
@@ -1587,7 +1587,7 @@ final class ChatPerformanceLabTests: XCTestCase {
         XCTAssertEqual(plan.expectedRequestMarkReadOnVisible, false)
         XCTAssertEqual(plan.expectedTargetOrdinal, plan.p14UnreadTargetOrdinal)
         XCTAssertEqual(plan.initialLocalMessageCount, 320)
-        XCTAssertEqual(plan.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(plan.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(plan.expectedDatasourceApplyCount, 1)
         XCTAssertFalse(plan.requiresRemoteInjection)
         XCTAssertFalse(plan.hasKnownGapTopology)
@@ -2019,7 +2019,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .unreadBoundaryLocal
         )
         XCTAssertEqual(unread.initialLocalMessageCount, 320)
-        XCTAssertEqual(unread.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(unread.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(unread.expectedFinalRealRowCount, 80)
         XCTAssertFalse(unread.requiresRemoteInjection)
         XCTAssertEqual(unread.targetKind, .anchor)
@@ -2032,7 +2032,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .savedPositionLocal
         )
         XCTAssertEqual(saved.initialLocalMessageCount, 320)
-        XCTAssertEqual(saved.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(saved.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(saved.expectedFinalRealRowCount, 80)
         XCTAssertFalse(saved.requiresRemoteInjection)
         XCTAssertEqual(saved.targetKind, .anchor)
@@ -2045,7 +2045,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             scenario: .latestWithUnrelatedOlderGap
         )
         XCTAssertEqual(unrelatedGap.initialLocalMessageCount, 160)
-        XCTAssertEqual(unrelatedGap.expectedInitialSkeletonRowCount, 0)
+        XCTAssertEqual(unrelatedGap.expectedInitialSkeletonOverlayCount, 0)
         XCTAssertEqual(unrelatedGap.expectedFinalRealRowCount, 80)
         XCTAssertFalse(unrelatedGap.requiresRemoteInjection)
         XCTAssertEqual(unrelatedGap.targetKind, .latest)
@@ -2176,26 +2176,12 @@ final class ChatPerformanceLabTests: XCTestCase {
         )
     }
 
-    func testRealPipelineDiagnosticsDoNotClassifyServiceRowsAsSkeletons() {
-        XCTAssertTrue(
-            ChatOpenRealPipelineFixtureDiagnosticsPolicy.isSkeletonRow(
-                isFakeMessage: true,
-                hasSkeletonKind: true
-            )
-        )
-        XCTAssertFalse(
-            ChatOpenRealPipelineFixtureDiagnosticsPolicy.isSkeletonRow(
-                isFakeMessage: true,
-                hasSkeletonKind: false
-            ),
-            "Date separators are fake datasource rows, but are not loading skeletons"
-        )
-        XCTAssertFalse(
-            ChatOpenRealPipelineFixtureDiagnosticsPolicy.isSkeletonRow(
-                isFakeMessage: false,
-                hasSkeletonKind: true
-            )
-        )
+    func testSkeletonOverlayNeverCountsAsADatasourceApply() {
+        for scenario in [ChatOpenRealPipelineFixtureScenario.bootstrapHeldOverWatchdog, .bootstrapTerminalFailureRetry] {
+            let plan = ChatOpenRealPipelineFixturePlan(scenario: scenario)
+            XCTAssertEqual(plan.expectedFinalSkeletonOverlayCount, 1)
+            XCTAssertEqual(plan.expectedDatasourceApplyCount, 0)
+        }
     }
 
     func testRealPipelineDiagnosticsTreatConfirmedEmptyAsContentNotBlankFrame() {

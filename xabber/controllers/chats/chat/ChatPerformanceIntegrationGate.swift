@@ -87,12 +87,12 @@ enum ChatOpenRealPipelineFixtureAcknowledgedRemoteAction: Equatable {
 
 enum ChatOpenRealPipelineFixtureSkeletonContinuationPolicy {
     static func action(
-        observedSkeletonRows: Int,
-        expectedSkeletonRows: Int,
+        observedSkeletonOverlays: Int,
+        expectedSkeletonOverlays: Int,
         requiresExternalAcknowledgement: Bool,
         didReceiveExternalAcknowledgement: Bool
     ) -> ChatOpenRealPipelineFixtureSkeletonContinuationAction {
-        guard observedSkeletonRows == expectedSkeletonRows else {
+        guard observedSkeletonOverlays == expectedSkeletonOverlays else {
             return .waitForSkeleton
         }
         guard requiresExternalAcknowledgement else {
@@ -983,13 +983,13 @@ enum ChatOpenRealPipelineFixtureAcknowledgementAdmissionPolicy {
         hasPendingRemoteInjection: Bool,
         hasCommittedBootstrapSkeleton: Bool,
         loadingStateShowsSkeleton: Bool,
-        observedSkeletonRows: Int,
-        expectedSkeletonRows: Int
+        observedSkeletonOverlays: Int,
+        expectedSkeletonOverlays: Int
     ) -> Bool {
         hasPendingRemoteInjection &&
             hasCommittedBootstrapSkeleton &&
             loadingStateShowsSkeleton &&
-            observedSkeletonRows == expectedSkeletonRows
+            observedSkeletonOverlays == expectedSkeletonOverlays
     }
 }
 
@@ -1740,8 +1740,8 @@ struct ChatOpenRealPipelineFixtureDiagnostics: Equatable {
     let scenario: ChatOpenRealPipelineFixtureScenario
     let phase: ChatOpenRealPipelineFixturePhase
     let targetKind: ChatOpenRealPipelineFixtureTargetKind
-    let initialSkeletonRowCount: Int
-    let currentSkeletonRowCount: Int
+    let initialSkeletonOverlayCount: Int
+    let currentSkeletonOverlayCount: Int
     let realRowCount: Int
     let datasourceGeneration: Int
     let initialSkeletonDatasourceGeneration: Int?
@@ -1861,8 +1861,8 @@ struct ChatOpenRealPipelineFixtureDiagnostics: Equatable {
             "scenario=\(scenario.rawValue)",
             "phase=\(phase.rawValue)",
             "target=\(targetKind.rawValue)",
-            "initialSkeleton=\(initialSkeletonRowCount)",
-            "skeleton=\(currentSkeletonRowCount)",
+            "initialSkeleton=\(initialSkeletonOverlayCount)",
+            "skeleton=\(currentSkeletonOverlayCount)",
             "real=\(realRowCount)",
             "generation=\(datasourceGeneration)",
             "skeletonGeneration=\(initialSkeletonDatasourceGeneration.map(String.init) ?? "-")",
@@ -2006,13 +2006,6 @@ enum ChatOpenRealPipelineFixtureDiagnosticsPolicy {
         }
     }
 
-    static func isSkeletonRow(
-        isFakeMessage: Bool,
-        hasSkeletonKind: Bool
-    ) -> Bool {
-        isFakeMessage && hasSkeletonKind
-    }
-
     static func previousOrBlankFrameCount(
         visualCommitCount: Int,
         unexpectedCommittedFrameCount: Int,
@@ -2144,14 +2137,14 @@ struct ChatOpenRealPipelineFixturePlan: Equatable {
         }
     }
 
-    var expectedInitialSkeletonRowCount: Int {
+    var expectedInitialSkeletonOverlayCount: Int {
         switch scenario {
         case .bootstrapEmptyToContent, .bootstrapStaleLocalToContent,
              .bootstrapEmptyToTrustedEmpty,
              .bootstrapHeldOverWatchdog, .bootstrapTerminalFailureRetry,
              .notificationExactRemote, .notificationKnownGapTarget,
              .searchExactRemote, .knownGapMissingTarget, .coldPushExact:
-            return 30
+            return 1
         case .preloadedLatest, .confirmedEmpty, .notificationExactLocal,
              .searchExactLocal, .searchExactLocalOutsideWindow,
              .unreadBoundaryLocal, .savedPositionLocal,
@@ -2165,8 +2158,8 @@ struct ChatOpenRealPipelineFixturePlan: Equatable {
         }
     }
 
-    var expectedFinalSkeletonRowCount: Int {
-        expectsSkeletonTerminal ? 30 : 0
+    var expectedFinalSkeletonOverlayCount: Int {
+        expectsSkeletonTerminal ? 1 : 0
     }
 
     var expectedFinalRealRowCount: Int {
@@ -2252,22 +2245,9 @@ struct ChatOpenRealPipelineFixturePlan: Equatable {
     /// observer apply between adjacent display-link samples.
     var expectedDatasourceApplyCount: Int {
         switch scenario {
-        case .bootstrapHeldOverWatchdog, .bootstrapTerminalFailureRetry,
-             .preloadedLatest, .confirmedEmpty, .notificationExactLocal,
-             .searchExactLocal, .searchExactLocalOutsideWindow,
-             .unreadBoundaryLocal, .savedPositionLocal,
-             .latestWithUnrelatedOlderGap, .lastChatsAnimatedPush,
-             .mentionDeletedAdvance,
-             .lastChatsSeededMentionExact,
-             .rotationRealPipeline,
-             .committedContentBackgroundForeground:
-            return 1
-        case .bootstrapEmptyToContent, .bootstrapStaleLocalToContent,
-             .bootstrapEmptyToTrustedEmpty, .notificationExactRemote,
-             .notificationKnownGapTarget, .searchExactRemote,
-             .knownGapMissingTarget, .coldPushExact,
-             .olderCrossingGap, .newerCrossingGap:
-            return 2
+        case .bootstrapHeldOverWatchdog, .bootstrapTerminalFailureRetry: return 0
+        case .olderCrossingGap, .newerCrossingGap: return 2
+        default: return 1
         }
     }
 

@@ -22784,7 +22784,7 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
             primary: "selected-fake",
             archivedId: "archived-fake",
             messageId: "message-fake",
-            kind: .skeleton(NSAttributedString(string: "")),
+            kind: .date(NSAttributedString(string: "")),
             isFakeMessage: true
         )
         let visibleRow = makeDatasource(primary: "visible", archivedId: "archived-visible", messageId: "message-visible")
@@ -22823,7 +22823,7 @@ final class ChatMessageAnchorPolicyTests: XCTestCase {
             primary: "edited-message",
             archivedId: "archived-fake",
             messageId: "message-fake",
-            kind: .skeleton(NSAttributedString(string: "")),
+            kind: .date(NSAttributedString(string: "")),
             isFakeMessage: true
         )
         let visibleRow = makeDatasource(primary: "visible", archivedId: "archived-visible", messageId: "message-visible")
@@ -29373,122 +29373,130 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
 }
 
 @MainActor
-final class LastChatsSkeletonCellLayoutTests: XCTestCase {
-    func testSkeletonContentStaysInsideNarrowSidebarWidth() {
-        let cell = makeCell(width: 260)
-
-        assertSkeletonViewsAreHostedByContentView(cell)
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-        XCTAssertTrue(cell.contentView.clipsToBounds)
-    }
-
-    func testSkeletonContentStaysInsideRegularPhoneWidth() {
-        let cell = makeCell(width: 390)
-
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-    }
-
-    func testSkeletonContentStaysInsideWideSidebarWidth() {
-        let cell = makeCell(width: 512)
-
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-    }
-
-    func testSkeletonLayoutUpdatesAfterWidthChange() {
-        let cell = makeCell(width: 512)
-
-        cell.frame = CGRect(x: 0, y: 0, width: 280, height: 84)
-        layout(cell)
-
-        assertSkeletonFramesStayInsideContentView(cell)
-        assertTextBarsRespectTrailingLayoutMargin(cell)
-    }
-
-    func testPrepareForReuseStopsAnimationsAndAllowsRestart() {
-        let cell = makeCell(width: 390)
-
-        cell.animate()
-        XCTAssertTrue(cell.isAnimationsStart)
-        XCTAssertNotNil(cell.avatarView.gradientLayer)
-        XCTAssertFalse(cell.avatarView.gradientLayer?.animationKeys()?.isEmpty ?? true)
-
-        cell.prepareForReuse()
-
-        XCTAssertFalse(cell.isAnimationsStart)
-        XCTAssertNil(cell.avatarView.gradientLayer)
-        XCTAssertNil(cell.usernameView.gradientLayer)
-        XCTAssertNil(cell.messageView.gradientLayer)
-
-        cell.animate()
-
-        XCTAssertTrue(cell.isAnimationsStart)
-        XCTAssertNotNil(cell.avatarView.gradientLayer)
-    }
-
-    private func makeCell(width: CGFloat) -> LastChatsViewController.SkeletonCell {
-        let cell = LastChatsViewController.SkeletonCell(
-            style: .default,
-            reuseIdentifier: LastChatsViewController.SkeletonCell.cellName
-        )
-        cell.frame = CGRect(x: 0, y: 0, width: width, height: 84)
-        layout(cell)
-        return cell
-    }
-
-    private func layout(_ cell: LastChatsViewController.SkeletonCell) {
-        cell.setNeedsLayout()
-        cell.layoutIfNeeded()
-        cell.contentView.setNeedsLayout()
-        cell.contentView.layoutIfNeeded()
-    }
-
-    private func assertSkeletonViewsAreHostedByContentView(
-        _ cell: LastChatsViewController.SkeletonCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        XCTAssertTrue(cell.userImageView.isDescendant(of: cell.contentView), file: file, line: line)
-        XCTAssertTrue(cell.avatarView.isDescendant(of: cell.contentView), file: file, line: line)
-        XCTAssertTrue(cell.usernameView.isDescendant(of: cell.contentView), file: file, line: line)
-        XCTAssertTrue(cell.messageView.isDescendant(of: cell.contentView), file: file, line: line)
-    }
-
-    private func assertSkeletonFramesStayInsideContentView(
-        _ cell: LastChatsViewController.SkeletonCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let allowedBounds = cell.contentView.bounds.insetBy(dx: -0.5, dy: -0.5)
-        [
-            ("avatar container", cell.userImageView),
-            ("avatar", cell.avatarView),
-            ("title bar", cell.usernameView),
-            ("subtitle bar", cell.messageView)
-        ].forEach { name, view in
-            let frame = view.convert(view.bounds, to: cell.contentView)
-            XCTAssertTrue(
-                allowedBounds.contains(frame),
-                "Expected \(name) frame \(frame) to stay inside contentView bounds \(cell.contentView.bounds)",
-                file: file,
-                line: line
-            )
+final class ChatSkeletonViewTests: XCTestCase {
+    func testRecentsFitSidebarAndResizeWithViewport() {
+        for width: CGFloat in [260, 390, 512, 280] {
+            let size = CGSize(width: width, height: 900)
+            let shapes = ChatSkeletonView.recents(size: size)
+            XCTAssertEqual(shapes.filter { $0.isAvatar }.count, 11)
+            XCTAssertEqual(shapes.first?.frame, CGRect(x: 16, y: 10, width: 64, height: 64))
+            XCTAssertTrue(shapes.allSatisfy { $0.frame.minX >= 16 && $0.frame.maxX <= width - 16 })
+            XCTAssertEqual(shapes.map(\.frame), ChatSkeletonView.recents(size: size).map(\.frame))
         }
     }
 
-    private func assertTextBarsRespectTrailingLayoutMargin(
-        _ cell: LastChatsViewController.SkeletonCell,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
-        let trailing = cell.contentView.layoutMarginsGuide.layoutFrame.maxX
-        [cell.usernameView, cell.messageView].forEach { view in
-            let frame = view.convert(view.bounds, to: cell.contentView)
-            XCTAssertLessThanOrEqual(frame.maxX, trailing + 0.5, file: file, line: line)
-            XCTAssertGreaterThan(frame.width, 0, file: file, line: line)
+    func testFallbackGeometryMatchesEveryBubbleStyleAndRespectsAvatarMode() throws {
+        let controller = ChatViewController()
+        controller.owner = "me@example.org"
+        controller.jid = "test@example.org"
+        controller.conversationType = .group
+        controller.loadViewIfNeeded()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        for name in MessageStyleConfig.MessageBubbleContainer.verboseNames() {
+            controller.messageCorner = MessageStyleConfig.MessageBubbleContainer.nameFromVerbose(name)
+            for mode in ["top", "bottom"] {
+                controller.avatarVerticalPosition = mode
+                let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 390)
+                let rows = ChatSkeletonRow.sample(context: context, height: 640)
+                let shapes = ChatSkeletonRow.shapes(rows: rows, size: CGSize(width: 390, height: 640), section: .zero)
+                XCTAssertEqual(rows.last?.tail, controller.messageCorner.rawValue)
+                XCTAssertTrue(shapes.contains { $0.isAvatar })
+                XCTAssertEqual(shapes.first?.frame.maxY ?? 0, 636, accuracy: 0.5)
+                let first = try XCTUnwrap(shapes.first)
+                let row = try XCTUnwrap(rows.last)
+                let bubble = ModernMessageContainerView(frame: first.frame)
+                let radius = ChatMessageBubbleGeometry.radius(tail: row.tail, cornerRadius: row.radius, isImageMessage: false)
+                bubble.configure(tail: row.tail, side: row.side, radiusLU: radius.leftUpper,
+                    radiusRU: radius.rightUpper, radiusRB: radius.rightBottom, radiusLB: radius.leftBottom,
+                    padding: ChatMessageBubbleGeometry.tailPadding, topCorner: mode == "top")
+                let mask = try XCTUnwrap(bubble.bubble.layer.mask as? CAShapeLayer)
+                var transform = bubble.bubble.transform
+                transform.ty = mode == "top" ? first.frame.height : 0
+                XCTAssertEqual(first.path, mask.path?.copy(using: &transform))
+            }
         }
+    }
+
+    func testLightAndDarkSkeletonRendering() throws {
+        let controller = ChatViewController()
+        controller.owner = "me@example.org"
+        controller.jid = "room@example.org"
+        controller.conversationType = .group
+        controller.loadViewIfNeeded()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        controller.messageCorner = .smooth
+        let size = CGSize(width: 390, height: 640)
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: size.width)
+        let sample = ChatSkeletonRow.sample(context: context, height: size.height)
+        let chat = ChatSkeletonRow.shapes(rows: sample, size: size, section: .zero)
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = style
+            let parent = UIView(frame: CGRect(origin: .zero, size: size))
+            window.addSubview(parent)
+            defer { parent.removeFromSuperview() }
+            let backdrop = ChatBackgroundBackdropView(frame: parent.bounds)
+            parent.addSubview(backdrop)
+            backdrop.configure(document: AppearanceSettingsDocument(profile: .default(accent: .systemBlue)))
+            backdrop.layoutIfNeeded()
+            let scroll = UIScrollView(frame: parent.bounds)
+            scroll.backgroundColor = .clear
+            parent.addSubview(scroll)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let original = renderer.image { parent.layer.render(in: $0.cgContext) }
+            let originalCG = try XCTUnwrap(original.cgImage)
+            let overlay = ChatSkeletonView()
+            overlay.overrideUserInterfaceStyle = style
+            for (name, shapes) in [("recents", ChatSkeletonView.recents(size: size)), ("chat", chat)] {
+                overlay.show(over: scroll, frame: parent.bounds, shapes: shapes)
+                XCTAssertFalse(overlay.isOpaque)
+                XCTAssertEqual(overlay.backgroundColor, .clear)
+                XCTAssertEqual(overlay.traitCollection.userInterfaceStyle, style)
+                let image = renderer.image { parent.layer.render(in: $0.cgContext) }
+                let sampleRect = try XCTUnwrap(shapes.first?.frame)
+                let cgImage = try XCTUnwrap(image.cgImage)
+                let scale = image.scale
+                let region = CGRect(x: sampleRect.midX * scale, y: sampleRect.midY * scale, width: 1, height: 1)
+                let samplePixel = try XCTUnwrap(cgImage.cropping(to: region))
+                let originalPixel = try XCTUnwrap(originalCG.cropping(to: region))
+                XCTAssertNotEqual(UIImage(cgImage: samplePixel).pngData(), UIImage(cgImage: originalPixel).pngData())
+                let edge = CGRect(x: 0, y: 0, width: 1, height: CGFloat(cgImage.height))
+                let background = try XCTUnwrap(originalCG.cropping(to: edge))
+                let visible = try XCTUnwrap(cgImage.cropping(to: edge))
+                XCTAssertEqual(UIImage(cgImage: background).pngData(), UIImage(cgImage: visible).pngData())
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "\(name)-\(style.rawValue)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                XCTAssertTrue(overlay.isInstalled)
+                overlay.hide()
+            }
+        }
+    }
+
+    func testOverlayPreservesScrollSettingsAndStopsShimmer() {
+        let parent = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
+        let scroll = UIScrollView(frame: parent.bounds)
+        scroll.isScrollEnabled = false
+        scroll.contentSize.height = 2000
+        parent.addSubview(scroll)
+        let overlay = ChatSkeletonView()
+        overlay.show(over: scroll, frame: parent.bounds, shapes: ChatSkeletonView.recents(size: parent.bounds.size))
+        let frames = overlay.shapes.map(\.frame)
+        scroll.contentOffset.y = 420
+        XCTAssertEqual(overlay.frame, parent.bounds)
+        XCTAssertEqual(overlay.shapes.map(\.frame), frames)
+        XCTAssertFalse(scroll.isUserInteractionEnabled)
+        overlay.updateAnimation(active: true, reduceMotion: false)
+        overlay.updateAnimation(active: true, reduceMotion: false)
+        XCTAssertEqual(overlay.animationCount, 1)
+        overlay.updateAnimation(active: true, reduceMotion: true)
+        XCTAssertEqual(overlay.animationCount, 0)
+        overlay.hide()
+        XCTAssertFalse(scroll.isScrollEnabled)
+        XCTAssertTrue(scroll.isUserInteractionEnabled)
+        XCTAssertFalse(overlay.isInstalled)
     }
 }
 

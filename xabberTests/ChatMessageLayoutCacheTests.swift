@@ -594,7 +594,7 @@ private extension MessageKind {
     var textLength: Int {
         switch self {
         case .attributedText(let text), .system(let text), .initial(let text),
-                .skeleton(let text), .date(let text), .unread(let text):
+                .date(let text), .unread(let text):
             return text.length
         case .emoji(let text):
             return text.count

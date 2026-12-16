@@ -640,19 +640,16 @@ final class LastChatsViewControllerBehaviorTests: XCTestCase {
         XCTAssertEqual(controller.tableView.indexPathForSelectedRow, indexPath)
     }
 
-    func testSkeletonRowsUseSystemBackground() {
+    func testSkeletonLeavesTableEmptyAndPreservesItsBackground() {
         let controller = LastChatsViewController()
         controller.loadViewIfNeeded()
-        controller.skeletonItemsCount = 1
+        controller.view.layoutIfNeeded()
+        let background = controller.tableView.backgroundColor
         controller.showSkeleton.accept(true)
-        let rows = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
-        let sections = LastChatsViewController.makeDatasourceSections(from: rows)
-        controller.setDatasource(rows, sections: sections, showsSkeleton: true)
-        controller.tableView.reloadData()
-
-        let skeleton = controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
-        XCTAssertEqual(skeleton.backgroundColor, .systemBackground)
-        XCTAssertNil(skeleton.backgroundConfiguration?.visualEffect)
+        controller.setDatasource([], sections: [], showsSkeleton: true)
+        XCTAssertTrue(controller.skeletonView.isInstalled)
+        XCTAssertEqual(controller.tableView.backgroundColor, background)
+        XCTAssertFalse(controller.tableView.isScrollEnabled)
     }
 
     func testAppearingChatListClearsSelectedChatRow() throws {

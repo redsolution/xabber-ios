@@ -547,9 +547,6 @@ private enum ChatMessageLayoutRevision {
         case .initial(let text):
             hasher.combine("initial")
             combine(text, into: &hasher)
-        case .skeleton(let text):
-            hasher.combine("skeleton")
-            combine(text, into: &hasher)
         case .date(let text):
             hasher.combine("date")
             combine(text, into: &hasher)

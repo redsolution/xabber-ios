@@ -2605,6 +2605,7 @@ class ChatViewController: MessagesViewController {
     override var owner: String {
         didSet {
             guard owner != oldValue else { return }
+            if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
@@ -2616,6 +2617,7 @@ class ChatViewController: MessagesViewController {
     override var jid: String {
         didSet {
             guard jid != oldValue else { return }
+            if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
@@ -2626,6 +2628,7 @@ class ChatViewController: MessagesViewController {
     var conversationType: ClientSynchronizationManager.ConversationType = ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular {
         didSet {
             guard conversationType != oldValue else { return }
+            if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
             setComposerForwardSelection([], intent: .forward)
@@ -2838,6 +2841,10 @@ class ChatViewController: MessagesViewController {
     var isInSelectionMode: BehaviorRelay<Bool> = BehaviorRelay(value: false)
     
 // skeleton
+    let skeletonView = ChatSkeletonView()
+    var skeletonPreparation: ChatSkeletonPreparation?
+    var openingSkeletonNeedsBounds = false
+    var skeletonViewportInsets = UIEdgeInsets.zero
     var showSkeletonObserver: BehaviorRelay<Bool> = BehaviorRelay(value: false)
     /// True only while UIKit owns an asynchronous structural batch update.
     /// Navigation preparation must never start a nested reload in this interval.
@@ -3240,7 +3247,7 @@ class ChatViewController: MessagesViewController {
         self.performOnMain {
             if isVisible, !self.shouldPresentArchiveOpeningSkeleton {
                 if self.showSkeletonObserver.value {
-                    self.showSkeletonObserver.accept(false)
+                    self.dismissOpeningSkeleton()
                     self.recordArchiveSkeletonTerminalIfNeeded()
                 }
                 self.removeArchiveOpeningPlaceholderRowsIfNeeded()
@@ -3280,6 +3287,7 @@ class ChatViewController: MessagesViewController {
                 return
             }
             if isVisible { self.archiveSkeletonBeganAt = self.archiveSkeletonBeganAt ?? Date() }
+            if !isVisible { self.discardOpeningSkeleton() }
             if self.showSkeletonObserver.value != isVisible {
                 self.showSkeletonObserver.accept(isVisible)
             }
@@ -3555,7 +3563,7 @@ class ChatViewController: MessagesViewController {
     ) -> Bool {
         switch receipt {
         case .skeleton:
-            return self.showSkeletonObserver.value
+            return self.showSkeletonObserver.value && self.skeletonView.isInstalled
         case .content:
             return !self.showSkeletonObserver.value &&
                 self.datasource.contains { !$0.isFakeMessage }
@@ -5681,6 +5689,7 @@ class ChatViewController: MessagesViewController {
         updateFloatingControlsFrames(animated: false, ensureComposerLayout: false)
         updateInitialMessageOverlayFrame()
         updateFloatingBubblesVisibility(animated: false)
+        refreshOpeningSkeletonLayout()
         recordChatOpenTimingFirstMessagesVisibleIfPossible(
             reason: "viewDidLayoutSubviews",
             modeDescription: "layout"
@@ -6464,7 +6473,7 @@ class ChatViewController: MessagesViewController {
             self.loadViewIfNeeded()
             self.archiveOpeningSkeletonSuppressedForConversation = nil
             self.archiveExplicitLatestIntentID = nil
-            self.showSkeletonObserver.accept(false)
+            self.dismissOpeningSkeleton()
             self.recordArchiveSkeletonTerminalIfNeeded()
             self.applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
                 suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
@@ -6997,6 +7006,10 @@ class ChatViewController: MessagesViewController {
         }
         if !messagesCollectionView.scrollIndicatorInsets.isApproximatelyEqual(to: indicatorInsets) {
             messagesCollectionView.scrollIndicatorInsets = indicatorInsets
+        }
+        if !skeletonViewportInsets.isApproximatelyEqual(to: indicatorInsets) {
+            skeletonViewportInsets = indicatorInsets
+            refreshOpeningSkeletonLayout()
         }
     }
 
@@ -9214,6 +9227,7 @@ class ChatViewController: MessagesViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        skeletonView.screenActive = true
         self.beginNavigationTransitionDeferralIfNeeded()
         let isCancelledInteractiveReappearance =
             ChatNavigationTransitionMutationPolicy.isCancelledReappearance(
@@ -9414,6 +9428,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        skeletonView.screenActive = false
         if !self.didScheduleNavigationDisappearanceCleanup,
            !self.didCancelNavigationDisappearanceTransition {
             self.runNavigationDisappearanceCleanupIfNeeded()
@@ -9470,6 +9485,7 @@ class ChatViewController: MessagesViewController {
     /// test teardown may both reach it without reviving or double-finishing
     /// work. Cancelled navigation transitions must never enter this boundary.
     internal func performTerminalChatResourceTeardown() {
+        discardOpeningSkeleton()
         if !isShowingStickerPackSettings {
             removeInlineStickerPanel()
         }
@@ -9999,7 +10015,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         let hasReadyFrame: Bool
         if self.showSkeletonObserver.value {
             hasReadyFrame = self.shouldPresentArchiveOpeningSkeleton &&
-                self.datasource.map(\.primary) == ChatSkeletonTemplate.descriptors.map(\.primary)
+                self.hasPreparedOpeningSkeleton
         } else if !self.datasource.isEmpty {
             hasReadyFrame = self.datasource.contains(where: { !$0.isFakeMessage }) &&
                 self.datasource.allSatisfy { $0.owner == self.owner && $0.jid == self.jid }
@@ -10099,6 +10115,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
     }
 
     func cancelStackedNavigationPresentationPreparation() {
+        discardOpeningSkeleton()
         self.pauseArchiveAutomaticRecovery()
         if self.archivePreparedOpenIntent != nil {
             self.detachArchiveEnginePresentationDemand()

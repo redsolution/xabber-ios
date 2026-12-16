@@ -48,14 +48,6 @@ extension LastChatsViewController: UITableViewDataSource {
             fatalError()
         }
 
-        if datasourceShowsSkeleton {
-            guard let cell = tableView.dequeueReusableCell(withIdentifier: SkeletonCell.cellName, for: indexPath) as? SkeletonCell else {
-                fatalError()
-            }
-            cell.applyPlainGroupedSystemBackground()
-            return cell
-        }
-
         guard let cell = tableView.dequeueReusableCell(
             withIdentifier: ChatListTableViewCell.cellName, for: indexPath
         ) as? ChatListTableViewCell else {
@@ -227,11 +219,7 @@ extension LastChatsViewController: UITableViewDataSource {
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         updatePinnedBannerGeometry(using: cell)
         updateTableInsetsForPinnedBanners()
-        if self.datasourceShowsSkeleton {
-            (cell as? SkeletonCell)?.animate()
-            return
-        }
-        guard !isShowingSearchResults,
+        guard !datasourceShowsSkeleton, !isShowingSearchResults,
               let item = item(at: indexPath),
               item.specialMessageKind == .none else {
             return

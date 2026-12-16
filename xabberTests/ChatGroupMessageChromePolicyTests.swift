@@ -36,6 +36,25 @@ final class ChatGroupMessageChromePolicyTests: XCTestCase {
         XCTAssertEqual(rows.row("a3").avatarUrl, "https://avatars.example.com/user-a.png")
     }
 
+    func testSkeletonPreservesReservedSpaceWithoutDrawingExtraAvatars() throws {
+        let controller = makeController()
+        let items = [
+            makeMessage(primary: "a1", userId: "a", nickname: "A", timestamp: 100),
+            makeMessage(primary: "a2", userId: "a", nickname: "A", timestamp: 101)
+        ]
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 390)
+        let mapped = controller.mapDataset(dataset: items, context: context)
+        let rows = ChatSkeletonRow.local(mapped)
+        let bubbles = rows.filter { $0.avatarWidth > 0 }
+        XCTAssertEqual(bubbles.map(\.showsAvatar), [false, true])
+        XCTAssertEqual(bubbles.map(\.avatarWidth), [32, 32])
+        for (row, item) in zip(bubbles, items) {
+            let layout = try XCTUnwrap(mapped.layoutSnapshot.layout(forPrimary: item.primary))
+            XCTAssertEqual(row.containerSize, layout.messageContainerSize)
+            XCTAssertEqual(row.tail, layout.tail)
+        }
+    }
+
     func testOutgoingGroupMessageDoesNotDrawAuthorAvatarOrReserveAvatarSpace() throws {
         let controller = makeController()
         let message = makeMessage(

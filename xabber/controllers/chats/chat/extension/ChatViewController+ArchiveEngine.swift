@@ -1285,7 +1285,7 @@ extension ChatViewController {
             let visibleMessagePrimaries = datasource.compactMap { item -> String? in
                 guard !item.isFakeMessage else { return nil }
                 switch item.kind {
-                case .date(_), .unread(_), .initial(_), .skeleton(_): return nil
+                case .date(_), .unread(_), .initial(_): return nil
                 default: return item.primary
                 }
             }
@@ -1382,7 +1382,7 @@ extension ChatViewController {
             persistedPrimaries: rows.map(\.primary)
         )
         archiveHistoryFailureFallbackIsVisible = true
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         refreshArchiveHistoryRecoveryPresentation()
         finishArchiveFailureVisiblePreparationIfNeeded()
     }
@@ -1418,7 +1418,7 @@ extension ChatViewController {
             let reusesVisibleContent = !showSkeletonObserver.value &&
                 datasource.map(\.primary) == retained.items.map(\.primary)
             archiveHistoryFailureFallbackIsVisible = true
-            showSkeletonObserver.accept(false)
+            dismissOpeningSkeleton()
             if !reusesVisibleContent {
                 applyChatDatasource(
                     retained.items,
@@ -4284,7 +4284,7 @@ extension ChatViewController {
         case .skeleton(let reason, _)? where allowPendingRequest || reason == .offline: break
         default: return
         }
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         setShouldShowInitialMessage(false)
         if !datasource.isEmpty {
             applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,

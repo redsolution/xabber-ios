@@ -208,13 +208,16 @@ open class ModernMessageContainerView: UIView {
         }
         
         self.bubble.frame = self.bounds
-        let path = self.drawPath()
+        let geometry = ChatBubbleShape(bounds: bounds, radius1: radius1, radius2: radius2,
+                                       radius3: radius3, radius4: radius4, paddingr: paddingr,
+                                       side: side, topCorner: topCorner)
+        let path = geometry.drawPath()
         bubbleMaskLayer.fillColor = UIColor.black.cgColor
         bubbleMaskLayer.strokeColor = UIColor.white.cgColor
         bubbleMaskLayer.path = path.cgPath
         bubbleMaskLayer.lineWidth = 0.0
         
-        let tailPath: CGPath? = drawTail(name: self.tail)
+        let tailPath: CGPath? = geometry.drawTail(name: self.tail)
         
         if let tailPath = tailPath {
             bubbleTailMaskLayer.fillColor = UIColor.black.cgColor
@@ -231,28 +234,39 @@ open class ModernMessageContainerView: UIView {
             self.bubble.layer.mask = bubbleMaskLayer
         }
         self.bubble.layer.masksToBounds = true
-        if side == .left {
-            if topCorner {
-                self.bubble.transform = CGAffineTransform(scaleX: -1, y: -1)
-                self.transform = CGAffineTransform(scaleX: 1, y: 1)
-            } else {
-                self.bubble.transform = CGAffineTransform(scaleX: -1, y: 1)
-                self.transform = CGAffineTransform(scaleX: 1, y: 1)
-            }
-            
-        } else {
-            if topCorner {
-                self.bubble.transform = CGAffineTransform(scaleX: 1, y: -1)
-                self.transform = CGAffineTransform(scaleX: 1, y: 1)
-            } else {
-                self.bubble.transform = CGAffineTransformIdentity
-                self.transform = CGAffineTransformIdentity
-            }
-        }
-        
+        bubble.transform = geometry.transform
+        transform = .identity
         lastBackgroundSignature = signature
     }
         
+    open override func layoutSubviews() {
+        super.layoutSubviews()
+        setupBackground()
+    }
+
+    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            lastBackgroundSignature = nil
+            setupBackground()
+        }
+    }
+}
+
+struct ChatBubbleShape {
+    let bounds: CGRect
+    let radius1: CGFloat
+    let radius2: CGFloat
+    let radius3: CGFloat
+    let radius4: CGFloat
+    let paddingr: CGFloat
+    let side: MessageSide
+    let topCorner: Bool
+
+    var transform: CGAffineTransform {
+        CGAffineTransform(scaleX: side == .left ? -1 : 1, y: topCorner ? -1 : 1)
+    }
+
     func drawTail(name: String) -> CGPath? {
         let st = CGSize(width: bounds.width - 14, height: bounds.height - 14)
         switch name {
@@ -346,19 +360,4 @@ open class ModernMessageContainerView: UIView {
         
         return path
     }
-    
-    open override func layoutSubviews() {
-        super.layoutSubviews()
-        setupBackground()
-    }
-
-    open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
-            lastBackgroundSignature = nil
-            setupBackground()
-        }
-    }
-    
-    
 }

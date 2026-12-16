@@ -225,25 +225,16 @@ final class ChatPerformanceVideoMarkerView: UIView {
 
 final class ChatPerformanceFixtureViewController: ChatViewController {
     private struct OpenScenarioSkeletonPresentationSnapshot: Equatable {
-        let rowPrimaryOrder: [String]
-        let rowHeightMilliPoints: [Int]
         let datasourceGeneration: Int
-        let contentHeightMilliPoints: Int
-        let contentOffsetMilliPoints: Int
+        let viewport: CGRect
+        let frames: [CGRect]
 
-        func hasStableIdentity(
-            comparedWith other: OpenScenarioSkeletonPresentationSnapshot
-        ) -> Bool {
-            rowPrimaryOrder == other.rowPrimaryOrder &&
-                datasourceGeneration == other.datasourceGeneration
+        func hasStableIdentity(comparedWith other: Self) -> Bool {
+            datasourceGeneration == other.datasourceGeneration
         }
 
-        func hasStableGeometry(
-            comparedWith other: OpenScenarioSkeletonPresentationSnapshot
-        ) -> Bool {
-            rowHeightMilliPoints == other.rowHeightMilliPoints &&
-                contentHeightMilliPoints == other.contentHeightMilliPoints &&
-                contentOffsetMilliPoints == other.contentOffsetMilliPoints
+        func hasStableGeometry(comparedWith other: Self) -> Bool {
+            viewport == other.viewport && frames == other.frames
         }
     }
 
@@ -322,7 +313,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
     private var openScenarioSetupFailure: String?
     private(set) var openScenarioStorageDiagnostics:
         ChatOpenRealPipelineFixtureStorageDiagnostics = .unavailable
-    private var openScenarioInitialSkeletonRowCount = 0
+    private var openScenarioInitialSkeletonOverlayCount = 0
     private var openScenarioViewportDiagnostics: ChatViewportTransactionDiagnostics?
     private var openScenarioProductionVisualCommitCount = 0
     private var openScenarioUnexpectedCommittedFrameCount = 0
@@ -869,9 +860,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 hasCommittedContent:
                     openScenarioProductionVisualCommitCount == 1,
                 hasCommittedBlockingSkeleton:
-                    showSkeletonObserver.value &&
-                    openScenarioSkeletonRowCount ==
-                        plan.expectedInitialSkeletonRowCount
+                    showSkeletonObserver.value && skeletonView.isInstalled
             ),
             plan: plan
         )
@@ -2206,9 +2195,14 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             return
         }
         let currentOffsetY = messagesCollectionView.contentOffset.y
-        openScenarioInitialSkeletonRowCount = max(
-            openScenarioInitialSkeletonRowCount,
-            openScenarioSkeletonRowCount
+        if openScenarioSkeletonOverlayCount > 0, openScenarioSkeletonPresentationBaseline == nil,
+           let scenario = descriptor.openScenario {
+            captureOpenScenarioSkeletonPresentationBaselineIfNeeded()
+            renderOpenScenarioPhase(.skeleton, plan: ChatOpenRealPipelineFixturePlan(scenario: scenario))
+        }
+        openScenarioInitialSkeletonOverlayCount = max(
+            openScenarioInitialSkeletonOverlayCount,
+            openScenarioSkeletonOverlayCount
         )
         let hasOffsetMovement = openScenarioLastSampledOffsetY.map {
             abs($0 - currentOffsetY) > 0.5
@@ -2379,7 +2373,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         guard realRows > 0 else { return }
         openScenarioStalePreTerminalRealFrameCount &+= 1
-        if openScenarioSkeletonRowCount > 0 {
+        if openScenarioSkeletonOverlayCount > 0 {
             openScenarioMixedSkeletonAndRealFrameCount &+= 1
         }
     }
@@ -2468,7 +2462,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         let firstContentApplyCount =
             (realRows > 0 || openScenarioArchiveIsAuthoritativeEmpty) ? 1 : 0
-        let skeletonRows = openScenarioSkeletonRowCount
+        let skeletonOverlays = openScenarioSkeletonOverlayCount
         let transportThreadSnapshot =
             ChatOpenRealPipelineFixtureTransportThreadSnapshot.empty
         let lifetimeRouteDiagnostics =
@@ -2486,7 +2480,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         if plan.expectsSkeletonTerminal {
             compareOpenScenarioSkeletonWithBaseline()
             hasExpectedVisualTerminal = realRows == 0 &&
-                skeletonRows == plan.expectedFinalSkeletonRowCount &&
+                skeletonOverlays == plan.expectedFinalSkeletonOverlayCount &&
                 firstContentApplyCount == 0 &&
                 openScenarioProductionVisualCommitCount == 0 &&
                 openScenarioUnexpectedCommittedFrameCount == 0 &&
@@ -2498,7 +2492,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                     openScenarioSkeletonDwellMilliseconds >= 5_000)
         } else if plan.expectsConfirmedEmpty {
             hasExpectedVisualTerminal = datasource.isEmpty &&
-                skeletonRows == 0 &&
+                skeletonOverlays == 0 &&
                 openScenarioArchiveIsAuthoritativeEmpty &&
                 firstContentApplyCount == 1 &&
                 openScenarioProductionVisualCommitCount == 1 &&
@@ -2506,7 +2500,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         } else {
             hasExpectedVisualTerminal =
                 realRows == plan.expectedFinalRealRowCount &&
-                skeletonRows == 0 &&
+                skeletonOverlays == 0 &&
                 firstContentApplyCount == 1 &&
                 openScenarioProductionVisualCommitCount == 1 &&
                 openScenarioUnexpectedCommittedFrameCount == 0 &&
@@ -2987,7 +2981,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         let firstContentApplyCount =
             (realRows > 0 || openScenarioArchiveIsAuthoritativeEmpty) ? 1 : 0
-        let skeletonRows = openScenarioSkeletonRowCount
+        let skeletonOverlays = openScenarioSkeletonOverlayCount
         let bottomDistanceMilliPoints: Int?
         if plan.targetKind == .latest && realRows > 0 {
             let distance = ChatTailAppendBottomPinPolicy.bottomDistance(
@@ -3062,8 +3056,8 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
             scenario: plan.scenario,
             phase: phase,
             targetKind: plan.targetKind,
-            initialSkeletonRowCount: openScenarioInitialSkeletonRowCount,
-            currentSkeletonRowCount: skeletonRows,
+            initialSkeletonOverlayCount: openScenarioInitialSkeletonOverlayCount,
+            currentSkeletonOverlayCount: skeletonOverlays,
             realRowCount: realRows,
             datasourceGeneration: Int(scrollResidentMetadata.generation),
             initialSkeletonDatasourceGeneration:
@@ -3231,13 +3225,13 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         _ phase: ChatOpenRealPipelineFixturePhase,
         plan: ChatOpenRealPipelineFixturePlan
     ) {
-        let skeletonRows = openScenarioSkeletonRowCount
+        let skeletonOverlays = openScenarioSkeletonOverlayCount
         let realRows = datasource.lazy.filter { !$0.isFakeMessage }.count
         openStateLabel.text = ([
             "scenario=\(plan.scenario.rawValue)",
             "phase=\(phase.rawValue)",
             "target=\(plan.targetKind.rawValue)",
-            "skeleton=\(skeletonRows)",
+            "skeleton=\(skeletonOverlays)",
             "real=\(realRows)",
             "postReady=\(openScenarioPostInitialInteractionReady)",
             "postInteractions=\(openScenarioPostInitialInteractionCount)"
@@ -3249,19 +3243,8 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         openStableLabel.text = "scenario=\(plan.scenario.rawValue) stable=false receipt=0"
     }
 
-    private var openScenarioSkeletonRowCount: Int {
-        datasource.lazy.filter { item in
-            let hasSkeletonKind: Bool
-            if case .skeleton = item.kind {
-                hasSkeletonKind = true
-            } else {
-                hasSkeletonKind = false
-            }
-            return ChatOpenRealPipelineFixtureDiagnosticsPolicy.isSkeletonRow(
-                isFakeMessage: item.isFakeMessage,
-                hasSkeletonKind: hasSkeletonKind
-            )
-        }.count
+    private var openScenarioSkeletonOverlayCount: Int {
+        skeletonView.isInstalled ? 1 : 0
     }
 
     private var openScenarioArchiveShowsRetry: Bool {
@@ -3284,35 +3267,10 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
 
     private func captureOpenScenarioSkeletonPresentationSnapshot()
         -> OpenScenarioSkeletonPresentationSnapshot? {
-        let skeletonSections = datasource.indices.filter { section in
-            let item = datasource[section]
-            guard item.isFakeMessage else { return false }
-            if case .skeleton = item.kind { return true }
-            return false
-        }
-        guard skeletonSections.count == 30 else { return nil }
-        let layout = messagesCollectionView.collectionViewLayout
-        let rowHeightMilliPoints = skeletonSections.map { section in
-            let indexPath = IndexPath(item: 0, section: section)
-            let height = layout.layoutAttributesForItem(at: indexPath)?.frame.height
-                ?? messagesCollectionView.cellForItem(at: indexPath)?.frame.height
-                ?? -1
-            return Int((height * 1_000).rounded())
-        }
+        guard skeletonView.isInstalled else { return nil }
         return OpenScenarioSkeletonPresentationSnapshot(
-            rowPrimaryOrder: skeletonSections.map { datasource[$0].primary },
-            rowHeightMilliPoints: rowHeightMilliPoints,
-            // `datasetMappingGeneration` is a work-cancellation epoch and may
-            // advance without touching the visible skeleton. Use the resident
-            // datasource epoch so identity changes only on publication.
-            datasourceGeneration: Int(scrollResidentMetadata.generation),
-            contentHeightMilliPoints: Int(
-                (messagesCollectionView.contentSize.height * 1_000).rounded()
-            ),
-            contentOffsetMilliPoints: Int(
-                (messagesCollectionView.contentOffset.y * 1_000).rounded()
-            )
-        )
+            datasourceGeneration: skeletonView.generation, viewport: skeletonView.frame,
+            frames: skeletonView.shapes.map(\.frame))
     }
 
     private func captureOpenScenarioSkeletonPresentationBaselineIfNeeded() {
@@ -3809,7 +3767,7 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
                 return
             }
         }
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         applyFixtureMessages(mode: .fullReload(), ready: true) { [weak self] in
             guard let self else { return }
             self.startReleaseProbeIfRequested()
@@ -4112,24 +4070,21 @@ final class ChatPerformanceFixtureViewController: ChatViewController {
         scenarioState = ChatPerformanceScenarioContract.reduce(scenarioState, event: .showSkeleton)
         renderStatus(isReady: true)
         showSkeletonObserver.accept(true)
-        let skeleton = mapDataset(
-            dataset: [],
-            context: captureDatasourceMappingContext()
-        ).datasource
-        applyChatDatasource(
-            skeleton,
-            mode: .fullReload(keepOffset: true),
-            animated: false,
-            suppressDefaultBottomScroll: true,
-            presentationOwner: .archiveEngine,
-            completion: { [weak self] in self?.renderStatus(isReady: true) }
-        )
+        let context = captureDatasourceMappingContext()
+        let rows = ChatSkeletonRow.sample(context: context, height: view.bounds.height)
+        UIView.performWithoutAnimation {
+            applyChatDatasource([], mode: .fullReload(keepOffset: false), animated: false,
+                suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine,
+                presentationCommitMode: .atomicInitialFrame)
+            updateChatCollectionInsets()
+            installOpeningSkeleton(rows: rows)
+        }
     }
 
     @objc private func revealFixtureSkeleton() {
         scenarioState = ChatPerformanceScenarioContract.reduce(scenarioState, event: .revealSkeleton)
         renderStatus(isReady: true)
-        showSkeletonObserver.accept(false)
+        dismissOpeningSkeleton()
         applyFixtureMessages(mode: .fullReload(keepOffset: true))
     }
 

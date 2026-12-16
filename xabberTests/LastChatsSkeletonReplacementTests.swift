@@ -28,13 +28,16 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
     }
 
     func testSkeletonReplacementWithOneChatDisablesAnimationsForSmallAndLargeDiffs() throws {
-        for skeletonCount in [1, 10] {
+        for height: CGFloat in [320, 1024] {
             try withAttachedTable { controller, table in
-                controller.skeletonItemsCount = skeletonCount
+                table.frame.size.height = height
                 controller.showSkeleton.accept(true)
                 let skeleton = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
                 let oldSections = install(skeleton, showsSkeleton: true, in: controller)
-                XCTAssertTrue(table.visibleCells.contains { $0 is LastChatsViewController.SkeletonCell })
+                XCTAssertTrue(controller.skeletonView.isInstalled)
+                XCTAssertTrue(skeleton.isEmpty)
+                XCTAssertFalse(table.isScrollEnabled)
+                XCTAssertTrue(table.visibleCells.isEmpty)
                 let chats = try makeChatRows(count: 1, controller: controller)
                 let newSections = LastChatsViewController.makeDatasourceSections(from: chats)
                 var animationsDuringPrepare: Bool?
@@ -50,12 +53,12 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
                 }
                 table.layoutIfNeeded()
 
-                XCTAssertEqual(animationsDuringPrepare, false, "skeleton rows: \(skeletonCount)")
+                XCTAssertEqual(animationsDuringPrepare, false, "height: \(height)")
                 XCTAssertEqual(table.reloadAnimationStates, [false])
                 XCTAssertEqual(table.batchCount, 0)
                 XCTAssertTrue(table.rowAnimations.isEmpty)
                 XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
-                XCTAssertFalse(table.visibleCells.contains { $0 is LastChatsViewController.SkeletonCell })
+                XCTAssertTrue(table.isScrollEnabled)
                 XCTAssertTrue(table.visibleCells.contains { $0 is ChatListTableViewCell })
                 XCTAssertTrue(UIView.areAnimationsEnabled)
             }
@@ -64,7 +67,6 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
 
     func testSkeletonReplacementWithEmptyListAlsoDisablesAnimations() throws {
         try withAttachedTable { controller, table in
-            controller.skeletonItemsCount = 1
             controller.showSkeleton.accept(true)
             let skeleton = controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
             let oldSections = install(skeleton, showsSkeleton: true, in: controller)
@@ -90,6 +92,20 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
             XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
             XCTAssertTrue(table.visibleCells.isEmpty)
             XCTAssertTrue(UIView.areAnimationsEnabled)
+        }
+    }
+
+    func testSearchTemporarilyReleasesSkeletonLock() throws {
+        try withAttachedTable { controller, table in
+            install([], showsSkeleton: true, in: controller)
+            XCTAssertFalse(table.isScrollEnabled)
+            showSearchResult(in: controller)
+            XCTAssertTrue(table.isScrollEnabled)
+            XCTAssertFalse(controller.skeletonView.isInstalled)
+            controller.bottomSearchHostView.setQuery("", notify: false)
+            controller.clearInPlaceSearchResultsForDismissal()
+            XCTAssertFalse(table.isScrollEnabled)
+            XCTAssertTrue(controller.skeletonView.isInstalled)
         }
     }
 
@@ -264,7 +280,6 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
     private func withAttachedTable(_ body: (LastChatsViewController, RecordingTableView) throws -> Void) throws {
         let controller = FixtureViewController()
         let table = RecordingTableView(frame: .zero, style: .plain)
-        table.register(LastChatsViewController.SkeletonCell.self, forCellReuseIdentifier: LastChatsViewController.SkeletonCell.cellName)
         table.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
         controller.tableView = table
         table.dataSource = controller

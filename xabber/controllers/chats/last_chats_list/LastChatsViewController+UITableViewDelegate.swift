@@ -294,7 +294,7 @@ extension LastChatsViewController: UITableViewDelegate {
             openSearchResult(item)
             return
         }
-        if self.showSkeleton.value || tableView.cellForRow(at: indexPath) is SkeletonCell {
+        if self.showSkeleton.value || datasourceShowsSkeleton {
             return
         }
         guard let item = self.item(at: indexPath) else {
