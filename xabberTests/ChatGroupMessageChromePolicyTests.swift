@@ -73,6 +73,33 @@ final class ChatGroupMessageChromePolicyTests: XCTestCase {
         }
     }
 
+    func testNarrowingMeasuredSkeletonPreservesUnreadRowAndAvatarGutter() throws {
+        let controller = makeController()
+        let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 768)
+        let items = (0..<6).map { index in
+            let item = makeMessage(primary: "row-\(index)", userId: "a", nickname: "A",
+                                   timestamp: TimeInterval(100 + index))
+            item.body = String(repeating: "wide text ", count: 15)
+            item.legacyBody = item.body
+            return item
+        }
+        let mapped = controller.mapDataset(dataset: items, context: context)
+        let window = ChatSkeletonRow.localWindow(mapped, target: items[1].primary)
+        let original = ChatSkeletonComposition(local: window.rows, context: context, height: 320,
+            section: .zero, targetIndex: window.index, alignment: .top)
+        let narrow = controller.captureDatasourceMappingContext(layoutWidthOverride: 320)
+        let resized = original.resized(context: narrow, height: 320, section: .zero, alignment: .top)
+        let index = try XCTUnwrap(window.index)
+        XCTAssertGreaterThan(original.local[index].containerSize.width, 320)
+        XCTAssertEqual(resized.local[index].avatarWidth, 32)
+        XCTAssertFalse(resized.local[index].showsAvatar)
+        XCTAssertEqual(resized.bottom - resized.local[index...].reduce(0) { $0 + $1.height }, 0, accuracy: 0.5)
+        let shapes = ChatSkeletonRow.shapes(rows: resized.rows, size: CGSize(square: 320),
+                                             section: .zero, alignedBottom: resized.bottom)
+        XCTAssertFalse(shapes.isEmpty)
+        XCTAssertTrue(shapes.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= 320 })
+    }
+
     func testOpeningSkeletonAlignsMeasuredUnreadAndExactAnchors() throws {
         let controller = makeController()
         let context = controller.captureDatasourceMappingContext(layoutWidthOverride: 360)

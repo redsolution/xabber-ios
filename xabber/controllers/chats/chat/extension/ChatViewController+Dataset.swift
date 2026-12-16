@@ -9223,6 +9223,9 @@ final class ChatSkeletonPreparation {
     let token = ChatDatasetMappingCancellationToken(generation: 0, cancellationCheckInterval: 1)
     var request: ChatOpenMessageRequest?
     var composition: ChatSkeletonComposition?
+    // Carry only the last measured geometry across consecutive resizes. It
+    // must never satisfy the navigation readiness check for a new width.
+    var resizeSource: ChatSkeletonComposition?
 
     init(conversation: ChatTimelineConversationKey, intentID: UUID?,
          layout: ChatMessageLayoutContext, height: CGFloat) {
@@ -9277,8 +9280,8 @@ extension ChatViewController {
             layout.avatarMode != avatarVerticalPosition ||
             layout.contentSizeCategory != traitCollection.preferredContentSizeCategory.rawValue {
             prepareOpeningSkeletonIfNeeded()
-        } else if let rows = job.composition?.rows, skeletonView.frame != frame || !skeletonView.isInstalled {
-            installOpeningSkeleton(rows: rows)
+        } else if let composition = job.composition, skeletonView.frame != frame || !skeletonView.isInstalled {
+            installOpeningSkeleton(composition)
             finishOrdinaryStackedPreparationIfReady()
         }
     }
@@ -9287,10 +9290,14 @@ extension ChatViewController {
         (messagesCollectionView.collectionViewLayout as? UICollectionViewFlowLayout)?.sectionInset ?? .zero
     }
 
-    func installOpeningSkeleton(rows: [ChatSkeletonRow]) {
+    private func installOpeningSkeleton(_ composition: ChatSkeletonComposition) {
+        installOpeningSkeleton(rows: composition.rows, alignedBottom: composition.bottom)
+    }
+
+    func installOpeningSkeleton(rows: [ChatSkeletonRow], alignedBottom: CGFloat? = nil) {
         let frame = openingSkeletonFrame
-        let shapes = ChatSkeletonRow.shapes(rows: rows, size: frame.size, section: skeletonSectionInset,
-            alignedBottom: skeletonPreparation?.composition?.bottom)
+        let shapes = ChatSkeletonRow.shapes(rows: rows, size: frame.size,
+            section: skeletonSectionInset, alignedBottom: alignedBottom)
         skeletonView.show(over: messagesCollectionView, frame: frame, shapes: shapes)
     }
 
@@ -9307,11 +9314,21 @@ extension ChatViewController {
            current.intentID == intent, current.layout == context.layoutContext,
            abs(current.height - frame.height) <= 0.5, current.request == pendingOpenMessageRequest { return }
 
-        skeletonPreparation?.token.cancel()
+        let previous = skeletonPreparation
+        previous?.token.cancel()
         let job = ChatSkeletonPreparation(conversation: key, intentID: intent,
             layout: context.layoutContext, height: frame.height)
         job.request = pendingOpenMessageRequest
         skeletonPreparation = job
+        if let previous, previous.conversation == key, previous.intentID == intent,
+           previous.request == job.request, skeletonView.isInstalled,
+           let source = previous.composition ?? previous.resizeSource {
+            job.resizeSource = source
+            if skeletonView.frame != frame {
+                installOpeningSkeleton(source.resized(context: context, height: frame.height,
+                    section: skeletonSectionInset, alignment: ChatOpeningAlignmentPolicy(job.request)))
+            }
+        }
         let limit = min(40, max(24, Int(ceil(frame.height / 32))))
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self, !job.token.isCancelled else { return }
@@ -9357,6 +9374,7 @@ extension ChatViewController {
                 let composition = ChatSkeletonComposition(local: rows, context: context,
                     height: job.height, section: self.skeletonSectionInset, targetIndex: targetIndex,
                     alignment: ChatOpeningAlignmentPolicy(job.request))
+                job.resizeSource = nil
                 job.composition = composition
                 #if DEBUG || CHAT_PERFORMANCE_LAB
                 let measureStableFrame = self.performanceFixtureAllowsSkeletonStableFrame
@@ -9365,7 +9383,7 @@ extension ChatViewController {
                 #endif
                 self.performChatOpenPerformancePresentationTransaction(receipt: .skeleton,
                     schedulesStableFrame: measureStableFrame) {
-                    self.installOpeningSkeleton(rows: composition.rows)
+                    self.installOpeningSkeleton(composition)
                 }
                 self.finishOrdinaryStackedPreparationIfReady()
             }

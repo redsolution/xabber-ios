@@ -3758,6 +3758,59 @@ final class ChatArchiveEnginePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testSkeletonTracksConsecutiveWidthsBeforeRemappingFinishes() throws {
+        let controller = ChatViewController()
+        controller.owner = conversation.owner
+        controller.jid = conversation.jid
+        controller.conversationType = .group
+        controller.loadViewIfNeeded()
+        controller.stopArchiveEnginePresentationSubscription()
+        defer { controller.performTerminalChatResourceTeardownForTesting() }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+        let request = controller.makeScrollDownUnreadBoundaryRequest(boundaryId: "resize-test")
+        controller.pendingOpenMessageRequest = request
+        controller.archiveWindowState = .skeleton(reason: .boundaryGap, target: .firstUnread(after: nil))
+        let ready = expectation(description: "Initial skeleton installed")
+        controller.isPreparingStackedNavigationPresentation = true
+        controller.initialTargetFirstFrameContext = .init(request: request) { ready.fulfill() }
+        controller.setSkeletonVisible(true)
+        XCTAssertTrue(controller.commitArchiveEngineOpeningSkeletonSynchronously())
+        wait(for: [ready], timeout: 5)
+
+        let overlay = controller.skeletonView
+        let generation = overlay.generation
+        let trailing = overlay.bounds.width - (try XCTUnwrap(overlay.shapes.first { $0.tone == .outgoing })).frame.maxX
+        let leading = try XCTUnwrap(overlay.shapes.first { $0.avatar == .message }).frame.minX
+        // Do not yield the main queue between changes. No completed remap can
+        // replace the visible mask until after all these assertions.
+        for width: CGFloat in [350, 768, 320] {
+            let previous = try XCTUnwrap(controller.skeletonPreparation)
+            controller.view.frame.size.width = width
+            controller.view.layoutIfNeeded()
+            controller.refreshOpeningSkeletonLayout()
+            XCTAssertTrue(previous.token.isCancelled)
+            XCTAssertFalse(controller.hasPreparedOpeningSkeleton)
+            XCTAssertEqual(overlay.generation, generation)
+            XCTAssertEqual(overlay.frame.width, width)
+            let outgoing = try XCTUnwrap(overlay.shapes.first { $0.tone == .outgoing })
+            XCTAssertEqual(width - outgoing.frame.maxX, trailing, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(overlay.shapes.first { $0.avatar == .message }).frame.minX,
+                           leading, accuracy: 0.5)
+            XCTAssertTrue(overlay.shapes.allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= width })
+            XCTAssertFalse(controller.messagesCollectionView.isScrollEnabled)
+        }
+
+        let remapped = expectation(description: "Only the final layout releases navigation")
+        controller.isPreparingStackedNavigationPresentation = true
+        controller.initialTargetFirstFrameContext = .init(request: request) { remapped.fulfill() }
+        wait(for: [remapped], timeout: 5)
+        XCTAssertTrue(controller.hasPreparedOpeningSkeleton)
+        XCTAssertEqual(overlay.bounds.width, 320)
+        XCTAssertEqual(overlay.generation, generation)
+    }
+
+    @MainActor
     func testUnreadGapReleasesNavigationWithInstalledOverlayButRetainsTarget() throws {
         let controller = ChatViewController()
         controller.owner = conversation.owner

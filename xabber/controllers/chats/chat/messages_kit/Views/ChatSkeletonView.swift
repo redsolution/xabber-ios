@@ -237,11 +237,22 @@ struct ChatSkeletonComposition {
     let local: [ChatSkeletonRow]
     let rows: [ChatSkeletonRow]
     let bottom: CGFloat
+    private let targetIndex: Int?
+
+    /// Retain the measured heights until text has been reflowed. Rebuild only
+    /// the supplemental rows and the placement of the original archive window.
+    func resized(context: ChatDatasourceMappingContext, height: CGFloat,
+                 section: UIEdgeInsets, alignment: ChatOpeningAlignmentPolicy) -> Self {
+        Self(local: local.map { $0.fitting(width: context.layoutContext.width) },
+             context: context, height: height, section: section,
+             targetIndex: targetIndex, alignment: alignment)
+    }
 
     init(local: [ChatSkeletonRow], context: ChatDatasourceMappingContext,
          height: CGFloat, section: UIEdgeInsets, targetIndex: Int? = nil,
          alignment: ChatOpeningAlignmentPolicy = .bottom) {
         self.local = local
+        self.targetIndex = targetIndex
         if let index = targetIndex, local.indices.contains(index), alignment != .bottom {
             let below = local[index...].reduce(CGFloat.zero) { $0 + $1.height + section.vertical }
             let targetY = alignment.relativeY(height: height, targetHeight: local[index].height, insets: .zero)
@@ -275,6 +286,22 @@ struct ChatSkeletonRow {
     let avatarWidth: CGFloat
     let showsAvatar: Bool
     let avatarPosition: AvatarPosition
+
+    fileprivate func fitting(width: CGFloat) -> Self {
+        let available = max(1, width - margin.horizontal - avatarWidth)
+        guard containerSize.width > available else { return self }
+        let fittedKind: Kind
+        if case .sticker(let image) = kind {
+            let scale = available / containerSize.width
+            fittedKind = .sticker(image: image.applying(CGAffineTransform(scaleX: scale, y: scale)))
+        } else {
+            fittedKind = kind
+        }
+        return Self(kind: fittedKind, height: height,
+                    containerSize: CGSize(width: available, height: containerSize.height),
+                    margin: margin, side: side, tail: tail, radius: radius, image: image,
+                    avatarWidth: avatarWidth, showsAvatar: showsAvatar, avatarPosition: avatarPosition)
+    }
 
     static func local(_ mapped: ChatDatasourceMappingResult) -> [Self] {
         localWindow(mapped, target: nil).rows
