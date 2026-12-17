@@ -235,7 +235,11 @@ final class DevicesBundlePublicationPolicyTests: XCTestCase {
 
     func testActualAccountIQRoutingDeliversOwnedMetadataToPublicationBeforeDeviceProjection() throws {
         let f = try fixture(); let id = try begin(f)
+        f.manager.omemo2MaintenanceLock.lock()
         XCTAssertTrue(f.account.xmppStream(f.stream, didReceive: metadata(f, id: id, currentSID: nil)))
+        XCTAssertTrue(publications(f).isEmpty, "The stream delegate must not perform registration inline")
+        f.manager.omemo2MaintenanceLock.unlock()
+        f.manager.inboundQueue.sync {}
         XCTAssertEqual(publications(f).count, 1)
     }
 

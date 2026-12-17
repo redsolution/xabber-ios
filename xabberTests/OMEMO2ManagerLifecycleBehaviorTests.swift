@@ -88,6 +88,29 @@ final class OMEMO2ManagerLifecycleBehaviorTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testQueuedDeviceEventsPreserveWireOrderAndDiscardPreviousSession() throws {
+        let f = try fixture()
+        let realm = try WRealm.safe()
+        func event(_ id: Int) throws -> XMPPMessage {
+            try XMPPMessage(xmlString: "<message type='headline' from='\(f.peer)'><event xmlns='http://jabber.org/protocol/pubsub#event'><items node='urn:xmpp:omemo:2:devices'><item id='current'><devices xmlns='urn:xmpp:omemo:2'><device id='\(id)'/></devices></item></items></event></message>")
+        }
+        let first = try event(77), second = try event(78)
+        f.manager.inboundQueue.suspend()
+        XCTAssertTrue(f.manager.enqueueHeadline(first))
+        f.manager.clearSession()
+        f.manager.inboundQueue.resume()
+        f.manager.inboundQueue.sync {}
+        realm.refresh()
+        XCTAssertNil(OMEMO2DeviceListStorageItem.get(in: realm, owner: f.manager.owner, jid: f.peer))
+
+        XCTAssertTrue(f.manager.enqueueHeadline(first))
+        XCTAssertTrue(f.manager.enqueueHeadline(second))
+        f.manager.inboundQueue.sync {}
+        realm.refresh()
+        let snapshot = try XCTUnwrap(OMEMO2DeviceListStorageItem.get(in: realm, owner: f.manager.owner, jid: f.peer))
+        XCTAssertEqual(Array(snapshot.deviceIDs), [78])
+    }
+
     func testRepeatedDeviceListPEPUpdatesMembershipWithoutFetchingEveryBundle() throws {
         let f = try fixture()
         f.stream.authenticated = true

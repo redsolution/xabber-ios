@@ -222,15 +222,17 @@ extension OmemoManager {
         requestManagedDevicesMetadata(on: stream, binding: binding, intent: .withdrawal)
     }
 
-    internal func handleManagedDevicesPublicationReply(_ iq: XMPPIQ, on stream: XMPPStream) -> Bool {
+    internal func handleManagedDevicesPublicationReply(_ iq: XMPPIQ, on stream: XMPPStream, finishInline: Bool = false) -> Bool {
         omemo2MaintenanceLock.lock()
         var afterUnlock: (() -> Void)?
         defer {
             scheduleOMEMO2PublicationMaintenance()
             omemo2MaintenanceLock.unlock()
-            // Queue after the whole transport callback unwinds, including
-            // synchronous test transports or another recursive caller frame.
-            if let afterUnlock, let account = AccountManager.shared.find(for: owner) {
+            // Only a top-level inbound work item owns the outermost lock.
+            // Recursive transport callbacks must unwind before running effects.
+            if finishInline {
+                afterUnlock?()
+            } else if let afterUnlock, let account = AccountManager.shared.find(for: owner) {
                 account.queue.async(execute: afterUnlock)
             }
         }
@@ -497,6 +499,8 @@ extension OmemoManager {
     }
 
     internal func invalidateManagedDevicesMembershipWitness() {
+        omemo2MaintenanceLock.lock()
+        defer { omemo2MaintenanceLock.unlock() }
         omemo2ManagedDevicesPublication.membershipWitness = nil
     }
 

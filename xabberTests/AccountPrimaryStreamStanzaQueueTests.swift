@@ -549,6 +549,29 @@ final class AccountPrimaryStreamStanzaQueueTests: XCTestCase {
         XCTAssertTrue(timedOutIds.isEmpty)
     }
 
+    func testReceivedRosterStopsNetworkTimeoutButResetStillRetriesPendingStorage() throws {
+        let scheduler = AccountPrimaryStreamTestScheduler()
+        let manager = RosterManager(withOwner: "roster-apply-\(UUID())@example.com", initialRosterScheduler: scheduler)
+        let stream = XMPPStream()
+        manager.request(stream)
+        let id = try XCTUnwrap(manager.queryIds.first)
+        let reply = XMPPIQ(iqType: .result, elementID: id)
+        let callback = DispatchQueue(label: "roster.test.callback")
+
+        manager.inboundQueue.suspend()
+        XCTAssertTrue(manager.readResponse(reply, callbackQueue: callback))
+        XCTAssertFalse(manager.readResponse(reply, callbackQueue: callback))
+        scheduler.advance(by: 6)
+        XCTAssertFalse(manager.isInitialRosterReceived)
+        manager.clearInitialRosterSession()
+        manager.inboundQueue.resume()
+        manager.inboundQueue.sync {}
+        callback.sync {}
+
+        XCTAssertFalse(manager.isInitialRosterAuthoritative)
+        XCTAssertTrue(manager.retryInitialRosterAfterResumeIfNeeded(stream))
+    }
+
     func testInterruptedInitialRosterRequestRetriesExactlyOnceAfterSMResume() throws {
         let scheduler = AccountPrimaryStreamTestScheduler()
         let manager = RosterManager(

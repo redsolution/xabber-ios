@@ -33,7 +33,7 @@ extension OmemoManager {
             if (!force || requestBundles), let pendingID = snapshot.pendingRequestID,
                let pending = omemo2DeviceListRequests[pendingID], pending.jid == jid,
                pending.eventRevision == snapshot.eventRevision {
-                if requestBundles { omemo2DeviceListRequests[pendingID]?.requestsBundles = true }
+                if requestBundles { withDeviceListRequests { $0[pendingID]?.requestsBundles = true } }
                 return
             }
             // Explicit peer preparation cannot retain unlimited lost IQs.
@@ -48,7 +48,8 @@ extension OmemoManager {
                 snapshot.pendingRequestID = id
                 snapshot.requestEventRevision = snapshot.eventRevision
             }
-            omemo2DeviceListRequests[id] = OMEMO2DeviceListRequest(jid: jid, eventRevision: snapshot.eventRevision, stream: stream, requestsBundles: requestBundles, startedAt: omemo2MaintenanceNow())
+            let request = OMEMO2DeviceListRequest(jid: jid, eventRevision: snapshot.eventRevision, stream: stream, requestsBundles: requestBundles, startedAt: omemo2MaintenanceNow())
+            withDeviceListRequests { $0[id] = request }
             let pubsub = DDXMLElement(name: "pubsub", xmlns: OMEMO2DeviceListCodec.pubsub)
             let items = DDXMLElement(name: "items", xmlns: OMEMO2DeviceListCodec.pubsub)
             items.addAttribute(withName: "node", stringValue: NodeType.device.rawValue)
@@ -103,7 +104,8 @@ extension OmemoManager {
         let realm = try WRealm.safe()
         let snapshot = OMEMO2DeviceListStorageItem.get(in: realm, owner: owner, jid: request.jid)
         let current = snapshot?.pendingRequestID == id && snapshot?.eventRevision == request.eventRevision
-        omemo2DeviceListRequests.removeValue(forKey: id); queryIds.remove(id)
+        guard withDeviceListRequests({ $0.removeValue(forKey: id) }) != nil else { return false }
+        queryIds.remove(id)
         if snapshot?.pendingRequestID == id { try realm.write { snapshot?.pendingRequestID = nil } }
         return current
     }
@@ -188,16 +190,18 @@ extension OmemoManager {
             // advertised bundles+notify node delivers complete public bundles;
             // fetching every device here duplicates those payloads and races
             // repeated presence deliveries. Explicit manual refresh is retained.
-            let refreshBundles = isRefreshRequest
-            isRefreshRequest = false
+            let refreshBundles = takeRefreshRequest()
             // A newer PEP list can satisfy an explicit secret-chat request
             // before its IQ response. Consume only its fetching intent here;
             // the revision guard still prevents that old IQ replacing PEP.
-            let pendingDemandIDs = fromMessage ? omemo2DeviceListRequests.compactMap { id, request in
-                request.jid == jid && request.requestsBundles ? id : nil
-            } : []
-            for id in pendingDemandIDs { omemo2DeviceListRequests[id]?.requestsBundles = false }
-            if refreshBundles || requestsBundles || !pendingDemandIDs.isEmpty {
+            let pendingDemand = fromMessage && withDeviceListRequests { requests in
+                let ids = requests.compactMap { id, request in
+                    request.jid == jid && request.requestsBundles ? id : nil
+                }
+                for id in ids { requests[id]?.requestsBundles = false }
+                return !ids.isEmpty
+            }
+            if refreshBundles || requestsBundles || pendingDemand {
                 requestContactBundles(jid: jid, ids: decoded.ids, force: refreshBundles)
             }
             if jid == owner {
@@ -213,7 +217,7 @@ extension OmemoManager {
             now.timeIntervalSince(request.startedAt) >= Self.omemo2PublicationIQTimeout ? id : nil
         }
         for id in expired {
-            omemo2DeviceListRequests.removeValue(forKey: id)
+            _ = withDeviceListRequests { $0.removeValue(forKey: id) }
             queryIds.remove(id)
         }
     }
@@ -269,7 +273,7 @@ extension OmemoManager {
             if hasLiveDeviceListRequest(list), let id = list?.pendingRequestID {
                 // Actual send demand can adopt an ordinary discovery IQ
                 // already in flight without issuing a second list request.
-                omemo2DeviceListRequests[id]?.requestsBundles = true
+                withDeviceListRequests { $0[id]?.requestsBundles = true }
                 continue
             }
             if let request = omemo2DeviceListRequester { request(target) }

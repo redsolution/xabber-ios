@@ -671,13 +671,13 @@ extension Account: XMPPStreamDelegate {
                 break
             case self.avatarManager.read(withIQ: iq): break
             case self.avatarUploader.read(withIQ: iq): break
-            case self.roster.read(withIQ: iq): break
+            case self.roster.readResponse(iq, callbackQueue: self.queue): break
             case self.mam.read(sender, withIQ: iq):
                 self.messages.scheduleQueuedMessagesDrainWithoutWaiting()
                 break
             case sender === self.xmppStream && self.push.read(withIQ: iq):
                 break
-            case self.omemo.read(withIQ: iq, on: sender): break
+            case self.omemo.enqueue(iq, on: sender): break
             case self.devices.read(withIQ: iq, on: sender):
                 self.omemo.checkInfo()
                 break
@@ -1130,13 +1130,7 @@ extension Account: XMPPStreamDelegate {
             if self.x509Manager.readHeadline(message) {
                 return
             }
-            if self.omemo.onContactDeviceListReceiveHeadline(message) {
-                return
-            }
-            if self.omemo.onContactDeviceReceiveHeadline(message) {
-                return
-            }
-            if self.omemo.onEncryptionUpdateReceiveHeadline(message) {
+            if self.omemo.enqueueHeadline(message) {
                 return
             }
             if self.avatarManager.readMessage(message) {

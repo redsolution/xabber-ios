@@ -308,6 +308,32 @@ final class InitialSyncTrafficOrderingTests: XCTestCase {
         try rejectedReplyKeepsTrafficBlocked(malformed: true)
     }
 
+    func testStreamDefersRosterReadinessUntilOrderedApplication() throws {
+        let realm = try WRealm.safe()
+        let peer = "peer@example.test"
+        let primary = RosterStorageItem.genPrimary(jid: peer, owner: owner)
+        account.roster.request(wire)
+        let id = try XCTUnwrap(wire.sentIDs.last)
+        let result = XMPPIQ(from: try element(
+            "<iq type='result' id='\(id)'><query xmlns='jabber:iq:roster'><item jid='\(peer)' name='Before'/></query></iq>"
+        ))
+        let push = XMPPIQ(from: try element(
+            "<iq type='set' id='edit'><query xmlns='jabber:iq:roster'><item jid='\(peer)' name='After'/></query></iq>"
+        ))
+
+        account.queue.sync {
+            XCTAssertTrue(account.xmppStream(wire, didReceive: result))
+            XCTAssertFalse(account.roster.isInitialRosterReceived)
+            XCTAssertTrue(account.xmppStream(wire, didReceive: push))
+        }
+
+        try waitUntil {
+            realm.refresh()
+            return self.account.queue.sync { self.account.roster.isInitialRosterAuthoritative }
+                && realm.object(ofType: RosterStorageItem.self, forPrimaryKey: primary)?.customUsername == "After"
+        }
+    }
+
     func testFinalSyncBeforeRosterKeepsBackgroundQueuedUntilRosterAndActualPresence() throws {
         XCTAssertTrue(account.syncManager.sync(wire))
         let id = try XCTUnwrap(syncRequests.last?.elementID)

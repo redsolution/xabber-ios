@@ -99,7 +99,19 @@ open class OmemoManager: AbstractXMPPManager {
     internal var omemo2FreshBundleRequester: ((String, Int, String) -> Void)?
     internal var omemo2FreshBundleRequests: [OMEMO2PeerAddress: OMEMO2FreshBundleRequest] = [:]
     internal var omemo2MissingSessionCandidates: [OMEMO2PeerAddress: Date] = [:]
-    internal var omemo2DeviceListRequests: [String: OMEMO2DeviceListRequest] = [:]
+    let inboundQueue = DispatchQueue(label: "com.xabber.omemo.inbound", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let inboundKey = DispatchSpecificKey<Void>()
+    private var deviceListRequests: [String: OMEMO2DeviceListRequest] = [:]
+    var omemo2DeviceListRequests: [String: OMEMO2DeviceListRequest] {
+        omemo2BundleRequestLock.withLock { deviceListRequests }
+    }
+
+    // Requests can originate on the UI action stream or the account queue.
+    // Keep this lock local to bookkeeping, outside Realm and transport calls.
+    func withDeviceListRequests<T>(_ body: (inout [String: OMEMO2DeviceListRequest]) -> T) -> T {
+        omemo2BundleRequestLock.withLock { body(&deviceListRequests) }
+    }
+
     private let omemo2BundleRequestLock = NSLock()
     private var omemo2BundleRequestStorage: [String: OMEMO2BundleRequest] = [:]
     private var omemo2BundleRequestStartedAt: [String: Date] = [:]
@@ -136,7 +148,18 @@ open class OmemoManager: AbstractXMPPManager {
 
     internal var localStore: XabberAxolotlStorage
     
-    var isRefreshRequest: Bool = false
+    private var refreshRequested = false
+    var isRefreshRequest: Bool {
+        get { omemo2BundleRequestLock.withLock { refreshRequested } }
+        set { omemo2BundleRequestLock.withLock { refreshRequested = newValue } }
+    }
+
+    func takeRefreshRequest() -> Bool {
+        omemo2BundleRequestLock.withLock {
+            defer { refreshRequested = false }
+            return refreshRequested
+        }
+    }
     
 //    internal var preKeys: [PreKeyStoreItem] = []
     
@@ -145,6 +168,7 @@ open class OmemoManager: AbstractXMPPManager {
         self.localStore = XabberAxolotlStorage(withOwner: owner)
         self.localOMEMO2Prepared = (try? self.omemo2Storage?.validatedLocalDeviceID()) != nil
         super.init(withOwner: owner)
+        inboundQueue.setSpecific(key: inboundKey, value: ())
     }
     
     override func onStreamPrepared(_ stream: XMPPStream) {
@@ -168,8 +192,8 @@ open class OmemoManager: AbstractXMPPManager {
     private func resetBundleRequestOwnership(invalidatePEP: Bool) {
         omemo2BundleRequestLock.lock()
         let ids = Array(omemo2BundleRequestStorage.keys)
-            + (invalidatePEP ? Array(omemo2DeviceListRequests.keys) : [])
-        if invalidatePEP { omemo2DeviceListRequests.removeAll() }
+            + (invalidatePEP ? Array(deviceListRequests.keys) : [])
+        if invalidatePEP { deviceListRequests.removeAll() }
         for timeout in omemo2BundleRequestTimeouts.values { timeout.cancel() }
         omemo2BundleRequestStorage.removeAll()
         omemo2BundleRequestStartedAt.removeAll()
@@ -354,8 +378,58 @@ open class OmemoManager: AbstractXMPPManager {
         }
     }
     
-    internal func read(withIQ iq: XMPPIQ, on stream: XMPPStream) -> Bool {
-        if handleManagedDevicesPublicationReply(iq, on: stream) { return true }
+    /// Avoid taking the maintenance or session lock for unrelated IQs.
+    /// Ownership is advisory here. The worker revalidates the original
+    /// request, sender and authentication before applying the response.
+    func enqueue(_ iq: XMPPIQ, on stream: XMPPStream) -> Bool {
+        guard iq.iqType == .result || iq.iqType == .error,
+              let id = iq.elementID, queryIds.contains(id) else { return false }
+        let copy = XMPPIQ(from: iq.copy() as! DDXMLElement)
+        enqueueInbound { manager in
+            guard manager.queryIds.contains(id) else { return }
+            _ = manager.read(withIQ: copy, on: stream, finishInline: true)
+        }
+        return true
+    }
+
+    func enqueueHeadline(_ message: XMPPMessage) -> Bool {
+        guard message.from?.bare != nil,
+              let event = message.element(forName: "event", xmlns: OMEMO2DeviceListCodec.event),
+              event.children?.contains(where: { child in
+                  guard let element = child as? DDXMLElement,
+                        let node = element.attributeStringValue(forName: "node") else { return false }
+                  switch element.localName {
+                  case "items": return node == NodeType.device.rawValue || node == NodeType.bundle.rawValue || node == NodeType.update.rawValue
+                  case "purge", "delete": return node == NodeType.device.rawValue
+                  default: return false
+                  }
+              }) == true else { return false }
+        let copy = XMPPMessage(from: message.copy() as! DDXMLElement)
+        enqueueInbound { manager in
+            if manager.onContactDeviceListReceiveHeadline(copy) { return }
+            if manager.onContactDeviceReceiveHeadline(copy) { return }
+            _ = manager.onEncryptionUpdateReceiveHeadline(copy)
+        }
+        return true
+    }
+
+    private func enqueueInbound(_ work: @escaping (OmemoManager) -> Void) {
+        let session = omemo2BundleRequestLock.withLock { omemo2BundlePEPGeneration }
+        inboundQueue.async { [weak self] in
+            guard let self, self.omemo2BundleRequestLock.withLock({ self.omemo2BundlePEPGeneration == session }) else { return }
+            work(self)
+        }
+    }
+
+    // The stream worker already owns the detached XML. Finish the projection
+    // before consuming the next IQ or PEP for the same device.
+    private func projectBundle(_ work: @escaping () -> Void) {
+        if DispatchQueue.getSpecific(key: inboundKey) != nil { work() }
+        else { RunLoop.main.perform { work() } }
+    }
+
+    internal func read(withIQ iq: XMPPIQ, on stream: XMPPStream, finishInline: Bool = false) -> Bool {
+        if handleManagedDevicesPublicationReply(iq, on: stream, finishInline: finishInline) { return true }
         if onOMEMO2PublicationResult(iq, on: stream) { return true }
         return read(withIQ: iq)
     }
@@ -814,7 +888,7 @@ extension OmemoManager {
               (try? OMEMO2BundleCodec.keyID(item.attributeStringValue(forName: "id"))).map(Int.init) == request.deviceID else { return false }
         guard claimBundleProjection(elementId, expected: request) else { return false }
 
-        RunLoop.main.perform {
+        projectBundle {
             defer { _ = self.consumeBundleRequest(elementId, expected: request) }
             guard self.bundleRequest(elementId) == request,
                   self.beginBundleProjection(generation: request.generation) else { return }
@@ -838,7 +912,7 @@ extension OmemoManager {
         omemo2BundleRequestLock.lock()
         let generation = omemo2BundlePEPGeneration
         omemo2BundleRequestLock.unlock()
-        RunLoop.main.perform {
+        projectBundle {
             self.omemo2BundleRequestLock.lock()
             let isCurrentPublication = self.omemo2BundlePEPGeneration == generation
             self.omemo2BundleRequestLock.unlock()
