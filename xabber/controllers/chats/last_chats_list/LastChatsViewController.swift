@@ -3775,6 +3775,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             return
         }
         var frame = ChatSkeletonView.viewport(of: tableView)
+        var cards: [CGRect] = []
         if tableView.style == .insetGrouped {
             // An empty .scrollableAxes table omits safe area insets until rows arrive.
             let margins = tableView.layoutMargins
@@ -3787,17 +3788,26 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             frame = tableView.convert(tableView.bounds.inset(by: insets), to: tableView.superview)
             pinnedBannerLeadingConstraint?.constant = frame.minX
             pinnedBannerTrailingConstraint?.constant = frame.maxX - view.bounds.maxX
-            skeletonView.backgroundColor = .systemBackground
-            skeletonView.layer.cornerRadius = LastChatsBannerStyle.cornerRadius
-            skeletonView.layer.cornerCurve = .continuous
-            skeletonView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            // The voice player stays live above the notification placeholders.
+            let count = banners.filter { $0 === contactRequestBanner || $0 === groupInviteBanner }.count
+            let stride = LastChatsBannerStyle.height + pinnedBannerStack.spacing
+            let sectionTop = CGFloat(count) * stride
+            let section = CGRect(x: 0, y: sectionTop, width: frame.width, height: frame.height)
+            frame.origin.y -= sectionTop
+            frame.size.height += sectionTop
+            cards = (0..<count).map {
+                CGRect(x: 0, y: CGFloat($0) * stride, width: frame.width, height: LastChatsBannerStyle.height)
+            } + [section]
         }
-        guard frame.width >= 176, frame.height > 0 else {
+        guard frame.size.width >= 176, (cards.last ?? frame).size.height > 0 else {
             skeletonView.hide()
             return
         }
-        guard !skeletonView.isInstalled || skeletonView.frame != frame else { return }
-        skeletonView.show(over: tableView, frame: frame, shapes: ChatSkeletonView.recents(size: frame.size))
+        guard !skeletonView.isInstalled || skeletonView.frame != frame ||
+                skeletonView.recentsCards.map(\.frame) != cards else { return }
+        let shapes = ChatSkeletonView.recents(size: frame.size, sectionTop: cards.last?.minY ?? 0,
+                                              banners: Array(cards.dropLast()))
+        skeletonView.show(over: tableView, frame: frame, shapes: shapes, cards: cards)
     }
 
     private func installStartupRecentsRows(_ rows: [Datasource], showsSkeleton: Bool) {

@@ -27,6 +27,35 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testFirstRowSilhouettesContrastWithGroupedSectionWithoutShimmer() throws {
+        try withAttachedTable(style: .insetGrouped) { controller, table in
+            controller.showSkeleton.accept(true)
+            _ = install([], showsSkeleton: true, in: controller)
+            let overlay = controller.skeletonView
+            overlay.screenActive = false
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                controller.overrideUserInterfaceStyle = style
+                controller.view.layoutIfNeeded()
+                let width = Int(overlay.bounds.width)
+                let height = Int(overlay.bounds.height)
+                let bitmap = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                bitmap.translateBy(x: 0, y: CGFloat(height))
+                bitmap.scaleBy(x: 1, y: -1)
+                overlay.layer.render(in: bitmap)
+                let pixels = try XCTUnwrap(bitmap.data).assumingMemoryBound(to: UInt8.self)
+                let background = Int(pixels[42 * width + 88])
+                let row = overlay.shapes.prefix { $0.frame.minY < 84 }
+                XCTAssertEqual(row.count, 5)
+                for shape in row {
+                    let center = Int(shape.frame.midY) * width + Int(shape.frame.midX)
+                    XCTAssertGreaterThan(abs(Int(pixels[center]) - background), 24, "style \(style), \(shape.frame)")
+                }
+            }
+        }
+    }
+
     func testLoadingPreservesBothBannersAndGroupedSectionFrame() throws {
         try withAttachedTable(style: .insetGrouped) { controller, table in
             _ = try makeChatRows(count: 12, controller: controller)
@@ -68,14 +97,34 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
                 XCTAssertEqual(controller.contactRequestBanner.isHidden, !banners)
                 XCTAssertEqual(controller.groupInviteBanner.isHidden, !banners)
                 XCTAssertTrue(table.visibleCells.isEmpty)
-                let frame = controller.skeletonView.frame
+                let overlay = controller.skeletonView
+                let section = try XCTUnwrap(overlay.recentsCards.last)
+                let frame = overlay.convert(section.frame, to: controller.view)
                 let height = controller.pinnedBannerStack.bounds.height
-                let radius = controller.skeletonView.layer.cornerRadius
+                XCTAssertEqual(overlay.recentsCards.count, banners ? 3 : 1)
+                let bannerFrames = overlay.recentsCards.dropLast().map { overlay.convert($0.frame, to: controller.view) }
+                if banners {
+                    let preview = UIGraphicsImageRenderer(size: overlay.bounds.size).image {
+                        overlay.layer.render(in: $0.cgContext)
+                    }
+                    let attachment = XCTAttachment(image: preview)
+                    attachment.name = "loading-recents-cards"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                    XCTAssertEqual(controller.contactRequestBanner.alpha, 0)
+                    XCTAssertEqual(controller.groupInviteBanner.alpha, 0)
+                    for card in overlay.recentsCards.dropLast() {
+                        XCTAssertEqual(overlay.shapes.filter { card.frame.contains($0.frame) }.count, 4)
+                    }
+                }
                 present(loading: false)
                 let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
                 let actual = cell.convert(cell.bounds, to: controller.view)
-                XCTAssertEqual(controller.skeletonView.backgroundColor, cell.backgroundColor)
-                XCTAssertEqual(radius, cell.layer.cornerRadius, accuracy: 0.5)
+                XCTAssertEqual(section.cornerRadius, cell.layer.cornerRadius, accuracy: 0.5)
+                for (banner, expected) in zip([controller.contactRequestBanner, controller.groupInviteBanner], bannerFrames) {
+                    XCTAssertEqual(banner.alpha, 1)
+                    XCTAssertEqual(banner.convert(banner.bounds, to: controller.view), expected)
+                }
                 XCTAssertEqual(frame.minX, actual.minX, accuracy: 0.5)
                 XCTAssertEqual(frame.width, actual.width, accuracy: 0.5)
                 XCTAssertEqual(frame.minY, actual.minY, accuracy: 0.5)

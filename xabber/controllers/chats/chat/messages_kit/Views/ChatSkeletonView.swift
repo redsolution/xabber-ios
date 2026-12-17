@@ -32,6 +32,7 @@ final class ChatSkeletonView: UIView {
         }
     }
 
+    private(set) var recentsCards: [CALayer] = []
     private let surface = CALayer()
     private let fill = CALayer()
     private let gradient = CAGradientLayer()
@@ -75,7 +76,7 @@ final class ChatSkeletonView: UIView {
         scroll.convert(scroll.bounds.inset(by: scroll.adjustedContentInset), to: scroll.superview)
     }
 
-    func show(over scroll: UIScrollView, frame: CGRect, shapes: [Shape]) {
+    func show(over scroll: UIScrollView, frame: CGRect, shapes: [Shape], cards: [CGRect] = []) {
         guard let parent = scroll.superview, !frame.isEmpty, !shapes.isEmpty else { return }
         if scrollView !== scroll {
             hide()
@@ -91,6 +92,18 @@ final class ChatSkeletonView: UIView {
         }
         self.shapes = shapes
         self.frame = frame
+        recentsCards.forEach { $0.removeFromSuperlayer() }
+        recentsCards = cards.enumerated().map { index, rect in
+            let card = CALayer()
+            card.frame = rect
+            card.cornerRadius = LastChatsBannerStyle.cornerRadius
+            card.cornerCurve = .continuous
+            if index == cards.count - 1 {
+                card.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+            }
+            layer.insertSublayer(card, below: surface)
+            return card
+        }
         drawMask()
         refreshAnimation()
     }
@@ -106,6 +119,8 @@ final class ChatSkeletonView: UIView {
         }
         scrollView = nil
         originalInteraction = nil
+        recentsCards.forEach { $0.removeFromSuperlayer() }
+        recentsCards.removeAll()
         shapes.removeAll()
         fill.sublayers = nil
         silhouette.sublayers = nil
@@ -121,6 +136,17 @@ final class ChatSkeletonView: UIView {
         let document = AppearanceSettingsStore()?.load()
             ?? AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
         let palette = AppearanceResolver.resolve(document: document, traitStyle: traitCollection.userInterfaceStyle).palette
+        // Keep a visible difference even for white or black custom accents.
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let accent = palette.accent
+        func recentsColor(_ base: Double, _ weight: Double) -> CGColor {
+            AppearanceColor(red: base + weight * accent.red, green: base + weight * accent.green,
+                            blue: base + weight * accent.blue).uiColor.cgColor
+        }
+        if !recentsCards.isEmpty {
+            let background = recentsColor(dark ? 0.09 : 0.92, 0.07)
+            recentsCards.forEach { $0.backgroundColor = background }
+        }
         // The shared mask clips all tints and the single highlight. A bubble and
         // its tail share a fill, so their overlap never gets a darker seam.
         fill.sublayers = Tone.allCases.compactMap { tone in
@@ -130,8 +156,12 @@ final class ChatSkeletonView: UIView {
             let tint = CAShapeLayer()
             tint.frame = bounds
             tint.path = areas
-            tint.fillColor = tone.color(in: palette).cgColor
-            tint.opacity = tone == .outgoing && traitCollection.userInterfaceStyle == .dark ? 0.40 : 0.62
+            if recentsCards.isEmpty {
+                tint.fillColor = tone.color(in: palette).cgColor
+                tint.opacity = tone == .outgoing && dark ? 0.40 : 0.62
+            } else {
+                tint.fillColor = recentsColor(dark ? 0.32 : 0.57, 0.21)
+            }
             return tint
         }
         silhouette.frame = bounds
@@ -218,14 +248,22 @@ final class ChatSkeletonView: UIView {
         gradient.add(group, forKey: "chat.skeleton.shimmer")
     }
 
-    static func recents(size: CGSize) -> [Shape] {
+    static func recents(size: CGSize, sectionTop: CGFloat = 0, banners: [CGRect] = []) -> [Shape] {
         let width = size.width - 112
-        guard width >= 64, size.height > 0 else { return [] }
+        guard width >= 64, size.height > sectionTop else { return [] }
         var result: [Shape] = []
+        for banner in banners {
+            let y = banner.minY
+            let textWidth = size.width - 130
+            result.append(Shape(CGRect(x: 24, y: y + 11, width: 32, height: 32), avatar: .recents))
+            result.append(Shape(CGRect(x: 78, y: y + 10, width: textWidth * 0.68, height: 13)))
+            result.append(Shape(CGRect(x: 78, y: y + 30, width: textWidth, height: 11)))
+            result.append(Shape(CGRect(x: size.width - 40, y: y + 16, width: 22, height: 22), radius: 11))
+        }
         let names: [CGFloat] = [0.64, 0.48, 0.8, 0.54, 0.72]
         let previews: [CGFloat] = [0.93, 0.7, 0.84, 0.56, 1]
-        for row in 0..<Int(ceil(size.height / 84)) {
-            let y = CGFloat(row * 84)
+        for row in 0..<Int(ceil((size.height - sectionTop) / 84)) {
+            let y = sectionTop + CGFloat(row * 84)
             let i = row % names.count
             result.append(Shape(CGRect(x: 16, y: y + 10, width: 64, height: 64), avatar: .recents))
             result.append(Shape(CGRect(x: 96, y: y + 13, width: (width - 48) * names[i], height: 15)))

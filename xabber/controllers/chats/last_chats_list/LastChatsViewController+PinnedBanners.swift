@@ -262,6 +262,15 @@ extension LastChatsViewController {
     func updatePinnedNotificationBanners() {
         guard isViewLoaded, pinnedBannerStack.superview != nil else { return }
         let items = allowsPinnedNotificationBanners ? notificationBannerItems : []
+        for banner in [contactRequestBanner, groupInviteBanner] {
+            banner.alpha = datasourceShowsSkeleton ? 0 : 1
+        }
+        if datasourceShowsSkeleton {
+            // Reserve the stack slots without loading names, avatars or actions.
+            contactRequestBanner.isHidden = !items.contains { $0.specialMessageKind == .contact }
+            groupInviteBanner.isHidden = !items.contains { $0.specialMessageKind == .invite }
+            return
+        }
         if let contact = items.first(where: { $0.specialMessageKind == .contact }) {
             configureNotificationBanner(contactRequestBanner, with: contact)
         } else {
