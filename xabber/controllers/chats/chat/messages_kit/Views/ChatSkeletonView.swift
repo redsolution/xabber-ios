@@ -138,13 +138,8 @@ final class ChatSkeletonView: UIView {
         let palette = AppearanceResolver.resolve(document: document, traitStyle: traitCollection.userInterfaceStyle).palette
         let dark = traitCollection.userInterfaceStyle == .dark
         if !recentsCards.isEmpty {
-            // Composite the incoming tint over a subdued base so even a white
-            // custom bubble leaves contrast for the outgoing silhouettes.
-            let incoming = palette.incomingBubble
-            let base = dark ? 0.03 : 0.12
-            let background = AppearanceColor(red: base + 0.62 * incoming.red,
-                                             green: base + 0.62 * incoming.green,
-                                             blue: base + 0.62 * incoming.blue).uiColor.cgColor
+            let background = UIColor.systemBackground.resolvedColor(with: traitCollection)
+                .withAlphaComponent(0.5).cgColor
             recentsCards.forEach { $0.backgroundColor = background }
         }
         // The shared mask clips all tints and the single highlight. A bubble and

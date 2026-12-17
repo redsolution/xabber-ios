@@ -36,6 +36,9 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
             for style in [UIUserInterfaceStyle.light, .dark] {
                 controller.overrideUserInterfaceStyle = style
                 controller.view.layoutIfNeeded()
+                let color = try XCTUnwrap(overlay.recentsCards.last?.backgroundColor)
+                let expected = UIColor.systemBackground.resolvedColor(with: overlay.traitCollection)
+                XCTAssertEqual(color, expected.withAlphaComponent(0.5).cgColor)
                 let width = Int(overlay.bounds.width)
                 let height = Int(overlay.bounds.height)
                 let bitmap = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
@@ -102,7 +105,8 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
                 let frame = overlay.convert(section.frame, to: controller.view)
                 let height = controller.pinnedBannerStack.bounds.height
                 XCTAssertEqual(overlay.recentsCards.count, banners ? 3 : 1)
-                let bannerFrames = overlay.recentsCards.dropLast().map { overlay.convert($0.frame, to: controller.view) }
+                let cards = overlay.recentsCards
+                let bannerFrames = cards.dropLast().map { overlay.convert($0.frame, to: controller.view) }
                 if banners {
                     let preview = UIGraphicsImageRenderer(size: overlay.bounds.size).image {
                         overlay.layer.render(in: $0.cgContext)
@@ -120,6 +124,11 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
                 present(loading: false)
                 let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
                 let actual = cell.convert(cell.bounds, to: controller.view)
+                let views: [UIView] = banners ? [controller.contactRequestBanner, controller.groupInviteBanner, cell] : [cell]
+                for (card, view) in zip(cards, views) {
+                    let color = try XCTUnwrap(view.backgroundColor).resolvedColor(with: view.traitCollection)
+                    XCTAssertEqual(card.backgroundColor, color.withAlphaComponent(0.5).cgColor)
+                }
                 XCTAssertEqual(section.cornerRadius, cell.layer.cornerRadius, accuracy: 0.5)
                 for (banner, expected) in zip([controller.contactRequestBanner, controller.groupInviteBanner], bannerFrames) {
                     XCTAssertEqual(banner.alpha, 1)
