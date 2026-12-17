@@ -16281,7 +16281,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 4798,
+          "line": 4839,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -24555,7 +24555,7 @@
           "argumentCount": 0,
           "fallback": "Encrypted message",
           "formatSignature": [],
-          "line": 4698,
+          "line": 4739,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -24619,7 +24619,7 @@
           "argumentCount": 0,
           "fallback": "Message",
           "formatSignature": [],
-          "line": 4700,
+          "line": 4741,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -25133,7 +25133,7 @@
           "argumentCount": 0,
           "fallback": "Forwarded message",
           "formatSignature": [],
-          "line": 4767,
+          "line": 4808,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -25872,7 +25872,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 4632,
+          "line": 4673,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -35096,7 +35096,7 @@
               "width": null
             }
           ],
-          "line": 1430,
+          "line": 1424,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -35140,7 +35140,7 @@
           "argumentCount": 0,
           "fallback": "SM session not found",
           "formatSignature": [],
-          "line": 1426,
+          "line": 1420,
           "origin": "sourceLiteral",
           "path": "xabber/models/account/delegates/AccountStreamDelegate.swift",
           "surfaces": [
@@ -59759,7 +59759,7 @@
           "argumentCount": 0,
           "fallback": "Mark all as read",
           "formatSignature": [],
-          "line": 6376,
+          "line": 6417,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController.swift",
           "surfaces": [
@@ -67952,7 +67952,7 @@
           "argumentCount": 0,
           "fallback": "Loading…",
           "formatSignature": [],
-          "line": 54,
+          "line": 58,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/ChatSkeletonView.swift",
           "surfaces": [
