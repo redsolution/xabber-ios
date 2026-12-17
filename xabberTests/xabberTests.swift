@@ -29504,6 +29504,37 @@ final class ChatSkeletonViewTests: XCTestCase {
         }
     }
 
+    func testShimmerKeepsItsStartTimeAcrossLayoutAndTraitChanges() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
+        let scroll = UIScrollView(frame: window.bounds)
+        window.addSubview(scroll)
+        let overlay = ChatSkeletonView()
+        defer { overlay.hide() }
+        func show(_ size: CGSize) {
+            overlay.show(over: scroll, frame: CGRect(origin: .zero, size: size),
+                         shapes: ChatSkeletonView.recents(size: size))
+            overlay.updateAnimation(active: true, reduceMotion: false)
+        }
+        show(window.bounds.size)
+        let gradient = try XCTUnwrap(overlay.layer.sublayers?.flatMap { $0.sublayers ?? [] }
+            .compactMap { $0 as? CAGradientLayer }.first)
+        func wave() throws -> CAAnimationGroup {
+            try XCTUnwrap(gradient.animation(forKey: "chat.skeleton.shimmer") as? CAAnimationGroup)
+        }
+        let start = try wave().beginTime
+        XCTAssertGreaterThan(start, 0)
+        show(CGSize(width: 390, height: 600))
+        XCTAssertEqual(try wave().beginTime, start)
+        overlay.overrideUserInterfaceStyle = .dark
+        show(CGSize(width: 320, height: 600))
+        XCTAssertEqual(try wave().beginTime, start)
+        let motion = try XCTUnwrap(try wave().animations?.first as? CABasicAnimation)
+        let from = try XCTUnwrap(motion.fromValue as? NSNumber)
+        let to = try XCTUnwrap(motion.toValue as? NSNumber)
+        XCTAssertEqual(abs(to.doubleValue - from.doubleValue), 432, accuracy: 0.01)
+        XCTAssertEqual(overlay.animationCount, 1)
+    }
+
     func testOverlayPreservesScrollSettingsAndStopsShimmer() {
         let parent = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
         let scroll = UIScrollView(frame: parent.bounds)

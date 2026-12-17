@@ -35,6 +35,9 @@ final class ChatSkeletonView: UIView {
     private let surface = CALayer()
     private let fill = CALayer()
     private let gradient = CAGradientLayer()
+    private var shimmerStart: CFTimeInterval?
+    private var shimmerWidth: CGFloat = 0
+    private var shimmerRTL = false
     private let silhouette = CALayer()
     private weak var scrollView: UIScrollView?
     private var originalInteraction: (scroll: Bool, interaction: Bool, accessibilityHidden: Bool)?
@@ -87,7 +90,6 @@ final class ChatSkeletonView: UIView {
             generation += 1
         }
         self.shapes = shapes
-        if bounds.size != frame.size { gradient.removeAllAnimations() }
         self.frame = frame
         drawMask()
         refreshAnimation()
@@ -96,6 +98,7 @@ final class ChatSkeletonView: UIView {
     func hide() {
         guard superview != nil || scrollView != nil else { return }
         gradient.removeAllAnimations()
+        shimmerStart = nil
         if let originalInteraction, let scrollView {
             scrollView.isScrollEnabled = originalInteraction.scroll
             scrollView.isUserInteractionEnabled = originalInteraction.interaction
@@ -170,7 +173,6 @@ final class ChatSkeletonView: UIView {
         super.traitCollectionDidChange(previousTraitCollection)
         guard isInstalled else { return }
         drawMask()
-        gradient.removeAllAnimations()
         refreshAnimation()
     }
 
@@ -194,16 +196,22 @@ final class ChatSkeletonView: UIView {
             gradient.removeAllAnimations()
             return
         }
-        guard animationCount == 0 else { return }
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        guard animationCount == 0 || shimmerWidth != bounds.width || shimmerRTL != rtl else { return }
+        shimmerWidth = bounds.width
+        shimmerRTL = rtl
         let wave = CABasicAnimation(keyPath: "position.x")
         let start = -gradient.bounds.width / 2
         let end = bounds.width - start
-        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
         wave.fromValue = rtl ? end : start
         wave.toValue = rtl ? start : end
         wave.duration = 1.5
         wave.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         let group = CAAnimationGroup()
+        // Keep the same phase when navigation changes the viewport or reattaches the view.
+        let startTime = shimmerStart ?? gradient.convertTime(CACurrentMediaTime(), from: nil)
+        shimmerStart = startTime
+        group.beginTime = startTime
         group.animations = [wave]
         group.duration = 1.8
         group.repeatCount = .infinity
