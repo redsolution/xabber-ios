@@ -29417,15 +29417,31 @@ final class ChatSkeletonViewTests: XCTestCase {
         }
     }
 
-    func testLoadingColorsUseResolvedBubblesAndKeepWallpaperVisible() {
-        let document = AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
+    func testRecentsAndChatSilhouettesUseIdenticalColorsInBothThemes() throws {
+        let parent = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 84))
+        let scroll = UIScrollView(frame: parent.bounds)
+        parent.addSubview(scroll)
+        let overlay = ChatSkeletonView()
+        overlay.screenActive = false
+        defer { overlay.hide() }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: parent.bounds.size, format: format)
+        let sample = CGRect(x: 110, y: 20, width: 1, height: 1)
+        @MainActor func pixel() throws -> Data {
+            let image = renderer.image { overlay.layer.render(in: $0.cgContext) }
+            let crop = try XCTUnwrap(image.cgImage?.cropping(to: sample))
+            return try XCTUnwrap(UIImage(cgImage: crop).pngData())
+        }
         for style in [UIUserInterfaceStyle.light, .dark] {
-            let palette = AppearanceResolver.resolve(document: document, traitStyle: style).palette
-            let incoming = ChatSkeletonView.Tone.incoming.color(in: palette)
-            let outgoing = ChatSkeletonView.Tone.outgoing.color(in: palette)
-            XCTAssertEqual(incoming, palette.incomingBubble.uiColor)
-            XCTAssertEqual(outgoing, palette.outgoingBubble.uiColor)
-            XCTAssertNotEqual(incoming, outgoing)
+            overlay.overrideUserInterfaceStyle = style
+            overlay.show(over: scroll, frame: parent.bounds,
+                         shapes: ChatSkeletonView.recents(size: parent.bounds.size), cards: [parent.bounds])
+            let nameColor = try pixel()
+            for tone in ChatSkeletonView.Tone.allCases {
+                overlay.show(over: scroll, frame: parent.bounds, shapes: [.init(parent.bounds, tone: tone)])
+                XCTAssertEqual(try pixel(), nameColor, "style \(style), direction \(tone)")
+            }
         }
     }
 

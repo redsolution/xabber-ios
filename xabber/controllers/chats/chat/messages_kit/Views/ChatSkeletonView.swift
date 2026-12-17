@@ -4,13 +4,6 @@ import UIKit
 final class ChatSkeletonView: UIView {
     enum Tone: CaseIterable {
         case incoming, outgoing
-
-        func color(in palette: AppearancePalette) -> UIColor {
-            switch self {
-            case .incoming: return palette.incomingBubble.uiColor
-            case .outgoing: return palette.outgoingBubble.uiColor
-            }
-        }
     }
 
     struct Shape {
@@ -34,7 +27,6 @@ final class ChatSkeletonView: UIView {
 
     private(set) var recentsCards: [CALayer] = []
     private let surface = CALayer()
-    private let fill = CALayer()
     private let gradient = CAGradientLayer()
     private var shimmerStart: CFTimeInterval?
     private var shimmerWidth: CGFloat = 0
@@ -61,7 +53,6 @@ final class ChatSkeletonView: UIView {
         backgroundColor = .clear
         layer.addSublayer(surface)
         surface.mask = silhouette
-        surface.addSublayer(fill)
         surface.addSublayer(gradient)
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification,
                      UIAccessibility.reduceMotionStatusDidChangeNotification, .appearanceDidChange] {
@@ -122,7 +113,6 @@ final class ChatSkeletonView: UIView {
         recentsCards.forEach { $0.removeFromSuperlayer() }
         recentsCards.removeAll()
         shapes.removeAll()
-        fill.sublayers = nil
         silhouette.sublayers = nil
         removeFromSuperview()
     }
@@ -132,42 +122,26 @@ final class ChatSkeletonView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         surface.frame = bounds
-        fill.frame = bounds
         let document = AppearanceSettingsStore()?.load()
             ?? AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
         let palette = AppearanceResolver.resolve(document: document, traitStyle: traitCollection.userInterfaceStyle).palette
         // Keep a visible difference even for white or black custom accents.
         let dark = traitCollection.userInterfaceStyle == .dark
         let accent = palette.accent
-        func recentsColor(_ base: Double, _ weight: Double) -> CGColor {
+        func accentTint(_ base: Double, _ weight: Double) -> CGColor {
             AppearanceColor(red: base + weight * accent.red, green: base + weight * accent.green,
                             blue: base + weight * accent.blue).uiColor.cgColor
         }
         if !recentsCards.isEmpty {
-            let background = recentsColor(dark ? 0.09 : 0.92, 0.07)
+            let background = accentTint(dark ? 0.09 : 0.92, 0.07)
             recentsCards.forEach { $0.backgroundColor = background }
         }
-        // The shared mask clips all tints and the single highlight. A bubble and
-        // its tail share a fill, so their overlap never gets a darker seam.
-        fill.sublayers = Tone.allCases.compactMap { tone in
-            let areas = CGMutablePath()
-            for shape in shapes where shape.tone == tone { areas.addRect(shape.frame) }
-            guard !areas.isEmpty else { return nil }
-            let tint = CAShapeLayer()
-            tint.frame = bounds
-            tint.path = areas
-            if recentsCards.isEmpty {
-                tint.fillColor = tone.color(in: palette).cgColor
-                tint.opacity = tone == .outgoing && dark ? 0.40 : 0.62
-            } else {
-                tint.fillColor = recentsColor(dark ? 0.32 : 0.57, 0.21)
-            }
-            return tint
-        }
+        // A single opaque fill keeps every silhouette identical on cards and wallpaper.
+        surface.backgroundColor = accentTint(dark ? 0.32 : 0.57, 0.21)
         silhouette.frame = bounds
         let waveWidth = bounds.width * 0.35
         gradient.frame = CGRect(x: -waveWidth, y: 0, width: waveWidth, height: bounds.height)
-        let highlight = UIColor.white.withAlphaComponent(traitCollection.userInterfaceStyle == .dark ? 0.32 : 0.48)
+        let highlight = UIColor.white.withAlphaComponent(dark ? 0.32 : 0.48)
         let edge = highlight.withAlphaComponent(0).cgColor
         gradient.colors = [edge, highlight.cgColor, edge]
         gradient.startPoint = CGPoint(x: 0, y: 0.5)
