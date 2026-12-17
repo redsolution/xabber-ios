@@ -2,6 +2,24 @@
   "migrations": [],
   "exclusions": [
     {
+      "path": "xabber/xmpp/roster/RosterManager.swift",
+      "sink": "reason",
+      "value": "emptyResult",
+      "reason": "Internal initial_roster_resolved connection diagnostic code."
+    },
+    {
+      "path": "xabber/xmpp/roster/RosterManager.swift",
+      "sink": "reason",
+      "value": "resultApplied",
+      "reason": "Internal initial_roster_resolved connection diagnostic code."
+    },
+    {
+      "path": "xabber/xmpp/roster/RosterManager.swift",
+      "sink": "reason",
+      "value": "storageFallback",
+      "reason": "Internal initial_roster_resolved connection diagnostic code."
+    },
+    {
       "path": "xabber/controllers/chats/chat/extension/ChatViewController+ArchiveEngine.swift",
       "sink": "message",
       "value": "Opening context unavailable",

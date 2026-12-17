@@ -27,6 +27,121 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testFirstRowSilhouettesContrastWithGroupedSectionWithoutShimmer() throws {
+        try withAttachedTable(style: .insetGrouped) { controller, table in
+            controller.showSkeleton.accept(true)
+            _ = install([], showsSkeleton: true, in: controller)
+            let overlay = controller.skeletonView
+            overlay.screenActive = false
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                controller.overrideUserInterfaceStyle = style
+                controller.view.layoutIfNeeded()
+                let color = try XCTUnwrap(overlay.recentsCards.last?.backgroundColor)
+                let expected = UIColor.systemBackground.resolvedColor(with: overlay.traitCollection)
+                XCTAssertEqual(color, expected.withAlphaComponent(0.5).cgColor)
+                let width = Int(overlay.bounds.width)
+                let height = Int(overlay.bounds.height)
+                let bitmap = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                bitmap.translateBy(x: 0, y: CGFloat(height))
+                bitmap.scaleBy(x: 1, y: -1)
+                overlay.layer.render(in: bitmap)
+                let pixels = try XCTUnwrap(bitmap.data).assumingMemoryBound(to: UInt8.self)
+                let background = Int(pixels[42 * width + 88])
+                let row = overlay.shapes.prefix { $0.frame.minY < 84 }
+                XCTAssertEqual(row.count, 5)
+                for shape in row {
+                    let center = Int(shape.frame.midY) * width + Int(shape.frame.midX)
+                    XCTAssertGreaterThan(abs(Int(pixels[center]) - background), 24, "style \(style), \(shape.frame)")
+                }
+            }
+        }
+    }
+
+    func testLoadingPreservesBothBannersAndGroupedSectionFrame() throws {
+        try withAttachedTable(style: .insetGrouped) { controller, table in
+            _ = try makeChatRows(count: 12, controller: controller)
+            controller.installPinnedBannersIfNeeded()
+            let roster = RosterStorageItem()
+            roster.owner = "skeleton-owner@example.test"
+            roster.jid = "requester@example.test"
+            roster.primary = RosterStorageItem.genPrimary(jid: roster.jid, owner: roster.owner)
+            roster.username = "Requester"
+            let request = UINotificationStorageItem()
+            request.owner = roster.owner
+            request.jid = roster.jid
+            request.primary = UINotificationStorageItem.genPrimary(owner: request.owner, jid: request.jid)
+            request.kind_ = UINotificationStorageItem.Kind.contactRequest.rawValue
+            request.isRead = false
+            try retainedRealm.write {
+                retainedRealm.add(roster)
+                retainedRealm.add(request)
+            }
+            try GroupRepository(realm: retainedRealm).storeInvite(
+                GroupInviteRecord(
+                    groupJID: "group@example.test",
+                    direction: .incoming,
+                    target: "inviter"
+                ),
+                owner: "skeleton-owner@example.test"
+            )
+
+            for banners in [false, true] {
+                @MainActor func present(loading: Bool) {
+                    controller.showSkeleton.accept(loading)
+                    let rows = controller.mapDataset(showsSpecialMessageBanners: banners, dismissedInvitePrimaries: [])
+                    _ = install(rows, showsSkeleton: loading, in: controller)
+                    controller.view.layoutIfNeeded()
+                    controller.updateTableInsetsForPinnedBanners()
+                    controller.updateRecentsSkeleton()
+                }
+                present(loading: true)
+                XCTAssertEqual(controller.contactRequestBanner.isHidden, !banners)
+                XCTAssertEqual(controller.groupInviteBanner.isHidden, !banners)
+                XCTAssertTrue(table.visibleCells.isEmpty)
+                let overlay = controller.skeletonView
+                let section = try XCTUnwrap(overlay.recentsCards.last)
+                let frame = overlay.convert(section.frame, to: controller.view)
+                let height = controller.pinnedBannerStack.bounds.height
+                XCTAssertEqual(overlay.recentsCards.count, banners ? 3 : 1)
+                let cards = overlay.recentsCards
+                let bannerFrames = cards.dropLast().map { overlay.convert($0.frame, to: controller.view) }
+                if banners {
+                    let preview = UIGraphicsImageRenderer(size: overlay.bounds.size).image {
+                        overlay.layer.render(in: $0.cgContext)
+                    }
+                    let attachment = XCTAttachment(image: preview)
+                    attachment.name = "loading-recents-cards"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                    XCTAssertEqual(controller.contactRequestBanner.alpha, 0)
+                    XCTAssertEqual(controller.groupInviteBanner.alpha, 0)
+                    for card in overlay.recentsCards.dropLast() {
+                        XCTAssertEqual(overlay.shapes.filter { card.frame.contains($0.frame) }.count, 4)
+                    }
+                }
+                present(loading: false)
+                let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+                let actual = cell.convert(cell.bounds, to: controller.view)
+                let views: [UIView] = banners ? [controller.contactRequestBanner, controller.groupInviteBanner, cell] : [cell]
+                for (card, view) in zip(cards, views) {
+                    let color = try XCTUnwrap(view.backgroundColor).resolvedColor(with: view.traitCollection)
+                    XCTAssertEqual(card.backgroundColor, color.withAlphaComponent(0.5).cgColor)
+                }
+                XCTAssertEqual(section.cornerRadius, cell.layer.cornerRadius, accuracy: 0.5)
+                for (banner, expected) in zip([controller.contactRequestBanner, controller.groupInviteBanner], bannerFrames) {
+                    XCTAssertEqual(banner.alpha, 1)
+                    XCTAssertEqual(banner.convert(banner.bounds, to: controller.view), expected)
+                }
+                XCTAssertEqual(frame.minX, actual.minX, accuracy: 0.5)
+                XCTAssertEqual(frame.width, actual.width, accuracy: 0.5)
+                XCTAssertEqual(frame.minY, actual.minY, accuracy: 0.5)
+                XCTAssertEqual(controller.pinnedBannerStack.bounds.height, height)
+            }
+        }
+    }
+
     func testSkeletonReplacementWithOneChatDisablesAnimationsForSmallAndLargeDiffs() throws {
         for height: CGFloat in [320, 1024] {
             try withAttachedTable { controller, table in
@@ -277,9 +392,10 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         return controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
     }
 
-    private func withAttachedTable(_ body: (LastChatsViewController, RecordingTableView) throws -> Void) throws {
+    private func withAttachedTable(style: UITableView.Style = .plain, _ body: (LastChatsViewController, RecordingTableView) throws -> Void) throws {
         let controller = FixtureViewController()
-        let table = RecordingTableView(frame: .zero, style: .plain)
+        let table = RecordingTableView(frame: .zero, style: style)
+        if style == .insetGrouped { table.contentInsetAdjustmentBehavior = .scrollableAxes }
         table.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
         controller.tableView = table
         table.dataSource = controller

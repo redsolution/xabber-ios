@@ -300,6 +300,20 @@ final class AccountInitialRosterRequestCoordinator {
         completeWithOutcome(id: id) == .matched
     }
 
+    // Stop the network timeout at receipt. Keep the request pending until
+    // storage commits so a disconnect still requests a retry on resume.
+    func beginApplying(id: String) -> Bool {
+        queue.sync {
+            guard state.requestId == id else { return false }
+            cancelTimerLocked()
+            return true
+        }
+    }
+
+    func isCurrent(id: String) -> Bool {
+        queue.sync { state.requestId == id }
+    }
+
     func completeWithOutcome(id: String) -> Completion {
         queue.sync {
             switch state {
@@ -405,6 +419,7 @@ class RosterManager: AbstractXMPPManager {
     internal var version: String? = nil
     
     internal var queueItems: SynchronizedArray<QueueItem> = SynchronizedArray<QueueItem>()
+    let inboundQueue = DispatchQueue(label: "com.xabber.roster.inbound", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private let mutationQueueLock = NSLock()
     internal var isInitialRosterReceived: Bool = false
     internal private(set) var isInitialRosterAuthoritative: Bool = false
@@ -563,35 +578,73 @@ class RosterManager: AbstractXMPPManager {
     }
     
     override func read(withIQ iq: XMPPIQ) -> Bool {
-        switch true {
-        case readError(iq): return true
-        case readSuccess(iq): return true
-        case readResponse(iq): return true
-        default: return false
-        }
+        readResponse(iq)
     }
-    
-    internal func readSuccess(_ iq: XMPPIQ) -> Bool {
-        guard let query = iq.element(forName: "query", xmlns: getPrimaryNamespace()),
-            let elementId = iq.elementID else {
-            return false
+
+    /// Claim the response and its timer before leaving the stream delegate.
+    /// Pushes, empty replies and mutation ACKs must wait behind earlier writes.
+    func readResponse(_ iq: XMPPIQ, callbackQueue: DispatchQueue? = nil) -> Bool {
+        guard let id = iq.elementID else { return false }
+        let push = iq.iqType == .set && iq.element(forName: "query", xmlns: getPrimaryNamespace()) != nil
+        guard push || queryIds.contains(id) else { return false }
+        let initial = !push && initialRosterRequestCoordinator.beginApplying(id: id)
+        if !push { queryIds.remove(id) }
+        let mutation = push ? nil : takeMutationQueueItem(elementId: id)
+        guard let callbackQueue else {
+            applyResponse(iq, id: id, mutation: mutation, initial: initial)()
+            return true
         }
 
-        let isRosterPush = iq.iqType == .set
-        if isRosterPush == false {
-            guard queryIds.contains(elementId) else { return false }
-            queryIds.remove(elementId)
-        } else if queryIds.contains(elementId) {
-            queryIds.remove(elementId)
+        let copy = XMPPIQ(from: iq.copy() as! DDXMLElement)
+        inboundQueue.async { [weak self] in
+            guard let self, !initial || self.initialRosterRequestCoordinator.isCurrent(id: id) else { return }
+            let finish = self.applyResponse(copy, id: id, mutation: mutation, initial: initial)
+            callbackQueue.async(execute: finish)
         }
-        
-        if isRosterPush {
-            AccountManager.shared.find(for: self.owner)?.action({ user, stream in
-                user.presence()
-            })
+        return true
+    }
+
+    private func applyResponse(_ iq: XMPPIQ, id: String, mutation: QueueItem?, initial: Bool) -> () -> Void {
+        if let element = iq.element(forName: "error") {
+            let error = element.children?.compactMap { $0 as? DDXMLElement }
+                .first(where: { $0.name != "text" })?.name ?? "stanza-error"
+            return {
+                self.completeInitialRosterRequestIfNeeded(id, reason: "errorFallback")
+                if let mutation { mutation.callback?(mutation.value, error, false) }
+            }
         }
-        let items = query.elements(forName: "item")
-        var rosterApplySucceeded = true
+
+        let query = iq.element(forName: "query", xmlns: getPrimaryNamespace())
+        let items = query?.elements(forName: "item") ?? []
+        let applied = query == nil || applyRoster(items)
+        let mutationApplied: Bool
+        if let mutation, mutation.mutationMode == .acknowledged, items.isEmpty, applied {
+            mutationApplied = applyLocalSetContact(jid: mutation.value, nickname: mutation.nickname, groups: mutation.groups)
+        } else {
+            mutationApplied = applied
+        }
+        let validResult = applied && iq.iqType == .result &&
+            (query != nil || iq.children?.contains { $0 is DDXMLElement } != true)
+        let version = query?.attributeStringValue(forName: "ver")
+        let reason = query == nil ? "emptyResult" : (applied ? "resultApplied" : "storageFallback")
+        return {
+            guard !initial || self.initialRosterRequestCoordinator.isCurrent(id: id) else { return }
+            if let mutation {
+                let error = mutation.mutationMode == .acknowledged && !mutationApplied ? "local-storage-error" : nil
+                mutation.callback?(mutation.value, error, mutationApplied)
+            }
+            if iq.iqType == .set {
+                AccountManager.shared.find(for: self.owner)?.action { user, _ in user.presence() }
+                return
+            }
+            if query != nil {
+                self.resolveRosterVersion(serverVersion: version, rosterApplySucceeded: applied)
+            }
+            self.completeInitialRosterRequestIfNeeded(id, reason: reason, successfulResult: validResult ? iq : nil)
+        }
+    }
+
+    private func applyRoster(_ items: [DDXMLElement]) -> Bool {
         do {
             let realm = try  WRealm.safe()
             
@@ -790,79 +843,8 @@ class RosterManager: AbstractXMPPManager {
             }
             
         } catch {
-            rosterApplySucceeded = false
             DDLogDebug("RosterManager: \(#function). \(error.localizedDescription)")
-        }
-        
-        if let item = takeMutationQueueItem(elementId: elementId) {
-            var mutationSucceeded = rosterApplySucceeded
-            var mutationError: String?
-            if item.mutationMode == .acknowledged,
-               items.isEmpty,
-               mutationSucceeded {
-                mutationSucceeded = applyLocalSetContact(
-                    jid: item.value,
-                    nickname: item.nickname,
-                    groups: item.groups
-                )
-            }
-            if item.mutationMode == .acknowledged, mutationSucceeded == false {
-                mutationError = "local-storage-error"
-            }
-            item.callback?(item.value, mutationError, mutationSucceeded)
-        }
-        if iq.iqType == .set { return true }
-        resolveRosterVersion(
-            serverVersion: query.attributeStringValue(forName: "ver"),
-            rosterApplySucceeded: rosterApplySucceeded
-        )
-
-        completeInitialRosterRequestIfNeeded(
-            elementId,
-            reason: rosterApplySucceeded ? "resultApplied" : "storageFallback",
-            successfulResult: rosterApplySucceeded && iq.iqType == .result ? iq : nil
-        )
-
-        return true
-    }
-    
-    internal func readError(_ iq: XMPPIQ) -> Bool {
-        guard let errorElement = iq.element(forName: "error"),
-            let elementId = iq.elementID,
-            queryIds.contains(elementId) else {
-                return false
-        }
-        queryIds.remove(elementId)
-        completeInitialRosterRequestIfNeeded(elementId, reason: "errorFallback")
-        
-        let error = errorElement.children?
-            .compactMap { $0 as? DDXMLElement }
-            .first(where: { $0.name != "text" })?
-            .name ?? "stanza-error"
-        if let item = takeMutationQueueItem(elementId: elementId) {
-            item.callback?(item.value, error,false)
-        }
-        return true
-    }
-    
-    internal func readResponse(_ iq: XMPPIQ) -> Bool {
-        guard let elementId = iq.elementID,
-            queryIds.contains(elementId) else {
-                return false
-        }
-        queryIds.remove(elementId)
-        let isEmptyResult = iq.iqType == .result && iq.children?.contains { $0 is DDXMLElement } != true
-        completeInitialRosterRequestIfNeeded(elementId, reason: "emptyResult",
-                                             successfulResult: isEmptyResult ? iq : nil)
-        if let item = takeMutationQueueItem(elementId: elementId) {
-            let localApplySucceeded = item.mutationMode == .acknowledged
-                ? applyLocalSetContact(jid: item.value, nickname: item.nickname, groups: item.groups)
-                : true
-            item.callback?(
-                item.value,
-                localApplySucceeded ? nil : "local-storage-error",
-                localApplySucceeded
-            )
+            return false
         }
         return true
     }

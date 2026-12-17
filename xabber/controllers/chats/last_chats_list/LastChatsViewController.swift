@@ -3678,7 +3678,6 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         self.datasource = newDatasource
         self.datasourceSections = newSections
         self.datasourceShowsSkeleton = showsSkeleton
-        updateRecentsSkeleton()
         self.notificationBannerItems = newDatasource.filter { $0.specialMessageKind != .none }
         self.datasourceIndexByKey = Dictionary(
             newDatasource.enumerated().compactMap { (index, item) in
@@ -3699,6 +3698,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             uniquingKeysWith: { _, new in new }
         )
         self.updatePinnedNotificationBanners()
+        updateRecentsSkeleton()
         self.refreshEmptyStateVisibility()
         self.updateUnreadChatsCounter()
     }
@@ -3752,7 +3752,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
         if startupRecentsPresentation.hasEnded, datasourceShowsSkeleton {
             // Remove placeholders even if an active sync page still owns list publication.
-            installStartupRecentsRows([], showsSkeleton: false)
+            installStartupRecentsRows(notificationBannerItems, showsSkeleton: false)
         }
         guard showSkeleton.value != shouldShowSkeleton else { return false }
         showSkeleton.accept(shouldShowSkeleton)
@@ -3763,7 +3763,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         updateStartupRecentsSkeleton(for: filter.value)
         guard showSkeleton.value, datasource.isEmpty, !datasourceShowsSkeleton,
               !isDatasetUpdateInFlight else { return }
-        installStartupRecentsRows([], showsSkeleton: true)
+        let banners = allowsPinnedNotificationBanners
+            ? Self.loadingNotificationRows(dismissedInvitePrimaries: dismissedCanonicalInviteBannerPrimaries) : []
+        installStartupRecentsRows(banners, showsSkeleton: true)
     }
 
     func updateRecentsSkeleton() {
@@ -3772,10 +3774,40 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             skeletonView.hide()
             return
         }
-        let frame = ChatSkeletonView.viewport(of: tableView)
-        guard !frame.isEmpty else { return }
-        guard !skeletonView.isInstalled || skeletonView.frame != frame else { return }
-        skeletonView.show(over: tableView, frame: frame, shapes: ChatSkeletonView.recents(size: frame.size))
+        var frame = ChatSkeletonView.viewport(of: tableView)
+        var cards: [CGRect] = []
+        if tableView.style == .insetGrouped {
+            // An empty .scrollableAxes table omits safe area insets until rows arrive.
+            let margins = tableView.layoutMargins
+            let safeArea = tableView.safeAreaInsets
+            let banners = pinnedBannerStack.arrangedSubviews.filter { !$0.isHidden }
+            let height = banners.reduce(CGFloat.zero) { $0 + $1.intrinsicContentSize.height }
+                + CGFloat(max(0, banners.count - 1)) * pinnedBannerStack.spacing
+            let top = safeArea.top + max(recentsSectionTop, pinnedBannerBottomGap(height: height))
+            let insets = UIEdgeInsets(top: top, left: margins.left, bottom: 0, right: margins.right)
+            frame = tableView.convert(tableView.bounds.inset(by: insets), to: tableView.superview)
+            pinnedBannerLeadingConstraint?.constant = frame.minX
+            pinnedBannerTrailingConstraint?.constant = frame.maxX - view.bounds.maxX
+            // The voice player stays live above the notification placeholders.
+            let count = banners.filter { $0 === contactRequestBanner || $0 === groupInviteBanner }.count
+            let stride = LastChatsBannerStyle.height + pinnedBannerStack.spacing
+            let sectionTop = CGFloat(count) * stride
+            let section = CGRect(x: 0, y: sectionTop, width: frame.width, height: frame.height)
+            frame.origin.y -= sectionTop
+            frame.size.height += sectionTop
+            cards = (0..<count).map {
+                CGRect(x: 0, y: CGFloat($0) * stride, width: frame.width, height: LastChatsBannerStyle.height)
+            } + [section]
+        }
+        guard frame.size.width >= 176, (cards.last ?? frame).size.height > 0 else {
+            skeletonView.hide()
+            return
+        }
+        guard !skeletonView.isInstalled || skeletonView.frame != frame ||
+                skeletonView.recentsCards.map(\.frame) != cards else { return }
+        let shapes = ChatSkeletonView.recents(size: frame.size, sectionTop: cards.last?.minY ?? 0,
+                                              banners: Array(cards.dropLast()))
+        skeletonView.show(over: tableView, frame: frame, shapes: shapes, cards: cards)
     }
 
     private func installStartupRecentsRows(_ rows: [Datasource], showsSkeleton: Bool) {
@@ -4235,6 +4267,109 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         return realm.freeze()
     }
 
+    private static func notificationRows(in realm: Realm, owners: [String],
+                                         dismissedInvitePrimaries: Set<String>) -> [Datasource] {
+        let invites = ((try? CanonicalGroupInviteUIQuery.incoming(in: realm, owners: owners)) ?? [])
+            .filter { !dismissedInvitePrimaries.contains($0.primary) }
+        let requests = realm.objects(UINotificationStorageItem.self)
+            .filter("owner IN %@ AND isRead == %@ AND kind_ == %@", owners, false,
+                    UINotificationStorageItem.Kind.contactRequest.rawValue)
+            .toArray()
+        var out: [Datasource] = []
+        if requests.isNotEmpty {
+            let rosterItems = requests.compactMap({ return realm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: $0.jid, owner: $0.owner)) })
+            let avatars = rosterItems.prefix(3).compactMap { AvatarStructItem(jid: $0.jid, owner: $0.owner, name: $0.displayName, url: $0.avatarUrl, isGroup: false, uuid: "")}
+            if let rosterInstance = rosterItems.first {
+                out.append(Datasource(
+                    jid: rosterInstance.jid,
+                    owner: rosterInstance.owner,
+                    username: rosterInstance.displayName,
+                    attributedUsername: nil,
+                    message: "",
+                    date: nil,
+                    state: nil,
+                    isMute: false,
+                    isSynced: true,
+                    status: .offline,
+                    entity: .groupchat,
+                    conversationType: .group,
+                    unread: rosterItems.count,
+                    unreadString: nil,
+                    hasUnreadMention: false,
+                    color: .brown,
+                    isDraft: false,
+                    hasAttachment: false,
+                    userNickname: nil,
+                    isSystemMessage: false,
+                    isPinned: false,
+                    subRequest: false,
+                    isEncrypted: false,
+                    avatarUrl: nil,
+                    hasErrorInChat: false,
+                    updateTS: 0,
+                    isVerificationActionRequired: false,
+                    specialMessageKind: SpecialMessageKind.contact,
+                    avatars: avatars
+                ))
+            }
+        }
+        if invites.isNotEmpty {
+            let presentations = invites.map(CanonicalGroupInvitePresentation.init)
+            let avatars = presentations.prefix(3).map {
+                AvatarStructItem(
+                    jid: $0.groupJID,
+                    owner: $0.owner,
+                    name: $0.title,
+                    url: $0.avatarURL,
+                    isGroup: true,
+                    uuid: $0.primary
+                )
+            }
+            if let firstInvite = presentations.first {
+                out.append(Datasource(
+                    jid: firstInvite.groupJID,
+                    owner: firstInvite.owner,
+                    username: firstInvite.title,
+                    attributedUsername: nil,
+                    message: "",
+                    date: nil,
+                    state: nil,
+                    isMute: false,
+                    isSynced: true,
+                    status: .offline,
+                    entity: .groupchat,
+                    conversationType: .group,
+                    unread: invites.count,
+                    unreadString: nil,
+                    hasUnreadMention: false,
+                    color: .brown,
+                    isDraft: false,
+                    hasAttachment: false,
+                    userNickname: nil,
+                    isSystemMessage: false,
+                    isPinned: false,
+                    subRequest: false,
+                    isEncrypted: false,
+                    avatarUrl: nil,
+                    hasErrorInChat: false,
+                    updateTS: 0,
+                    isVerificationActionRequired: false,
+                    specialMessageKind: .invite,
+                    avatars: avatars
+                ))
+            }
+        }
+        return out
+    }
+
+    private static func loadingNotificationRows(in readRealm: Realm? = nil,
+                                                dismissedInvitePrimaries: Set<String>) -> [Datasource] {
+        guard let realm = readRealm ?? (try? WRealm.safe()) else { return [] }
+        let snapshot = makeDatasetReadSnapshot(from: realm)
+        let owners = snapshot.objects(AccountStorageItem.self).filter("enabled == true").map(\.jid)
+        return notificationRows(in: snapshot, owners: Array(owners), dismissedInvitePrimaries: dismissedInvitePrimaries)
+    }
+
     internal final func mapDataset(
         in readRealm: Realm? = nil,
         showsSpecialMessageBanners: Bool,
@@ -4258,7 +4393,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         }
         if showsSkeleton ?? self.showSkeleton.value {
             syncLatencyWorkCounter.record(.fullDatasetBuild)
-            return []
+            guard showsSpecialMessageBanners else { return [] }
+            return Self.loadingNotificationRows(in: readRealm, dismissedInvitePrimaries: dismissedInvitePrimaries)
         }
         do {
             let realm = Self.makeDatasetReadSnapshot(from: try readRealm ?? WRealm.safe())
@@ -4501,104 +4637,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 .filter("owner IN %@", collectionOwners).map(\.primary))
             let enabledAccountCount = max(enabledAccounts.value.count, AccountManager.shared.users.count)
             
-            let invites = showsSpecialMessageBanners
-                ? ((try? CanonicalGroupInviteUIQuery.incoming(
-                    in: realm,
-                    owners: jids
-                )) ?? []).filter {
-                    !dismissedInvitePrimaries.contains($0.primary)
-                }
-                : []
-
-            let requests = showsSpecialMessageBanners
-                ? realm
-                    .objects(UINotificationStorageItem.self)
-                    .filter("owner IN %@ AND isRead == %@ AND kind_ == %@", jids, false, UINotificationStorageItem.Kind.contactRequest.rawValue)
-                    .toArray()
-                : []
-            
-            if requests.isNotEmpty {
-                let rosterItems = requests.compactMap({ return realm.object(ofType: RosterStorageItem.self, forPrimaryKey: RosterStorageItem.genPrimary(jid: $0.jid, owner: $0.owner)) })
-                let avatars = rosterItems.prefix(3).compactMap { AvatarStructItem(jid: $0.jid, owner: $0.owner, name: $0.displayName, url: $0.avatarUrl, isGroup: false, uuid: "")}
-                if let rosterInstance = rosterItems.first {
-                    out.append(Datasource(
-                        jid: rosterInstance.jid,
-                        owner: rosterInstance.owner,
-                        username: rosterInstance.displayName,
-                        attributedUsername: nil,
-                        message: "",
-                        date: nil,
-                        state: nil,
-                        isMute: false,
-                        isSynced: true,
-                        status: .offline,
-                        entity: .groupchat,
-                        conversationType: .group,
-                        unread: rosterItems.count,
-                        unreadString: nil,
-                        hasUnreadMention: false,
-                        color: .brown,
-                        isDraft: false,
-                        hasAttachment: false,
-                        userNickname: nil,
-                        isSystemMessage: false,
-                        isPinned: false,
-                        subRequest: false,
-                        isEncrypted: false,
-                        avatarUrl: nil,
-                        hasErrorInChat: false,
-                        updateTS: 0,
-                        isVerificationActionRequired: false,
-                        specialMessageKind: SpecialMessageKind.contact,
-                        avatars: avatars
-                    ))
-                }
-            }
-            if invites.isNotEmpty {
-                let presentations = invites.map(CanonicalGroupInvitePresentation.init)
-                let avatars = presentations.prefix(3).map {
-                    AvatarStructItem(
-                        jid: $0.groupJID,
-                        owner: $0.owner,
-                        name: $0.title,
-                        url: $0.avatarURL,
-                        isGroup: true,
-                        uuid: $0.primary
-                    )
-                }
-                if let firstInvite = presentations.first {
-                    out.append(Datasource(
-                        jid: firstInvite.groupJID,
-                        owner: firstInvite.owner,
-                        username: firstInvite.title,
-                        attributedUsername: nil,
-                        message: "",
-                        date: nil,
-                        state: nil,
-                        isMute: false,
-                        isSynced: true,
-                        status: .offline,
-                        entity: .groupchat,
-                        conversationType: .group,
-                        unread: invites.count,
-                        unreadString: nil,
-                        hasUnreadMention: false,
-                        color: .brown,
-                        isDraft: false,
-                        hasAttachment: false,
-                        userNickname: nil,
-                        isSystemMessage: false,
-                        isPinned: false,
-                        subRequest: false,
-                        isEncrypted: false,
-                        avatarUrl: nil,
-                        hasErrorInChat: false,
-                        updateTS: 0,
-                        isVerificationActionRequired: false,
-                        specialMessageKind: .invite,
-                        avatars: avatars
-                    ))
-                }
+            if showsSpecialMessageBanners {
+                out.append(contentsOf: Self.notificationRows(in: realm, owners: jids,
+                    dismissedInvitePrimaries: dismissedInvitePrimaries))
             }
             let encryptedChatItems = collectionItems.filter { $0.conversationType.isEncrypted }
             let encryptedOwners = Array(Set(encryptedChatItems.map { $0.owner }))

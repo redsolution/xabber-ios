@@ -261,7 +261,16 @@ extension LastChatsViewController {
 
     func updatePinnedNotificationBanners() {
         guard isViewLoaded, pinnedBannerStack.superview != nil else { return }
-        let items = allowsPinnedNotificationBanners && !datasourceShowsSkeleton ? notificationBannerItems : []
+        let items = allowsPinnedNotificationBanners ? notificationBannerItems : []
+        for banner in [contactRequestBanner, groupInviteBanner] {
+            banner.alpha = datasourceShowsSkeleton ? 0 : 1
+        }
+        if datasourceShowsSkeleton {
+            // Reserve the stack slots without loading names, avatars or actions.
+            contactRequestBanner.isHidden = !items.contains { $0.specialMessageKind == .contact }
+            groupInviteBanner.isHidden = !items.contains { $0.specialMessageKind == .invite }
+            return
+        }
         if let contact = items.first(where: { $0.specialMessageKind == .contact }) {
             configureNotificationBanner(contactRequestBanner, with: contact)
         } else {
@@ -274,16 +283,25 @@ extension LastChatsViewController {
         }
     }
 
+    var recentsSectionTop: CGFloat {
+        guard tableView.style == .insetGrouped else { return 0 }
+        // UIKit can omit the header rect before the first reload.
+        let headerEnd = tableView.numberOfSections > 0 ? tableView.rectForHeader(inSection: 0).maxY : 0
+        return headerEnd > 0 ? headerEnd : 35
+    }
+
+    func pinnedBannerBottomGap(height: CGFloat) -> CGFloat {
+        height > 0 ? LastChatsBannerStyle.topGap + height + LastChatsBannerStyle.spacing : 0
+    }
+
     func updateTableInsetsForPinnedBanners() {
         guard pinnedBannerStack.superview != nil else { return }
         let height = pinnedBannerStack.bounds.height
         let firstSection = (0..<tableView.numberOfSections).first { tableView.numberOfRows(inSection: $0) > 0 }
         let firstRowTop = firstSection.map {
             tableView.rectForRow(at: IndexPath(row: 0, section: $0)).minY
-        } ?? 0
-        let topInset = height > 0
-            ? max(0, LastChatsBannerStyle.topGap + height + LastChatsBannerStyle.spacing - firstRowTop)
-            : 0
+        } ?? (datasourceShowsSkeleton ? recentsSectionTop : 0)
+        let topInset = max(0, pinnedBannerBottomGap(height: height) - firstRowTop)
         let insetDelta = topInset - tableView.contentInset.top
         if abs(insetDelta) > 0.5 {
             let previousY = tableView.contentOffset.y
