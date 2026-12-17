@@ -27,6 +27,63 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testLoadingPreservesBothBannersAndGroupedSectionFrame() throws {
+        try withAttachedTable(style: .insetGrouped) { controller, table in
+            _ = try makeChatRows(count: 12, controller: controller)
+            controller.installPinnedBannersIfNeeded()
+            let roster = RosterStorageItem()
+            roster.owner = "skeleton-owner@example.test"
+            roster.jid = "requester@example.test"
+            roster.primary = RosterStorageItem.genPrimary(jid: roster.jid, owner: roster.owner)
+            roster.username = "Requester"
+            let request = UINotificationStorageItem()
+            request.owner = roster.owner
+            request.jid = roster.jid
+            request.primary = UINotificationStorageItem.genPrimary(owner: request.owner, jid: request.jid)
+            request.kind_ = UINotificationStorageItem.Kind.contactRequest.rawValue
+            request.isRead = false
+            try retainedRealm.write {
+                retainedRealm.add(roster)
+                retainedRealm.add(request)
+            }
+            try GroupRepository(realm: retainedRealm).storeInvite(
+                GroupInviteRecord(
+                    groupJID: "group@example.test",
+                    direction: .incoming,
+                    target: "inviter"
+                ),
+                owner: "skeleton-owner@example.test"
+            )
+
+            for banners in [false, true] {
+                @MainActor func present(loading: Bool) {
+                    controller.showSkeleton.accept(loading)
+                    let rows = controller.mapDataset(showsSpecialMessageBanners: banners, dismissedInvitePrimaries: [])
+                    _ = install(rows, showsSkeleton: loading, in: controller)
+                    controller.view.layoutIfNeeded()
+                    controller.updateTableInsetsForPinnedBanners()
+                    controller.updateRecentsSkeleton()
+                }
+                present(loading: true)
+                XCTAssertEqual(controller.contactRequestBanner.isHidden, !banners)
+                XCTAssertEqual(controller.groupInviteBanner.isHidden, !banners)
+                XCTAssertTrue(table.visibleCells.isEmpty)
+                let frame = controller.skeletonView.frame
+                let height = controller.pinnedBannerStack.bounds.height
+                let radius = controller.skeletonView.layer.cornerRadius
+                present(loading: false)
+                let cell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+                let actual = cell.convert(cell.bounds, to: controller.view)
+                XCTAssertEqual(controller.skeletonView.backgroundColor, cell.backgroundColor)
+                XCTAssertEqual(radius, cell.layer.cornerRadius, accuracy: 0.5)
+                XCTAssertEqual(frame.minX, actual.minX, accuracy: 0.5)
+                XCTAssertEqual(frame.width, actual.width, accuracy: 0.5)
+                XCTAssertEqual(frame.minY, actual.minY, accuracy: 0.5)
+                XCTAssertEqual(controller.pinnedBannerStack.bounds.height, height)
+            }
+        }
+    }
+
     func testSkeletonReplacementWithOneChatDisablesAnimationsForSmallAndLargeDiffs() throws {
         for height: CGFloat in [320, 1024] {
             try withAttachedTable { controller, table in
@@ -277,9 +334,10 @@ final class LastChatsSkeletonReplacementTests: XCTestCase {
         return controller.mapDataset(showsSpecialMessageBanners: false, dismissedInvitePrimaries: [])
     }
 
-    private func withAttachedTable(_ body: (LastChatsViewController, RecordingTableView) throws -> Void) throws {
+    private func withAttachedTable(style: UITableView.Style = .plain, _ body: (LastChatsViewController, RecordingTableView) throws -> Void) throws {
         let controller = FixtureViewController()
-        let table = RecordingTableView(frame: .zero, style: .plain)
+        let table = RecordingTableView(frame: .zero, style: style)
+        if style == .insetGrouped { table.contentInsetAdjustmentBehavior = .scrollableAxes }
         table.register(ChatListTableViewCell.self, forCellReuseIdentifier: ChatListTableViewCell.cellName)
         controller.tableView = table
         table.dataSource = controller
