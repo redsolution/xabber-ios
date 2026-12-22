@@ -556,6 +556,7 @@ enum ChatMessageLayoutCalculator {
 
         private func labelSize(for text: NSAttributedString?, maxWidth: CGFloat) -> CGSize {
             guard let text else { return .zero }
+            if let layout = ChatCodeLayout(text, width: maxWidth) { return layout.size }
             let rect = text.boundingRect(
                 with: CGSize(width: maxWidth, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin],
@@ -567,6 +568,8 @@ enum ChatMessageLayoutCalculator {
 
         private func lastLineLabelSize(for text: NSAttributedString?, size: CGSize) -> CGSize {
             guard size.width > 0 else { return .zero }
+            // The final card occupies the whole line. Keep the time below it.
+            if let text, !ChatCodeLayout.blocks(in: text).isEmpty { return size }
             return labelSize(for: text?.splitIntoLines(for: size).last, maxWidth: size.width)
         }
 

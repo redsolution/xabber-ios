@@ -603,3 +603,23 @@ private extension MessageKind {
         }
     }
 }
+
+extension ChatMessageLayoutCacheTests {
+    @MainActor
+    func testCodeBlockReservesRoomForHeaderAndTimeWithoutWrapping() throws {
+        func layout(_ code: String) -> ChatMessageLayout {
+            var message = makeDatasource()
+            let text = ChatAttributedBodyFormatter.format(body: code, references: [
+                .markup(begin: 0, end: code.utf16.count, styles: [], structure: ["pre": "swift"])
+            ], attributes: [.font: UIFont.systemFont(ofSize: 17)])
+            message.kind = .attributedText(text)
+            return ChatMessageLayoutCalculator.measure(message, context(width: 320))
+        }
+        let short = layout("let x = 1")
+        let long = layout("let x = " + String(repeating: "1", count: 100))
+        XCTAssertEqual(short.textInlineViewSize, long.textInlineViewSize)
+        XCTAssertGreaterThan(short.textInlineViewSize.height, 60)
+        XCTAssertLessThanOrEqual(short.messageContainerSize.width, 320)
+        XCTAssertGreaterThanOrEqual(short.messageContainerSize.height, short.textInlineViewSize.height + short.timeMarkerSize.height)
+    }
+}

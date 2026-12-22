@@ -16121,6 +16121,78 @@
         {
           "api": "text",
           "argumentCount": 0,
+          "fallback": "Copied",
+          "formatSignature": [],
+          "line": 205,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/ChatCodeBlock.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showConfirmation",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Copied"
+      },
+      "fallbacks": [
+        "Copied"
+      ],
+      "formatSignature": [],
+      "key": "chat__code__copied",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Code",
+          "formatSignature": [],
+          "line": 93,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/ChatCodeBlock.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "language",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Code"
+      },
+      "fallbacks": [
+        "Code"
+      ],
+      "formatSignature": [],
+      "key": "chat__code__title",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
           "fallback": "Contact",
           "formatSignature": [],
           "line": 246,
@@ -33161,6 +33233,20 @@
         "text"
       ],
       "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Copy",
+          "formatSignature": [],
+          "line": 205,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/ChatCodeBlock.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showConfirmation",
+          "typeSafety": "typed"
+        },
         {
           "api": "text",
           "argumentCount": 0,
@@ -103762,9 +103848,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 2025,
+    "activeKeys": 2027,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3582,
+    "catalogKeys": 3584,
     "catalogOnlyKeys": 1557,
     "computedFallbacks": 12,
     "directLookups": 0,

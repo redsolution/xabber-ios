@@ -364,7 +364,7 @@ enum ChatAttributedBodyFormatter {
             block = !language.isEmpty || code.dropLast(code.last?.isNewline == true ? 1 : 0).contains(where: { $0.isNewline })
             text.addAttribute(codeRange, value: NSValue(range: range), range: range)
             text.addAttribute(.backgroundColor, value: UIColor.tertiarySystemFill, range: range)
-            if block { text.addAttribute(codeBlock, value: true, range: range) }
+            if block { text.addAttribute(codeBlock, value: language, range: range) }
         }
         if fields["pre"] != nil || fields["monospace"] != nil {
             updateFonts(text, range, attributes) { base in

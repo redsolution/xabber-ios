@@ -374,6 +374,8 @@ channel_group_chat_title,Groups,Группы,Groupes,Grupos,مجموعة الد�
 chat__accessibility__unread_mentions,Unread mentions,Непрочитанные упоминания,Mentions non lues,Menciones no leídas,الإشارات غير المقروءة,未读提及
 chat__attachment__fallback_file,file,файл,fichier,archivo,ملف,文件
 chat__body__forward_content_unavailable,[Forward content unavailable],[Содержимое пересылки недоступно],[Contenu transféré indisponible],[Contenido reenviado no disponible],[محتوى إعادة التوجيه غير متاح],[转发内容不可用]
+chat__code__copied,Copied,Скопировано,Copié,Copiado,تم النسخ,已复制
+chat__code__title,Code,Код,Code,Código,شفرة,代码
 chat__contact_attachment__type_contact,Contact,Контакт,Contact,Contacto,جهة اتصال,联系人
 chat__contact_attachment__type_group,Group,Группа,Groupe,Grupo,مجموعة,群组
 chat__contact_attachment__type_incognito_group,Incognito group,Инкогнито-группа,Groupe incognito,Grupo de incógnito,مجموعة متخفية,隐身群组

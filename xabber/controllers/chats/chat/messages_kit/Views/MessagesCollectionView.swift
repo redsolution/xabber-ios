@@ -94,6 +94,7 @@ class MessagesCollectionView: UICollectionView {
         var current = view
         var insideKeyboard = false
         while let candidate = current {
+            if candidate is ChatCodeBlockView.CopyButton { return false }
             if candidate is BotKeyboardGridView { insideKeyboard = true }
             if candidate is TextMessageCell { return !insideKeyboard }
             if candidate === self { break }

@@ -96,6 +96,7 @@ open class MessageLabel: UILabel {
     }
 
     private func reveal(_ range: NSRange) -> Bool {
+        if let segmentReveal { return segmentReveal(range) }
         guard let key = spoilerKey else { return false }
         spoilerReveals?.reveal(range, for: key)
         setTextStorage(attributedText, shouldParse: true)
@@ -109,6 +110,78 @@ open class MessageLabel: UILabel {
         concealed.contains { NSIntersectionRange($0, range).length > 0 }
     }
 
+
+    private var codeParts: [(view: UIView, label: MessageLabel)] = []
+    private var hasCodeBlocks = false
+    private var codeWidth: CGFloat?
+    private var segmentReveal: ((NSRange) -> Bool)?
+
+    private func clearCodeParts() {
+        guard codeWidth != nil else { return }
+        codeParts.forEach { $0.view.removeFromSuperview() }
+        codeParts.removeAll()
+        codeWidth = nil
+        isAccessibilityElement = true
+        isUserInteractionEnabled = false
+    }
+
+    open override func layoutSubviews() {
+        super.layoutSubviews()
+        guard hasCodeBlocks, codeWidth != bounds.width, let text = attributedText else { return }
+        clearCodeParts()
+        guard let layout = ChatCodeLayout(text, width: bounds.width) else { return }
+        codeWidth = bounds.width
+        isUserInteractionEnabled = true
+        isAccessibilityElement = false
+        for part in layout.parts {
+            let fragment = NSMutableAttributedString(attributedString: text.attributedSubstring(from: part.range))
+            let full = NSRange(location: 0, length: fragment.length)
+            let label: MessageLabel
+            let view: UIView
+            if let declared = part.language, let font = part.font {
+                let hidden = overlapsSpoiler(part.range)
+                let language = ChatCodeSyntax.language(declared, source: hidden ? "" : fragment.string)
+                let source = hidden ? nil : ChatAttributedBodyFormatter.codeForCopy(in: text, at: part.range.location)
+                let card = ChatCodeBlockView(part: part, language: language, source: source)
+                view = card
+                label = card.sourceLabel
+                fragment.removeAttribute(ChatAttributedBodyFormatter.codeBlock, range: full)
+                fragment.removeAttribute(ChatAttributedBodyFormatter.quote, range: full)
+                fragment.removeAttribute(.paragraphStyle, range: full)
+                fragment.addAttribute(.font, value: font, range: full)
+                fragment.enumerateAttribute(.backgroundColor, in: full) { color, range, _ in
+                    if color as? UIColor == .tertiarySystemFill { fragment.removeAttribute(.backgroundColor, range: range) }
+                }
+                ChatCodeSyntax.highlight(fragment, language: language)
+            } else {
+                label = MessageLabel(frame: part.frame)
+                view = label
+                label.enabledDetectors = enabledDetectors
+                label.urlAttributes = urlAttributes
+            }
+            // Offsets on the wire and in the parent remain unchanged. The nested
+            // labels operate on substrings, including any inline code after a card.
+            fragment.enumerateAttribute(ChatAttributedBodyFormatter.codeRange, in: full) { value, range, _ in
+                if value != nil { fragment.addAttribute(ChatAttributedBodyFormatter.codeRange, value: NSValue(range: range), range: range) }
+            }
+            fragment.removeAttribute(ChatSpoilers.key, range: full)
+            for hidden in concealed {
+                let overlap = NSIntersectionRange(hidden, part.range)
+                if overlap.length > 0 {
+                    let local = NSRange(location: overlap.location - part.range.location, length: overlap.length)
+                    fragment.addAttribute(ChatSpoilers.key, value: NSValue(range: local), range: local)
+                }
+            }
+            label.segmentReveal = { [weak self] local in
+                guard let self, let original = self.concealed.first(where: { $0.contains(part.range.location + local.location) }) else { return false }
+                return self.reveal(original)
+            }
+            label.delegate = delegate
+            label.attributedText = fragment
+            addSubview(view)
+            codeParts.append((view, label))
+        }
+    }
 
     // MARK: - Private Properties
 
@@ -263,6 +336,7 @@ open class MessageLabel: UILabel {
 
     open override func drawText(in rect: CGRect) {
 
+        guard codeParts.isEmpty else { return }
         let insetRect = rect.inset(by: textInsets)
         textContainer.size = CGSize(width: insetRect.width, height: rect.height)
 
@@ -331,6 +405,9 @@ open class MessageLabel: UILabel {
     private func setTextStorage(_ newText: NSAttributedString?, shouldParse: Bool) {
 
         if shouldParse {
+            clearCodeParts()
+            hasCodeBlocks = newText.map { !ChatCodeLayout.blocks(in: $0).isEmpty } ?? false
+            if hasCodeBlocks { setNeedsLayout() }
             rangesForDetectors.removeAll()
             configureSpoilers(newText)
         }
@@ -544,6 +621,18 @@ open class MessageLabel: UILabel {
 
   internal func handleGesture(_ touchLocation: CGPoint) -> Bool {
 
+        if !codeParts.isEmpty {
+            guard let part = codeParts.first(where: { $0.view.frame.contains(touchLocation) }) else { return false }
+            let point = convert(touchLocation, to: part.label)
+            if part.view is ChatCodeBlockView {
+                if part.label.bounds.contains(point), let index = part.label.stringIndex(at: point),
+                   let hidden = part.label.concealed.first(where: { $0.contains(index) }) {
+                    return part.label.reveal(hidden)
+                }
+                return true
+            }
+            return part.label.handleGesture(point)
+        }
         guard let index = stringIndex(at: touchLocation) else { return false }
 
         if let hidden = concealed.first(where: { $0.contains(index) }) { return reveal(hidden) }
