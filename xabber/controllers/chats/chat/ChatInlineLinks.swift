@@ -10,6 +10,7 @@ enum ChatLinkTarget: Equatable {
     case search(String)
     case root(String)
     case settings
+    case settingsSection(ChatSettingsSection)
 
     private static let tag = try? NSRegularExpression(pattern: #"^[\p{L}\p{N}_]{1,100}$"#)
 
@@ -20,7 +21,7 @@ enum ChatLinkTarget: Equatable {
               !value.contains("#"), !value.contains("\\"),
               let separator = value.firstIndex(of: ":") else { return nil }
         let path = String(value[value.index(after: separator)...])
-        let parts = path.components(separatedBy: "/")
+        var parts = path.components(separatedBy: "/")
         guard raw.filter({ $0 == "/" }).count == parts.count - 1 else { return nil }
         switch value[..<separator].lowercased() {
         case "xmpp":
@@ -33,13 +34,26 @@ enum ChatLinkTarget: Equatable {
             self = .members(jid, id)
         case "xabber":
             guard !path.contains("?") else { return nil }
-            switch parts[0] {
+            if let colon = parts[0].firstIndex(of: ":") {
+                let verb = parts[0][..<colon].lowercased()
+                guard ["chat", "profile", "settings"].contains(verb) else { return nil }
+                parts = [verb, String(parts[0].dropFirst(verb.count + 1))] + parts.dropFirst()
+            }
+            let verb = parts[0].lowercased()
+            switch verb {
             case "chats", "archive", "calls", "contacts", "groups", "notifications", "saved":
                 guard parts.count == 1 else { return nil }
-                self = .root(path == "chats" ? "chat" : path)
-            case "settings":
+                self = .root(verb == "chats" ? "chat" : verb)
+            case "about":
                 guard parts.count == 1 else { return nil }
-                self = .settings
+                self = .settingsSection(.about)
+            case "settings":
+                if parts.count == 1 { self = .settings; return }
+                guard parts.count == 2 else { return nil }
+                let name = parts[1].lowercased()
+                if name == "profile" || name == "account" { self = .profile(nil); return }
+                guard let section = ChatSettingsSection(rawValue: name == "appearance" ? "interface" : name) else { return nil }
+                self = .settingsSection(section)
             case "profile":
                 if parts.count == 1 { self = .profile(nil); return }
                 guard parts.count == 2, let jid = Self.jid(parts[1]) else { return nil }
@@ -51,7 +65,9 @@ enum ChatLinkTarget: Equatable {
             case "search":
                 guard parts.count == 2, Self.tag?.firstMatch(in: parts[1], range: NSRange(location: 0, length: parts[1].utf16.count)) != nil else { return nil }
                 self = .search("#" + parts[1])
-            default: return nil
+            default:
+                guard parts.count == 1, let jid = Self.jid(path) else { return nil }
+                self = .chat(jid, nil)
             }
         default: return nil
         }
@@ -80,18 +96,66 @@ enum ChatInlineLinks {
     }
 
     private static let pattern = try? NSRegularExpression(
-        pattern: #"(?<!\S)(?:#[\p{L}\p{N}_]{1,100}(?![\p{L}\p{N}_])|(?:xmpp|xabber):[^\s<>"']+|[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+(?![a-z0-9-]|\.[a-z0-9]|:\S))"#,
+        pattern: #"(?<![^\s(\[{«“<"'])(?:#[\p{L}\p{N}_]{1,100}(?![\p{L}\p{N}_])|(?:xmpp|xabber):[^\s<>"']+|[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+(?![a-z0-9-]|\.[a-z0-9]|:\S))"#,
         options: .caseInsensitive
     )
 
+    // Keep in sync with Web markup.js. NSDataDetector varies by OS for these TLDs.
+    private static let fileExtensions: Set<String> = ["md", "sh", "py", "rs", "java", "so", "zip", "mov"]
+    private static let qualifiedDomain = try? NSRegularExpression(
+        pattern: #"(?<![^\s(\[{«“<"'])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:"# +
+            fileExtensions.sorted().joined(separator: "|") +
+            #")(?::[0-9]{1,5})?(?:[/?#][^\s<>"']*)?(?=$|\s|[.,;!)\]}،。»”>"'](?![a-z0-9]))"#,
+        options: .caseInsensitive
+    )
+
+    static func isWebURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        return url.host?.isEmpty == false
+    }
+
+    private static func isFilename(_ token: String) -> Bool {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 2 && fileExtensions.contains(parts[1].lowercased())
+            && token.rangeOfCharacter(from: CharacterSet(charactersIn: ":/?#")) == nil
+    }
+
+    static func allowsAutomaticLink(_ match: NSTextCheckingResult, in text: String) -> Bool {
+        guard match.resultType == .link else { return true }
+        guard let url = match.url, isWebURL(url) else { return false }
+        return !isFilename((text as NSString).substring(with: match.range))
+    }
+
+    private static func detectQualifiedDomains(in text: NSMutableAttributedString, range full: NSRange) {
+        let body = text.string
+        qualifiedDomain?.enumerateMatches(in: body, range: full) { match, _, _ in
+            guard let match else { return }
+            var token = (body as NSString).substring(with: match.range)
+            var extraClosings = token.reduce(0) { $0 + ($1 == ")" ? 1 : $1 == "(" ? -1 : 0) }
+            while let last = token.last, ".,;!)]}،。»”".contains(last) {
+                if last == ")" {
+                    guard extraClosings > 0 else { break }
+                    extraClosings -= 1
+                }
+                token.removeLast()
+            }
+            let range = NSRange(location: match.range.location, length: token.utf16.count)
+            guard !isFilename(token), let url = URL(string: "http://" + token),
+                  !ChatAttributedBodyFormatter.suppressesDetection(in: text, range: range),
+                  !ChatAttributedBodyFormatter.containsLinkAttribute(in: range, string: text) else { return }
+            text.addAttribute(.link, value: url, range: range)
+        }
+    }
+
     static func detect(in text: NSMutableAttributedString) {
         let body = text.string
+        if body.contains(".") { detectQualifiedDomains(in: text, range: NSRange(location: 0, length: text.length)) }
         guard body.contains("@") || body.contains("#") || body.contains(":") else { return }
         let full = NSRange(location: 0, length: text.length)
         pattern?.enumerateMatches(in: body, range: full) { match, _, _ in
             guard let match else { return }
             let raw = (body as NSString).substring(with: match.range)
-            let token = String(raw.reversed().drop(while: { ".,;!?)]}،。".contains($0) }).reversed())
+            let token = String(raw.reversed().drop(while: { ".,;!?)]}،。»”".contains($0) }).reversed())
             let range = NSRange(location: match.range.location, length: token.utf16.count)
             guard !ChatAttributedBodyFormatter.suppressesDetection(in: text, range: range),
                   !ChatAttributedBodyFormatter.containsLinkAttribute(in: range, string: text) else { return }
@@ -168,8 +232,11 @@ extension ChatViewController {
             submitSearchTextFromSearchInput(tag)
         case .root(let screen):
             leftMenuDelegate?.selectRootScreenAndCategory(screen: screen, category: nil)
-        case .settings:
+        case .settings, .settingsSection:
             let settings = SettingsViewController()
+            if case .settingsSection(let section) = route {
+                settings.initialChatSection = (section, owner)
+            }
             settings.owner = owner
             settings.jid = owner
             showModal(settings, parent: self)

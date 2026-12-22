@@ -257,8 +257,7 @@ enum ChatAttributedBodyFormatter {
             string.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
         }
         if styles.contains("uri"), let destination = normalizedDestination(reference.destination) {
-            string.addAttribute(.link, value: destination, range: range)
-            if ChatLinkTarget(destination) != nil {
+            if applyDestination(destination, range: range, to: string) {
                 string.addAttributes([ChatInlineLinks.navigation: true, .foregroundColor: ChatInlineLinks.green], range: range)
             }
         }
@@ -275,8 +274,7 @@ enum ChatAttributedBodyFormatter {
             string.addAttribute(.foregroundColor, value: mentionColor, range: range)
         }
         if let destination = normalizedDestination(reference.destination) {
-            string.addAttribute(.link, value: destination, range: range)
-            if ChatLinkTarget(destination) != nil {
+            if applyDestination(destination, range: range, to: string) {
                 let visible = (string.string as NSString).substring(with: range)
                 if visible == destination {
                     string.addAttributes([ChatInlineLinks.navigation: true, .foregroundColor: ChatInlineLinks.green], range: range)
@@ -287,11 +285,23 @@ enum ChatAttributedBodyFormatter {
         }
     }
 
+    /// Returns true for internal links, which have their own presentation.
+    private static func applyDestination(_ destination: String, range: NSRange, to string: NSMutableAttributedString) -> Bool {
+        let internalLink = ChatLinkTarget(destination) != nil
+        guard internalLink || URL(string: destination).map(ChatInlineLinks.isWebURL) == true else {
+            // An unsupported target must not turn its visible label into a different URL.
+            string.addAttribute(ChatInlineLinks.reserved, value: true, range: range)
+            return false
+        }
+        string.addAttribute(.link, value: destination, range: range)
+        return internalLink
+    }
+
     private static func applyPlainURLs(to string: NSMutableAttributedString) {
         guard string.length > 0, let detector = plainURLDetector else { return }
         let fullRange = NSRange(location: 0, length: string.length)
         for result in detector.matches(in: string.string, options: [], range: fullRange) {
-            guard let url = result.url,
+            guard let url = result.url, ChatInlineLinks.allowsAutomaticLink(result, in: string.string),
                   !containsLinkAttribute(in: result.range, string: string),
                   !suppressesDetection(in: string, range: result.range) else {
                 continue

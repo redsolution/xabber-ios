@@ -1366,18 +1366,18 @@ class SettingsViewController: BaseViewController {
         }
     }
 
+    var initialChatSection: (section: ChatSettingsSection, owner: String)?
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard let navigationController, let controller = takeInitialChatController() else { return }
+        navigationController.pushViewController(controller, animated: false)
+    }
 
-//        XMPPUIActionManager.shared.performRequest(owner: self.jid) { stream, session in
-//            session.blocked?.requestBlocklist(stream)
-//            session.vcardManager?.requestItem(stream, jid: self.jid)
-//        } fail: {
-//            AccountManager.shared.find(for: self.jid)?.action({ (user, stream) in
-//                user.blocked.requestBlocklist(stream)
-//                user.vcards.requestItem(stream, jid: self.jid)
-//            })
-//        }
+    func takeInitialChatController() -> UIViewController? {
+        guard let request = initialChatSection else { return nil }
+        initialChatSection = nil
+        return settingsController(for: request.section, owner: request.owner)
     }
 
     override func viewWillDisappear(_ animated: Bool) {

@@ -76,25 +76,20 @@ extension SettingsViewController: UITableViewDelegate {
             switch key {
                 case .securitySettings:
                     let owners = accounts?.filter("enabled == true").map(\.jid) ?? [jid]
-                    let controller = SecuritySettingsViewController(owners: owners)
-                    controller.jid = jid
-                    controller.onYubikeyPressed = { [weak self] in self?.showYubikey() }
+                    let controller = settingsController(for: .security, owner: jid, securityOwners: owners)
                     navigationController?.pushViewController(controller, animated: true)
                     return
                 case .privacyProxy:
-                    let controller = SecuritySettingsViewController(owners: [jid], mode: .privacyProxy)
-                    navigationController?.pushViewController(controller, animated: true)
+                    navigationController?.pushViewController(settingsController(for: .privacyProxy, owner: jid), animated: true)
                     return
                 case .dataStorage:
-                    navigationController?.pushViewController(DataStorageSettingsViewController(), animated: true)
+                    navigationController?.pushViewController(settingsController(for: .dataStorage, owner: jid), animated: true)
                     return
                 case .aboutPage:
-                    navigationController?.pushViewController(SettingsAboutWebViewController(), animated: true)
+                    navigationController?.pushViewController(settingsController(for: .about, owner: jid), animated: true)
                     return
                 case .accountSessions:
-                    let vc = DevicesListViewController()
-                    vc.configure(for: jid)
-                    navigationController?.pushViewController(vc, animated: true)
+                    navigationController?.pushViewController(settingsController(for: .devices, owner: jid), animated: true)
                     return
                 case .xabberAccount:
                     let vc = XabberAccountWebViewController()
@@ -107,17 +102,11 @@ extension SettingsViewController: UITableViewDelegate {
                     vc.jid = self.jid
                     navigationController?.pushViewController(vc, animated: true)
                 case .manageStorage:
-                    let vc = CloudStorageViewController()
-                    vc.configure(jid: jid)
-                    navigationController?.pushViewController(vc, animated: true)
+                    navigationController?.pushViewController(settingsController(for: .cloudStorage, owner: jid), animated: true)
                     return
-                
                 case .accountEncryption:
-                    let vc = AccountEncryptionInfoViewController()
-                    vc.owner = self.jid
-                    navigationController?.pushViewController(vc, animated: true)
+                    navigationController?.pushViewController(settingsController(for: .encryption, owner: jid), animated: true)
                     return
-                    
                 case .subscriptions:
                     let vc = PremiumSubscribtionViewController()
                     vc.owner = self.jid
@@ -264,5 +253,47 @@ extension SettingsViewController: UITableViewDelegate {
             return sourceIndexPath
         }
         return proposedDestinationIndexPath
+    }
+}
+
+enum ChatSettingsSection: String, CaseIterable {
+    case about, interface, notifications, privacy, security, devices, encryption, language
+    case cloudStorage = "cloud-storage"
+    case dataStorage = "data-storage"
+    case privacyProxy = "privacy-proxy"
+}
+
+extension SettingsViewController {
+    func settingsController(for section: ChatSettingsSection, owner: String, securityOwners: [String]? = nil) -> UIViewController {
+        switch section {
+        case .about: return SettingsAboutWebViewController()
+        case .interface: return InterfaceSettingsViewController()
+        case .notifications: return NotificationsSettingsViewController()
+        case .language: return LanguageSettingsViewController()
+        case .dataStorage: return DataStorageSettingsViewController()
+        case .privacy:
+            let controller = PrivacySettingsViewController()
+            controller.recordingOwners = [owner]
+            return controller
+        case .security:
+            let controller = SecuritySettingsViewController(owners: securityOwners ?? [owner])
+            controller.jid = owner
+            controller.onYubikeyPressed = { [weak self] in self?.showYubikey() }
+            return controller
+        case .privacyProxy:
+            return SecuritySettingsViewController(owners: [owner], mode: .privacyProxy)
+        case .devices:
+            let controller = DevicesListViewController()
+            controller.configure(for: owner)
+            return controller
+        case .cloudStorage:
+            let controller = CloudStorageViewController()
+            controller.configure(jid: owner)
+            return controller
+        case .encryption:
+            let controller = AccountEncryptionInfoViewController()
+            controller.owner = owner
+            return controller
+        }
     }
 }

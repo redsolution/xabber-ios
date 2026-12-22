@@ -89,6 +89,7 @@ extension ChatViewController: MessageLabelDelegate {
             if let route = ChatLinkTarget(url.absoluteString) { openInlineLink(route) }
             return
         }
+        guard ChatInlineLinks.isWebURL(url) else { return }
         openExternalURL(url, displayText: displayText)
     }
 

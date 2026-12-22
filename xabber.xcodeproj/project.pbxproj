@@ -1294,6 +1294,7 @@
 		5A42E0AB943C4582B9DA8507 /* ChatCodeBlockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32313CF92FCB4B0D83C418FA /* ChatCodeBlockTests.swift */; };
 		96F7DEE074634339B8172CE3 /* ChatTypographyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53F8B77265E244238CF56ED7 /* ChatTypographyTests.swift */; };
 		5AC592D9613B41AEB53E086C /* ChatInlineLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B7F568B9A65496495CA4EAE /* ChatInlineLinkTests.swift */; };
+		80FBBF1F8F4B4164804FA3CF /* ChatLinkRecognitionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A81C8D5933A943938A5FEA64 /* ChatLinkRecognitionTests.swift */; };
 		82B693EB79EB4B9485DA0126 /* ChatMarkdownTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CACA17A31F57431E8E832941 /* ChatMarkdownTests.swift */; };
 		73135EDF1D60A9472081C0C2 /* ForwardReferenceAdmissionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B9CADC170BB1BC355ADF4F6 /* ForwardReferenceAdmissionTests.swift */; };
 		F0FF0C8457CFB7AA600A773B /* ForwardOutboundIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0182E1D4F4041F142841562 /* ForwardOutboundIntegrationTests.swift */; };
@@ -2696,6 +2697,7 @@
 		32313CF92FCB4B0D83C418FA /* ChatCodeBlockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCodeBlockTests.swift; sourceTree = "<group>"; };
 		53F8B77265E244238CF56ED7 /* ChatTypographyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTypographyTests.swift; sourceTree = "<group>"; };
 		6B7F568B9A65496495CA4EAE /* ChatInlineLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatInlineLinkTests.swift; sourceTree = "<group>"; };
+		A81C8D5933A943938A5FEA64 /* ChatLinkRecognitionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatLinkRecognitionTests.swift; sourceTree = "<group>"; };
 		CACA17A31F57431E8E832941 /* ChatMarkdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMarkdownTests.swift; sourceTree = "<group>"; };
 		6B9CADC170BB1BC355ADF4F6 /* ForwardReferenceAdmissionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardReferenceAdmissionTests.swift; sourceTree = "<group>"; };
 		C0182E1D4F4041F142841562 /* ForwardOutboundIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForwardOutboundIntegrationTests.swift; sourceTree = "<group>"; };
@@ -5218,6 +5220,7 @@
 				32313CF92FCB4B0D83C418FA /* ChatCodeBlockTests.swift */,
 				53F8B77265E244238CF56ED7 /* ChatTypographyTests.swift */,
 				6B7F568B9A65496495CA4EAE /* ChatInlineLinkTests.swift */,
+				A81C8D5933A943938A5FEA64 /* ChatLinkRecognitionTests.swift */,
 				CACA17A31F57431E8E832941 /* ChatMarkdownTests.swift */,
 				4E5900422F88000000ABC001 /* ChatAttachmentXMPPCompatibilityTests.swift */,
 				4E5900442F89000000ABC001 /* ChatAttachmentErrorProgressStateTests.swift */,
@@ -7835,6 +7838,7 @@
 				5A42E0AB943C4582B9DA8507 /* ChatCodeBlockTests.swift in Sources */,
 				96F7DEE074634339B8172CE3 /* ChatTypographyTests.swift in Sources */,
 				5AC592D9613B41AEB53E086C /* ChatInlineLinkTests.swift in Sources */,
+				80FBBF1F8F4B4164804FA3CF /* ChatLinkRecognitionTests.swift in Sources */,
 				82B693EB79EB4B9485DA0126 /* ChatMarkdownTests.swift in Sources */,
 				4E5900432F88000000ABC001 /* ChatAttachmentXMPPCompatibilityTests.swift in Sources */,
 				4E5900452F89000000ABC001 /* ChatAttachmentErrorProgressStateTests.swift in Sources */,

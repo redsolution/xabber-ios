@@ -579,6 +579,7 @@ open class MessageLabel: UILabel {
         let detector = try? NSDataDetector(types: checkingTypes)
         let range = NSRange(location: 0, length: text.length)
         return detector?.matches(in: text.string, options: [], range: range).filter {
+            ChatInlineLinks.allowsAutomaticLink($0, in: text.string) &&
             !overlapsSpoiler($0.range) && !ChatAttributedBodyFormatter.containsLinkAttribute(in: $0.range, string: text) &&
             !ChatAttributedBodyFormatter.suppressesDetection(in: text, range: $0.range)
         } ?? []
