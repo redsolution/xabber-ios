@@ -51,6 +51,7 @@ final class PushNotificationAvatarDeviceTests: XCTestCase {
         )
 
         let resolver = PushNotificationAvatarResolver.live(
+            owner: owner,
             diagnostics: PushExtensionDiagnostics.sink
         )
         let imageData = await resolver.imageData(
