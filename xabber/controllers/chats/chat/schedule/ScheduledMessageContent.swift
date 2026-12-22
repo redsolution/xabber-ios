@@ -397,19 +397,19 @@ struct ScheduledMessageContent {
         init(_ source: Source) {
             let scalars = source.coordinates.scalars
             var removed = Array(repeating: false, count: scalars.count)
-            var codeRanges: [Range<Int>] = []
+            var sourceRanges: [Range<Int>] = []
             var files: [File] = []
-            let admitted = admittedMessageContentReferenceIndices(in: source.message)
-            for (index, reference) in references(in: source.message).enumerated() where admitted.contains(index) {
+            let admitted = messageContentProjection(in: source.message)
+            for (index, reference) in references(in: source.message).enumerated() {
+                guard let projection = admitted[index] else { continue }
                 if let file = File(index: index, reference: reference) { files.append(file) }
                 guard let range = source.range(of: reference) else { continue }
                 if removesText(reference) {
                     for index in range { removed[index] = true }
-                } else if getReferenceType(reference) == "markup",
-                          SCEReceivePolicy.children(of: reference, named: "pre", xmlns: "https://xabber.com/protocol/markup")
-                            .contains(where: { $0.childCount == 0 }) {
-                    codeRanges.append(range)
-                } else if getReferenceType(reference) == "quote" {
+                    continue
+                }
+                if projection.isSource { sourceRanges.append(range) }
+                if projection.isQuote {
                     for index in range where scalars[index] == ">" && (index == 0 || scalars[index - 1] == "\n") {
                         removed[index] = true
                         if index + 1 < range.upperBound, scalars[index + 1] == " " { removed[index + 1] = true }
@@ -423,9 +423,9 @@ struct ScheduledMessageContent {
             }
             let whitespace = CharacterSet.whitespacesAndNewlines
             let first = min(visible.firstIndex { !whitespace.contains($0) } ?? visible.count,
-                            codeRanges.map { offsets[$0.lowerBound] }.min() ?? visible.count)
+                            sourceRanges.map { offsets[$0.lowerBound] }.min() ?? visible.count)
             let last = max(visible.lastIndex { !whitespace.contains($0) }.map { $0 + 1 } ?? first,
-                           codeRanges.map { offsets[$0.upperBound] }.max() ?? first)
+                           sourceRanges.map { offsets[$0.upperBound] }.max() ?? first)
             self.firstVisible = first
             self.lastVisible = last
             self.body = String(String.UnicodeScalarView(visible[first..<last]))

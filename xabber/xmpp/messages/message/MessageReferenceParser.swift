@@ -718,11 +718,17 @@ private func inlineForwardPayload(
 private struct MessageReferenceAdmission {
     let reference: DDXMLElement
     let index: Int
-    let kind: String?
+    var kind: String?
+    var permittedFields: [String: String]?
     let range: MessageReferenceWireRange?
     let removesBody: Bool
     let forwardPayload: InlineForwardPayload?
     var ambiguousSpoiler = false
+
+    var decorationRange: NSRange? {
+        guard !ambiguousSpoiler, let range, ["markup", "mention", "quote"].contains(kind ?? "") else { return nil }
+        return NSRange(location: range.begin, length: range.end - range.begin)
+    }
 }
 
 /// Rich materialization and fallback removal share the same admission policy.
@@ -734,8 +740,7 @@ private func admittedMessageReferences(
     forwardDepth: Int = 0
 ) -> [MessageReferenceAdmission] {
     var admitted: [MessageReferenceAdmission] = []
-    var transformedRanges: [MessageReferenceWireRange] = []
-    let coordinates = !references.isEmpty && escapedBody.utf16.count != escapedBody.unicodeScalars.count
+    let coordinates = !references.isEmpty && (escapedBody.contains("&") || escapedBody.utf16.count != escapedBody.unicodeScalars.count)
         ? MessageBodyCoordinates(escapedBody.xmlEscaping(reverse: true)) : nil
     let dialect = coordinates?.dialect(for: references)
     for (index, reference) in references.enumerated() {
@@ -798,12 +803,7 @@ private func admittedMessageReferences(
            reference.attributeStringValue(forName: "type") != "mutable" { continue }
 
         let removesBody = anonymous || ["media", "voice", "forward", "geoloc", "contact"].contains(kind ?? "")
-        if let range, removesBody || kind == "quote" {
-            guard !transformedRanges.contains(where: {
-                range.begin < $0.end && $0.begin < range.end
-            }) else { continue }
-            transformedRanges.append(range)
-        }
+        if let range, range.begin == range.end, ["markup", "mention", "quote"].contains(kind ?? "") { continue }
         admitted.append(MessageReferenceAdmission(
             reference: reference,
             index: index,
@@ -813,7 +813,38 @@ private func admittedMessageReferences(
             forwardPayload: kind == "forward" ? inlineForwardPayload(from: reference) : nil
         ))
     }
-    return admitted
+    // Resolve decorations before removing quote prefixes or computing display offsets.
+    var decorations: [Int: [String: String]] = [:]
+    let runs = admitted.compactMap { item -> (NSRange, [String: String])? in
+        guard let range = item.decorationRange else { return nil }
+        var fields = MessageMarkup.fields(for: directElementChildren(of: item.reference))
+        if item.kind == "quote" { fields["quote"] = "1" }
+        decorations[item.index] = fields
+        return MessageMarkup.isSource(fields) ? (range, fields) : nil
+    }
+    let scope = MessageMarkup.SourceScope(runs)
+    var transformedRanges: [MessageReferenceWireRange] = []
+    return admitted.compactMap { item in
+        guard let range = item.range else { return item }
+        var result = item
+        if let bounds = item.decorationRange, let fields = decorations[item.index],
+           let permitted = scope.permitted(fields, in: bounds) {
+            guard !permitted.isEmpty else { return nil }
+            result.permittedFields = permitted
+            result.kind = permitted["quote"] == nil ? "markup" : "quote"
+        }
+        if result.removesBody || result.kind == "quote" {
+            if transformedRanges.contains(where: { range.begin < $0.end && $0.begin < range.end }) {
+                // A duplicate quote cannot strip another prefix or remove a sibling mask.
+                guard result.kind == "quote", decorations[item.index]?["spoiler"] != nil else { return nil }
+                result.kind = "markup"
+                result.permittedFields = ["spoiler": "1"]
+                return result
+            }
+            transformedRanges.append(range)
+        }
+        return result
+    }
 }
 
 private func keyboardAdmissionIsUnambiguous(_ admission: MessageReferenceAdmission,
@@ -830,6 +861,17 @@ private func keyboardAdmissionIsUnambiguous(_ admission: MessageReferenceAdmissi
 /// independently choosing the first forwarded child of an arbitrary reference.
 /// Indices address the qualified direct-reference array, excluding foreign
 /// namespaces. KissXML can create different wrappers for the same XML node.
+/// Scheduled messages must project exactly the same quote and source intervals as live messages.
+func messageContentProjection(in message: XMPPMessage) -> [Int: (isQuote: Bool, isSource: Bool)] {
+    let admissions = admittedMessageReferences(
+        SCEReceivePolicy.children(of: message, named: "reference", xmlns: referencesXMLNS),
+        in: referenceMessageBody(message).xmlEscaping(reverse: false)
+    )
+    return Dictionary(uniqueKeysWithValues: admissions.map {
+        ($0.index, ($0.kind == "quote", MessageMarkup.isSource($0.permittedFields ?? [:])))
+    })
+}
+
 func admittedMessageContentReferenceIndices(in message: XMPPMessage, depth: Int = 0) -> Set<Int> {
     Set(admittedMessageReferences(
         SCEReceivePolicy.children(of: message, named: "reference", xmlns: referencesXMLNS),
@@ -957,7 +999,60 @@ func parseInlineMessages(
 
 /// Keep the original leaves for forwarding. Derived fields avoid reparsing XML during layout.
 enum MessageMarkup {
-    static let structural = ["pre", "heading", "li", "spoiler"]
+    static let structural = ["pre", "markdown", "monospace", "heading", "li", "spoiler"]
+
+    static func isSource(_ fields: [String: String]) -> Bool {
+        fields["pre"] != nil || fields["markdown"] != nil
+    }
+
+    /// Shared by wire admission and rendering of older stored messages.
+    struct SourceScope {
+        private var blocks: [(range: NSRange, name: String)] = []
+
+        init(_ runs: [(NSRange, [String: String])]) {
+            // Markdown wins over pre. For malformed overlapping blocks of one
+            // kind prefer the widest, breaking ties by position, never XML order.
+            var occupied = IndexSet()
+            for name in ["markdown", "pre"] {
+                var candidates: [NSRange] = runs.compactMap { $0.1[name] == nil ? nil : $0.0 }
+                candidates.sort {
+                    $0.length == $1.length ? $0.location < $1.location : $0.length > $1.length
+                }
+                for range in candidates {
+                    let bounds = range.location..<NSMaxRange(range)
+                    guard !occupied.intersects(integersIn: bounds) else { continue }
+                    occupied.insert(integersIn: bounds)
+                    blocks.append((range, name))
+                }
+            }
+        }
+
+        /// nil leaves all decorations intact. An empty result rejects the run.
+        func permitted(_ fields: [String: String], in range: NSRange) -> [String: String]? {
+            var result: [String: String]?
+            var container = true
+            for block in blocks where NSIntersectionRange(range, block.range).length > 0 {
+                if result == nil { result = fields.filter { $0.key == "spoiler" } }
+                if range == block.range { result?[block.name] = fields[block.name] }
+                if NSIntersectionRange(range, block.range) != block.range ||
+                    (range == block.range && block.name == "markdown") {
+                    container = false
+                }
+            }
+            if result != nil && container {
+                for key in ["quote", "heading", "li", "listType"] { result?[key] = fields[key] }
+            }
+            return result
+        }
+    }
+
+    private static func language(_ leaf: DDXMLElement) -> String {
+        let value = ["lang", "language"].compactMap {
+            leaf.attributeStringValue(forName: $0)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty } ?? ""
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+#._-")
+        return value.utf8.count <= 32 && value.unicodeScalars.allSatisfy(allowed.contains) ? value : ""
+    }
 
     static func fields(for leaves: [DDXMLElement]) -> [String: String] {
         var fields: [String: String] = [:]
@@ -966,16 +1061,16 @@ enum MessageMarkup {
                   SCEReceivePolicy.matches(leaf, name: name, namespace: markupXMLNS),
                   leaf.childCount == 0 else { continue }
             switch name {
-            case "heading":
-                let level = Int(leaf.attributeStringValue(forName: "level") ?? "1") ?? 1
-                fields["heading"] = String(min(6, max(1, level)))
-            case "li":
-                let level = Int(leaf.attributeStringValue(forName: "level") ?? "1") ?? 1
-                fields["li"] = String(min(6, max(1, level)))
-                fields["listType"] = leaf.attributeStringValue(forName: "type") == "ordered" ? "ordered" : "bullet"
+            case "heading", "li":
+                let level = Int(leaf.attributeStringValue(forName: "level") ?? "") ?? 0
+                if name == "heading" {
+                    fields[name] = (1...6).contains(level) ? String(level) : "3"
+                } else {
+                    fields[name] = (1...8).contains(level) ? String(level) : "1"
+                    fields["listType"] = leaf.attributeStringValue(forName: "type") == "ordered" ? "ordered" : "bullet"
+                }
             case "pre":
-                fields["pre"] = (leaf.attributeStringValue(forName: "lang")
-                    ?? leaf.attributeStringValue(forName: "language") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                fields[name] = language(leaf)
             default:
                 fields[name] = "1"
             }
@@ -984,19 +1079,26 @@ enum MessageMarkup {
     }
 
     static func fields(in metadata: [String: Any]?) -> [String: String] {
-        if let fields = metadata?["structure"] as? [String: String] { return fields }
-        // P0 retained the original XML without the derived fields.
-        guard let xml = metadata?["markupLeaves"] as? [String] else { return [:] }
+        let cached = metadata?["structure"] as? [String: String] ?? [:]
+        // Earlier caches omitted markdown/monospace and clamped levels differently.
+        guard metadata?["structureVersion"] as? Int != 2,
+              let xml = metadata?["markupLeaves"] as? [String] else { return cached }
         return fields(for: xml.compactMap { try? DDXMLElement(xmlString: $0) })
     }
 
     static func outgoingLeaf(_ xml: String) -> DDXMLElement? {
         guard let child = try? DDXMLElement(xmlString: xml), child.childCount == 0,
               child.uri == markupXMLNS else { return nil }
-        if child.localName == "pre", let legacy = child.attributeStringValue(forName: "language") {
+        let normalized = fields(for: [child])
+        if let lang = normalized["pre"] {
             child.removeAttribute(forName: "language")
-            if child.attributeStringValue(forName: "lang") == nil {
-                child.addAttribute(withName: "lang", stringValue: legacy)
+            child.removeAttribute(forName: "lang")
+            if !lang.isEmpty { child.addAttribute(withName: "lang", stringValue: lang) }
+        }
+        for (attribute, value) in [("level", normalized["heading"] ?? normalized["li"]), ("type", normalized["listType"])] {
+            if let value, child.attributeStringValue(forName: attribute) != nil {
+                child.removeAttribute(forName: attribute)
+                child.addAttribute(withName: attribute, stringValue: value)
             }
         }
         return child
@@ -1061,11 +1163,9 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
         return displayBody(from: escapingBody, admissions: admissions, through: wireOffset).utf16.count
     }
     
-    func parse(_ admission: MessageReferenceAdmission) -> MessageReferenceStorageItem? {
+    func parse(_ admission: MessageReferenceAdmission, as overrideKind: String? = nil) -> MessageReferenceStorageItem? {
         let ref = admission.reference
-        guard let kind = admission.kind else {
-                return nil
-            }
+        guard let kind = overrideKind ?? admission.kind else { return nil }
         let wireRange = admission.range
         let begin = wireRange.flatMap { displayOffset(for: $0.begin) } ?? 0
         let end = wireRange.flatMap { displayOffset(for: $0.end) } ?? 0
@@ -1305,23 +1405,26 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
                     break
                 }
                 var styles: [String] = []
-                if referenceChild(ref, named: "bold", xmlns: markupXMLNS) != nil { styles.append("bold") }
-                if referenceChild(ref, named: "underline", xmlns: markupXMLNS) != nil { styles.append("underline") }
-                if referenceChild(ref, named: "strike", xmlns: markupXMLNS) != nil { styles.append("strike") }
-                if referenceChild(ref, named: "italic", xmlns: markupXMLNS) != nil { styles.append("italic") }
-                if let uri = referenceChild(ref, named: "link", xmlns: markupXMLNS)?.stringValue {
-                    styles.append("uri")
-                    metadata["uri"] = uri
-                    reference.url = uri
+                if admission.permittedFields == nil {
+                    styles = ["bold", "underline", "strike", "italic"].filter {
+                        referenceChild(ref, named: $0, xmlns: markupXMLNS)?.childCount == 0
+                    }
+                    if admission.kind != "mention", let uri = referenceChild(ref, named: "link", xmlns: markupXMLNS)?.stringValue,
+                       !uri.hasPrefix("xmpp:"), !uri.isEmpty {
+                        styles.append("uri")
+                        metadata["uri"] = uri
+                        reference.url = uri
+                    }
                 }
                 // Keep inert markup leaves even when this version has no renderer for them.
                 let extra = directElementChildren(of: ref).filter { child in
                     guard let name = child.localName, !["bold", "italic", "underline", "strike", "link", "mention", "quote"].contains(name),
                           SCEReceivePolicy.matches(child, name: name, namespace: markupXMLNS),
                           child.childCount == 0 else { return false }
-                    return true
+                    return admission.permittedFields.map { $0[name] != nil } ?? true
                 }
                 if !extra.isEmpty {
+                    metadata["structureVersion"] = 2
                     metadata["markupLeaves"] = extra.map { $0.xmlString }
                     metadata["structure"] = MessageMarkup.fields(for: extra)
                 }
@@ -1380,24 +1483,12 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
     }
 
     for admission in admissions {
-        guard let parsed = parse(admission) else { continue }
-        out.append(parsed)
-        // A mention or quotation takes precedence in getReferenceType. Preserve
-        // a co-located spoiler as an independent decoration on the display text.
-        if [.mention, .quote].contains(parsed.kind),
-           let spoiler = referenceChild(admission.reference, named: "spoiler", xmlns: markupXMLNS),
-           spoiler.childCount == 0 {
-            let mask = MessageReferenceStorageItem()
-            mask.owner = owner
-            mask.jid = jid
-            mask.conversationType = parsed.conversationType
-            mask.sentDate = parsed.sentDate
-            mask.begin = parsed.begin
-            mask.end = parsed.end
-            mask.kind = .markup
-            mask.metadata = ["structure": ["spoiler": "1"], "markupLeaves": [spoiler.xmlString]]
-            out.append(mask)
-        }
+        if let parsed = parse(admission) { out.append(parsed) }
+        // One XML reference can carry a semantic action and several visual leaves.
+        if admission.kind == "quote", admission.permittedFields == nil,
+           let mention = parse(admission, as: "mention") { out.append(mention) }
+        if admission.kind == "mention" || admission.kind == "quote",
+           let markup = parse(admission, as: "markup") { out.append(markup) }
     }
     return out
 }

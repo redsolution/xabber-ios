@@ -162,11 +162,17 @@ enum ChatAttributedBodyFormatter {
             string.addAttributes(attributes, range: fullRange)
         }
 
-        let preparedReferences = references.compactMap { reference -> (ChatAttributedBodyReference, NSRange)? in
+        let runs = references.compactMap { reference -> (ChatAttributedBodyReference, NSRange)? in
             guard let range = reference.intersectedRange(renderedUTF16Length: string.length) else {
                 return nil
             }
             return (reference, range)
+        }
+        let scope = MessageMarkup.SourceScope(runs.map { ($0.1, $0.0.structure) })
+        let preparedReferences = runs.compactMap { reference, range -> (ChatAttributedBodyReference, NSRange)? in
+            guard let fields = scope.permitted(reference.structure, in: range) else { return (reference, range) }
+            guard !fields.isEmpty else { return nil }
+            return (.markup(begin: range.location, end: NSMaxRange(range), styles: [], structure: fields), range)
         }
 
         if fullRange.length > 0 {
@@ -307,14 +313,15 @@ enum ChatAttributedBodyFormatter {
         }
     }
 
+    private static let markdownSource = NSAttributedString.Key("xabber.markdownSource")
     static let codeRange = NSAttributedString.Key("xabber.codeRange")
     static let codeBlock = NSAttributedString.Key("xabber.codeBlock")
     static let quote = NSAttributedString.Key("xabber.quote")
 
     static func containsCode(in text: NSAttributedString, range: NSRange) -> Bool {
         var found = false
-        text.enumerateAttribute(codeRange, in: range) { value, _, stop in
-            if value != nil { found = true; stop.pointee = true }
+        text.enumerateAttributes(in: range) { attributes, _, stop in
+            if attributes[codeRange] != nil || attributes[markdownSource] != nil { found = true; stop.pointee = true }
         }
         return found
     }
@@ -348,6 +355,9 @@ enum ChatAttributedBodyFormatter {
         let heading = fields["heading"].flatMap(Int.init)
         let depth = fields["li"].flatMap(Int.init)
         let quoted = fields["quote"] != nil
+        if fields["markdown"] != nil {
+            text.addAttribute(markdownSource, value: true, range: range)
+        }
         var block = false
         if let language = fields["pre"] {
             let code = source.substring(with: range)
@@ -355,6 +365,8 @@ enum ChatAttributedBodyFormatter {
             text.addAttribute(codeRange, value: NSValue(range: range), range: range)
             text.addAttribute(.backgroundColor, value: UIColor.tertiarySystemFill, range: range)
             if block { text.addAttribute(codeBlock, value: true, range: range) }
+        }
+        if fields["pre"] != nil || fields["monospace"] != nil {
             updateFonts(text, range, attributes) { base in
                 .monospacedSystemFont(ofSize: base.pointSize, weight: base.fontDescriptor.symbolicTraits.contains(.traitBold) ? .bold : .regular)
             }
@@ -371,7 +383,7 @@ enum ChatAttributedBodyFormatter {
         if block { inset += 8 }
         var hanging: CGFloat = 0
         if let depth {
-            inset += CGFloat(min(6, max(1, depth)) - 1) * 14
+            inset += CGFloat(min(8, max(1, depth)) - 1) * 14
             // Web already includes the marker, including custom ordered numbers.
             let prefix = source.substring(with: range).prefix(16).prefix { !$0.isWhitespace }
             let marker = fields["listType"] == "ordered" ? String(prefix) : "-"

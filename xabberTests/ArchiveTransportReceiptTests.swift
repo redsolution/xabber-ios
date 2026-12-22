@@ -3827,3 +3827,17 @@ extension ArchivePlaintextMAMSourceTests {
         }
     }
 }
+
+extension ArchivePlaintextMAMSourceTests {
+    func testMarkdownAndMonospaceAreAuthoredContent() throws {
+        let plain = try XCTUnwrap(source(message()))
+        for child in ["markdown", "monospace"] {
+            let suffix = """
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='8'>
+              <\(child) xmlns='https://xabber.com/protocol/markup'/>
+            </reference>
+            """
+            XCTAssertTrue(plain.hasDistinctAuthoredContent(from: try XCTUnwrap(source(message(suffix: suffix)))))
+        }
+    }
+}

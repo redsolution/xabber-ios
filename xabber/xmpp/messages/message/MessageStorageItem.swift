@@ -2654,7 +2654,7 @@ class MessageStorageItem: Object {
         }
         guard conversationTypeByMessage(messageContainer) == .group else {
             // Trim only whitespace outside code, including separators left by file fallbacks.
-            let code = references.filter { $0.kind == .markup && MessageMarkup.fields(in: $0.metadata)["pre"] != nil }
+            let code = references.filter { $0.kind == .markup && MessageMarkup.isSource(MessageMarkup.fields(in: $0.metadata)) }
             if let first = code.map({ $0.begin }).min(), let last = code.map({ $0.end }).max() {
                 let source = strippedBody as NSString
                 let visible = source.rangeOfCharacter(from: .whitespacesAndNewlines.inverted)

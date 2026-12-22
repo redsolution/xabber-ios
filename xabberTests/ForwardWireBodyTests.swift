@@ -575,3 +575,166 @@ extension ChatSpoilerTests {
         XCTAssertTrue(row.references.isEmpty)
     }
 }
+
+@MainActor
+final class ChatMarkupPriorityTests: XCTestCase {
+    private let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 16)]
+    private let markup = "https://xabber.com/protocol/markup"
+    private let link = "<link xmlns='https://xabber.com/protocol/markup'>https://example.test</link>"
+
+    private func tag(_ name: String) -> String { "<\(name) xmlns='\(markup)'/>" }
+
+    private func parse(_ body: String, _ runs: [(Int, Int, String)]) throws -> MessageStorageItem {
+        let xml = runs.map { start, end, children in
+            "<reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='\(start)' end='\(end)'>\(children)</reference>"
+        }.joined()
+        let message = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='a@example.test/xabber-web.0123456789abcdef' type='chat'>
+          <body>\(body.xmlEscaping(reverse: false))</body>\(xml)
+        </message>
+        """)
+        let row = MessageStorageItem()
+        row.owner = "b@example.test"
+        row.references.append(objectsIn: parseReferences(message, primary: "p", jid: "a@example.test", owner: row.owner))
+        row.body = row.normalizedIncomingTextBody(from: message, alignReferences: true)
+        return row
+    }
+
+    func testCodeRejectsInternalAndPartialDecorationsButPreservesOuterAndAdjacentOnes() throws {
+        for source in ["pre", "markdown"] {
+            let runs = [(2, 6, tag(source)), (3, 5, link), (0, 3, tag("italic")),
+                        (0, 2, tag("underline")), (0, 7, tag("li type='ordered'"))]
+            for ordered in [runs, Array(runs.reversed())] {
+                let row = try parse("1. abcd", ordered)
+                let text = row.createRefBody(attributes)
+                XCTAssertEqual(row.references.count, 3)
+                XCTAssertNil(text.attribute(.link, at: 4, effectiveRange: nil))
+                XCTAssertNotNil(text.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+                let paragraph = try XCTUnwrap(text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertGreaterThan(paragraph.headIndent, 0)
+                let font = try XCTUnwrap(text.attribute(.font, at: 1, effectiveRange: nil) as? UIFont)
+                XCTAssertFalse(font.fontDescriptor.symbolicTraits.contains(.traitItalic))
+            }
+        }
+    }
+
+    func testMarkdownOwnsSourceWithoutLosingSpoilerOrWhitespace() throws {
+        let source = "  > abc\n"
+        let row = try parse(source, [(0, 11, tag("quote") + tag("pre") + tag("markdown") + tag("bold") + link),
+                                     (2, 6, tag("spoiler"))])
+        XCTAssertEqual(row.body, source)
+        XCTAssertEqual(row.previewBody, "  > abc\n".replacingOccurrences(of: ">", with: "█"))
+        let text = row.createRefBody(attributes)
+        XCTAssertNil(text.attribute(.link, at: 1, effectiveRange: nil))
+        XCTAssertNil(ChatAttributedBodyFormatter.codeForCopy(in: text, at: 1))
+        XCTAssertTrue(row.createReferences().contains { $0.xmlString.contains("markdown") })
+    }
+
+    func testSeparateMarkdownWinsOverPreRegardlessOfOrder() throws {
+        let runs = [(0, 3, tag("pre")), (0, 3, tag("markdown")), (0, 3, tag("bold"))]
+        for ordered in [runs, Array(runs.reversed())] {
+            let row = try parse("abc", ordered)
+            XCTAssertEqual(row.references.count, 1)
+            let first = try XCTUnwrap(row.references.first)
+            XCTAssertNotNil(MessageMarkup.fields(in: first.metadata)["markdown"])
+            XCTAssertNil(ChatAttributedBodyFormatter.codeForCopy(in: row.createRefBody(attributes), at: 0))
+        }
+    }
+
+    func testConflictingQuoteDoesNotStripCodeAndSpoilerSurvives() throws {
+        let row = try parse("x\n> pwd", [(2, 10, tag("quote")), (0, 10, tag("pre")), (7, 10, tag("spoiler") + link)])
+        XCTAssertEqual(row.body, "x\n> pwd")
+        XCTAssertEqual(row.previewBody, "x\n> ███")
+        XCTAssertFalse(row.references.contains { $0.url != nil })
+    }
+
+    func testCombinedQuoteAndMentionPreserveSiblingStyles() throws {
+        let row = try parse("> Bob", [(0, 8, tag("quote") + tag("bold")),
+                                      (5, 8, "<mention xmlns='\(markup)'>xmpp:b@example.test</mention>" + tag("italic"))])
+        XCTAssertEqual(row.body, "Bob")
+        let text = row.createRefBody(attributes)
+        let font = try XCTUnwrap(text.attribute(.font, at: 1, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains([.traitBold, .traitItalic]))
+        XCTAssertEqual(text.attribute(.link, at: 1, effectiveRange: nil) as? String, "xmpp:b@example.test")
+        XCTAssertEqual(row.references.filter { $0.kind == .markup }.count, 2)
+        XCTAssertEqual(row.references.filter { $0.kind == .mention }.count, 1)
+    }
+
+    func testAttributeValidationAndCanonicalSerialization() throws {
+        func fields(_ element: String) throws -> [String: String] {
+            let row = try parse("abc", [(0, 3, tag(element))])
+            return MessageMarkup.fields(in: row.references.first?.metadata)
+        }
+        for element in ["heading", "heading level='99'", "heading level='0'", "heading level='2x'"] {
+            XCTAssertEqual(try fields(element)["heading"], "3")
+        }
+        XCTAssertEqual(try fields("li type='other' level='9'")["li"], "1")
+        XCTAssertEqual(try fields("li type='other'")["listType"], "bullet")
+        XCTAssertEqual(try fields("li level='8'")["li"], "8")
+        XCTAssertEqual(try fields("pre lang='' language='C++'")["pre"], "C++")
+        XCTAssertEqual(try fields("pre lang=' c# ' language='go'")["pre"], "c#")
+        for bad in ["bad name", "bad/name", String(repeating: "a", count: 33)] {
+            let row = try parse("abc", [(0, 3, tag("pre lang='\(bad)'"))])
+            XCTAssertEqual(MessageMarkup.fields(in: row.references.first?.metadata)["pre"], "")
+            XCTAssertFalse(try XCTUnwrap(row.createReferences().first).xmlString.contains("lang="))
+        }
+    }
+
+    func testInvalidEntityBoundariesAndEmptyRangesAreIgnored() throws {
+        let row = try parse("a&b", [(2, 4, link), (0, 0, tag("bold")), (6, 7, tag("italic"))])
+        XCTAssertEqual(row.references.count, 1)
+        XCTAssertEqual(row.references.first?.range, NSRange(location: 2, length: 1))
+    }
+
+    func testLegacyMonospaceKeepsEmphasisWithoutCodeBlockActions() throws {
+        let row = try parse("abc", [(0, 3, tag("monospace") + tag("bold"))])
+        let text = row.createRefBody(attributes)
+        let font = try XCTUnwrap(text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains([.traitMonoSpace, .traitBold]))
+        XCTAssertNil(ChatAttributedBodyFormatter.codeForCopy(in: text, at: 0))
+    }
+
+    func testStoredMarkdownBlocksAutomaticAndExplicitLinks() throws {
+        let body = "https://example.test"
+        let fields = MessageMarkup.fields(in: ["structure": [String: String](), "markupLeaves": [tag("markdown")]])
+        let rendered = ChatAttributedBodyFormatter.format(body: body, references: [
+            .markup(begin: 0, end: body.utf16.count, styles: [], structure: fields),
+            .markup(begin: 1, end: 4, styles: ["uri"], destination: "https://other.test")
+        ], attributes: attributes)
+        XCTAssertNil(rendered.attribute(.link, at: 2, effectiveRange: nil))
+        XCTAssertNil(rendered.attribute(.link, at: 10, effectiveRange: nil))
+        XCTAssertNil(ChatAttributedBodyFormatter.codeForCopy(in: rendered, at: 2))
+    }
+
+    func testWebRangesAfterEmojiKeepCodeAndSiblingEmphasisSeparate() throws {
+        let row = try parse("🙂abc", [(2, 4, tag("pre")), (2, 3, tag("italic")), (4, 5, tag("bold"))])
+        let text = row.createRefBody(attributes)
+        XCTAssertEqual(ChatAttributedBodyFormatter.codeForCopy(in: text, at: 2), "ab")
+        XCTAssertEqual(row.references.count, 2)
+        let font = try XCTUnwrap(text.attribute(.font, at: 4, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
+    }
+
+    func testScheduledMarkdownPreservesQuotedSourceAndWhitespace() throws {
+        let xml = """
+        <message xmlns='jabber:client' type='chat'>
+          <body>&gt; abc </body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='9'>
+            \(tag("quote"))\(tag("markdown"))
+          </reference>
+        </message>
+        """
+        let scheduled = try XCTUnwrap(ScheduledMessageContent.read(messageXML: xml, owner: "b@example.test", conversation: "a@example.test"))
+        XCTAssertEqual(scheduled.body, "> abc ")
+        XCTAssertEqual(scheduled.references.first?.range, NSRange(location: 0, length: 6))
+    }
+
+    func testDuplicateQuoteCannotDiscardSiblingSpoiler() throws {
+        for children in [[tag("quote"), tag("quote") + tag("spoiler")], [tag("quote") + tag("spoiler"), tag("quote")]] {
+            let row = try parse("> abc", children.map { (0, 8, $0) })
+            XCTAssertEqual(row.body, "abc")
+            XCTAssertEqual(row.previewBody, "███")
+            XCTAssertEqual(row.references.filter { $0.kind == .quote }.count, 1)
+        }
+    }
+}
