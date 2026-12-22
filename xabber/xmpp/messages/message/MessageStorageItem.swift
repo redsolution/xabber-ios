@@ -180,7 +180,7 @@ enum GroupMessageMentionsCodec {
         return uriMemberID
     }
 
-    private static func canonicalMentionMemberID(from uri: String) -> String? {
+    static func canonicalMentionMemberID(from uri: String) -> String? {
         guard uri.hasPrefix("xmpp:") else { return nil }
         let addressAndQuery = uri.dropFirst("xmpp:".count)
         let parts = addressAndQuery.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)

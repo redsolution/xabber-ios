@@ -513,6 +513,10 @@ extension ChatViewController {
                     guard let self else { return }
                     let previousState = self.canonicalGroupProjectionState
                     self.canonicalGroupProjectionState = state
+                    if previousState?.selfMemberID != state.selfMemberID, self.isViewLoaded {
+                        self.messagesCollectionView.visibleCells.compactMap { $0 as? TextMessageCell }
+                            .forEach { $0.messageLabel.refreshMentionColors() }
+                    }
                     self.applyCanonicalGroupNavbarStatus(state)
                     self.xabberInputView.groupMentionSenderRole = state.selfMember?.role
                     self.xabberInputView.groupMentionAllCapabilityGranted = false

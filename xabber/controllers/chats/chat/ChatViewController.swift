@@ -5454,7 +5454,7 @@ class ChatViewController: MessagesViewController {
             return ((result << 5) &+ result) ^ Int(char)
         }
         
-        let index = abs(hash) % palettes.count
+        let index = Int(hash.magnitude % UInt(palettes.count))
         
         return palettes[index]
     }

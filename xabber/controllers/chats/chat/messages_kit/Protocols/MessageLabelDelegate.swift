@@ -47,6 +47,8 @@ public protocol MessageLabelDelegate: AnyObject {
     ///   - url: The selected URL.
     func didSelectURL(_ url: URL)
 
+    func didSelectMention(_ url: URL)
+
     /// Triggered when a tap occurs on a detected URL, carrying the visible link text.
     /// Used to warn when the text looks like an address leading to another domain.
     ///
@@ -72,6 +74,8 @@ public extension MessageLabelDelegate {
     func didSelectPhoneNumber(_ phoneNumber: String) {}
 
     func didSelectURL(_ url: URL) {}
+
+    func didSelectMention(_ url: URL) { didSelectURL(url) }
 
     func didSelectURL(_ url: URL, displayText: String) { didSelectURL(url) }
     

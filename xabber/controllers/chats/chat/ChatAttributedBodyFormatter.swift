@@ -200,6 +200,7 @@ enum ChatAttributedBodyFormatter {
         }
         applyLists(items, to: string)
         if detectsPlainURLs {
+            ChatInlineLinks.detect(in: string)
             applyPlainURLs(to: string)
         }
         if let searchedText, searchedText.isNotEmpty {
@@ -256,6 +257,9 @@ enum ChatAttributedBodyFormatter {
         }
         if styles.contains("uri"), let destination = normalizedDestination(reference.destination) {
             string.addAttribute(.link, value: destination, range: range)
+            if ChatLinkTarget(destination) != nil {
+                string.addAttributes([ChatInlineLinks.navigation: true, .foregroundColor: ChatInlineLinks.green], range: range)
+            }
         }
     }
 
@@ -271,6 +275,14 @@ enum ChatAttributedBodyFormatter {
         }
         if let destination = normalizedDestination(reference.destination) {
             string.addAttribute(.link, value: destination, range: range)
+            if ChatLinkTarget(destination) != nil {
+                let visible = (string.string as NSString).substring(with: range)
+                if visible == destination {
+                    string.addAttributes([ChatInlineLinks.navigation: true, .foregroundColor: ChatInlineLinks.green], range: range)
+                } else {
+                    string.addAttribute(ChatInlineLinks.mention, value: true, range: range)
+                }
+            }
         }
     }
 
@@ -280,14 +292,14 @@ enum ChatAttributedBodyFormatter {
         for result in detector.matches(in: string.string, options: [], range: fullRange) {
             guard let url = result.url,
                   !containsLinkAttribute(in: result.range, string: string),
-                  !containsCode(in: string, range: result.range) else {
+                  !suppressesDetection(in: string, range: result.range) else {
                 continue
             }
             string.addAttribute(.link, value: url, range: result.range)
         }
     }
 
-    private static func containsLinkAttribute(
+    static func containsLinkAttribute(
         in range: NSRange,
         string: NSAttributedString
     ) -> Bool {
@@ -325,10 +337,10 @@ enum ChatAttributedBodyFormatter {
     static let codeBlock = NSAttributedString.Key("xabber.codeBlock")
     static let quote = NSAttributedString.Key("xabber.quote")
 
-    static func containsCode(in text: NSAttributedString, range: NSRange) -> Bool {
+    static func suppressesDetection(in text: NSAttributedString, range: NSRange) -> Bool {
         var found = false
         text.enumerateAttributes(in: range) { attributes, _, stop in
-            if attributes[codeRange] != nil || attributes[markdownSource] != nil { found = true; stop.pointee = true }
+            if attributes[codeRange] != nil || attributes[markdownSource] != nil || attributes[ChatInlineLinks.reserved] != nil { found = true; stop.pointee = true }
         }
         return found
     }

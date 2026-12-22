@@ -368,6 +368,16 @@ open class MessageLabel: UILabel {
 
     private func drawContainers(in glyphs: NSRange, origin: CGPoint) {
         let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        textStorage.enumerateAttribute(ChatInlineLinks.mention, in: characters) { value, run, _ in
+            guard let color = value as? UIColor, !overlapsSpoiler(run) else { return }
+            let span = layoutManager.glyphRange(forCharacterRange: run, actualCharacterRange: nil)
+            layoutManager.enumerateEnclosingRects(forGlyphRange: span,
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) { rect, _ in
+                let chip = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -2, dy: 0.5)
+                color.setFill()
+                UIBezierPath(roundedRect: chip, cornerRadius: 5).fill()
+            }
+        }
         textStorage.enumerateAttribute(ChatAttributedBodyFormatter.listMarker, in: characters) { value, run, _ in
             guard let marker = value as? String,
                   let style = textStorage.attribute(.paragraphStyle, at: run.location, effectiveRange: nil) as? NSParagraphStyle,
@@ -429,6 +439,19 @@ open class MessageLabel: UILabel {
 
     // MARK: - Private Methods
 
+    func refreshMentionColors() {
+        if !codeParts.isEmpty {
+            codeParts.forEach { $0.label.refreshMentionColors() }
+            return
+        }
+        guard let text = attributedText else { return }
+        var hasMention = false
+        text.enumerateAttribute(ChatInlineLinks.mention, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if value != nil { hasMention = true; stop.pointee = true }
+        }
+        if hasMention { setTextStorage(text, shouldParse: false) }
+    }
+
     private func setTextStorage(_ newText: NSAttributedString?, shouldParse: Bool) {
 
         if shouldParse {
@@ -478,11 +501,27 @@ open class MessageLabel: UILabel {
             if enabledDetectors.contains(detector) {
                 let attributes = detectorAttributes(for: detector)
                 rangeTuples.forEach { (range, _) in
+                    guard newText.attribute(ChatInlineLinks.navigation, at: range.location, effectiveRange: nil) == nil,
+                          newText.attribute(ChatInlineLinks.mention, at: range.location, effectiveRange: nil) == nil else { return }
                     mutableText.addAttributes(attributes, range: range)
                 }
             }
         }
 
+        newText.enumerateAttribute(.link, in: range) { value, run, _ in
+            // The tap ranges already retain the URLs. TextKit would otherwise draw
+            // all of these with its default blue underline over the semantic colors.
+            guard value != nil else { return }
+            if newText.attribute(ChatInlineLinks.navigation, at: run.location, effectiveRange: nil) != nil ||
+                newText.attribute(ChatInlineLinks.mention, at: run.location, effectiveRange: nil) != nil {
+                mutableText.removeAttribute(.link, range: run)
+            }
+            guard let url = Self.url(from: value), !overlapsSpoiler(run),
+                  newText.attribute(ChatInlineLinks.mention, at: run.location, effectiveRange: nil) != nil,
+                  let target = ChatLinkTarget(url.absoluteString) else { return }
+            let colors = target.mentionColors(in: delegate as? ChatViewController)
+            mutableText.addAttributes([.foregroundColor: colors.text, ChatInlineLinks.mention: colors.fill], range: run)
+        }
         newText.enumerateAttribute(ChatAttributedBodyFormatter.markerPrefix, in: range) { value, prefix, _ in
             if value != nil { mutableText.addAttribute(.foregroundColor, value: UIColor.clear, range: prefix) }
         }
@@ -540,7 +579,8 @@ open class MessageLabel: UILabel {
         let detector = try? NSDataDetector(types: checkingTypes)
         let range = NSRange(location: 0, length: text.length)
         return detector?.matches(in: text.string, options: [], range: range).filter {
-            !overlapsSpoiler($0.range) && !ChatAttributedBodyFormatter.containsCode(in: text, range: $0.range)
+            !overlapsSpoiler($0.range) && !ChatAttributedBodyFormatter.containsLinkAttribute(in: $0.range, string: text) &&
+            !ChatAttributedBodyFormatter.suppressesDetection(in: text, range: $0.range)
         } ?? []
     }
 
@@ -705,7 +745,11 @@ open class MessageLabel: UILabel {
             let displayText = range.location + range.length <= textStorage.length
                 ? textStorage.attributedSubstring(from: range).string
                 : ""
-            handleURL(url, displayText: displayText)
+            if textStorage.attribute(ChatInlineLinks.mention, at: range.location, effectiveRange: nil) != nil {
+                delegate?.didSelectMention(url)
+            } else {
+                handleURL(url, displayText: displayText)
+            }
         case let .transitInfoComponents(transitInformation):
             var transformedTransitInformation = [String: String]()
             guard let transitInformation = transitInformation else { return }
