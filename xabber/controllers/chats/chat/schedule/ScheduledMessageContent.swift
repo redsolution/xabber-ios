@@ -40,7 +40,7 @@ struct ScheduledMessageContent {
             }
             return Attachment(id: file.index, reference: fileReferences.remove(at: index))
         }
-        for reference in references where reference.kind == .markup || reference.kind == .mention {
+        for reference in references where [.markup, .mention, .quote].contains(reference.kind) {
             reference.begin = max(0, reference.begin - projection.leadingUTF16)
             reference.end = max(0, reference.end - projection.leadingUTF16)
         }
@@ -395,6 +395,7 @@ struct ScheduledMessageContent {
         init(_ source: Source) {
             let scalars = source.coordinates.scalars
             var removed = Array(repeating: false, count: scalars.count)
+            var codeRanges: [Range<Int>] = []
             var files: [File] = []
             let admitted = admittedMessageContentReferenceIndices(in: source.message)
             for (index, reference) in references(in: source.message).enumerated() where admitted.contains(index) {
@@ -402,6 +403,10 @@ struct ScheduledMessageContent {
                 guard let range = source.range(of: reference) else { continue }
                 if removesText(reference) {
                     for index in range { removed[index] = true }
+                } else if getReferenceType(reference) == "markup",
+                          SCEReceivePolicy.children(of: reference, named: "pre", xmlns: "https://xabber.com/protocol/markup")
+                            .contains(where: { $0.childCount == 0 }) {
+                    codeRanges.append(range)
                 } else if getReferenceType(reference) == "quote" {
                     for index in range where scalars[index] == ">" && (index == 0 || scalars[index - 1] == "\n") {
                         removed[index] = true
@@ -415,8 +420,10 @@ struct ScheduledMessageContent {
                 offsets.append(visible.count)
             }
             let whitespace = CharacterSet.whitespacesAndNewlines
-            let first = visible.firstIndex { !whitespace.contains($0) } ?? visible.count
-            let last = visible.lastIndex { !whitespace.contains($0) }.map { $0 + 1 } ?? first
+            let first = min(visible.firstIndex { !whitespace.contains($0) } ?? visible.count,
+                            codeRanges.map { offsets[$0.lowerBound] }.min() ?? visible.count)
+            let last = max(visible.lastIndex { !whitespace.contains($0) }.map { $0 + 1 } ?? first,
+                           codeRanges.map { offsets[$0.upperBound] }.max() ?? first)
             self.firstVisible = first
             self.lastVisible = last
             self.body = String(String.UnicodeScalarView(visible[first..<last]))

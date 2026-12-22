@@ -3812,3 +3812,18 @@ final class ArchivePlaintextMAMSourceTests: XCTestCase {
         XCTAssertEqual(leftSID.duplicateProbe(comparedTo: rightSID, sameQuery: false, canonicalFork: false), 64)
     }
 }
+
+extension ArchivePlaintextMAMSourceTests {
+    func testStructuralDecorationsAreAuthoredContent() throws {
+        let plain = try XCTUnwrap(source(message()))
+        for child in ["pre lang='swift'", "heading level='2'", "li type='ordered'", "spoiler"] {
+            let suffix = """
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='8'>
+              <\(child) xmlns='https://xabber.com/protocol/markup'/>
+            </reference>
+            """
+            let marked = try XCTUnwrap(source(message(suffix: suffix)))
+            XCTAssertTrue(plain.hasDistinctAuthoredContent(from: marked), child)
+        }
+    }
+}

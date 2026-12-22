@@ -6638,7 +6638,7 @@ enum ComposerMentionSerializer {
         baseAttributes: [NSAttributedString.Key: Any],
         mentionAttributesProvider: (ComposerMentionEntity) -> [NSAttributedString.Key: Any]
     ) -> NSAttributedString {
-        let markup = references.filter { $0.kind == .markup }.map {
+        let markup = references.filter { $0.kind == .markup || $0.kind == .quote }.map {
             ChatAttributedBodyReference(storageReference: $0, mentionColor: nil)
         }
         let output = NSMutableAttributedString(attributedString: ChatAttributedBodyFormatter.format(

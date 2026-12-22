@@ -598,6 +598,9 @@ private enum ChatMessageLayoutRevision {
             if let paragraph = attributes[.paragraphStyle] as? NSParagraphStyle {
                 hasher.combine(Double(paragraph.lineSpacing))
                 hasher.combine(Double(paragraph.paragraphSpacing))
+                hasher.combine(Double(paragraph.paragraphSpacingBefore))
+                hasher.combine(Double(paragraph.firstLineHeadIndent))
+                hasher.combine(Double(paragraph.headIndent))
                 hasher.combine(paragraph.alignment.rawValue)
                 hasher.combine(paragraph.lineBreakMode.rawValue)
             }

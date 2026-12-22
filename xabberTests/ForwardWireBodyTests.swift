@@ -1,3 +1,4 @@
+import RealmSwift
 import XCTest
 import XMPPFramework
 @testable import xabber
@@ -189,5 +190,204 @@ final class ChatFormattingInteropTests: XCTestCase {
                                       outgoing: false, isRead: true, date: Date())
         XCTAssertEqual(item.body, "word")
         XCTAssertEqual(item.references.first?.range, NSRange(location: 0, length: 4))
+    }
+}
+
+@MainActor
+final class ChatStructuredMarkupTests: XCTestCase {
+    private let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 16)]
+
+    private func message(_ body: String, _ runs: [(String, String)]) throws -> MessageStorageItem {
+        let xml = runs.map { text, markup in
+            let range = (body as NSString).range(of: text)
+            return """
+            <reference xmlns="https://xabber.com/protocol/references" type="decoration" begin="\(range.location)" end="\(NSMaxRange(range))">
+              <\(markup) xmlns="https://xabber.com/protocol/markup"/>
+            </reference>
+            """
+        }.joined()
+        let stanza = try XMPPMessage(xmlString: """
+        <message xmlns="jabber:client" type="chat" from="a@example.test"><body>\(body)</body>\(xml)</message>
+        """)
+        let item = MessageStorageItem()
+        item.owner = "b@example.test"
+        item.opponent = "a@example.test"
+        item.conversationType = .regular
+        item.references.append(objectsIn: parseReferences(stanza, primary: "p", jid: item.opponent, owner: item.owner))
+        item.body = item.normalizedIncomingTextBody(from: stanza, alignReferences: true)
+        return item
+    }
+
+    func testHeadingAndNestedListKeepCodeAcrossDisplayPaths() throws {
+        let body = "Title pwd\n- first\n10. next"
+        let item = try message(body, [("pwd", "pre"), ("Title pwd", "heading level='2'"),
+                                      ("- first", "li type='bullet'"), ("10. next", "li level='2' type='ordered'"),
+                                      ("next", "bold")])
+        let presentation = SavedMessageDisplayPolicy.presentation(for: item, currentUserJid: item.owner)
+        let snapshot = ChatMessageDisplaySnapshot(item: item, presentation: presentation)
+        let forward = MessageForwardsInlineStorageItem()
+        forward.owner = item.owner
+        forward.body = body
+        forward.references.append(objectsIn: item.references)
+        for text in [item.createRefBody(attributes), snapshot.attributedBody(attributes: attributes),
+                     SavedMessageDisplayPolicy.attributedBody(for: presentation, attributes: attributes),
+                     forward.createRefBody(attributes),
+                     ChatMessageDisplaySnapshot.attributedForwardBody(body: body, references: item.references.map { ChatMessageReferenceSnapshot($0) },
+                                                                     attributes: attributes, authorJid: item.owner)] {
+            XCTAssertEqual(text.string, body)
+            let title = try XCTUnwrap(text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+            let code = try XCTUnwrap(text.attribute(.font, at: 6, effectiveRange: nil) as? UIFont)
+            XCTAssertGreaterThan(title.pointSize, 16)
+            XCTAssertEqual(code.pointSize, title.pointSize)
+            XCTAssertTrue(code.fontDescriptor.symbolicTraits.contains([.traitMonoSpace, .traitBold]))
+            let first = try XCTUnwrap(text.attribute(.paragraphStyle, at: 10, effectiveRange: nil) as? NSParagraphStyle)
+            let nested = try XCTUnwrap(text.attribute(.paragraphStyle, at: 18, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertGreaterThan(first.headIndent, first.firstLineHeadIndent)
+            XCTAssertGreaterThan(nested.firstLineHeadIndent, first.firstLineHeadIndent)
+            XCTAssertGreaterThan(nested.headIndent, nested.firstLineHeadIndent)
+            XCTAssertTrue((text.attribute(.font, at: 22, effectiveRange: nil) as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        }
+    }
+
+    func testPrePreservesIndentationAndCanonicalizesLanguage() throws {
+        let body = "  let a = 1\n    https://example.test\n"
+        let item = try message(body, [(body, "pre language='swift'")])
+        XCTAssertEqual(item.body, body)
+        let text = item.createRefBody(attributes)
+        XCTAssertNotNil(text.attribute(.backgroundColor, at: 2, effectiveRange: nil))
+        XCTAssertNil(text.attribute(.link, at: 18, effectiveRange: nil))
+        XCTAssertTrue(item.createReferences().first?.xmlString.contains("lang=\"swift\"") == true)
+    }
+
+    func testOverlappingTraitsDoNotLeakOutsideIntersection() throws {
+        let text = try message("abcdef", [("abc", "bold"), ("bcdef", "italic")]).createRefBody(attributes)
+        let last = try XCTUnwrap(text.attribute(.font, at: 5, effectiveRange: nil) as? UIFont)
+        XCTAssertFalse(last.fontDescriptor.symbolicTraits.contains(.traitBold))
+        XCTAssertTrue(last.fontDescriptor.symbolicTraits.contains(.traitItalic))
+    }
+}
+
+extension ChatStructuredMarkupTests {
+    func testQuotationContainsInlineCodeAndCopyUsesOnlyItsSource() throws {
+        let item = try message("try pwd", [("try pwd", "quote"), ("pwd", "pre")])
+        let text = item.createRefBody(attributes)
+        let paragraph = try XCTUnwrap(text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertGreaterThan(paragraph.firstLineHeadIndent, 0)
+        XCTAssertEqual(ChatAttributedBodyFormatter.codeForCopy(in: text, at: 5), "pwd")
+        XCTAssertNil(ChatAttributedBodyFormatter.codeForCopy(in: text, at: 0))
+        let block = try message("  x\n\ty\n", [("  x\n\ty\n", "pre")]).createRefBody(attributes)
+        XCTAssertEqual(ChatAttributedBodyFormatter.codeForCopy(in: block, at: 5), "  x\n\ty")
+    }
+
+    func testListDepthChangesContentSignature() throws {
+        let first = try message("- item", [("- item", "li type='bullet'")])
+        let nested = try message("- item", [("- item", "li type='bullet' level='3'")])
+        XCTAssertNotEqual(ChatAttributedTextContentSignature(first.createRefBody(attributes)),
+                          ChatAttributedTextContentSignature(nested.createRefBody(attributes)))
+    }
+}
+
+extension ChatStructuredMarkupTests {
+    func testOlderPlaintextRowRecoversOnlyMatchingDisplayMarkup() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let item = try message("pwd", [])
+        item.messageId = "stored"
+        item.displayAs = .text
+        item.updatePrimary()
+        let stored = MessageStanzaStorageItem()
+        let xml = """
+        <message xmlns='jabber:client' from='a@example.test' to='b@example.test' type='chat'>
+          <body>pwd</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='3'>
+            <pre xmlns='https://xabber.com/protocol/markup'/>
+            <link xmlns='https://xabber.com/protocol/markup'>https://example.test</link>
+          </reference>
+        </message>
+        """
+        stored.set(item.messageId, for: item.owner, with: xml, at: Date(), primary: item.primary)
+        try realm.write {
+            realm.add(item)
+            realm.add(stored)
+        }
+        func rendered() -> NSAttributedString {
+            let display = SavedMessageDisplayPolicy.presentation(for: item, currentUserJid: item.owner)
+            return ChatMessageDisplaySnapshot(item: item, presentation: display).attributedBody(attributes: attributes)
+        }
+        let text = rendered()
+        XCTAssertEqual(ChatAttributedBodyFormatter.codeForCopy(in: text, at: 1), "pwd")
+        XCTAssertNil(text.attribute(.link, at: 1, effectiveRange: nil))
+        XCTAssertTrue(item.references.isEmpty)
+        try realm.write { item.body = "old" }
+        XCTAssertNil(ChatAttributedBodyFormatter.codeForCopy(in: rendered(), at: 1))
+    }
+
+    func testOnlyDeclaredMarkupProducesCodeAndDepthIsBounded() throws {
+        let item = try message("x", [("x", "li type='bullet' level='999999'")])
+        let style = try XCTUnwrap(item.createRefBody(attributes).attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertLessThan(style.headIndent, 110)
+        XCTAssertTrue(MessageMarkup.fields(in: ["markupLeaves": ["<pre xmlns='urn:unknown'/>"]]).isEmpty)
+        XCTAssertEqual(MessageMarkup.fields(in: ["markupLeaves": ["<pre xmlns='https://xabber.com/protocol/markup' language='js'/>"]])["pre"], "js")
+    }
+}
+
+extension ChatStructuredMarkupTests {
+    func testMessageLabelPreservesSecondParagraphIndentForTouches() throws {
+        let item = try message("one\n- second", [("- second", "li type='bullet' level='3'")])
+        let content = NSMutableAttributedString(attributedString: item.createRefBody(attributes))
+        content.addAttribute(.link, value: "https://example.test", range: NSRange(location: 4, length: 8))
+        let label = MessageLabel(frame: CGRect(x: 0, y: 0, width: 220, height: 100))
+        label.attributedText = content
+        XCTAssertFalse(label.handleGesture(CGPoint(x: 3, y: 29)))
+        XCTAssertTrue(label.handleGesture(CGPoint(x: 33, y: 29)))
+    }
+}
+
+extension ChatStructuredMarkupTests {
+    func testScheduledCodeRetainsWhitespace() throws {
+        let xml = """
+        <message xmlns='jabber:client' from='a@example.test' type='chat'>
+          <body>  pwd\n</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='6'>
+            <pre xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+        </message>
+        """
+        let content = try XCTUnwrap(ScheduledMessageContent.read(messageXML: xml, owner: "a@example.test", conversation: "b@example.test"))
+        XCTAssertEqual(content.body, "  pwd\n")
+        XCTAssertEqual(content.references.first?.range, NSRange(location: 0, length: 6))
+    }
+}
+
+extension ChatStructuredMarkupTests {
+    func testRenderStructuredMessageInLightAndDarkAppearance() throws {
+        let code = "if ready {\n    run()\n}"
+        let body = "Запуск проекта\n- Откройте терминал\n- Введите pwd\n10. Проверьте путь\nВажно сохранить отступы\n" + code
+        let item = try message(body, [
+            ("Запуск проекта", "heading level='2'"), ("- Откройте терминал", "li type='bullet'"),
+            ("- Введите pwd", "li type='bullet' level='2'"), ("pwd", "pre"),
+            ("10. Проверьте путь", "li type='ordered'"), ("путь", "italic"),
+            ("Важно сохранить отступы", "quote"), ("Важно", "bold"), (code, "pre lang='swift'")
+        ])
+        for appearance in [UIUserInterfaceStyle.light, .dark] {
+            UITraitCollection(userInterfaceStyle: appearance).performAsCurrent {
+                let text = item.createRefBody([.font: UIFont.systemFont(ofSize: 17), .foregroundColor: UIColor.label])
+                let size = text.boundingRect(with: CGSize(width: 285, height: 1000),
+                                             options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).integral.size
+                let label = MessageLabel(frame: CGRect(origin: .zero, size: CGSize(width: 285, height: size.height)))
+                label.overrideUserInterfaceStyle = appearance
+                label.attributedText = text
+                let image = UIGraphicsImageRenderer(size: CGSize(width: 317, height: size.height + 32)).image { context in
+                    UIColor.systemBackground.setFill()
+                    context.fill(CGRect(origin: .zero, size: CGSize(width: 317, height: size.height + 32)))
+                    context.cgContext.translateBy(x: 16, y: 16)
+                    label.drawText(in: label.bounds)
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = appearance == .light ? "Light" : "Dark"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                XCTAssertGreaterThan(size.height, 8 * 17)
+            }
+        }
     }
 }

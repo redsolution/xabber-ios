@@ -1758,6 +1758,42 @@ class MessageStorageItem: Object {
         }
     }
     
+    /// Older rows may retain the stanza but lack structural decorations.
+    /// Recover presentation only, never destinations, actions or a replacement body.
+    func storedDisplayMarkup() -> [MessageReferenceStorageItem] {
+        guard displayAs == .text, conversationType == .regular, !body.isEmpty,
+              !isDeleted, deleteState == .visible, !isLocallyHiddenByReport, editDate == nil,
+              inlineForwards.isEmpty, references.allSatisfy({
+                  !$0.isLocallyHiddenByReport && [.markup, .mention].contains($0.kind)
+                      && !$0.metadata_.contains("markupLeaves")
+              }),
+              !primary.isEmpty, !messageId.isEmpty, let realm,
+              realm.schema[MessageStanzaStorageItem.className()] != nil,
+              let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
+              stored.owner == owner, stored.messageId == messageId,
+              stored.stanza.contains("https://xabber.com/protocol/markup"),
+              stored.stanza.utf8.count <= 262144,
+              let stanza = try? XMPPMessage(xmlString: stored.stanza),
+              stanza.attributeStringValue(forName: "type") == "chat",
+              stanza.from?.bare == (outgoing ? owner : opponent),
+              stanza.to?.bare == (outgoing ? opponent : owner),
+              stanza.element(forName: "encrypted") == nil, !SCEReceivePolicy.containsOMEMO2(stanza),
+              let original = SCEReceivePolicy.children(of: stanza, named: "body", xmlns: "jabber:client").first?.stringValue,
+              original.utf8.elementsEqual(body.utf8),
+              SCEReceivePolicy.children(of: stanza, named: "reference", xmlns: "https://xabber.com/protocol/references")
+                .allSatisfy({ getReferenceType($0) == "markup" }) else { return [] }
+
+        return parseReferences(stanza, primary: primary, jid: opponent, owner: owner, sourceDate: sentDate)
+            .compactMap { reference in
+                guard reference.kind == .markup else { return nil }
+                let fields = MessageMarkup.fields(in: reference.metadata)
+                guard !fields.isEmpty else { return nil }
+                reference.metadata = ["structure": fields]
+                reference.url = nil
+                return reference
+            }
+    }
+
     /// Older clients could store a sticker as its emoji fallback while retaining
     /// the original plaintext stanza. Rebuild only the display reference.
     func recoverStoredStickerReference() -> MessageReferenceStorageItem? {
@@ -2611,6 +2647,18 @@ class MessageStorageItem: Object {
             return body
         }
         guard conversationTypeByMessage(messageContainer) == .group else {
+            // Trim only whitespace outside code, including separators left by file fallbacks.
+            let code = references.filter { $0.kind == .markup && MessageMarkup.fields(in: $0.metadata)["pre"] != nil }
+            if let first = code.map({ $0.begin }).min(), let last = code.map({ $0.end }).max() {
+                let source = strippedBody as NSString
+                let visible = source.rangeOfCharacter(from: .whitespacesAndNewlines.inverted)
+                let tail = source.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards)
+                let start = min(first, visible.location)
+                let end = max(last, tail.location == NSNotFound ? 0 : NSMaxRange(tail))
+                if start >= 0, start < end, end <= source.length {
+                    return aligned(source.substring(with: NSRange(location: start, length: end - start)), removedPrefix: start)
+                }
+            }
             let text = strippedBody.trimmingCharacters(in: .whitespacesAndNewlines)
             let leading = strippedBody.unicodeScalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) }
             return aligned(text, removedPrefix: leading.reduce(0) { $0 + $1.utf16.count })
@@ -2915,8 +2963,7 @@ class MessageStorageItem: Object {
                     return
                 case .markup:
                     for xml in reference.metadata?["markupLeaves"] as? [String] ?? [] {
-                        guard let child = try? DDXMLElement(xmlString: xml), child.childCount == 0,
-                              child.uri == "https://xabber.com/protocol/markup" else { continue }
+                        guard let child = MessageMarkup.outgoingLeaf(xml) else { continue }
                         referenceElement.addChild(child)
                     }
                     for style in reference.metadata?["styles"] as? [String] ?? [] {
@@ -3037,7 +3084,7 @@ class MessageStorageItem: Object {
         let mentionColor = AccountColorManager.shared.palette(for: owner).tint700
         let formattedReferences = Array(references).compactMap { reference -> ChatAttributedBodyReference? in
             guard !reference.isLocallyHiddenByReport,
-                  reference.kind == .markup || reference.kind == .mention else {
+                  [.markup, .mention, .quote].contains(reference.kind) else {
                 return nil
             }
             return ChatAttributedBodyReference(
@@ -3280,7 +3327,7 @@ struct ArchivePlaintextMAMSource {
               let kind = getReferenceType(element) else { return false }
         let markup = "https://xabber.com/protocol/markup"
         if kind == "markup" {
-            return ["bold", "underline", "strike", "italic", "link"].contains {
+            return (["bold", "underline", "strike", "italic", "link"] + MessageMarkup.structural).contains {
                 !SCEReceivePolicy.children(of: element, named: $0, xmlns: markup).isEmpty }
         }
         if kind == "mention" {

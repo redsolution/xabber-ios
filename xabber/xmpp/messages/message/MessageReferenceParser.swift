@@ -941,6 +941,54 @@ func parseInlineMessages(
     }
 }
 
+/// Keep the original leaves for forwarding. Derived fields avoid reparsing XML during layout.
+enum MessageMarkup {
+    static let structural = ["pre", "heading", "li", "spoiler"]
+
+    static func fields(for leaves: [DDXMLElement]) -> [String: String] {
+        var fields: [String: String] = [:]
+        for leaf in leaves {
+            guard let name = leaf.localName, structural.contains(name),
+                  SCEReceivePolicy.matches(leaf, name: name, namespace: markupXMLNS),
+                  leaf.childCount == 0 else { continue }
+            switch name {
+            case "heading":
+                let level = Int(leaf.attributeStringValue(forName: "level") ?? "1") ?? 1
+                fields["heading"] = String(min(6, max(1, level)))
+            case "li":
+                let level = Int(leaf.attributeStringValue(forName: "level") ?? "1") ?? 1
+                fields["li"] = String(min(6, max(1, level)))
+                fields["listType"] = leaf.attributeStringValue(forName: "type") == "ordered" ? "ordered" : "bullet"
+            case "pre":
+                fields["pre"] = (leaf.attributeStringValue(forName: "lang")
+                    ?? leaf.attributeStringValue(forName: "language") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            default:
+                fields[name] = "1"
+            }
+        }
+        return fields
+    }
+
+    static func fields(in metadata: [String: Any]?) -> [String: String] {
+        if let fields = metadata?["structure"] as? [String: String] { return fields }
+        // P0 retained the original XML without the derived fields.
+        guard let xml = metadata?["markupLeaves"] as? [String] else { return [:] }
+        return fields(for: xml.compactMap { try? DDXMLElement(xmlString: $0) })
+    }
+
+    static func outgoingLeaf(_ xml: String) -> DDXMLElement? {
+        guard let child = try? DDXMLElement(xmlString: xml), child.childCount == 0,
+              child.uri == markupXMLNS else { return nil }
+        if child.localName == "pre", let legacy = child.attributeStringValue(forName: "language") {
+            child.removeAttribute(forName: "language")
+            if child.attributeStringValue(forName: "lang") == nil {
+                child.addAttribute(withName: "lang", stringValue: legacy)
+            }
+        }
+        return child
+    }
+}
+
 func getReferenceType(_ ref: DDXMLElement) -> String? {
     guard SCEReceivePolicy.matches(ref, name: "reference", namespace: referencesXMLNS) else { return nil }
     if BotKeyboardParser.parse(reference: ref) != nil { return "keyboard" }
@@ -1253,8 +1301,11 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
                           SCEReceivePolicy.matches(child, name: name, namespace: markupXMLNS),
                           child.childCount == 0 else { return false }
                     return true
-                }.map { $0.xmlString }
-                if !extra.isEmpty { metadata["markupLeaves"] = extra }
+                }
+                if !extra.isEmpty {
+                    metadata["markupLeaves"] = extra.map { $0.xmlString }
+                    metadata["structure"] = MessageMarkup.fields(for: extra)
+                }
                 if styles.isNotEmpty || !extra.isEmpty {
                     metadata["styles"] = styles
                 } else {

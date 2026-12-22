@@ -301,7 +301,7 @@ struct SavedMessageDisplayPolicy {
             .tint700
         let references = presentation.visibleReferences.compactMap { reference -> ChatAttributedBodyReference? in
             guard !reference.isLocallyHiddenByReport,
-                  reference.kind == .markup || reference.kind == .mention else {
+                  [.markup, .mention, .quote].contains(reference.kind) else {
                 return nil
             }
             return ChatAttributedBodyReference(
@@ -959,6 +959,8 @@ struct ChatMessageDisplaySnapshot {
         var visibleReferences = presentation.visibleReferences.map(ChatMessageReferenceSnapshot.init)
         if let storedSticker {
             visibleReferences.append(ChatMessageReferenceSnapshot(storedSticker))
+        } else if presentation.visibleBody.utf8.elementsEqual(item.body.utf8) {
+            visibleReferences.append(contentsOf: item.storedDisplayMarkup().map(ChatMessageReferenceSnapshot.init))
         }
         let visibleForwards = presentation.visibleForwards.map { ChatMessageForwardSnapshot($0) }
         self.presentation = Presentation(
@@ -1134,7 +1136,7 @@ struct ChatMessageDisplaySnapshot {
         let mentionColor = AccountColorManager.shared.palette(for: authorJid).tint700
         let formattedReferences = references.compactMap { reference -> ChatAttributedBodyReference? in
             guard (!skipsHiddenReferences || !reference.isLocallyHiddenByReport),
-                  reference.kind == .markup || reference.kind == .mention else {
+                  [.markup, .mention, .quote].contains(reference.kind) else {
                 return nil
             }
             switch reference.kind {
@@ -1145,11 +1147,12 @@ struct ChatMessageDisplaySnapshot {
                     destination: reference.metadata?["uri"] as? String ?? reference.url,
                     color: mentionColor
                 )
-            case .markup:
+            case .markup, .quote:
                 return .markup(
                     begin: reference.begin,
                     end: reference.end,
                     styles: reference.metadata?["styles"] as? [String] ?? [],
+                    structure: reference.kind == .quote ? ["quote": "1"] : MessageMarkup.fields(in: reference.metadata),
                     destination: reference.metadata?["uri"] as? String ?? reference.url
                 )
             default:
@@ -4321,6 +4324,7 @@ struct ChatAttributedTextContentSignature: Equatable, CustomStringConvertible {
         let fontName: String?
         let fontPointSize: CGFloat?
         let fontTraitsRawValue: UInt32?
+        let paragraph: NSParagraphStyle?
         let linkDestination: String?
     }
 
@@ -4340,6 +4344,7 @@ struct ChatAttributedTextContentSignature: Equatable, CustomStringConvertible {
                     fontName: font?.fontName,
                     fontPointSize: font?.pointSize,
                     fontTraitsRawValue: font?.fontDescriptor.symbolicTraits.rawValue,
+                    paragraph: attributes[.paragraphStyle] as? NSParagraphStyle,
                     linkDestination: Self.linkDestination(from: attributes[.link])
                 ))
             }

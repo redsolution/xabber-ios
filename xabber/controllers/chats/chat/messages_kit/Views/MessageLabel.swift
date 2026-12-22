@@ -182,8 +182,30 @@ open class MessageLabel: UILabel {
         let origin = insetRect.origin
         let range = layoutManager.glyphRange(for: textContainer)
 
+        drawContainers(in: range, origin: origin)
         layoutManager.drawBackground(forGlyphRange: range, at: origin)
         layoutManager.drawGlyphs(forGlyphRange: range, at: origin)
+    }
+
+    private func drawContainers(in glyphs: NSRange, origin: CGPoint) {
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        for key in [ChatAttributedBodyFormatter.codeBlock, ChatAttributedBodyFormatter.quote] {
+            textStorage.enumerateAttribute(key, in: characters) { value, run, _ in
+                guard value != nil else { return }
+                let span = layoutManager.glyphRange(forCharacterRange: run, actualCharacterRange: nil)
+                var rect = layoutManager.boundingRect(forGlyphRange: span, in: textContainer)
+                guard !rect.isEmpty else { return }
+                rect.origin.x = origin.x
+                rect.origin.y += origin.y
+                let stripe = key == ChatAttributedBodyFormatter.quote
+                rect.size.width = stripe ? 3 : textContainer.size.width
+                if stripe && effectiveUserInterfaceLayoutDirection == .rightToLeft {
+                    rect.origin.x += textContainer.size.width - rect.width
+                }
+                (stripe ? tintColor ?? UIColor.label : UIColor.tertiarySystemFill).setFill()
+                UIBezierPath(roundedRect: rect, cornerRadius: stripe ? 1.5 : 6).fill()
+            }
+        }
     }
 
     // MARK: - Public Methods
@@ -213,11 +235,25 @@ open class MessageLabel: UILabel {
             return
         }
         
-        let style = paragraphStyle(for: newText)
         let range = NSRange(location: 0, length: newText.length)
         
         let mutableText = NSMutableAttributedString(attributedString: newText)
-        mutableText.addAttribute(.paragraphStyle, value: style, range: range)
+        // TextKit fills each line separately. Use the single rounded block below,
+        // keeping search highlights and inline code backgrounds intact.
+        newText.enumerateAttribute(ChatAttributedBodyFormatter.codeBlock, in: range) { value, block, _ in
+            guard value != nil else { return }
+            newText.enumerateAttribute(.backgroundColor, in: block) { color, run, _ in
+                if (color as? UIColor) == .tertiarySystemFill {
+                    mutableText.removeAttribute(.backgroundColor, range: run)
+                }
+            }
+        }
+        newText.enumerateAttribute(.paragraphStyle, in: range) { value, run, _ in
+            let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+            style.lineBreakMode = lineBreakMode
+            style.alignment = textAlignment
+            mutableText.addAttribute(.paragraphStyle, value: style, range: run)
+        }
         
         if shouldParse {
             setAttributedLinkRanges(in: mutableText)
@@ -241,19 +277,6 @@ open class MessageLabel: UILabel {
 
     }
     
-    private func paragraphStyle(for text: NSAttributedString) -> NSParagraphStyle {
-        guard text.length > 0 else { return NSParagraphStyle() }
-        
-        var range = NSRange(location: 0, length: text.length)
-        let existingStyle = text.attribute(.paragraphStyle, at: 0, effectiveRange: &range) as? NSMutableParagraphStyle
-        let style = existingStyle ?? NSMutableParagraphStyle()
-        
-        style.lineBreakMode = lineBreakMode
-        style.alignment = textAlignment
-        
-        return style
-    }
-
     private func updateAttributes(for detectors: [DetectorType]) {
 
         guard let attributedText = attributedText, attributedText.length > 0 else { return }
@@ -313,7 +336,9 @@ open class MessageLabel: UILabel {
         let checkingTypes = enabledDetectors.reduce(0) { $0 | $1.textCheckingType.rawValue }
         let detector = try? NSDataDetector(types: checkingTypes)
         let range = NSRange(location: 0, length: text.length)
-        return detector?.matches(in: text.string, options: [], range: range) ?? []
+        return detector?.matches(in: text.string, options: [], range: range).filter {
+            !ChatAttributedBodyFormatter.containsCode(in: text, range: $0.range)
+        } ?? []
     }
 
     private func setRangesForDetectors(in checkingResults: [NSTextCheckingResult]) {
@@ -425,6 +450,11 @@ open class MessageLabel: UILabel {
 
         guard let index = stringIndex(at: touchLocation) else { return false }
 
+        if let code = ChatAttributedBodyFormatter.codeForCopy(in: textStorage, at: index), !code.isEmpty {
+            UIPasteboard.general.string = code
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            return true
+        }
         for (detectorType, ranges) in rangesForDetectors {
             for (range, value) in ranges {
                 if range.contains(index) {

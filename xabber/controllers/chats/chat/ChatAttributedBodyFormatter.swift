@@ -11,6 +11,7 @@ struct ChatAttributedBodyReference {
     let begin: Int
     let end: Int
     let styles: [String]
+    let structure: [String: String]
     let destination: String?
     let mentionColor: UIColor?
 
@@ -19,6 +20,7 @@ struct ChatAttributedBodyReference {
         begin: Int,
         end: Int,
         styles: [String],
+        structure: [String: String] = [:],
         destination: String?,
         mentionColor: UIColor?
     ) {
@@ -26,6 +28,7 @@ struct ChatAttributedBodyReference {
         self.begin = begin
         self.end = end
         self.styles = styles
+        self.structure = structure
         self.destination = destination
         self.mentionColor = mentionColor
     }
@@ -34,6 +37,7 @@ struct ChatAttributedBodyReference {
         begin: Int,
         end: Int,
         styles: [String],
+        structure: [String: String] = [:],
         destination: String? = nil
     ) -> ChatAttributedBodyReference {
         ChatAttributedBodyReference(
@@ -41,6 +45,7 @@ struct ChatAttributedBodyReference {
             begin: begin,
             end: end,
             styles: styles,
+            structure: structure,
             destination: destination,
             mentionColor: nil
         )
@@ -69,8 +74,10 @@ struct ChatAttributedBodyReference {
         self.kind = reference.kind == .mention ? .mention : .markup
         self.begin = reference.begin
         self.end = reference.end
-        self.styles = reference.metadata?["styles"] as? [String] ?? []
-        self.destination = reference.metadata?["uri"] as? String ?? reference.url
+        let metadata = reference.metadata
+        self.styles = metadata?["styles"] as? [String] ?? []
+        self.structure = reference.kind == .quote ? ["quote": "1"] : MessageMarkup.fields(in: metadata)
+        self.destination = metadata?["uri"] as? String ?? reference.url
         self.mentionColor = mentionColor
     }
 
@@ -112,6 +119,17 @@ enum ChatAttributedBodyFormatter {
             return (reference, range)
         }
 
+        if fullRange.length > 0 {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byWordWrapping
+            paragraph.allowsDefaultTighteningForTruncation = true
+            string.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
+        }
+
+        // Containers precede inline traits independently of the order of XML children.
+        for (reference, range) in preparedReferences where !reference.structure.isEmpty {
+            applyStructure(reference.structure, range: range, to: string, attributes: attributes)
+        }
         for (reference, range) in preparedReferences where reference.kind == .markup {
             applyMarkup(reference, range: range, to: string, fallbackAttributes: attributes)
         }
@@ -129,12 +147,6 @@ enum ChatAttributedBodyFormatter {
             )
         }
 
-        if fullRange.length > 0 {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byWordWrapping
-            paragraph.allowsDefaultTighteningForTruncation = true
-            string.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
-        }
         return string
     }
 
@@ -156,9 +168,8 @@ enum ChatAttributedBodyFormatter {
         var traits: UIFontDescriptor.SymbolicTraits = []
         if styles.contains("bold") { traits.insert(.traitBold) }
         if styles.contains("italic") { traits.insert(.traitItalic) }
-        if !traits.isEmpty,
-           let baseFont = font(in: string, at: range.location, fallbackAttributes: fallbackAttributes) {
-            string.addAttribute(.font, value: font(baseFont, adding: traits), range: range)
+        if !traits.isEmpty {
+            updateFonts(string, range, fallbackAttributes) { font($0, adding: traits) }
         }
         if styles.contains("underline") {
             string.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
@@ -177,9 +188,7 @@ enum ChatAttributedBodyFormatter {
         to string: NSMutableAttributedString,
         fallbackAttributes: [NSAttributedString.Key: Any]
     ) {
-        if let baseFont = font(in: string, at: range.location, fallbackAttributes: fallbackAttributes) {
-            string.addAttribute(.font, value: font(baseFont, adding: .traitBold), range: range)
-        }
+        updateFonts(string, range, fallbackAttributes) { font($0, adding: .traitBold) }
         if let mentionColor = reference.mentionColor {
             string.addAttribute(.foregroundColor, value: mentionColor, range: range)
         }
@@ -193,7 +202,8 @@ enum ChatAttributedBodyFormatter {
         let fullRange = NSRange(location: 0, length: string.length)
         for result in detector.matches(in: string.string, options: [], range: fullRange) {
             guard let url = result.url,
-                  !containsLinkAttribute(in: result.range, string: string) else {
+                  !containsLinkAttribute(in: result.range, string: string),
+                  !containsCode(in: string, range: result.range) else {
                 continue
             }
             string.addAttribute(.link, value: url, range: result.range)
@@ -233,13 +243,90 @@ enum ChatAttributedBodyFormatter {
         }
     }
 
-    private static func font(
-        in string: NSAttributedString,
-        at location: Int,
-        fallbackAttributes: [NSAttributedString.Key: Any]
-    ) -> UIFont? {
-        string.attribute(.font, at: location, effectiveRange: nil) as? UIFont
-            ?? fallbackAttributes[.font] as? UIFont
+    static let codeRange = NSAttributedString.Key("xabber.codeRange")
+    static let codeBlock = NSAttributedString.Key("xabber.codeBlock")
+    static let quote = NSAttributedString.Key("xabber.quote")
+
+    static func containsCode(in text: NSAttributedString, range: NSRange) -> Bool {
+        var found = false
+        text.enumerateAttribute(codeRange, in: range) { value, _, stop in
+            if value != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
+    static func codeForCopy(in text: NSAttributedString, at index: Int) -> String? {
+        guard index >= 0, index < text.length,
+              let range = (text.attribute(codeRange, at: index, effectiveRange: nil) as? NSValue)?.rangeValue,
+              range.contains(index), NSMaxRange(range) <= text.length else { return nil }
+        let source = (text.string as NSString).substring(with: range)
+        let clean = String(source.unicodeScalars.filter {
+            $0 == "\n" || $0 == "\t" || ($0.value >= 32 && $0.value != 127)
+        })
+        return clean.hasSuffix("\n") ? String(clean.dropLast()) : clean
+    }
+
+    private static func updateFonts(
+        _ text: NSMutableAttributedString, _ range: NSRange,
+        _ attributes: [NSAttributedString.Key: Any], transform: (UIFont) -> UIFont
+    ) {
+        text.enumerateAttribute(.font, in: range) { value, run, _ in
+            let base = value as? UIFont ?? attributes[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)
+            text.addAttribute(.font, value: transform(base), range: run)
+        }
+    }
+
+    private static func applyStructure(
+        _ fields: [String: String], range: NSRange, to text: NSMutableAttributedString,
+        attributes: [NSAttributedString.Key: Any]
+    ) {
+        let source = text.string as NSString
+        let heading = fields["heading"].flatMap(Int.init)
+        let depth = fields["li"].flatMap(Int.init)
+        let quoted = fields["quote"] != nil
+        var block = false
+        if let language = fields["pre"] {
+            let code = source.substring(with: range)
+            block = !language.isEmpty || code.dropLast(code.last?.isNewline == true ? 1 : 0).contains(where: { $0.isNewline })
+            text.addAttribute(codeRange, value: NSValue(range: range), range: range)
+            text.addAttribute(.backgroundColor, value: UIColor.tertiarySystemFill, range: range)
+            if block { text.addAttribute(codeBlock, value: true, range: range) }
+            updateFonts(text, range, attributes) { base in
+                .monospacedSystemFont(ofSize: base.pointSize, weight: base.fontDescriptor.symbolicTraits.contains(.traitBold) ? .bold : .regular)
+            }
+        }
+        if let heading {
+            let scale: CGFloat = [1.55, 1.4, 1.25, 1.15, 1.08, 1][min(6, max(1, heading)) - 1]
+            let size = (attributes[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)).pointSize * scale
+            updateFonts(text, range, attributes) { font($0.withSize(size), adding: .traitBold) }
+        }
+        guard block || quoted || heading != nil || depth != nil else { return }
+        let paragraphs = source.paragraphRange(for: range)
+        if quoted { text.addAttribute(quote, value: true, range: paragraphs) }
+        var inset: CGFloat = quoted ? 12 : 0
+        if block { inset += 8 }
+        var hanging: CGFloat = 0
+        if let depth {
+            inset += CGFloat(min(6, max(1, depth)) - 1) * 14
+            // Web already includes the marker, including custom ordered numbers.
+            let prefix = source.substring(with: range).prefix(16).prefix { !$0.isWhitespace }
+            let marker = fields["listType"] == "ordered" ? String(prefix) : "-"
+            let base = attributes[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)
+            hanging = min(72, ceil(((marker + " ") as NSString).size(withAttributes: [.font: base]).width))
+        }
+        text.enumerateAttribute(.paragraphStyle, in: paragraphs) { value, run, _ in
+            let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+            style.firstLineHeadIndent += inset
+            style.headIndent += inset + hanging
+            if heading != nil {
+                style.paragraphSpacingBefore = 4
+                style.paragraphSpacing = 4
+            } else if block {
+                style.paragraphSpacingBefore = 2
+                style.paragraphSpacing = 2
+            }
+            text.addAttribute(.paragraphStyle, value: style, range: run)
+        }
     }
 
     private static func font(

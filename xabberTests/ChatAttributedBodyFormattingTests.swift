@@ -284,3 +284,19 @@ final class ChatAttributedBodyFormattingTests: XCTestCase {
         )
     }
 }
+
+extension ChatAttributedBodyFormattingTests {
+    func testListDepthInvalidatesLayoutCacheEvenWhenTextIsUnchanged() {
+        let context = ChatMessageLayoutContext(width: 320, contentSizeCategory: UIContentSizeCategory.large.rawValue,
+                                               localeIdentifier: "en_US", interfaceStyleRawValue: UIUserInterfaceStyle.light.rawValue,
+                                               messageStyle: "bubble", cornerRadius: "16", avatarMode: "bottom")
+        func key(_ level: Int) -> ChatMessageLayoutKey {
+            let text = ChatAttributedBodyFormatter.format(
+                body: "- item", references: [.markup(begin: 0, end: 6, styles: [], structure: ["li": String(level)])],
+                attributes: [.font: UIFont.systemFont(ofSize: 16)]
+            )
+            return ChatMessageLayoutKey(message: makeDatasource(attributedText: text), context: context)
+        }
+        XCTAssertNotEqual(key(1), key(3))
+    }
+}

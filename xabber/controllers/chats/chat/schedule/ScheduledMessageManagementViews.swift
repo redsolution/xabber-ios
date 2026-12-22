@@ -27,7 +27,7 @@ struct ScheduledMessageDisplayContent {
         let rendered = ChatAttributedBodyFormatter.format(
             body: body,
             references: references.compactMap { reference in
-                guard reference.kind == .markup || reference.kind == .mention else { return nil }
+                guard [.markup, .mention, .quote].contains(reference.kind) else { return nil }
                 return ChatAttributedBodyReference(storageReference: reference, mentionColor: mentionColor)
             },
             attributes: [.font: font, .foregroundColor: color]
