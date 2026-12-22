@@ -183,8 +183,14 @@ enum ChatAttributedBodyFormatter {
         }
 
         // Containers precede inline traits independently of the order of XML children.
+        var items: [ListItem] = []
         for (reference, range) in preparedReferences where !reference.structure.isEmpty {
             applyStructure(reference.structure, range: range, to: string, attributes: attributes)
+            if reference.structure["li"] != nil,
+               let item = ListItem(reference.structure, range: range, text: string,
+                                   base: attributes[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)) {
+                items.append(item)
+            }
         }
         for (reference, range) in preparedReferences where reference.kind == .markup {
             applyMarkup(reference, range: range, to: string, fallbackAttributes: attributes)
@@ -192,6 +198,7 @@ enum ChatAttributedBodyFormatter {
         for (reference, range) in preparedReferences where reference.kind == .mention {
             applyMention(reference, range: range, to: string, fallbackAttributes: attributes)
         }
+        applyLists(items, to: string)
         if detectsPlainURLs {
             applyPlainURLs(to: string)
         }
@@ -347,13 +354,89 @@ enum ChatAttributedBodyFormatter {
         }
     }
 
+    static let listMarker = NSAttributedString.Key("xabber.listMarker")
+    static let markerPrefix = NSAttributedString.Key("xabber.markerPrefix")
+
+    private static let prefixPattern = try? NSRegularExpression(pattern: #"^(?:[-*+•◦]|[0-9]{1,3}[.)])[ \t]+"#)
+    private static let firstStrong = try? NSRegularExpression(pattern: #"(\p{bc=R}|\p{bc=AL})|\p{bc=L}"#)
+
+    private static func direction(in body: String, paragraph: NSRange) -> NSWritingDirection {
+        guard let match = firstStrong?.firstMatch(in: body, range: paragraph) else { return .natural }
+        return match.range(at: 1).location == NSNotFound ? .leftToRight : .rightToLeft
+    }
+
+    /// Keep the sender's prefix in the attributed string for selection, copy and link offsets.
+    /// MessageLabel draws the marker separately, using the same text column as wrapped lines.
+    private struct ListItem {
+        let paragraph: NSRange
+        let prefix: NSRange
+        let depth: Int
+        let bullet: String?
+        let font: UIFont
+        let prefixWidth: CGFloat
+
+        init?(_ fields: [String: String], range: NSRange, text: NSAttributedString, base: UIFont) {
+            guard let level = fields["li"].flatMap(Int.init) else { return nil }
+            let body = text.string as NSString
+            paragraph = body.paragraphRange(for: range)
+            depth = min(8, max(1, level))
+            guard range.location == paragraph.location else { return nil }
+            let match = prefixPattern?.firstMatch(in: text.string, range: range)
+            prefix = match?.range ?? NSRange(location: range.location, length: 0)
+            let raw = body.substring(with: prefix)
+            let token = raw.trimmingCharacters(in: .whitespaces)
+            let ordered = fields["listType"] == "ordered" && token.first?.isNumber == true
+            bullet = ordered ? nil : (depth == 1 ? "•" : "◦")
+            font = ordered ? .monospacedDigitSystemFont(ofSize: base.pointSize, weight: .regular) : base
+            prefixWidth = (raw as NSString).size(withAttributes: [.font: font]).width
+            // A malformed prefix must not consume the width of every list in the chat bubble.
+            guard prefixWidth <= 4 * base.pointSize else { return nil }
+        }
+    }
+
+    private static func applyLists(_ items: [ListItem], to text: NSMutableAttributedString) {
+        guard !items.isEmpty else { return }
+        // A wide nested number may widen its own column, never its parent.
+        var columns = [CGFloat](repeating: 0, count: 9)
+        for item in items {
+            columns[item.depth] = max(columns[item.depth], item.font.pointSize * 0.92, ceil(item.prefixWidth))
+        }
+        for level in 2...8 {
+            columns[level] = max(columns[level], columns[level - 1])
+        }
+        var formatted = Set<Int>()
+        for item in items where formatted.insert(item.paragraph.location).inserted {
+            let column = columns[item.depth]
+            let indent = CGFloat(item.depth - 1) * min(18, item.font.pointSize * 0.85)
+            if let bullet = item.bullet {
+                let start = NSRange(location: item.paragraph.location, length: 1)
+                text.addAttribute(listMarker, value: bullet, range: start)
+                if item.prefix.length > 0 {
+                    text.addAttribute(markerPrefix, value: true, range: item.prefix)
+                }
+            }
+            // Numbers stay native so a masked digit can never reappear in a separately drawn marker.
+            if item.prefix.length > 0 {
+                text.addAttributes([.font: item.font, .foregroundColor: UIColor.label.withAlphaComponent(0.72)], range: item.prefix)
+            }
+            let direction = direction(in: text.string, paragraph: item.paragraph)
+            text.enumerateAttribute(.paragraphStyle, in: item.paragraph) { value, run, _ in
+                let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+                style.baseWritingDirection = direction
+                style.firstLineHeadIndent += indent + column - item.prefixWidth
+                style.headIndent += indent + column
+                style.paragraphSpacing = max(style.paragraphSpacing, 2)
+                text.addAttribute(.paragraphStyle, value: style, range: run)
+            }
+        }
+    }
+
     private static func applyStructure(
         _ fields: [String: String], range: NSRange, to text: NSMutableAttributedString,
         attributes: [NSAttributedString.Key: Any]
     ) {
         let source = text.string as NSString
         let heading = fields["heading"].flatMap(Int.init)
-        let depth = fields["li"].flatMap(Int.init)
         let quoted = fields["quote"] != nil
         if fields["markdown"] != nil {
             text.addAttribute(markdownSource, value: true, range: range)
@@ -372,36 +455,41 @@ enum ChatAttributedBodyFormatter {
             }
         }
         if let heading {
-            let scale: CGFloat = [1.55, 1.4, 1.25, 1.15, 1.08, 1][min(6, max(1, heading)) - 1]
+            let scale: CGFloat = [1.15, 1.08, 1.02, 1, 1, 1][min(6, max(1, heading)) - 1]
             let size = (attributes[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)).pointSize * scale
             updateFonts(text, range, attributes) { font($0.withSize(size), adding: .traitBold) }
         }
-        guard block || quoted || heading != nil || depth != nil else { return }
+        guard block || quoted || heading != nil else { return }
         let paragraphs = source.paragraphRange(for: range)
-        if quoted { text.addAttribute(quote, value: true, range: paragraphs) }
-        var inset: CGFloat = quoted ? 12 : 0
-        if block { inset += 8 }
-        var hanging: CGFloat = 0
-        if let depth {
-            inset += CGFloat(min(8, max(1, depth)) - 1) * 14
-            // Web already includes the marker, including custom ordered numbers.
-            let prefix = source.substring(with: range).prefix(16).prefix { !$0.isWhitespace }
-            let marker = fields["listType"] == "ordered" ? String(prefix) : "-"
-            let base = attributes[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)
-            hanging = min(72, ceil(((marker + " ") as NSString).size(withAttributes: [.font: base]).width))
-        }
-        text.enumerateAttribute(.paragraphStyle, in: paragraphs) { value, run, _ in
-            let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
-            style.firstLineHeadIndent += inset
-            style.headIndent += inset + hanging
-            if heading != nil {
-                style.paragraphSpacingBefore = 4
-                style.paragraphSpacing = 4
-            } else if block {
-                style.paragraphSpacingBefore = 2
-                style.paragraphSpacing = 2
+        let base = attributes[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)
+        let unit = base.pointSize / 17
+        let inset: CGFloat = (quoted ? max(12, 12 * unit) : 0) + (block ? 8 : 0)
+        if quoted {
+            text.addAttribute(.foregroundColor, value: UIColor.label.withAlphaComponent(0.8), range: range)
+            updateFonts(text, range, attributes) { font in
+                font.pointSize == base.pointSize ? font.withSize(base.pointSize * 0.94) : font
             }
-            text.addAttribute(.paragraphStyle, value: style, range: run)
+        }
+        var cursor = paragraphs.location
+        while cursor < NSMaxRange(paragraphs) {
+            let paragraph = source.paragraphRange(for: NSRange(location: cursor, length: 0))
+            guard paragraph.length > 0 else { break }
+            let direction = Self.direction(in: text.string, paragraph: paragraph)
+            if quoted { text.addAttribute(quote, value: direction.rawValue, range: paragraph) }
+            let current = text.attribute(.paragraphStyle, at: cursor, effectiveRange: nil) as? NSParagraphStyle
+            let style = current?.mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
+            style.firstLineHeadIndent += inset
+            style.headIndent += inset
+            if quoted || heading != nil { style.baseWritingDirection = direction }
+            if cursor == paragraphs.location && cursor > 0 {
+                let before: CGFloat = heading != nil ? 8 : (quoted ? 6 : 2)
+                style.paragraphSpacingBefore = max(style.paragraphSpacingBefore, before * unit)
+            }
+            if NSMaxRange(paragraph) == NSMaxRange(paragraphs) {
+                style.paragraphSpacing = max(style.paragraphSpacing, (quoted ? 4 : 2) * unit)
+            }
+            text.addAttribute(.paragraphStyle, value: style, range: paragraph)
+            cursor = NSMaxRange(paragraph)
         }
     }
 

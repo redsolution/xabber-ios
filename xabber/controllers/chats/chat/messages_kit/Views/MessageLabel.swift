@@ -368,6 +368,32 @@ open class MessageLabel: UILabel {
 
     private func drawContainers(in glyphs: NSRange, origin: CGPoint) {
         let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        textStorage.enumerateAttribute(ChatAttributedBodyFormatter.listMarker, in: characters) { value, run, _ in
+            guard let marker = value as? String,
+                  let style = textStorage.attribute(.paragraphStyle, at: run.location, effectiveRange: nil) as? NSParagraphStyle,
+                  let font = textStorage.attribute(.font, at: run.location, effectiveRange: nil) as? UIFont else { return }
+            var prefix = NSRange()
+            if textStorage.attribute(ChatAttributedBodyFormatter.markerPrefix, at: run.location, longestEffectiveRange: &prefix,
+                                     in: NSRange(location: 0, length: textStorage.length)) != nil,
+               overlapsSpoiler(prefix) { return }
+            let glyph = layoutManager.glyphIndexForCharacter(at: run.location)
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let baseline = line.minY + layoutManager.location(forGlyphAt: glyph).y
+            let rtl = style.baseWritingDirection == .rightToLeft
+            let edge = style.headIndent - font.pointSize * 0.34
+            let color = UIColor.label.withAlphaComponent(0.72)
+            let radius = font.pointSize * 0.18
+            let center = CGPoint(x: origin.x + (rtl ? textContainer.size.width - edge + radius : edge - radius),
+                                 y: origin.y + baseline - font.xHeight / 2)
+            let circle = UIBezierPath(arcCenter: center, radius: radius, startAngle: 0, endAngle: 2 * .pi, clockwise: true)
+            color.set()
+            if marker == "•" {
+                circle.fill()
+            } else {
+                circle.lineWidth = max(1, font.pointSize / 16)
+                circle.stroke()
+            }
+        }
         for key in [ChatAttributedBodyFormatter.codeBlock, ChatAttributedBodyFormatter.quote] {
             textStorage.enumerateAttribute(key, in: characters) { value, run, _ in
                 guard value != nil else { return }
@@ -378,7 +404,8 @@ open class MessageLabel: UILabel {
                 rect.origin.y += origin.y
                 let stripe = key == ChatAttributedBodyFormatter.quote
                 rect.size.width = stripe ? 3 : textContainer.size.width
-                if stripe && effectiveUserInterfaceLayoutDirection == .rightToLeft {
+                let direction = (value as? Int).flatMap(NSWritingDirection.init(rawValue:)) ?? .natural
+                if stripe && (direction == .rightToLeft || (direction == .natural && effectiveUserInterfaceLayoutDirection == .rightToLeft)) {
                     rect.origin.x += textContainer.size.width - rect.width
                 }
                 (stripe ? tintColor ?? UIColor.label : UIColor.tertiarySystemFill).setFill()
@@ -456,6 +483,9 @@ open class MessageLabel: UILabel {
             }
         }
 
+        newText.enumerateAttribute(ChatAttributedBodyFormatter.markerPrefix, in: range) { value, prefix, _ in
+            if value != nil { mutableText.addAttribute(.foregroundColor, value: UIColor.clear, range: prefix) }
+        }
         let modifiedText = NSAttributedString(attributedString: mutableText)
         textStorage.setAttributedString(modifiedText)
 
