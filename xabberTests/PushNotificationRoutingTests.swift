@@ -3499,3 +3499,33 @@ private func productionPushWaitUntil(
     }
     return condition()
 }
+
+extension PushNotificationRoutingTests {
+    func testArchivedSpoilerIsHiddenInNotification() throws {
+        let preview = try parseArchivedMessage("""
+        <message type='chat' from='juliet@example.com/mobile' to='romeo@example.com'>
+          <body>Answer 42</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='7' end='9'>
+            <spoiler xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+        </message>
+        """)
+        XCTAssertEqual(preview.body, "Answer ██")
+    }
+}
+
+extension PushNotificationRoutingTests {
+    func testSpoilerWithAmbiguousCoordinatesOrFileFallbackUsesNeutralPreview() throws {
+        for extra in ["", "<reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='1'/>"] {
+            let preview = try parseArchivedMessage("""
+            <message type='chat' from='juliet@example.com/mobile' to='romeo@example.com'>
+              <body>🙂 AB</body>
+              <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='3' end='4'>
+                <spoiler xmlns='https://xabber.com/protocol/markup'/>
+              </reference>\(extra)
+            </message>
+            """)
+            XCTAssertEqual(preview.body, PushNotificationLocalization.newMessage())
+        }
+    }
+}

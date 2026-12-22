@@ -415,6 +415,7 @@ chat__self_destruct_timer__minutes_count,"{""one"":""%lld minute"",""other"":""%
 chat__self_destruct_timer__off,Off,Выключено,Désactivé,Desactivado,متوقف,关闭
 chat__self_destruct_timer__seconds_count,"{""one"":""%lld second"",""other"":""%lld seconds""}","{""few"":""%lld секунды"",""many"":""%lld секунд"",""one"":""%lld секунда"",""other"":""%lld секунды""}","{""one"":""%lld seconde"",""other"":""%lld secondes""}","{""one"":""%lld segundo"",""other"":""%lld segundos""}","{""few"":""%lld ثوانٍ"",""many"":""%lld ثانية"",""one"":""%lld ثانية"",""other"":""%lld ثانية"",""two"":""%lld ثانيتان"",""zero"":""%lld ثانية""}","{""other"":""%lld 秒""}"
 chat__signature__update_signature,Update signature,Обновить подпись,Mettre à jour la signature,Actualizar firma,تحديث التوقيع,更新签名
+chat__spoiler__reveal,Reveal spoiler,Раскрыть спойлер,Afficher le texte masqué,Mostrar spoiler,كشف النص المخفي,显示隐藏内容
 chat__stickers__add_packs,Add sticker packs,Добавить наборы,Ajouter des packs,Añadir packs,إضافة حزم ملصقات,添加贴纸包
 chat__stickers__collapse,Hide sticker panel,Свернуть панель стикеров,Masquer le panneau d’autocollants,Ocultar panel de stickers,إخفاء لوحة الملصقات,隐藏贴纸面板
 chat__stickers__install,Install,Установить,Installer,Instalar,تثبيت,安装

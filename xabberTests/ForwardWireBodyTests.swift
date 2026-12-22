@@ -391,3 +391,187 @@ extension ChatStructuredMarkupTests {
         }
     }
 }
+
+@MainActor
+final class ChatSpoilerTests: XCTestCase {
+    private let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 17)]
+    private func item(_ body: String = "secret end") throws -> MessageStorageItem {
+        let stanza = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='a@example.test' type='chat'>
+          <body>\(body)</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='6'>
+            <spoiler xmlns='https://xabber.com/protocol/markup'/>
+            <bold xmlns='https://xabber.com/protocol/markup'/>
+            <link xmlns='https://xabber.com/protocol/markup'>https://example.test</link>
+          </reference>
+        </message>
+        """)
+        let row = MessageStorageItem()
+        row.primary = "one"
+        row.owner = "b@example.test"
+        row.opponent = "a@example.test"
+        row.body = body
+        row.legacyBody = body
+        row.references.append(objectsIn: parseReferences(stanza, primary: row.primary, jid: row.opponent, owner: row.owner))
+        return row
+    }
+
+    func testPreviewsAndClipboardHideSpoilerWithoutMutatingSource() throws {
+        let row = try item()
+        XCTAssertEqual(row.displayedBody(), "██████ end")
+        XCTAssertEqual(row.copyableBodyText(), "██████ end")
+        XCTAssertEqual(row.createRefBody(attributes).string, "██████ end")
+        XCTAssertEqual(row.body, "secret end")
+        XCTAssertTrue(row.createReferences().first?.xmlString.contains("spoiler") == true)
+    }
+}
+
+extension ChatSpoilerTests {
+    private func timeline(_ row: MessageStorageItem) -> NSAttributedString {
+        let display = SavedMessageDisplayPolicy.presentation(for: row, currentUserJid: row.owner)
+        return ChatMessageDisplaySnapshot(item: row, presentation: display).attributedBody(attributes: attributes)
+    }
+
+    func testRevealSurvivesReuseOnlyForSameMessageAndUneditedText() throws {
+        let state = ChatSpoilerReveals()
+        let label = MessageLabel(frame: CGRect(x: 0, y: 0, width: 300, height: 75))
+        let text = timeline(try item())
+        label.bindMessage(text, primary: "one", reveals: state)
+        XCTAssertFalse(label.accessibilityLabel?.contains("secret") ?? true)
+        XCTAssertTrue(label.handleGesture(CGPoint(x: 5, y: 10)))
+        XCTAssertEqual(label.accessibilityLabel, "secret end")
+        label.bindMessage(text, primary: "two", reveals: state)
+        XCTAssertFalse(label.accessibilityLabel?.contains("secret") ?? true)
+        label.bindMessage(text, primary: "one", reveals: state)
+        XCTAssertEqual(label.accessibilityLabel, "secret end")
+        label.bindMessage(timeline(try item("edited end")), primary: "one", reveals: state)
+        XCTAssertFalse(label.accessibilityLabel?.contains("edited") ?? true)
+        XCTAssertTrue(label.accessibilityActivate())
+        XCTAssertEqual(label.accessibilityLabel, "edited end")
+        label.attributedText = nil
+        XCTAssertNil(label.accessibilityLabel)
+    }
+
+    func testForwardAndSavedPreviewStayMaskedAndEditableSourceSurvives() throws {
+        let row = try item()
+        row.conversationType = .saved
+        let presentation = SavedMessageDisplayPolicy.presentation(for: row, currentUserJid: row.owner)
+        let preview = SavedMessageDisplayPolicy.attributedBody(for: presentation, attributes: attributes)
+        XCTAssertEqual(preview.string, "██████ end")
+        XCTAssertNil(preview.attribute(.link, at: 2, effectiveRange: nil))
+        let forward = ChatMessageDisplaySnapshot.attributedForwardBody(
+            body: row.body, references: row.references.map { ChatMessageReferenceSnapshot($0) },
+            attributes: attributes, authorJid: row.owner)
+        let label = MessageLabel(frame: CGRect(x: 0, y: 0, width: 300, height: 75))
+        label.bindMessage(forward, primary: "fwd", reveals: ChatSpoilerReveals())
+        XCTAssertFalse(label.accessibilityLabel?.contains("secret") ?? true)
+        XCTAssertTrue(label.accessibilityActivate())
+        XCTAssertEqual(label.accessibilityLabel, row.body)
+        XCTAssertTrue((forward.attribute(.font, at: 1, effectiveRange: nil) as? UIFont)?.fontDescriptor.symbolicTraits.contains(.traitBold) == true)
+        XCTAssertEqual(row.displayedBody(), "██████ end")
+    }
+
+    func testIndependentRangesAndEmoji() {
+        let body = "👩‍💻 A B"
+        let emoji = (body as NSString).range(of: "👩‍💻")
+        let b = (body as NSString).range(of: "B")
+        let text = ChatAttributedBodyFormatter.format(body: body, references: [
+            .markup(begin: 0, end: emoji.length, styles: [], structure: ["spoiler": "1"]),
+            .markup(begin: b.location, end: NSMaxRange(b), styles: [], structure: ["spoiler": "1"])
+        ], attributes: attributes, spoilerMode: .timeline)
+        let label = MessageLabel(frame: CGRect(x: 0, y: 0, width: 300, height: 75))
+        label.bindMessage(text, primary: "emoji", reveals: ChatSpoilerReveals())
+        XCTAssertEqual(label.accessibilityLabel, "█████ A █")
+        XCTAssertTrue(label.accessibilityActivate())
+        XCTAssertEqual(label.accessibilityLabel, "👩‍💻 A █")
+        XCTAssertTrue(label.accessibilityActivate())
+        XCTAssertEqual(label.accessibilityLabel, body)
+    }
+
+    func testSynchronizedPreviewMasksAfterEscaping() throws {
+        let stanza = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='a@example.test' type='chat'>
+          <body>A &amp; secret</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='8' end='14'>
+            <spoiler xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+        </message>
+        """)
+        let preview = LastChatListSyncPreviewParser.projection(owner: "b@example.test", conversationPrimary: "chat",
+                                                              lastMessageID: "one", messageElement: stanza)
+        XCTAssertEqual(preview?.text, "A & ██████")
+    }
+}
+
+extension ChatSpoilerTests {
+    func testSpoilerRenderingKeepsLayoutAndRestoresNestedStyles() {
+        let hidden = "зелёный 🟢"
+        let body = "Ответ — " + hidden + "\nПродолжение следует"
+        let range = (body as NSString).range(of: hidden)
+        let text = ChatAttributedBodyFormatter.format(body: body, references: [
+            .markup(begin: range.location, end: NSMaxRange(range), styles: ["bold"], structure: ["spoiler": "1"])
+        ], attributes: attributes, searchedText: "зелёный", spoilerMode: .timeline)
+        let label = MessageLabel(frame: CGRect(x: 0, y: 0, width: 270, height: 65))
+        label.overrideUserInterfaceStyle = .light
+        label.bindMessage(text, primary: "image", reveals: ChatSpoilerReveals())
+        func render(_ name: String) -> UIImage {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 302, height: 85)).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 302, height: 85))
+                context.cgContext.translateBy(x: 16, y: 16)
+                label.drawText(in: label.bounds)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            return image
+        }
+        let before = render("Concealed")
+        let size = label.intrinsicContentSize
+        XCTAssertTrue(label.accessibilityActivate())
+        XCTAssertEqual(label.intrinsicContentSize, size)
+        XCTAssertNotEqual(before.pngData(), render("Revealed").pngData())
+    }
+
+    func testAmbiguousEmojiLinkDoesNotDiscardSpoiler() throws {
+        let stanza = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='a@example.test' type='chat'>
+          <body>🙂 AB</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='3' end='4'>
+            <spoiler xmlns='https://xabber.com/protocol/markup'/>
+            <link xmlns='https://xabber.com/protocol/markup'>https://example.test</link>
+          </reference>
+        </message>
+        """)
+        let refs = parseReferences(stanza, primary: "id", jid: "a@example.test", owner: "b@example.test")
+        XCTAssertEqual(ChatSpoilers.preview("🙂 AB", references: refs), "🙂 ██")
+        XCTAssertNil(refs.first?.url)
+    }
+}
+
+extension ChatSpoilerTests {
+    func testOlderRowWithOnlyStoredXMLAlsoMasksPreview() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let row = try item()
+        row.messageId = "stored"
+        row.conversationType = .regular
+        row.displayAs = .text
+        let stored = MessageStanzaStorageItem()
+        let xml = """
+        <message xmlns='jabber:client' from='a@example.test' to='b@example.test' type='chat'>
+          <body>secret end</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='6'>
+            <spoiler xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+        </message>
+        """
+        row.references.removeAll()
+        stored.set(row.messageId, for: row.owner, with: xml, at: Date(), primary: row.primary)
+        try realm.write { realm.add(row); realm.add(stored) }
+        XCTAssertEqual(row.previewBody, "██████ end")
+        XCTAssertEqual(row.copyableBodyText(), "██████ end")
+        XCTAssertEqual(row.createRefBody(attributes).string, "██████ end")
+        XCTAssertTrue(row.references.isEmpty)
+    }
+}

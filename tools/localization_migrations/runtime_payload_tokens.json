@@ -60,12 +60,6 @@
       "sink": "text",
       "value": "jabber:client",
       "reason": "XMPP XML element name or namespace used to copy forwarded message bodies verbatim."
-    },
-    {
-      "path": "xabber/xmpp/messages/message/MessageReferenceParser.swift",
-      "sink": "body",
-      "value": "&gt;",
-      "reason": "XML entity used when parsing escaped message-body content."
     }
   ]
 }

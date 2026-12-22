@@ -987,7 +987,9 @@ enum ScheduledMessageXMLPreviewParser {
         guard let body = children.first(where: { $0.localName == bodyElementName && ($0.uri == nil || $0.uri == SCEReceivePolicy.client) }) else {
             return ""
         }
-        return body.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = body.stringValue ?? ""
+        return PushNotificationArchiveParser.spoilerPreview(body: text, references: children.filter { $0.localName == "reference" })
+            ?? text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -1012,7 +1014,7 @@ enum ScheduledMessagesListModel {
                     status: $0.status,
                     bodyPreview: ScheduledMessageContent.read(
                         messageXML: displayXML, owner: owner, conversation: conversation
-                    )?.body ?? ScheduledMessageXMLPreviewParser.bodyPreview(from: displayXML),
+                    )?.previewBody ?? ScheduledMessageXMLPreviewParser.bodyPreview(from: displayXML),
                     owner: $0.owner,
                     conversation: $0.conversation,
                     conversationType: $0.conversationType,

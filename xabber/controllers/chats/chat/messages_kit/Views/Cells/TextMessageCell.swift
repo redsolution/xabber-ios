@@ -910,7 +910,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         pendingLayoutAttributes = nil
         avatarView.image = nil
         avatarView.isHidden = true
-        messageLabel.attributedText = nil
+        messageLabel.bindMessage(nil, primary: "", reveals: nil)
         messageLabel.text = nil
         forwardsContainer.resetState()
         resetReusableAttachmentState()
@@ -1122,7 +1122,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         messageLabel.configure {
             switch message.kind {
                 case .attributedText(let text):
-                    messageLabel.attributedText = text
+                    messageLabel.bindMessage(text, primary: message.primary, reveals: (delegate as? ChatViewController)?.spoilerReveals)
                 default:
                     break
             }

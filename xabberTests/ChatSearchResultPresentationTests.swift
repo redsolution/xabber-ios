@@ -355,3 +355,20 @@ final class ChatSearchResultPresentationTests: XCTestCase {
         return item
     }
 }
+
+extension ChatSearchResultPresentationTests {
+    func testSpoilerMaskedBeforeBuildingSearchSnippet() throws {
+        let item = makeMessage(primary: "local", archivedId: "archive")
+        item.body = "Answer 42"
+        let ref = MessageReferenceStorageItem()
+        ref.kind = .markup
+        ref.begin = 7
+        ref.end = 9
+        ref.metadata = ["structure": ["spoiler": "1"]]
+        item.references.append(ref)
+        let result = try XCTUnwrap(ChatSearchResultMapper.map(item, context: regularContext))
+        XCTAssertEqual(result.snippet, "Answer ██")
+        XCTAssertEqual(result.body, result.snippet)
+        XCTAssertEqual(item.body, "Answer 42")
+    }
+}

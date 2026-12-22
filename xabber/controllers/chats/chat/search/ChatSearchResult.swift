@@ -225,7 +225,7 @@ enum ChatSearchResultMapper {
             return nil
         }
 
-        let body = item.body
+        let body = item.previewBody
         let senderTitle = senderTitle(for: item, context: context)
         return ChatSearchResult(
             id: id,

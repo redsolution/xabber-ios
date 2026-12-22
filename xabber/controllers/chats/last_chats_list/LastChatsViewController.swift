@@ -1318,7 +1318,7 @@ enum LastChatMessagePreviewPolicy {
         if message.displayAs == .sticker,
            let sticker = visibleReferences.first(where: { $0.kind == .sticker }) {
             return Preview(
-                text: message.userVisibleBody.isEmpty ? message.displayedBody() : message.userVisibleBody,
+                text: message.previewBody.isEmpty ? message.displayedBody() : message.previewBody,
                 isItalic: false,
                 stickerThumbnail: ChatStickerWireCodec.inlineThumbnail(metadata: sticker.metadata)
             )
@@ -1338,7 +1338,7 @@ enum LastChatMessagePreviewPolicy {
                 nonEmptyContactText(reference.metadata?["uri"])
         })
         if let caption = LastChatAttachmentPreviewFormatter.normalizedCaption(
-            message.userVisibleBody,
+            message.previewBody,
             fallbackURIs: fallbackURIs
         ) {
             return Preview(text: caption, isItalic: false)
@@ -4136,7 +4136,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         var h = Hasher()
         h.combine(context); h.combine(chat.primary); h.combine(chat.lastMessageId)
         h.combine(chat.messageDate); h.combine(chat.isSynced); h.combine(chat.isMuted)
-        h.combine(chat.unread); h.combine(chat.hasUnreadMention); h.combine(chat.draftMessage)
+        h.combine(chat.unread); h.combine(chat.hasUnreadMention); h.combine(chat.draftMessage); h.combine(chat.draftFormatting)
         h.combine(chat.isPinned); h.combine(chat.pinnedPosition); h.combine(chat.hasErrorInChat)
         h.combine(chat.updateTS); h.combine(chat.isFreshNotEmptyEncryptedChat)
         h.combine(chat.conversationType_); h.combine(requiresVerification)
@@ -4745,7 +4745,11 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 
                 var isDraft: Bool = false
                 if let draft = item.draftMessage {
-                    message = draft
+                    if let formatting = ComposerDecorationDraft.decode(item.draftFormatting, body: draft) {
+                        message = ChatSpoilers.preview(draft, references: formatting.projected(onto: draft))
+                    } else {
+                        message = draft
+                    }
                     isDraft = true
                     isAttachmentPreviewItalic = false
                     stickerThumbnail = nil

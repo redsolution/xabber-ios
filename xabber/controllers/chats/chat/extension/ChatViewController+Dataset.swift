@@ -1164,7 +1164,8 @@ struct ChatMessageDisplaySnapshot {
             references: formattedReferences,
             attributes: attributes,
             searchedText: searchedText,
-            searchedTextColor: searchedTextColor
+            searchedTextColor: searchedTextColor,
+            spoilerMode: .timeline
         )
     }
 
@@ -1716,7 +1717,7 @@ final class ChatCachedDisplayModel {
                 .initial(let text),
                 .date(let text),
                 .unread(let text):
-            return text.string
+            return ChatSpoilers.masked(text.string, ranges: ChatSpoilers.markedRanges(in: text))
         case .emoji(let text):
             return text
         case .sticker(let attachment):
@@ -4325,6 +4326,7 @@ struct ChatAttributedTextContentSignature: Equatable, CustomStringConvertible {
         let fontPointSize: CGFloat?
         let fontTraitsRawValue: UInt32?
         let paragraph: NSParagraphStyle?
+        let spoiler: NSRange?
         let linkDestination: String?
     }
 
@@ -4345,6 +4347,7 @@ struct ChatAttributedTextContentSignature: Equatable, CustomStringConvertible {
                     fontPointSize: font?.pointSize,
                     fontTraitsRawValue: font?.fontDescriptor.symbolicTraits.rawValue,
                     paragraph: attributes[.paragraphStyle] as? NSParagraphStyle,
+                    spoiler: (attributes[ChatSpoilers.key] as? NSValue)?.rangeValue,
                     linkDestination: Self.linkDestination(from: attributes[.link])
                 ))
             }

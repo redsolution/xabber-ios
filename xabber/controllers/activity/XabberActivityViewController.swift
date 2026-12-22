@@ -202,7 +202,7 @@ class XabberActivityViewController: SimpleBaseViewController {
                 if messageItem.references.isNotEmpty {
                     message = messageItem.references.last?.mimeType ?? L10n.text("chat__attachment__fallback_file", fallback: "file") + " " + (item.lastMessage?.references.last?.sizeInBytes ?? "")
                 } else {
-                    message = messageItem.userVisibleBody
+                    message = messageItem.previewBody
                 }
             }
             

@@ -90,6 +90,55 @@ struct ChatAttributedBodyReference {
     }
 }
 
+/// Only the interactive timeline keeps the original glyphs for layout.
+/// All detached previews receive a string with no concealed text or targets.
+enum ChatSpoilers {
+    enum Mode { case preview, timeline, editing }
+    static let key = NSAttributedString.Key("xabber.spoiler")
+
+    static func ranges(_ ranges: [NSRange], in body: String) -> [NSRange] {
+        let source = body as NSString
+        var result: [NSRange] = []
+        for raw in ranges.sorted(by: { $0.location < $1.location }) {
+            guard raw.location >= 0, raw.length > 0, raw.location < source.length else { continue }
+            let clipped = NSRange(location: raw.location, length: min(raw.length, source.length - raw.location))
+            let range = source.rangeOfComposedCharacterSequences(for: clipped)
+            if let last = result.last, NSMaxRange(last) > range.location {
+                result[result.count - 1] = NSUnionRange(last, range)
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+
+    static func masked(_ body: String, ranges: [NSRange]) -> String {
+        guard !ranges.isEmpty else { return body }
+        let text = NSMutableString(string: body)
+        for range in ranges.reversed() {
+            text.replaceCharacters(in: range, with: String(repeating: "█", count: range.length))
+        }
+        return text as String
+    }
+
+    static func preview(_ body: String, references: [MessageReferenceStorageItem]) -> String {
+        let hidden = references.compactMap { ref -> NSRange? in
+            guard ref.kind == .markup, ref.begin >= 0, ref.end > ref.begin,
+                  MessageMarkup.fields(in: ref.metadata)["spoiler"] != nil else { return nil }
+            return ref.range
+        }
+        return masked(body, ranges: ranges(hidden, in: body))
+    }
+
+    static func markedRanges(in text: NSAttributedString) -> [NSRange] {
+        var result: [NSRange] = []
+        text.enumerateAttribute(key, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if value != nil { result.append(range) }
+        }
+        return result
+    }
+}
+
 enum ChatAttributedBodyFormatter {
     private static let plainURLDetector = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue
@@ -104,7 +153,8 @@ enum ChatAttributedBodyFormatter {
         attributes: [NSAttributedString.Key: Any],
         searchedText: String? = nil,
         searchedTextColor: UIColor? = nil,
-        detectsPlainURLs: Bool = true
+        detectsPlainURLs: Bool = true,
+        spoilerMode: ChatSpoilers.Mode = .preview
     ) -> NSAttributedString {
         let string = NSMutableAttributedString(string: body)
         let fullRange = NSRange(location: 0, length: string.length)
@@ -147,6 +197,20 @@ enum ChatAttributedBodyFormatter {
             )
         }
 
+        let hidden = ChatSpoilers.ranges(preparedReferences.compactMap { ref, range in
+            ref.structure["spoiler"] == nil ? nil : range
+        }, in: body)
+        guard !hidden.isEmpty, spoilerMode != .editing else { return string }
+        if spoilerMode == .timeline {
+            for range in hidden {
+                string.addAttribute(ChatSpoilers.key, value: NSValue(range: range), range: range)
+            }
+        } else {
+            for range in hidden.reversed() {
+                string.replaceCharacters(in: range, with: String(repeating: "█", count: range.length))
+                string.setAttributes(attributes, range: range)
+            }
+        }
         return string
     }
 

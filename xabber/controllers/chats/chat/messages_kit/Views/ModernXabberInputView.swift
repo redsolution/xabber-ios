@@ -6642,7 +6642,7 @@ enum ComposerMentionSerializer {
             ChatAttributedBodyReference(storageReference: $0, mentionColor: nil)
         }
         let output = NSMutableAttributedString(attributedString: ChatAttributedBodyFormatter.format(
-            body: body, references: markup, attributes: baseAttributes, detectsPlainURLs: false))
+            body: body, references: markup, attributes: baseAttributes, detectsPlainURLs: false, spoilerMode: .editing))
         for reference in references where reference.kind == .mention {
             guard let rawRange = displayRanges ? reference.range : ComposerMentionRangeCodec.rawRange(for: reference.range, in: body),
                   rawRange.location >= 0, rawRange.length > 0, NSMaxRange(rawRange) <= output.length,

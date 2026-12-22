@@ -11,7 +11,7 @@ struct ScheduledMessageDisplayContent {
 
     init(item: ScheduledMessageListItem) {
         let content = ScheduledMessageContent.read(item)
-        body = content?.body ?? item.bodyPreview
+        body = content?.previewBody ?? item.bodyPreview
         let allowsProtected = item.conversationType == .regular || item.protectedContentXML != nil
         let media = content?.attachments.map {
             ScheduledMessageAttachmentPresentation(reference: $0.reference, allowsProtected: allowsProtected)

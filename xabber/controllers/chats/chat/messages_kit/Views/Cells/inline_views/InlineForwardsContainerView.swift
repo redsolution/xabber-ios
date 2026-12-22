@@ -375,7 +375,7 @@ class InlineMessageAttachmentView: ModernContainerView {
             palette: palette,
             representedBy: message.primary
         )
-        messageLabel.attributedText = message.textMessage
+        messageLabel.bindMessage(message.textMessage, primary: message.primary, reveals: (delegate as? ChatViewController)?.spoilerReveals)
         authorLabel.attributedText = message.attributedAuthor
         forwardCard = message.forwardCard
         let canOpenCard = forwardCard?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -411,7 +411,7 @@ class InlineMessageAttachmentView: ModernContainerView {
         resetAttachmentContent()
         delegate = nil
         messagePrimary = ""
-        messageLabel.attributedText = nil
+        messageLabel.bindMessage(nil, primary: "", reveals: nil)
         authorLabel.attributedText = nil
         forwardCard = nil
         authorLabel.activation = nil

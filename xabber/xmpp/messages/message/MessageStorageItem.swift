@@ -1217,6 +1217,10 @@ class MessageStorageItem: Object {
         semanticSystemMessageBody ?? body
     }
 
+    var previewBody: String {
+        ChatSpoilers.preview(userVisibleBody, references: references.toArray() + storedDisplayMarkup(spoilersOnly: true))
+    }
+
     var messageWarningText: String? {
         var warnings: [String] = []
         if systemMetadata?[Self.messageWarningMetadataKey] as? String == Self.omemoUntrustedContactDevicesWarningCode {
@@ -1449,6 +1453,8 @@ class MessageStorageItem: Object {
         if let semanticSystemMessageBody {
             return semanticSystemMessageBody
         }
+        let preview = previewBody
+        if preview != body { return preview }
         let rawBody = legacyBody.trimmingCharacters(in: .whitespacesAndNewlines).isNotEmpty ? legacyBody : body
         if rawBody.trimmingCharacters(in: .whitespacesAndNewlines).isNotEmpty {
             return rawBody
@@ -1507,7 +1513,7 @@ class MessageStorageItem: Object {
                     }
                     return FileAttachment(primary: item.primary, url: url, size: Double(item.sizeInBytesRaw), name: item.filename ?? item.name ?? "file", mimeType: item.mimeType, downloaded: item.isDownloaded)
                 }
-                resultBody += userVisibleBody.trimmingCharacters(in: .whitespacesAndNewlines)
+                resultBody += previewBody.trimmingCharacters(in: .whitespacesAndNewlines)
                 if resultBody.isEmpty {
                     if images.count > 0 {
                         return true
@@ -1590,7 +1596,7 @@ class MessageStorageItem: Object {
                     return FileAttachment(primary: item.primary, url: url, size: Double(item.sizeInBytesRaw), name: item.filename ?? item.name ?? "file", mimeType: item.mimeType, downloaded: item.isDownloaded)
                 }
                 let locations = visibleGeolocReferences
-                resultBody += userVisibleBody.trimmingCharacters(in: .whitespacesAndNewlines)
+                resultBody += previewBody.trimmingCharacters(in: .whitespacesAndNewlines)
                 if resultBody.isEmpty {
                     
                     if images.count == 1 {
@@ -1760,7 +1766,7 @@ class MessageStorageItem: Object {
     
     /// Older rows may retain the stanza but lack structural decorations.
     /// Recover presentation only, never destinations, actions or a replacement body.
-    func storedDisplayMarkup() -> [MessageReferenceStorageItem] {
+    func storedDisplayMarkup(spoilersOnly: Bool = false) -> [MessageReferenceStorageItem] {
         guard displayAs == .text, conversationType == .regular, !body.isEmpty,
               !isDeleted, deleteState == .visible, !isLocallyHiddenByReport, editDate == nil,
               inlineForwards.isEmpty, references.allSatisfy({
@@ -1771,7 +1777,7 @@ class MessageStorageItem: Object {
               realm.schema[MessageStanzaStorageItem.className()] != nil,
               let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
               stored.owner == owner, stored.messageId == messageId,
-              stored.stanza.contains("https://xabber.com/protocol/markup"),
+              stored.stanza.contains(spoilersOnly ? "spoiler" : "https://xabber.com/protocol/markup"),
               stored.stanza.utf8.count <= 262144,
               let stanza = try? XMPPMessage(xmlString: stored.stanza),
               stanza.attributeStringValue(forName: "type") == "chat",
@@ -3082,7 +3088,7 @@ class MessageStorageItem: Object {
             return string
         }
         let mentionColor = AccountColorManager.shared.palette(for: owner).tint700
-        let formattedReferences = Array(references).compactMap { reference -> ChatAttributedBodyReference? in
+        let formattedReferences = (Array(references) + storedDisplayMarkup(spoilersOnly: true)).compactMap { reference -> ChatAttributedBodyReference? in
             guard !reference.isLocallyHiddenByReport,
                   [.markup, .mention, .quote].contains(reference.kind) else {
                 return nil

@@ -1456,7 +1456,7 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             owner: item.owner,
             conversationJID: item.opponent,
             conversationTypeRaw: item.conversationType.rawValue,
-            body: item.body,
+            body: item.previewBody,
             date: item.date,
             outgoing: item.outgoing,
             deliveryStateRaw: item.state.rawValue,

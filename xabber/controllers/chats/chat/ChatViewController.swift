@@ -2995,6 +2995,7 @@ class ChatViewController: MessagesViewController {
     private(set) var composerForwardIntent: ForwardSendIntent = .forward
     internal var audioMessageSender: ChatAttachmentMediaMessageSending = AccountChatAttachmentMediaMessageSender()
     var inTypingMode: BehaviorRelay<Bool?> = BehaviorRelay(value: nil)
+    let spoilerReveals = ChatSpoilerReveals()
     var revealedSensitiveMediaPrimaries: Set<String> = Set<String>()
     
 // edit messages

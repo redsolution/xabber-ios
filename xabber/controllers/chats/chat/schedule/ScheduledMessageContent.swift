@@ -15,6 +15,8 @@ struct ScheduledMessageContent {
     let references: [MessageReferenceStorageItem]
     let attachments: [Attachment]
 
+    var previewBody: String { ChatSpoilers.preview(body, references: references) }
+
     private static let referencesNamespace = "https://xabber.com/protocol/references"
     private static let fileNamespace = "https://xabber.com/protocol/files"
     private static let voiceNamespace = "https://xabber.com/protocol/voice-messages"

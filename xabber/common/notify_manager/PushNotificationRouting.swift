@@ -1649,6 +1649,53 @@ enum PushNotificationArchiveParser {
         return nil
     }
 
+    /// Also used by XEP-SYNC. The notification extension does not link the app's
+    /// Realm parser. Never guess which part of ambiguous plaintext is a spoiler.
+    static func spoilerPreview(body: String, references: [DDXMLElement]) -> String? {
+        let hidden = references.filter {
+            $0.uri == XMLNS.references && $0.attributeString("type") == "decoration" &&
+            $0.firstChild(named: "spoiler", xmlns: XMLNS.markup) != nil
+        }
+        guard !hidden.isEmpty else { return nil }
+        guard !references.contains(where: { $0.attributeString("type") == "mutable" }) else {
+            return PushNotificationLocalization.newMessage()
+        }
+        var scalarOffsets = [0: 0], webOffsets = [0: 0]
+        var scalar = 0, web = 0, display = 0
+        for value in body.unicodeScalars {
+            let width: Int
+            switch value {
+            case "&": width = 5
+            case "<", ">": width = 4
+            case "'", "\"": width = 6
+            default: width = 1
+            }
+            scalar += width
+            web += width + value.utf16.count - 1
+            display += value.utf16.count
+            scalarOffsets[scalar] = display
+            webOffsets[web] = display
+        }
+        let source = body as NSString
+        var indices = IndexSet()
+        for ref in hidden {
+            let begin = ref.integerAttribute("begin"), end = ref.integerAttribute("end")
+            let matches = [scalarOffsets, webOffsets].compactMap { offsets -> NSRange? in
+                guard let start = offsets[begin], let stop = offsets[end], start < stop else { return nil }
+                return source.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: stop - start))
+            }
+            guard let range = matches.first, matches.last == range else {
+                return PushNotificationLocalization.newMessage()
+            }
+            indices.insert(integersIn: range.location..<NSMaxRange(range))
+        }
+        let masked = NSMutableString(string: body)
+        for range in indices.rangeView.reversed() {
+            masked.replaceCharacters(in: NSRange(range), with: String(repeating: "█", count: range.count))
+        }
+        return masked as String
+    }
+
     private static func displayBody(
         from body: String,
         references: [DDXMLElement],
@@ -1657,6 +1704,7 @@ enum PushNotificationArchiveParser {
         guard !body.isEmpty else {
             return body
         }
+        if let masked = spoilerPreview(body: body, references: references) { return masked }
         let escapedBody = xmlEscaped(body, reverse: false)
         var out = escapedBody
         var mutatedReferences = references

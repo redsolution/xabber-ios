@@ -722,6 +722,7 @@ private struct MessageReferenceAdmission {
     let range: MessageReferenceWireRange?
     let removesBody: Bool
     let forwardPayload: InlineForwardPayload?
+    var ambiguousSpoiler = false
 }
 
 /// Rich materialization and fallback removal share the same admission policy.
@@ -751,6 +752,19 @@ private func admittedMessageReferences(
            dialect == .web || ["markup", "mention", "quote"].contains(kind ?? "") {
             let native = coordinates.range(of: reference, as: .native)
             let alternative = coordinates.range(of: reference, as: .web)
+            if dialect == nil, let native, let alternative, native != alternative, kind == "markup",
+               referenceChild(reference, named: "spoiler", xmlns: markupXMLNS)?.childCount == 0 {
+                // Both coordinate systems are plausible. Conceal their union without
+                // attaching a link or other semantic action to the expanded range.
+                let union = min(native.lowerBound, alternative.lowerBound)..<max(native.upperBound, alternative.upperBound)
+                let wire = coordinates.wire(union, as: .native)
+                admitted.append(MessageReferenceAdmission(
+                    reference: reference, index: index, kind: kind,
+                    range: MessageReferenceWireRange(begin: wire.lowerBound, end: wire.upperBound),
+                    removesBody: false, forwardPayload: nil, ambiguousSpoiler: true
+                ))
+                continue
+            }
             if dialect == nil, let native, let alternative, native != alternative,
                referenceChild(reference, named: "link", xmlns: markupXMLNS) != nil,
                kind == "markup" {
@@ -1285,6 +1299,11 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
                 reference.url = "xmpp:\(contactJID)"
                 reference.isUploaded = true
             case .markup:
+                if admission.ambiguousSpoiler {
+                    metadata["structure"] = ["spoiler": "1"]
+                    metadata["markupLeaves"] = [DDXMLElement(name: "spoiler", xmlns: markupXMLNS).xmlString]
+                    break
+                }
                 var styles: [String] = []
                 if referenceChild(ref, named: "bold", xmlns: markupXMLNS) != nil { styles.append("bold") }
                 if referenceChild(ref, named: "underline", xmlns: markupXMLNS) != nil { styles.append("underline") }
@@ -1360,7 +1379,26 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
         out = [reference]
     }
 
-    out.append(contentsOf: admissions.compactMap { parse($0) })
+    for admission in admissions {
+        guard let parsed = parse(admission) else { continue }
+        out.append(parsed)
+        // A mention or quotation takes precedence in getReferenceType. Preserve
+        // a co-located spoiler as an independent decoration on the display text.
+        if [.mention, .quote].contains(parsed.kind),
+           let spoiler = referenceChild(admission.reference, named: "spoiler", xmlns: markupXMLNS),
+           spoiler.childCount == 0 {
+            let mask = MessageReferenceStorageItem()
+            mask.owner = owner
+            mask.jid = jid
+            mask.conversationType = parsed.conversationType
+            mask.sentDate = parsed.sentDate
+            mask.begin = parsed.begin
+            mask.end = parsed.end
+            mask.kind = .markup
+            mask.metadata = ["structure": ["spoiler": "1"], "markupLeaves": [spoiler.xmlString]]
+            out.append(mask)
+        }
+    }
     return out
 }
 

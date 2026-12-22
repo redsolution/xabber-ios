@@ -208,3 +208,20 @@ private final class LinkDelegateSpy: MessageLabelDelegate {
         urls.append(url)
     }
 }
+
+extension MessageLabelLinkHitTestingTests {
+    func testHiddenLinkRequiresSeparateRevealTap() {
+        let label = MessageLabel(frame: CGRect(x: 0, y: 0, width: 300, height: 60))
+        let spy = LinkDelegateSpy()
+        label.delegate = spy
+        let text = ChatAttributedBodyFormatter.format(body: "Open", references: [
+            .markup(begin: 0, end: 4, styles: ["uri"], structure: ["spoiler": "1"], destination: "https://example.test")
+        ], attributes: [.font: UIFont.systemFont(ofSize: 17)], spoilerMode: .timeline)
+        label.bindMessage(text, primary: "test", reveals: ChatSpoilerReveals())
+        let point = CGPoint(x: 5, y: 10)
+        XCTAssertTrue(label.handleGesture(point))
+        XCTAssertTrue(spy.urls.isEmpty)
+        XCTAssertTrue(label.handleGesture(point))
+        XCTAssertEqual(spy.urls, [URL(string: "https://example.test")!])
+    }
+}

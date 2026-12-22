@@ -586,6 +586,7 @@ enum LastChatListSyncPreviewParser {
             of: messageElement, named: "body", xmlns: "jabber:client"
         ).first?.stringValue
         let bodyWithoutReferenceFallbacks = wireBody.map {
+            PushNotificationArchiveParser.spoilerPreview(body: $0, references: referenceElements) ??
             $0.xmlEscaping(reverse: false).excludeFromBody(
                 referenceElements,
                 groupchat: nil

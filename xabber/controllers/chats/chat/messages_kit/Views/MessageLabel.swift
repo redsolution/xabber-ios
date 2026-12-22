@@ -21,7 +21,94 @@
 import UIKit
 import MaterialComponents.MDCPalettes
 
+/// Owned by one chat controller. No revealed state is written to Realm or the display cache.
+final class ChatSpoilerReveals {
+    struct Key: Hashable {
+        let primary: String
+        let revision: Int
+    }
+    private var entries: [Key: Set<NSRange>] = [:]
+
+    func revealed(_ key: Key) -> Set<NSRange> { entries[key] ?? [] }
+
+    func reveal(_ range: NSRange, for key: Key) {
+        if entries.count >= 512, entries[key] == nil, let evicted = entries.keys.first {
+            entries.removeValue(forKey: evicted)
+        }
+        entries[key, default: []].insert(range)
+    }
+}
+
 open class MessageLabel: UILabel {
+    private var spoilerReveals: ChatSpoilerReveals?
+    private var spoilerPrimary = ""
+    private var spoilerKey: ChatSpoilerReveals.Key?
+    private var concealed: [NSRange] = []
+
+    func bindMessage(_ text: NSAttributedString?, primary: String, reveals: ChatSpoilerReveals?) {
+        spoilerPrimary = primary
+        spoilerReveals = primary.isEmpty ? nil : reveals
+        attributedText = text
+    }
+
+    private func configureSpoilers(_ text: NSAttributedString?) {
+        let ranges = text.map(ChatSpoilers.markedRanges(in:)) ?? []
+        guard let text, !ranges.isEmpty else {
+            if spoilerKey != nil {
+                accessibilityLabel = nil
+                accessibilityHint = nil
+                accessibilityTraits.remove(.button)
+                accessibilityCustomActions = nil
+            }
+            concealed = []
+            spoilerKey = nil
+            return
+        }
+        var revision = Hasher()
+        revision.combine(text.string)
+        revision.combine(ranges)
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { link, range, _ in
+            if let link { revision.combine(range); revision.combine(String(describing: link)) }
+        }
+        let key = ChatSpoilerReveals.Key(primary: spoilerPrimary, revision: revision.finalize())
+        spoilerKey = key
+        if spoilerReveals == nil { spoilerReveals = ChatSpoilerReveals() }
+        let shown = spoilerReveals?.revealed(key) ?? []
+        concealed = ranges.filter { !shown.contains($0) }
+        accessibilityLabel = ChatSpoilers.masked(text.string, ranges: concealed)
+        if concealed.isEmpty {
+            accessibilityHint = nil
+            accessibilityTraits.remove(.button)
+            accessibilityCustomActions = nil
+        } else {
+            let action = L10n.text("chat__spoiler__reveal", fallback: "Reveal spoiler")
+            accessibilityHint = action
+            accessibilityTraits.insert(.button)
+            accessibilityCustomActions = [UIAccessibilityCustomAction(name: action) { [weak self] _ in
+                self?.accessibilityActivate() ?? false
+            }]
+        }
+    }
+
+    open override func accessibilityActivate() -> Bool {
+        guard let first = concealed.first else { return super.accessibilityActivate() }
+        return reveal(first)
+    }
+
+    private func reveal(_ range: NSRange) -> Bool {
+        guard let key = spoilerKey else { return false }
+        spoilerReveals?.reveal(range, for: key)
+        setTextStorage(attributedText, shouldParse: true)
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .layoutChanged, argument: self)
+        }
+        return true
+    }
+
+    private func overlapsSpoiler(_ range: NSRange) -> Bool {
+        concealed.contains { NSIntersectionRange($0, range).length > 0 }
+    }
+
 
     // MARK: - Private Properties
 
@@ -184,7 +271,25 @@ open class MessageLabel: UILabel {
 
         drawContainers(in: range, origin: origin)
         layoutManager.drawBackground(forGlyphRange: range, at: origin)
-        layoutManager.drawGlyphs(forGlyphRange: range, at: origin)
+        // Skip concealed glyphs completely, including emoji and attachments that ignore foregroundColor.
+        var cursor = range.location
+        for hidden in concealed {
+            let glyphs = NSIntersectionRange(range, layoutManager.glyphRange(forCharacterRange: hidden, actualCharacterRange: nil))
+            guard glyphs.length > 0 else { continue }
+            if cursor < glyphs.location {
+                layoutManager.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: glyphs.location - cursor), at: origin)
+            }
+            layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs,
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) { rect, _ in
+                UIColor.systemGray3.setFill()
+                let mask = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0, dy: 1)
+                UIBezierPath(roundedRect: mask, cornerRadius: 4).fill()
+            }
+            cursor = max(cursor, NSMaxRange(glyphs))
+        }
+        if cursor < NSMaxRange(range) {
+            layoutManager.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: NSMaxRange(range) - cursor), at: origin)
+        }
     }
 
     private func drawContainers(in glyphs: NSRange, origin: CGPoint) {
@@ -227,6 +332,7 @@ open class MessageLabel: UILabel {
 
         if shouldParse {
             rangesForDetectors.removeAll()
+            configureSpoilers(newText)
         }
 
         guard let newText = newText, newText.length > 0 else {
@@ -255,6 +361,9 @@ open class MessageLabel: UILabel {
             mutableText.addAttribute(.paragraphStyle, value: style, range: run)
         }
         
+        for hidden in concealed {
+            mutableText.removeAttribute(.backgroundColor, range: hidden)
+        }
         if shouldParse {
             setAttributedLinkRanges(in: mutableText)
             let results = parse(text: mutableText)
@@ -279,20 +388,7 @@ open class MessageLabel: UILabel {
     
     private func updateAttributes(for detectors: [DetectorType]) {
 
-        guard let attributedText = attributedText, attributedText.length > 0 else { return }
-        let mutableAttributedString = NSMutableAttributedString(attributedString: attributedText)
-
-        for detector in detectors {
-            guard let rangeTuples = rangesForDetectors[detector] else { continue }
-
-            for (range, _)  in rangeTuples {
-                let attributes = detectorAttributes(for: detector)
-                mutableAttributedString.addAttributes(attributes, range: range)
-            }
-
-            let updatedString = NSAttributedString(attributedString: mutableAttributedString)
-            textStorage.setAttributedString(updatedString)
-        }
+        setTextStorage(attributedText, shouldParse: false)
     }
 
     private func detectorAttributes(for detectorType: DetectorType) -> [NSAttributedString.Key: Any] {
@@ -337,7 +433,7 @@ open class MessageLabel: UILabel {
         let detector = try? NSDataDetector(types: checkingTypes)
         let range = NSRange(location: 0, length: text.length)
         return detector?.matches(in: text.string, options: [], range: range).filter {
-            !ChatAttributedBodyFormatter.containsCode(in: text, range: $0.range)
+            !overlapsSpoiler($0.range) && !ChatAttributedBodyFormatter.containsCode(in: text, range: $0.range)
         } ?? []
     }
 
@@ -388,7 +484,7 @@ open class MessageLabel: UILabel {
     private func setAttributedLinkRanges(in text: NSAttributedString) {
         let fullRange = NSRange(location: 0, length: text.length)
         text.enumerateAttribute(.link, in: fullRange) { value, range, _ in
-            guard let url = Self.url(from: value) else { return }
+            guard !self.overlapsSpoiler(range), let url = Self.url(from: value) else { return }
             var ranges = rangesForDetectors[.url] ?? []
             ranges.append((range, .link(url)))
             rangesForDetectors[.url] = ranges
@@ -450,6 +546,9 @@ open class MessageLabel: UILabel {
 
         guard let index = stringIndex(at: touchLocation) else { return false }
 
+        if let hidden = concealed.first(where: { $0.contains(index) }) { return reveal(hidden) }
+        if let codeRange = textStorage.attribute(ChatAttributedBodyFormatter.codeRange, at: index, effectiveRange: nil) as? NSValue,
+           overlapsSpoiler(codeRange.rangeValue) { return true }
         if let code = ChatAttributedBodyFormatter.codeForCopy(in: textStorage, at: index), !code.isEmpty {
             UIPasteboard.general.string = code
             UINotificationFeedbackGenerator().notificationOccurred(.success)
