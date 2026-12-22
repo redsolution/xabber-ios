@@ -1765,8 +1765,8 @@ class MessageStorageItem: Object {
     }
     
     /// Older rows may retain the stanza but lack structural decorations.
-    /// Recover presentation only, never destinations, actions or a replacement body.
-    func storedDisplayMarkup(spoilersOnly: Bool = false) -> [MessageReferenceStorageItem] {
+    /// Recover presentation only. Preview destinations must already appear in the unchanged body.
+    func storedDisplayMarkup(spoilersOnly: Bool = false, includePreviews: Bool = false) -> [MessageReferenceStorageItem] {
         guard displayAs == .text, conversationType == .regular, !body.isEmpty,
               !isDeleted, deleteState == .visible, !isLocallyHiddenByReport, editDate == nil,
               inlineForwards.isEmpty, references.allSatisfy({
@@ -1777,8 +1777,9 @@ class MessageStorageItem: Object {
               realm.schema[MessageStanzaStorageItem.className()] != nil,
               let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
               stored.owner == owner, stored.messageId == messageId,
-              stored.stanza.contains(spoilersOnly ? "spoiler" : "https://xabber.com/protocol/markup"),
               stored.stanza.utf8.count <= 262144,
+              stored.stanza.contains(spoilersOnly ? "spoiler" : "https://xabber.com/protocol/markup")
+                || (includePreviews && stored.stanza.contains("https://xabber.com/protocol/ogp")),
               let stanza = try? XMPPMessage(xmlString: stored.stanza),
               stanza.attributeStringValue(forName: "type") == "chat",
               stanza.from?.bare == (outgoing ? owner : opponent),
@@ -1787,10 +1788,11 @@ class MessageStorageItem: Object {
               let original = SCEReceivePolicy.children(of: stanza, named: "body", xmlns: "jabber:client").first?.stringValue,
               original.utf8.elementsEqual(body.utf8),
               SCEReceivePolicy.children(of: stanza, named: "reference", xmlns: "https://xabber.com/protocol/references")
-                .allSatisfy({ getReferenceType($0) == "markup" }) else { return [] }
+                .allSatisfy({ ["markup", "ogp"].contains(getReferenceType($0) ?? "") }) else { return [] }
 
         return parseReferences(stanza, primary: primary, jid: opponent, owner: owner, sourceDate: sentDate)
             .compactMap { reference in
+                if reference.kind == .ogp, includePreviews, !spoilersOnly { return reference }
                 guard reference.kind == .markup else { return nil }
                 let fields = MessageMarkup.fields(in: reference.metadata)
                 guard !fields.isEmpty else { return nil }
@@ -2963,8 +2965,8 @@ class MessageStorageItem: Object {
                     return
                 case .forwardContactData:
                     return
-                case .keyboard:
-                    // Incoming interactive references are never re-created by
+                case .ogp, .keyboard:
+                    // Incoming previews and keyboards are never re-created by
                     // the ordinary outgoing reference serializer.
                     return
                 case .markup:

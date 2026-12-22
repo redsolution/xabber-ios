@@ -72,6 +72,7 @@ struct ChatMessageLayout: Equatable {
     var locationsInlineViewSize: CGSize
     var contactsInlineViewSize: CGSize
     var filesInlineViewSize: CGSize
+    var linkPreviewLayouts: [ChatLinkPreviewLayout] = []
     var textInlineViewSize: CGSize
     var warningInlineViewSize: CGSize
     var botKeyboardInlineViewSize: CGSize
@@ -174,6 +175,7 @@ struct ChatMessageLayout: Equatable {
         self.locationsInlineViewSize = attributes.locationsInlineViewSize
         self.contactsInlineViewSize = attributes.contactsInlineViewSize
         self.filesInlineViewSize = attributes.filesInlineViewSize
+        self.linkPreviewLayouts = attributes.linkPreviewLayouts
         self.textInlineViewSize = attributes.textInlineViewSize
         self.warningInlineViewSize = attributes.warningInlineViewSize
         self.botKeyboardInlineViewSize = attributes.botKeyboardInlineViewSize
@@ -209,6 +211,7 @@ struct ChatMessageLayout: Equatable {
         attributes.locationsInlineViewSize = locationsInlineViewSize
         attributes.contactsInlineViewSize = contactsInlineViewSize
         attributes.filesInlineViewSize = filesInlineViewSize
+        attributes.linkPreviewLayouts = linkPreviewLayouts
         attributes.textInlineViewSize = textInlineViewSize
         attributes.warningInlineViewSize = warningInlineViewSize
         attributes.botKeyboardInlineViewSize = botKeyboardInlineViewSize
@@ -491,6 +494,14 @@ private enum ChatMessageLayoutRevision {
         hasher.combine(message.tailed)
         hasher.combine(String(describing: message.indicator))
         hasher.combine(message.messageWarningText)
+        for card in message.linkPreviews {
+            hasher.combine(card.url.absoluteString)
+            hasher.combine(card.title)
+            hasher.combine(card.description)
+            hasher.combine(card.image?.absoluteString)
+            hasher.combine(card.width)
+            hasher.combine(card.height)
+        }
         hasher.combine(message.botKeyboardPreviewEnabled)
         hasher.combine(message.botKeyboardPreviewTapEnabled)
         hasher.combine(String(message.botKeyboardRevision))

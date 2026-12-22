@@ -754,7 +754,7 @@ private func admittedMessageReferences(
 
         var range = messageReferenceWireRange(reference, in: escapedBody)
         if let coordinates, referenceHasAnyWireRangeAttribute(reference),
-           dialect == .web || ["markup", "mention", "quote"].contains(kind ?? "") {
+           dialect == .web || ["ogp", "markup", "mention", "quote"].contains(kind ?? "") {
             let native = coordinates.range(of: reference, as: .native)
             let alternative = coordinates.range(of: reference, as: .web)
             if dialect == nil, let native, let alternative, native != alternative, kind == "markup",
@@ -780,6 +780,10 @@ private func admittedMessageReferences(
             switch dialect {
             case .web: selected = alternative
             case .native: selected = native
+            case nil where kind == "ogp":
+                let url = referenceChild(reference, named: "ogp", xmlns: ogpXMLNS)?.attributeStringValue(forName: "url")
+                selected = [native, alternative].compactMap { $0 }.first { coordinates.text(in: $0) == url }
+                    ?? native ?? alternative
             case nil: selected = native ?? alternative
             }
             guard let selected else { continue }
@@ -1105,8 +1109,15 @@ enum MessageMarkup {
     }
 }
 
+private let ogpXMLNS = "https://xabber.com/protocol/ogp"
+
 func getReferenceType(_ ref: DDXMLElement) -> String? {
     guard SCEReceivePolicy.matches(ref, name: "reference", namespace: referencesXMLNS) else { return nil }
+    if referenceChild(ref, named: "ogp", xmlns: ogpXMLNS) != nil {
+        guard ref.attributeStringValue(forName: "type") == "mutable",
+              directElementChildren(of: ref).count == 1 else { return nil }
+        return "ogp"
+    }
     if BotKeyboardParser.parse(reference: ref) != nil { return "keyboard" }
     // A reference carrying forwarding and another payload cannot be given
     // separate media/forward interpretations by different consumers.
@@ -1200,6 +1211,8 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
     let admissions = admittedMessageReferences(references, in: escapingBody, forwardDepth: forwardDepth)
     let parsedDisplayBody = displayBody(from: escapingBody, admissions: admissions)
 
+    lazy var previewLinks = ChatLinkPreview.links(in: parsedDisplayBody)
+
     func displayOffset(for wireOffset: Int) -> Int? {
         guard escapingBody.prefixThroughUnicodeScalars(wireOffset) != nil else { return nil }
         return displayBody(from: escapingBody, admissions: admissions, through: wireOffset).utf16.count
@@ -1223,6 +1236,28 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
         if let messageDate { reference.sentDate = messageDate }
         var metadata: [String: Any] = [:]
         switch reference.kind {
+            case .ogp:
+                guard let wireRange, let payload = referenceChild(ref, named: "ogp", xmlns: ogpXMLNS),
+                      let url = payload.attributeStringValue(forName: "url") else { return nil }
+                metadata["url"] = url
+                for field in directElementChildren(of: payload) {
+                    guard SCEReceivePolicy.matches(field, name: "meta", namespace: ogpXMLNS),
+                          let key = field.attributeStringValue(forName: "property"),
+                          ChatLinkPreview.fields.contains(key),
+                          metadata[key] == nil, let value = field.attributeStringValue(forName: "content"),
+                          value.utf8.count <= 4096 else { continue }
+                    metadata[key] = value
+                }
+                guard let preview = ChatLinkPreview(metadata: metadata),
+                      let matches = previewLinks[preview.url.absoluteString] else { return nil }
+                // Web may emit a placeholder instead of offsets. Never guess between repeated links.
+                if wireRange.begin == 0 && wireRange.end == 0 {
+                    guard matches.count == 1, let match = matches.first else { return nil }
+                    reference.begin = match.location
+                    reference.end = NSMaxRange(match)
+                } else {
+                    guard matches.contains(where: { $0.location == begin && NSMaxRange($0) == end }) else { return nil }
+                }
             case .keyboard:
                 guard forwardDepth == 0,
                       message.attributeStringValue(forName: "type") == "chat",

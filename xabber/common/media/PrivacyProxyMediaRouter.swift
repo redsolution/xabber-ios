@@ -143,6 +143,15 @@ final class PrivacyProxyMediaRouter {
         return url.user == nil && url.password == nil
     }
 
+    func resolveLinkPreviewImage(_ url: URL, owner: String) async throws -> URL {
+        try Task.checkCancellation()
+        guard let jid = XMPPJID(string: owner), jid.user != nil else { throw RoutingError.invalidOwner }
+        guard Self.isHTTPImageURL(url) else { throw RoutingError.invalidSource }
+        let current = context(jid.bare)
+        guard current.usesProxy else { throw RoutingError.unavailable }
+        return try await resolveUsingProxy(url, jid: jid, current: current, allowTrustedDirect: false)
+    }
+
     func resolveSticker(_ url: URL, owner: String) async throws -> URL {
         try Task.checkCancellation()
         guard let jid = XMPPJID(string: owner), jid.user != nil else { throw RoutingError.invalidOwner }

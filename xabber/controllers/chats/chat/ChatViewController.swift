@@ -2556,6 +2556,7 @@ class ChatViewController: MessagesViewController {
         
         var avatarUrl: String?
         var attributedAuthor: NSAttributedString? = nil
+        var linkPreviews: [ChatLinkPreview] = []
         var botKeyboards: [BotKeyboard] = []
         var botKeyboardReferencePrimaries: [String] = []
         var botKeyboardPreviewEnabled = false
@@ -2602,6 +2603,7 @@ class ChatViewController: MessagesViewController {
                 a.isUnresolvedLiveUnread == b.isUnresolvedLiveUnread &&
                 ChatViewController.Datasource.iconForMetadata(for: a.errorMetadata) == ChatViewController.Datasource.iconForMetadata(for: b.errorMetadata) &&
                 a.messageWarningText == b.messageWarningText &&
+                a.linkPreviews == b.linkPreviews &&
                 a.botKeyboards == b.botKeyboards &&
                 a.botKeyboardReferencePrimaries == b.botKeyboardReferencePrimaries &&
                 a.botKeyboardPreviewEnabled == b.botKeyboardPreviewEnabled &&

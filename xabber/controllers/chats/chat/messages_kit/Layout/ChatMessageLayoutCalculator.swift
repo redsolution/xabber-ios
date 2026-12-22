@@ -70,6 +70,11 @@ enum ChatMessageLayoutCalculator {
                 maxWidth: maxWidth
             ).margin(width: messageLabelInsets.horizontal, height: messageLabelInsets.vertical)
             let labelSize = inlineLabelSize(for: message, maxWidth: maxWidth)
+            let cards = message.linkPreviews.map {
+                ChatLinkPreviewLayout($0, width: maxWidth, category: UIContentSizeCategory(rawValue: context.contentSizeCategory))
+            }
+            let cardsSize = CGSize(width: cards.isEmpty ? 0 : maxWidth + messageLabelInsets.horizontal,
+                                   height: cards.reduce(0) { $0 + $1.height + ChatLinkPreviewLayout.spacing })
             let maxFilesWidth = max(labelSize.width, CommonMessageSizeCalculator.inlineFileViewWidth)
             let maxContactsWidth = max(labelSize.width, CommonMessageSizeCalculator.inlineContactViewWidth)
             let maxAudioWidth = max(labelSize.width, 320)
@@ -124,6 +129,7 @@ enum ChatMessageLayoutCalculator {
                 filesSize,
                 audioSize,
                 paddedLabelSize,
+                cardsSize,
                 warningSize
             ] + forwards.map {
                 $0.messageContainer.margin(width: 0, height: inlineContainerSizePadding.vertical)
@@ -134,8 +140,8 @@ enum ChatMessageLayoutCalculator {
                     messageContainerPadding.vertical + messageContainerMargin.vertical
             )
 
-            if warningSize != .zero {
-                container.height += timeMarkerSize.height
+            if warningSize != .zero || !cards.isEmpty {
+                container.height += timeMarkerSize.height + (cards.isEmpty ? 0 : 4)
             } else if container.height < (message.withAuthor ? 58 : 38) {
                 if container.width + timeMarkerSize.width >= maxWidth {
                     container.height += 20
@@ -216,6 +222,7 @@ enum ChatMessageLayoutCalculator {
             layout.locationsInlineViewSize = locationsSize
             layout.contactsInlineViewSize = contactsSize
             layout.filesInlineViewSize = filesSize
+            layout.linkPreviewLayouts = cards
             layout.textInlineViewSize = labelSize
             layout.warningInlineViewSize = warningSize
             layout.botKeyboardInlineViewSize = keyboardSize

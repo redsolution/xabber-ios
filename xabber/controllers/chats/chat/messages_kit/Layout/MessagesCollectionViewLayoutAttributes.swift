@@ -41,6 +41,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
     public var locationsInlineViewSize: CGSize = .zero
     public var contactsInlineViewSize: CGSize = .zero
     public var filesInlineViewSize: CGSize = .zero
+    var linkPreviewLayouts: [ChatLinkPreviewLayout] = []
     public var textInlineViewSize: CGSize = .zero
     public var warningInlineViewSize: CGSize = .zero
     public var botKeyboardInlineViewSize: CGSize = .zero
@@ -80,6 +81,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
         copy.locationsInlineViewSize = locationsInlineViewSize
         copy.contactsInlineViewSize = contactsInlineViewSize
         copy.filesInlineViewSize = filesInlineViewSize
+        copy.linkPreviewLayouts = linkPreviewLayouts
         copy.textInlineViewSize = textInlineViewSize
         copy.warningInlineViewSize = warningInlineViewSize
         copy.botKeyboardInlineViewSize = botKeyboardInlineViewSize
@@ -118,6 +120,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
             && attributes.locationsInlineViewSize == locationsInlineViewSize
             && attributes.contactsInlineViewSize == contactsInlineViewSize
             && attributes.filesInlineViewSize == filesInlineViewSize
+            && attributes.linkPreviewLayouts == linkPreviewLayouts
             && attributes.textInlineViewSize == textInlineViewSize
             && attributes.warningInlineViewSize == warningInlineViewSize
             && attributes.botKeyboardInlineViewSize == botKeyboardInlineViewSize
@@ -158,6 +161,7 @@ open class MessagesCollectionViewLayoutAttributes: UICollectionViewLayoutAttribu
         combine(locationsInlineViewSize, into: &hasher)
         combine(contactsInlineViewSize, into: &hasher)
         combine(filesInlineViewSize, into: &hasher)
+        hasher.combine(linkPreviewLayouts.count)
         combine(textInlineViewSize, into: &hasher)
         combine(warningInlineViewSize, into: &hasher)
         combine(botKeyboardInlineViewSize, into: &hasher)

@@ -96,6 +96,7 @@ protocol MessageType {
     var indicator: IndicatorType { get }
     var avatarUrl: String? { get }
     var attributedAuthor: NSAttributedString? { get }
+    var linkPreviews: [ChatLinkPreview] { get }
     var botKeyboardPreviewRows: [[String]] { get }
     var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] { get }
     
@@ -103,6 +104,7 @@ protocol MessageType {
 }
 
 extension MessageType {
+    var linkPreviews: [ChatLinkPreview] { [] }
     var botKeyboardPreviewRows: [[String]] { [] }
     var botKeyboardInlinePreviewRows: [[BotKeyboardInlinePreviewButton]] { [] }
     var reservesAvatarSpace: Bool {

@@ -286,6 +286,7 @@ class MessageReferenceStorageItem: Object {
         case voice = "voice"
         case sticker = "sticker"
         case forward = "forward"
+        case ogp = "ogp"
         case markup = "markup"
         case mention = "mention"
         case quote = "quote"

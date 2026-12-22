@@ -472,6 +472,45 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         return view
     }()
     
+    let linkPreviewContainer = UIView()
+    private var previewViews: [ChatLinkPreviewView] = []
+    private var previewLayouts: [ChatLinkPreviewLayout] = []
+
+    private func clearPreviews() {
+        for view in previewViews {
+            view.cancel()
+            view.removeFromSuperview()
+        }
+        previewViews.removeAll()
+    }
+
+    private func configurePreviews(_ message: MessageType, interactive: Bool) {
+        clearPreviews()
+        for card in message.linkPreviews {
+            let view = ChatLinkPreviewView(card: card, outgoing: message.isOutgoing,
+                                           owner: interactive ? message.owner : nil)
+            view.openLink = { [weak self] in
+                guard let delegate = self?.delegate, !delegate.isInSelection() else { return false }
+                delegate.didSelectURL(card.url, displayText: card.url.absoluteString)
+                return true
+            }
+            linkPreviewContainer.addSubview(view)
+            previewViews.append(view)
+            if isAvatarWorkEnabled { view.resume() }
+        }
+        positionPreviews()
+    }
+
+    private func positionPreviews() {
+        var y: CGFloat = 0
+        for (view, layout) in zip(previewViews, previewLayouts) {
+            y += ChatLinkPreviewLayout.spacing
+            view.frame = CGRect(x: 0, y: y, width: layout.width, height: layout.height)
+            view.apply(layout)
+            y += layout.height
+        }
+    }
+
     let labelContainer: UIView = {
         let view = UIView()
         
@@ -533,6 +572,12 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         layoutAudiosView(with: attributes)
         layoutFilesView(with: attributes)
         layoutLabelView(with: attributes)
+        previewLayouts = attributes.linkPreviewLayouts
+        linkPreviewContainer.frame = CGRect(
+            x: attributes.messageLabelInsets.left, y: labelContainer.frame.maxY,
+            width: previewLayouts.first?.width ?? 0,
+            height: previewLayouts.reduce(0) { $0 + $1.height + ChatLinkPreviewLayout.spacing })
+        positionPreviews()
         layoutWarningLabel(with: attributes)
         layoutBotKeyboardGrid(with: attributes)
         layoutTimeMarker(with: attributes)
@@ -858,7 +903,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             attributes.contactsInlineViewSize,
             attributes.audioInlineViewSize,
             attributes.filesInlineViewSize,
-            labelContainerSize
+            labelContainerSize,
+            linkPreviewContainer.frame.size
         ]
         let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
         warningLabel.frame = CGRect(
@@ -899,6 +945,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     public override func prepareForReuse() {
         
         super.prepareForReuse()
+        clearPreviews()
+        previewLayouts = []
+        linkPreviewContainer.frame = .zero
         
         avatarSubscription?.cancel()
         avatarSubscription = nil
@@ -934,6 +983,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         containerView.addSubview(filesView)
         
         containerView.addSubview(labelContainer)
+        containerView.addSubview(linkPreviewContainer)
         containerView.addSubview(warningLabel)
         backgroundContentView.addSubview(botKeyboardGrid)
         containerView.addSubview(timeMarker)
@@ -1022,6 +1072,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             avatarDeliveryToken = nil
             avatarNeedsResume = representedAvatarIdentity != nil
         }
+        previewViews.forEach { $0.cancel() }
         locationsView.cancelOffscreenWork()
         contactsView.cancelOffscreenWork()
         audiosView.cancelOffscreenWork()
@@ -1034,6 +1085,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if avatarNeedsResume, let identity = representedAvatarIdentity {
             startAvatarRequest(identity)
         }
+        previewViews.forEach { $0.resume() }
         locationsView.resumeOnscreenWork()
         contactsView.resumeOnscreenWork()
         audiosView.resumeOnscreenWork()
@@ -1096,6 +1148,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         configuresInteractiveContent: Bool,
         chatKind: DataStorageChatKind = .privateChat
     ) {
+        configurePreviews(message, interactive: configuresInteractiveContent)
         let previewButtons = message.botKeyboardInlinePreviewRows
         var handles: [String: BotKeyboardInlineHandle] = [:]
         let items: [[BotKeyboardGridView.Item]]
@@ -1314,6 +1367,12 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     override func cellContentView(canHandle touchPoint: CGPoint) -> Bool {
+        if !previewViews.isEmpty {
+            let point = messageContainerView.convert(touchPoint, to: linkPreviewContainer)
+            if let view = previewViews.first(where: { $0.frame.contains(point) }) {
+                return view.openLink?() ?? false
+            }
+        }
         if self.filesView.frame.contains(touchPoint) {
             let translatedPoint = touchPoint.translate(x: -self.filesView.frame.minX, y: -self.filesView.frame.minY)
             if self.filesView.handleTouch(at: translatedPoint, callback: { url in

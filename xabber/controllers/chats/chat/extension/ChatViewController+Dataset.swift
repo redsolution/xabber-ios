@@ -960,7 +960,7 @@ struct ChatMessageDisplaySnapshot {
         if let storedSticker {
             visibleReferences.append(ChatMessageReferenceSnapshot(storedSticker))
         } else if presentation.visibleBody.utf8.elementsEqual(item.body.utf8) {
-            visibleReferences.append(contentsOf: item.storedDisplayMarkup().map(ChatMessageReferenceSnapshot.init))
+            visibleReferences.append(contentsOf: item.storedDisplayMarkup(includePreviews: true).map(ChatMessageReferenceSnapshot.init))
         }
         let visibleForwards = presentation.visibleForwards.map { ChatMessageForwardSnapshot($0) }
         self.presentation = Presentation(
@@ -4219,6 +4219,7 @@ struct ChatMessageLayoutSignature: Equatable {
     let files: [String]
     let audios: [String]
     let forwards: [ForwardSignature]
+    let linkPreviews: [ChatLinkPreview]
     let botKeyboards: [BotKeyboard]
     let botKeyboardReferencePrimaries: [String]
     let botKeyboardPreviewEnabled: Bool
@@ -4266,6 +4267,7 @@ struct ChatMessageLayoutSignature: Equatable {
         self.files = message.files.map(\.primary)
         self.audios = message.audios.map(\.primary)
         self.forwards = message.forwards.map(ForwardSignature.init)
+        self.linkPreviews = message.linkPreviews
         self.botKeyboards = message.botKeyboards
         self.botKeyboardReferencePrimaries = message.botKeyboardReferencePrimaries
         self.botKeyboardPreviewEnabled = message.botKeyboardPreviewEnabled
@@ -9124,6 +9126,13 @@ extension ChatViewController {
                 indicator: indicator,
                 avatarUrl: withAvatar ? presentation.displayAvatarSource : nil,
                 attributedAuthor: attributedAuthor,
+                linkPreviews: ChatLinkPreview.cards(
+                    in: kind, references: presentation.visibleReferences,
+                    allowImages: PrivacyProxyMediaRouter.shared.canResolveImagesThroughProxy(owner: context.owner)
+                        && DataStorageMediaPolicy.automaticallyLoadPhotos(
+                            enabled: DataStoragePreferences.shared.photos(DataStorageChatKind(conversationType: context.conversationType)),
+                            outgoing: presentation.displayOutgoing, local: false)
+                ),
                 botKeyboards: botReferences.compactMap(\.botKeyboard),
                 botKeyboardReferencePrimaries: botReferences.map(\.primary),
                 botKeyboardPreviewEnabled: context.botInlineAllowed,
