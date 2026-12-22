@@ -169,17 +169,18 @@ enum ChatAttributedBodyFormatter {
             return (reference, range)
         }
         let scope = MessageMarkup.SourceScope(runs.map { ($0.1, $0.0.structure) })
-        let preparedReferences = runs.compactMap { reference, range -> (ChatAttributedBodyReference, NSRange)? in
+        var preparedReferences = runs.compactMap { reference, range -> (ChatAttributedBodyReference, NSRange)? in
             guard let fields = scope.permitted(reference.structure, in: range) else { return (reference, range) }
             guard !fields.isEmpty else { return nil }
             return (.markup(begin: range.location, end: NSMaxRange(range), styles: [], structure: fields), range)
         }
 
-        if fullRange.length > 0 {
+        ChatMarkdown.project(string, runs: &preparedReferences, attributes: attributes, mode: spoilerMode)
+        if string.length > 0 {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byWordWrapping
             paragraph.allowsDefaultTighteningForTruncation = true
-            string.addAttribute(.paragraphStyle, value: paragraph, range: fullRange)
+            string.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: string.length))
         }
 
         // Containers precede inline traits independently of the order of XML children.
@@ -213,7 +214,7 @@ enum ChatAttributedBodyFormatter {
 
         let hidden = ChatSpoilers.ranges(preparedReferences.compactMap { ref, range in
             ref.structure["spoiler"] == nil ? nil : range
-        }, in: body)
+        }, in: string.string)
         guard !hidden.isEmpty, spoilerMode != .editing else { return string }
         if spoilerMode == .timeline {
             for range in hidden {
@@ -456,7 +457,7 @@ enum ChatAttributedBodyFormatter {
         var block = false
         if let language = fields["pre"] {
             let code = source.substring(with: range)
-            block = !language.isEmpty || code.dropLast(code.last?.isNewline == true ? 1 : 0).contains(where: { $0.isNewline })
+            block = fields["fence"] != nil || !language.isEmpty || code.dropLast(code.last?.isNewline == true ? 1 : 0).contains(where: { $0.isNewline })
             text.addAttribute(codeRange, value: NSValue(range: range), range: range)
             text.addAttribute(.backgroundColor, value: UIColor.tertiarySystemFill, range: range)
             if block { text.addAttribute(codeBlock, value: language, range: range) }

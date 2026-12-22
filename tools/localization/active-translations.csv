@@ -395,6 +395,7 @@ chat__input__search_encrypted_messages,Search encrypted messages,Поиск за
 chat__input__search_non_encrypted_messages,Search non-encrypted messages,Поиск незашифрованных сообщений,Rechercher dans les messages non chiffrés,Buscar mensajes sin cifrar,البحث في الرسائل غير المشفّرة,搜索未加密消息
 chat__input__update_signature,Update signature,Обновить подпись,Mettre à jour la signature,Actualizar firma,تحديث التوقيع,更新签名
 chat__link_mismatch_warning,"The link text looks like an address (%1$@), but the link opens a different site (%2$@).","Текст ссылки выглядит как адрес (%1$@), но ссылка открывает другой сайт (%2$@).","Le texte du lien ressemble à une adresse (%1$@), mais le lien ouvre un autre site (%2$@).","El texto del enlace parece una dirección (%1$@), pero el enlace abre un sitio distinto (%2$@).",يبدو نص الرابط كعنوان (%1$@)، لكن الرابط يفتح موقعًا مختلفًا (%2$@).,链接文本看似地址（%1$@），但链接实际打开的是另一个网站（%2$@）。
+chat__message_action__copy_markdown,Copy Markdown,Копировать Markdown,Copier le Markdown,Copiar Markdown,نسخ Markdown,复制 Markdown
 chat__message_action__manage_cloud_storage,Manage Cloud Storage,Управление Cloud Storage,Gérer Cloud Storage,Gestionar Cloud Storage,إدارة Cloud Storage,管理 Cloud Storage
 chat__message_action__message_sending_error,Message sending error,Ошибка отправки сообщения,Erreur d’envoi du message,Error al enviar el mensaje,خطأ في إرسال الرسالة,消息发送失败
 chat__message_action__resend,Resend,Переотправить,Renvoyer,Reenviar,إعادة الإرسال,重新发送
