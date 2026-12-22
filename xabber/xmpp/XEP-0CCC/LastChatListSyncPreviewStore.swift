@@ -26,6 +26,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
     let conversationPrimary: String
     let lastMessageID: String
     let text: String
+    let formatting: ChatListFormatting?
     let isSystemMessage: Bool
     let isAttachment: Bool
     let groupchatNickname: String?
@@ -37,6 +38,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
         conversationPrimary: String,
         lastMessageID: String,
         text: String,
+        formatting: ChatListFormatting? = nil,
         isSystemMessage: Bool = false,
         isAttachment: Bool = false,
         groupchatNickname: String? = nil,
@@ -47,6 +49,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
         self.conversationPrimary = conversationPrimary
         self.lastMessageID = lastMessageID
         self.text = text
+        self.formatting = formatting
         self.isSystemMessage = isSystemMessage
         self.isAttachment = isAttachment
         self.groupchatNickname = groupchatNickname
@@ -95,24 +98,6 @@ enum LastChatAttachmentPreviewFormatter {
             let count = attachmentKinds.filter { $0 == kind }.count
             return count > 0 ? localizedText(kind: kind, count: count) : nil
         }.joined(separator: ", ")
-    }
-
-    static func normalizedCaption(
-        _ body: String?,
-        fallbackURIs: Set<String>
-    ) -> String? {
-        guard let body else { return nil }
-        let normalizedFallbacks = Set(fallbackURIs.compactMap { value -> String? in
-            let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.isNotEmpty ? value : nil
-        })
-        let remainingLines = body.components(separatedBy: .newlines).filter { line in
-            let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.isNotEmpty && !normalizedFallbacks.contains(value)
-        }
-        let caption = remainingLines.joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return caption.isNotEmpty ? caption : nil
     }
 
     private static func localizedText(
@@ -585,19 +570,12 @@ enum LastChatListSyncPreviewParser {
         let wireBody = SCEReceivePolicy.children(
             of: messageElement, named: "body", xmlns: "jabber:client"
         ).first?.stringValue
-        let bodyWithoutReferenceFallbacks = wireBody.map {
-            PushNotificationArchiveParser.spoilerPreview(body: $0, references: referenceElements) ??
-            $0.xmlEscaping(reverse: false).excludeFromBody(
-                referenceElements,
-                groupchat: nil
-            )
+        let caption = wireBody.flatMap { raw in
+            let display = chatListDisplayBody(raw, references: referenceElements)
+            return ChatListFormatting.caption(display.text, references: isSystemMessage ? [] : display.runs,
+                                              fallbackURIs: fallbackURIs)
         }
-        let body = normalizedText(
-            LastChatAttachmentPreviewFormatter.normalizedCaption(
-                bodyWithoutReferenceFallbacks,
-                fallbackURIs: fallbackURIs
-            )
-        )
+        let body = normalizedText(caption?.text)
         let text: String
         if let body {
             text = body
@@ -649,6 +627,7 @@ enum LastChatListSyncPreviewParser {
             conversationPrimary: conversationPrimary,
             lastMessageID: lastMessageID,
             text: text,
+            formatting: caption?.formatting?.clipped(to: text),
             isSystemMessage: isSystemMessage,
             isAttachment: hasAttachment,
             groupchatNickname: groupAuthor?.nickname,

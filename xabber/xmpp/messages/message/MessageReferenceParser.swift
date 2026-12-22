@@ -1148,6 +1148,48 @@ func getReferenceType(_ ref: DDXMLElement) -> String? {
     return nil
 }
 
+/// Resolve list-only decorations using the same admitted wire ranges and prefix
+/// transformations as parseReferences, without materializing a message or attachments.
+func chatListDisplayBody(_ body: String, references: [DDXMLElement]) -> (text: String, runs: [ChatAttributedBodyReference]) {
+    guard !references.isEmpty else { return (body, []) }
+    let escaped = body.xmlEscaping(reverse: false)
+    let admissions = admittedMessageReferences(references, in: escaped)
+    let displayed = displayBody(from: escaped, admissions: admissions)
+    var safe = displayed
+    if let masked = PushNotificationArchiveParser.spoilerPreview(body: body, references: references) {
+        // Ambiguous or mutable ranges produce a localized placeholder. Never derive text from it.
+        guard masked.contains("█"), masked.utf16.count == body.utf16.count else { return (masked, []) }
+        safe = masked
+        if displayed != body {
+            // Remove legacy prefixes only when the parser made this exact transformation.
+            func stripMarkers(_ value: String) -> String {
+                value.replacingOccurrences(of: "(?m)^> ?", with: "", options: .regularExpression)
+            }
+            guard stripMarkers(body) == displayed else { return (masked, []) }
+            safe = stripMarkers(masked)
+            guard safe.utf16.count == displayed.utf16.count else { return (masked, []) }
+        }
+    }
+    var offsets: [Int: Int] = [:]
+    func offset(_ index: Int) -> Int {
+        if let cached = offsets[index] { return cached }
+        let value = displayBody(from: escaped, admissions: admissions, through: index).utf16.count
+        offsets[index] = value
+        return value
+    }
+    let runs = admissions.compactMap { item -> ChatAttributedBodyReference? in
+        guard item.decorationRange != nil, let range = item.range else { return nil }
+        let quote = item.kind == "quote"
+        let styles = item.permittedFields == nil ? ["bold", "italic"].filter {
+            referenceChild(item.reference, named: $0, xmlns: markupXMLNS)?.childCount == 0
+        } : []
+        guard quote || !styles.isEmpty else { return nil }
+        return .markup(begin: offset(range.begin), end: offset(range.end), styles: styles,
+                       structure: quote ? ["quote": "1"] : [:])
+    }
+    return (safe, runs)
+}
+
 func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner: String, echo: Bool = false, forwardDepth: Int = 0, sourceDate: Date? = nil) -> [MessageReferenceStorageItem] {
     var out: [MessageReferenceStorageItem] = []
     let escapingBody = referenceMessageBody(message).xmlEscaping(reverse: false)

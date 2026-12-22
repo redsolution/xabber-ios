@@ -64,6 +64,7 @@ extension LastChatsViewController: UITableViewDataSource {
             username: item.username,
             attributedUsername: item.attributedUsername,
             message: item.message,
+            formatting: item.formatting,
             date: item.date,
             deliveryState: item.state,
             isMute: item.isMute,

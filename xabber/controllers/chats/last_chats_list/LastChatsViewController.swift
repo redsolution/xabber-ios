@@ -1277,6 +1277,7 @@ enum LastChatMessagePreviewPolicy {
         let text: String
         let isItalic: Bool
         var stickerThumbnail: Data? = nil
+        var formatting: ChatListFormatting? = nil
     }
 
     /// A persisted freshness hint cannot replace content that is already
@@ -1303,7 +1304,8 @@ enum LastChatMessagePreviewPolicy {
                 return Preview(
                     text: synchronizedProjection.text,
                     isItalic: synchronizedProjection.isSystemMessage,
-                    stickerThumbnail: synchronizedProjection.stickerThumbnail
+                    stickerThumbnail: synchronizedProjection.stickerThumbnail,
+                    formatting: synchronizedProjection.formatting
                 )
             }
             return Preview(text: blankMessageText, isItalic: false)
@@ -1337,11 +1339,12 @@ enum LastChatMessagePreviewPolicy {
             nonEmptyContactText(reference.url) ??
                 nonEmptyContactText(reference.metadata?["uri"])
         })
-        if let caption = LastChatAttachmentPreviewFormatter.normalizedCaption(
-            message.previewBody,
-            fallbackURIs: fallbackURIs
-        ) {
-            return Preview(text: caption, isItalic: false)
+        let runs = visibleReferences.compactMap { ref -> ChatAttributedBodyReference? in
+            guard message.displayAs != .system, ref.kind == .markup || ref.kind == .quote else { return nil }
+            return ChatAttributedBodyReference(storageReference: ref, mentionColor: nil)
+        }
+        if let caption = ChatListFormatting.caption(message.previewBody, references: runs, fallbackURIs: fallbackURIs) {
+            return Preview(text: caption.text, isItalic: false, formatting: caption.formatting)
         }
 
         let attachmentKinds = visibleReferences.compactMap { reference in
@@ -1690,6 +1693,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         let username: String
         let attributedUsername: NSAttributedString?
         let message: String
+        var formatting: ChatListFormatting? = nil
         let date: Date?
         let state: MessageStorageItem.MessageSendingState?
         let isMute: Bool
@@ -1727,6 +1731,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     && a.username == b.username
                     && attributedStringsEqual(a.attributedUsername, b.attributedUsername)
                     && a.message == b.message
+                    && a.formatting == b.formatting
                     && a.date == b.date
                     && a.state == b.state
                     && a.isMute == b.isMute
@@ -4156,6 +4161,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
         h.combine(resource?.primary); h.combine(resource?.status_); h.combine(resource?.statusExt)
         h.combine(projection?.text); h.combine(projection?.isAttachment)
         h.combine(projection?.stickerThumbnail)
+        h.combine(projection?.formatting)
         h.combine(projection?.isSystemMessage); h.combine(projection?.groupchatNickname)
         h.combine(projection?.groupchatAuthorColorKey)
         devices.forEach { h.combine($0.primary); h.combine($0.state_); h.combine($0.isTrustedByCertificate) }
@@ -4711,7 +4717,8 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                 self.syncLatencyWorkCounter.record(.rowBuild)
                 let date = item.messageDate == Date(timeIntervalSince1970: 0) ? nil : item.messageDate
                 
-                var message: String
+                var formatting: ChatListFormatting?
+                var message = "" { didSet { formatting = nil } }
                 var isAttachmentPreviewItalic: Bool = false
                 var stickerThumbnail: Data?
                 
@@ -4722,6 +4729,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                         blankMessageText: blankMessageText
                     )
                     message = preview.text
+                    formatting = preview.formatting
                     isAttachmentPreviewItalic = preview.isItalic
                     stickerThumbnail = preview.stickerThumbnail
                     if presentationLastMessage?.isDeleted == true {
@@ -4909,6 +4917,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     username: username,
                     attributedUsername: attributedUsername,
                     message: message,
+                    formatting: formatting,
                     date: date,
                     state: messageState,
                     isMute: item.isMuted,

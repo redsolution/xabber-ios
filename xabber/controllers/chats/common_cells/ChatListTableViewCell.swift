@@ -423,6 +423,7 @@ class ChatListTableViewCell: UITableViewCell {
                                 username: String,
                                 attributedUsername: NSAttributedString?,
                                 message: String,
+                                formatting: ChatListFormatting? = nil,
                                 date: Date?,
                                 deliveryState: MessageStorageItem.MessageSendingState?,
                                 isMute: Bool,
@@ -495,7 +496,8 @@ class ChatListTableViewCell: UITableViewCell {
         }
         
         messageLabel.layoutFor(
-            JidManager.shared.prepareJid(jid: message),
+            message,
+            formatting: formatting,
             isDraft: isDraft,
             groupchatNickname: groupchatNickname,
             color: nil,
@@ -848,7 +850,7 @@ class ChatListTableViewCell: UITableViewCell {
 
 fileprivate extension UILabel {
 
-    func layoutFor(_ text: String, isDraft: Bool, groupchatNickname: String?, color: UIColor?, isSystem: Bool) {
+    func layoutFor(_ text: String, formatting: ChatListFormatting?, isDraft: Bool, groupchatNickname: String?, color: UIColor?, isSystem: Bool) {
         if #available(iOS 13.0, *) {
             self.textColor = .secondaryLabel
         } else {
@@ -883,6 +885,28 @@ fileprivate extension UILabel {
             textString.addAttribute(.foregroundColor, value: color, range: fullRange)
         }
         
+        if !isDraft, !isSystem, let formatting {
+            formatting.apply(to: textString, font: font, tint: tintColor)
+        }
         self.attributedText = textString
+    }
+}
+
+private extension ChatListFormatting {
+    func apply(to text: NSMutableAttributedString, font: UIFont, tint: UIColor) {
+        let bounds = 0..<text.length
+        if isQuote { text.addAttribute(.foregroundColor, value: tint, range: NSRange(bounds)) }
+        func applyFont(_ traits: UIFontDescriptor.SymbolicTraits, to indices: IndexSet) {
+            let combined = font.fontDescriptor.symbolicTraits.union(traits)
+            guard !indices.isEmpty, let descriptor = font.fontDescriptor.withSymbolicTraits(combined) else { return }
+            let styled = UIFont(descriptor: descriptor, size: 0)
+            for range in indices.rangeView(of: bounds) {
+                text.addAttribute(.font, value: styled, range: NSRange(range))
+            }
+        }
+        let slanted = isQuote ? IndexSet(integersIn: bounds) : italic
+        applyFont(.traitBold, to: bold.subtracting(slanted))
+        applyFont(.traitItalic, to: slanted.subtracting(bold))
+        applyFont([.traitBold, .traitItalic], to: bold.intersection(slanted))
     }
 }
