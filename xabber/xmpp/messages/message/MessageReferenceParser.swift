@@ -107,6 +107,196 @@ enum GroupSystemMessageSource: Equatable {
     case mam
 }
 
+enum MessageReferenceDialect {
+    case native
+    case web
+}
+
+/// Boundaries in plain scalars, the native escaped scalar form, and Web escaped UTF-16.
+struct MessageBodyCoordinates {
+    let scalars: [Unicode.Scalar]
+    private let native: [Int]
+    private let web: [Int]
+    private let utf16: [Int]
+
+    init(_ string: String) {
+        scalars = Array(string.unicodeScalars)
+        var native = [0], web = [0]
+        var scalarOffset = 0, utf16Offset = 0
+        for scalar in scalars {
+            let width: Int
+            switch scalar {
+            case "&": width = 5
+            case "<", ">": width = 4
+            case "\"", "'": width = 6
+            default: width = 1
+            }
+            scalarOffset += width
+            utf16Offset += width + (scalar.value > 0xFFFF ? 1 : 0)
+            native.append(scalarOffset)
+            web.append(utf16Offset)
+        }
+        self.native = native
+        self.web = web
+        self.utf16 = native.indices.map { $0 + web[$0] - native[$0] }
+    }
+
+    /// A matching file fallback is stronger evidence than the sending resource, especially
+    /// after a scheduled packet has already been converted to native offsets.
+    func dialect(for references: [DDXMLElement]) -> MessageReferenceDialect? {
+        var nativeMatches = 0, webMatches = 0
+        for ref in references where ref.attributeStringValue(forName: "type") == "mutable" {
+            guard let file = referenceChild(ref, named: "file-sharing", xmlns: "https://xabber.com/protocol/files"),
+                  let uri = fileSharingPayload(file)?.uri else { continue }
+            for dialect in [MessageReferenceDialect.native, .web] {
+                guard let range = range(of: ref, as: dialect), text(in: range) == uri else { continue }
+                if dialect == .native { nativeMatches += 1 } else { webMatches += 1 }
+            }
+        }
+        if nativeMatches != webMatches { return nativeMatches > webMatches ? .native : .web }
+        // This is a presentation hint, never a source of identity or permissions.
+        guard let parent = references.first?.parent as? DDXMLElement,
+              let from = parent.attributeStringValue(forName: "from"),
+              let resource = XMPPJID(string: from)?.resource,
+              resource.hasPrefix("xabber-web."), resource.utf8.count == 27,
+              resource.suffix(16).allSatisfy({ $0.isHexDigit }) else { return nil }
+        return .web
+    }
+
+    func displayRange(_ range: Range<Int>) -> Range<Int> {
+        utf16[range.lowerBound]..<utf16[range.upperBound]
+    }
+
+    func scalars(forDisplay range: Range<Int>) -> Range<Int>? {
+        guard let start = Self.find(range.lowerBound, in: utf16),
+              let end = Self.find(range.upperBound, in: utf16) else { return nil }
+        return start..<end
+    }
+
+    func range(of reference: DDXMLElement, as dialect: MessageReferenceDialect) -> Range<Int>? {
+        let offsets = dialect == .native ? native : web
+        guard let begin = reference.attributeStringValue(forName: "begin").flatMap(Int.init),
+              let end = reference.attributeStringValue(forName: "end").flatMap(Int.init),
+              let lower = Self.find(begin, in: offsets), let upper = Self.find(end, in: offsets),
+              lower <= upper else { return nil }
+        return lower..<upper
+    }
+
+    func wire(_ range: Range<Int>, as dialect: MessageReferenceDialect) -> Range<Int> {
+        let offsets = dialect == .native ? native : web
+        return offsets[range.lowerBound]..<offsets[range.upperBound]
+    }
+
+    func text(in range: Range<Int>) -> String {
+        String(String.UnicodeScalarView(scalars[range]))
+    }
+
+    private static func find(_ value: Int, in offsets: [Int]) -> Int? {
+        var lower = 0, upper = offsets.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if offsets[middle] < value { lower = middle + 1 } else { upper = middle }
+        }
+        return lower < offsets.count && offsets[lower] == value ? lower : nil
+    }
+}
+
+struct MessageTextEdit {
+    private struct Change {
+        let old: Range<Int>
+        let new: Range<Int>
+    }
+
+    let old: [Unicode.Scalar]
+    let new: [Unicode.Scalar]
+    let prefix: Int
+    let suffix: Int
+    private let changes: [Change]
+
+    init(old: String, new: String) {
+        self.old = Array(old.unicodeScalars)
+        self.new = Array(new.unicodeScalars)
+        prefix = zip(self.old, self.new).prefix { $0 == $1 }.count
+        suffix = zip(self.old.dropFirst(prefix).reversed(), self.new.dropFirst(prefix).reversed())
+            .prefix { $0 == $1 }.count
+        changes = Self.changedSpans(
+            self.old[prefix..<(self.old.count - suffix)],
+            self.new[prefix..<(self.new.count - suffix)]
+        )
+    }
+
+    func map(_ range: Range<Int>, exact: Bool) -> Range<Int>? {
+        guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= old.count else { return nil }
+        if range.upperBound <= prefix { return range }
+        let delta = new.count - old.count
+        if range.lowerBound >= old.count - suffix {
+            return (range.lowerBound + delta)..<(range.upperBound + delta)
+        }
+        let begin = mappedBoundary(range.lowerBound, isEnd: false)
+        let end = mappedBoundary(range.upperBound, isEnd: true)
+        guard begin < end else { return nil }
+        let mapped = begin..<end
+        // A changed link or mention label may no longer identify the original target.
+        return !exact || old[range].elementsEqual(new[mapped]) ? mapped : nil
+    }
+
+    private func mappedBoundary(_ index: Int, isEnd: Bool) -> Int {
+        var displacement = 0
+        for change in changes {
+            if index < change.old.lowerBound { break }
+            if index <= change.old.upperBound {
+                if change.old.isEmpty {
+                    return isEnd ? change.new.lowerBound : change.new.upperBound
+                }
+                let distance = (index - change.old.lowerBound) * change.new.count / change.old.count
+                return change.new.lowerBound + distance
+            }
+            displacement = change.new.upperBound - change.old.upperBound
+        }
+        return index + displacement
+    }
+
+    private static func changedSpans(
+        _ old: ArraySlice<Unicode.Scalar>,
+        _ new: ArraySlice<Unicode.Scalar>
+    ) -> [Change] {
+        guard !old.isEmpty || !new.isEmpty else { return [] }
+        // Typical edits diff only the interior after equal prefix/suffix.
+        // Bound work when a very large body is replaced in one edit.
+        guard old.count <= 2048, new.count <= 2048 else {
+            return [Change(old: old.startIndex..<old.endIndex, new: new.startIndex..<new.endIndex)]
+        }
+        let diff = new.difference(from: old)
+        func offset(_ change: CollectionDifference<Unicode.Scalar>.Change) -> Int {
+            switch change {
+            case .insert(let offset, _, _), .remove(let offset, _, _): return offset
+            }
+        }
+        let removed = Set(diff.removals.map(offset)), inserted = Set(diff.insertions.map(offset))
+        var x = 0, y = 0, startX = 0, startY = 0
+        var changes: [Change] = []
+        func recordGap() {
+            if x != startX || y != startY {
+                changes.append(Change(old: (old.startIndex + startX)..<(old.startIndex + x),
+                                      new: (new.startIndex + startY)..<(new.startIndex + y)))
+            }
+        }
+        while x < old.count && y < new.count {
+            if removed.contains(x) { x += 1; continue }
+            if inserted.contains(y) { y += 1; continue }
+            recordGap()
+            x += 1
+            y += 1
+            startX = x
+            startY = y
+        }
+        x = old.count
+        y = new.count
+        recordGap()
+        return changes
+    }
+}
+
 private struct MessageReferenceWireRange: Equatable {
     let begin: Int
     let end: Int
@@ -544,6 +734,9 @@ private func admittedMessageReferences(
 ) -> [MessageReferenceAdmission] {
     var admitted: [MessageReferenceAdmission] = []
     var transformedRanges: [MessageReferenceWireRange] = []
+    let coordinates = !references.isEmpty && escapedBody.utf16.count != escapedBody.unicodeScalars.count
+        ? MessageBodyCoordinates(escapedBody.xmlEscaping(reverse: true)) : nil
+    let dialect = coordinates?.dialect(for: references)
     for (index, reference) in references.enumerated() {
         guard SCEReceivePolicy.matches(reference, name: "reference", namespace: referencesXMLNS) else {
             continue
@@ -553,7 +746,27 @@ private func admittedMessageReferences(
         guard kind != nil || anonymous else { continue }
         if kind == "forward", forwardDepth >= inlineForwardMaximumDepth { continue }
 
-        let range = messageReferenceWireRange(reference, in: escapedBody)
+        var range = messageReferenceWireRange(reference, in: escapedBody)
+        if let coordinates, referenceHasAnyWireRangeAttribute(reference),
+           dialect == .web || ["markup", "mention", "quote"].contains(kind ?? "") {
+            let native = coordinates.range(of: reference, as: .native)
+            let alternative = coordinates.range(of: reference, as: .web)
+            if dialect == nil, let native, let alternative, native != alternative,
+               referenceChild(reference, named: "link", xmlns: markupXMLNS) != nil,
+               kind == "markup" {
+                // Both labels are possible. Do not silently attach a URL to the wrong one.
+                continue
+            }
+            let selected: Range<Int>?
+            switch dialect {
+            case .web: selected = alternative
+            case .native: selected = native
+            case nil: selected = native ?? alternative
+            }
+            guard let selected else { continue }
+            let wire = coordinates.wire(selected, as: .native)
+            range = MessageReferenceWireRange(begin: wire.lowerBound, end: wire.upperBound)
+        }
         if kind == "sticker" {
             // Sticker decoration selects the image itself. Web versions emit
             // UTF-16 bounds or a 0..0 placeholder for the emoji fallback.
@@ -665,7 +878,13 @@ private func displayBody(
         if admission.removesBody {
             body.removeSubrange(range)
         } else {
-            body = body.replacingOccurrences(of: "&gt;", with: "", options: [], range: range)
+            // Only a line prefix belongs to the quote. Preserve comparisons and nested markers.
+            let beginsLine = range.lowerBound == body.startIndex || body.unicodeScalars[
+                body.unicodeScalars.index(before: range.lowerBound)] == "\n"
+            let fragment = String(body[range])
+            let stripped = fragment.replacingOccurrences(
+                of: beginsLine ? "(?m)^&gt; ?" : "(?<=\\n)&gt; ?", with: "", options: .regularExpression)
+            body.replaceSubrange(range, with: stripped)
         }
     }
     return body.xmlEscaping(reverse: true)
@@ -1028,7 +1247,15 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
                     metadata["uri"] = uri
                     reference.url = uri
                 }
-                if styles.isNotEmpty {
+                // Keep inert markup leaves even when this version has no renderer for them.
+                let extra = directElementChildren(of: ref).filter { child in
+                    guard let name = child.localName, !["bold", "italic", "underline", "strike", "link", "mention", "quote"].contains(name),
+                          SCEReceivePolicy.matches(child, name: name, namespace: markupXMLNS),
+                          child.childCount == 0 else { return false }
+                    return true
+                }.map { $0.xmlString }
+                if !extra.isEmpty { metadata["markupLeaves"] = extra }
+                if styles.isNotEmpty || !extra.isEmpty {
                     metadata["styles"] = styles
                 } else {
                     return nil

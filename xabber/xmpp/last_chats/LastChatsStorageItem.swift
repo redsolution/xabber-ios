@@ -101,6 +101,7 @@ class LastChatsStorageItem: Object {
     @objc dynamic var isBlocked: Bool = false // TODO: make deprecated
     
     @objc dynamic var draftMessage: String? = nil
+    @objc dynamic var draftFormatting: Data? = nil
     
     @objc dynamic var isPrereaded: Bool = false
     

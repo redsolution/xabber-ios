@@ -1918,7 +1918,7 @@ class MessageStorageItem: Object {
         self.references.removeAll()
         self.references.append(objectsIn: parsedReferences)
         self.groupMentionIntent = GroupMessageMentionsCodec.decode(from: messageContainer)
-        self.body = normalizedIncomingTextBody(from: messageContainer)
+        self.body = normalizedIncomingTextBody(from: messageContainer, alignReferences: true)
         self.legacyBody = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: "jabber:client").first?.stringValue ?? ""
         if messageContainer.from == nil {
             messageContainer.addAttribute(withName: "from", stringValue: outgoing ? owner : opponent)
@@ -1949,7 +1949,7 @@ class MessageStorageItem: Object {
         self.botKeyboardCallbackSourceID = Self.botCallbackSourceID(messageContainer)
         self.botKeyboardRevision = self.references.contains(where: { $0.botKeyboard != nil }) ? 1 : 0
         self.groupMentionIntent = GroupMessageMentionsCodec.decode(from: messageContainer)
-        self.body = normalizedIncomingTextBody(from: content)
+        self.body = normalizedIncomingTextBody(from: content, alignReferences: true)
         if messageContainer.from == nil {
             messageContainer.addAttribute(withName: "from", stringValue: outgoing ? owner : opponent)
         }
@@ -2591,7 +2591,7 @@ class MessageStorageItem: Object {
         chat.lastVisibleMessageDate = nil
     }
 
-    internal func normalizedIncomingTextBody(from messageContainer: XMPPMessage) -> String {
+    internal func normalizedIncomingTextBody(from messageContainer: XMPPMessage, alignReferences: Bool = false) -> String {
         let strippedBody = SCEReceivePolicy.children(of: messageContainer, named: "body", xmlns: "jabber:client")
             .first?.stringValue?.xmlEscaping(reverse: false)
             .excludeFromBody(
@@ -2600,8 +2600,20 @@ class MessageStorageItem: Object {
                 groupchat: nil
             ) ?? ""
 
+        func aligned(_ body: String, removedPrefix: Int) -> String {
+            if alignReferences {
+                let length = body.utf16.count
+                for ref in references where [.markup, .mention, .quote].contains(ref.kind) {
+                    ref.begin = min(length, max(0, ref.begin - removedPrefix))
+                    ref.end = min(length, max(0, ref.end - removedPrefix))
+                }
+            }
+            return body
+        }
         guard conversationTypeByMessage(messageContainer) == .group else {
-            return strippedBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = strippedBody.trimmingCharacters(in: .whitespacesAndNewlines)
+            let leading = strippedBody.unicodeScalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) }
+            return aligned(text, removedPrefix: leading.reduce(0) { $0 + $1.utf16.count })
         }
 
         guard let authorName = resolvedGroupchatAuthorDisplayName(
@@ -2616,7 +2628,7 @@ class MessageStorageItem: Object {
             return strippedBody
         }
 
-        return String(strippedBody.dropFirst(prefix.count))
+        return aligned(String(strippedBody.dropFirst(prefix.count)), removedPrefix: prefix.utf16.count)
     }
 
     public final func save(commitTransaction: Bool, silentNotifications: Bool = false) -> Bool {
@@ -2902,6 +2914,11 @@ class MessageStorageItem: Object {
                     // the ordinary outgoing reference serializer.
                     return
                 case .markup:
+                    for xml in reference.metadata?["markupLeaves"] as? [String] ?? [] {
+                        guard let child = try? DDXMLElement(xmlString: xml), child.childCount == 0,
+                              child.uri == "https://xabber.com/protocol/markup" else { continue }
+                        referenceElement.addChild(child)
+                    }
                     for style in reference.metadata?["styles"] as? [String] ?? [] {
                         if ["bold", "underline", "strike", "italic"].contains(style) {
                             referenceElement.addChild(DDXMLElement(name: style, xmlns: "https://xabber.com/protocol/markup"))

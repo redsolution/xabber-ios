@@ -348,7 +348,11 @@ extension ChatViewController {
             .objects(LastChatsStorageItem.self)
             .filter("jid == %@ AND owner == %@ AND conversationType_ == %@", self.jid, self.owner, self.conversationType.rawValue)
         if let chat = lastChatsObservedCollection.first {
-            self.xabberInputView.setComposerText(chat.draftMessage)
+            if let body = chat.draftMessage, let draft = ComposerDecorationDraft.decode(chat.draftFormatting, body: body) {
+                self.xabberInputView.setComposerBody(body, references: draft.projected(onto: body))
+            } else {
+                self.xabberInputView.setComposerText(chat.draftMessage)
+            }
             self.xabberInputView.textViewDidChange(force: true)
 
             self.updateContentByLastChatInstance(chat)

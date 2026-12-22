@@ -8793,6 +8793,8 @@ class ChatViewController: MessagesViewController {
             return
         }
         self.didRunNavigationDisappearanceCleanup = true
+        // Capture pending edits before observation and the input view are torn down.
+        self.persistComposerDraft()
         self.didScheduleNavigationDisappearanceCleanup = false
         self.didCancelNavigationDisappearanceTransition = false
         self.flushPendingScrollWork()

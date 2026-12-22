@@ -3,6 +3,9 @@ import XMPPFramework
 
 /// A projection of a scheduled packet onto the existing native message presentation.
 struct ScheduledMessageContent {
+    private typealias Coordinates = MessageBodyCoordinates
+    private typealias Dialect = MessageReferenceDialect
+    private typealias EditableText = MessageTextEdit
     struct Attachment {
         let id: Int
         let reference: MessageReferenceStorageItem
@@ -277,66 +280,6 @@ struct ScheduledMessageContent {
         mapped.append((reference, begin..<(begin + fallback.unicodeScalars.count)))
     }
 
-    private enum Dialect {
-        case native
-        case web
-    }
-
-    /// Boundaries in plain scalars, the native escaped scalar form, and Web escaped UTF-16.
-    private struct Coordinates {
-        let scalars: [Unicode.Scalar]
-        private let native: [Int]
-        private let web: [Int]
-
-        init(_ string: String) {
-            scalars = Array(string.unicodeScalars)
-            var native = [0], web = [0]
-            var scalarOffset = 0, utf16Offset = 0
-            for scalar in scalars {
-                let width: Int
-                switch scalar {
-                case "&": width = 5
-                case "<", ">": width = 4
-                case "\"", "'": width = 6
-                default: width = 1
-                }
-                scalarOffset += width
-                utf16Offset += width + (scalar.value > 0xFFFF ? 1 : 0)
-                native.append(scalarOffset)
-                web.append(utf16Offset)
-            }
-            self.native = native
-            self.web = web
-        }
-
-        func range(of reference: DDXMLElement, as dialect: Dialect) -> Range<Int>? {
-            let offsets = dialect == .native ? native : web
-            guard let begin = reference.attributeStringValue(forName: "begin").flatMap(Int.init),
-                  let end = reference.attributeStringValue(forName: "end").flatMap(Int.init),
-                  let lower = Self.find(begin, in: offsets), let upper = Self.find(end, in: offsets),
-                  lower <= upper else { return nil }
-            return lower..<upper
-        }
-
-        func wire(_ range: Range<Int>, as dialect: Dialect) -> Range<Int> {
-            let offsets = dialect == .native ? native : web
-            return offsets[range.lowerBound]..<offsets[range.upperBound]
-        }
-
-        func text(in range: Range<Int>) -> String {
-            String(String.UnicodeScalarView(scalars[range]))
-        }
-
-        private static func find(_ value: Int, in offsets: [Int]) -> Int? {
-            var lower = 0, upper = offsets.count
-            while lower < upper {
-                let middle = lower + (upper - lower) / 2
-                if offsets[middle] < value { lower = middle + 1 } else { upper = middle }
-            }
-            return lower < offsets.count && offsets[lower] == value ? lower : nil
-        }
-    }
-
     private struct File {
         let index: Int
         let reference: DDXMLElement
@@ -460,7 +403,10 @@ struct ScheduledMessageContent {
                 if removesText(reference) {
                     for index in range { removed[index] = true }
                 } else if getReferenceType(reference) == "quote" {
-                    for index in range where scalars[index] == ">" { removed[index] = true }
+                    for index in range where scalars[index] == ">" && (index == 0 || scalars[index - 1] == "\n") {
+                        removed[index] = true
+                        if index + 1 < range.upperBound, scalars[index + 1] == " " { removed[index + 1] = true }
+                    }
                 }
             }
             var visible: [Unicode.Scalar] = [], offsets = [0]
@@ -481,111 +427,6 @@ struct ScheduledMessageContent {
 
         func visibleOffset(_ raw: Int) -> Int {
             max(firstVisible, min(lastVisible, rawToVisible[raw])) - firstVisible
-        }
-    }
-
-    private struct EditableText {
-        private struct Change {
-            let old: Range<Int>
-            let new: Range<Int>
-        }
-
-        let old: [Unicode.Scalar]
-        let new: [Unicode.Scalar]
-        let edited: String
-        let prefix: Int
-        let suffix: Int
-        private let changes: [Change]
-
-        init(old: String, new: String) {
-            self.old = Array(old.unicodeScalars)
-            self.new = Array(new.unicodeScalars)
-            self.edited = new
-            prefix = zip(self.old, self.new).prefix { $0 == $1 }.count
-            suffix = zip(self.old.dropFirst(prefix).reversed(), self.new.dropFirst(prefix).reversed())
-                .prefix { $0 == $1 }.count
-            changes = Self.changedSpans(
-                self.old[prefix..<(self.old.count - suffix)],
-                self.new[prefix..<(self.new.count - suffix)]
-            )
-        }
-
-        func map(_ range: Range<Int>, exact: Bool) -> Range<Int>? {
-            guard !range.isEmpty else { return nil }
-            if range.upperBound <= prefix { return range }
-            let delta = new.count - old.count
-            if range.lowerBound >= old.count - suffix {
-                return (range.lowerBound + delta)..<(range.upperBound + delta)
-            }
-            // Preserve an unchanged label within the modified region only when its placement is unambiguous.
-            let needle = String(String.UnicodeScalarView(old[range]))
-            if let match = edited.range(of: needle, options: .literal),
-               edited.range(of: needle, options: .literal, range: match.upperBound..<edited.endIndex) == nil {
-                let begin = edited[..<match.lowerBound].unicodeScalars.count
-                return begin..<(begin + range.count)
-            }
-            let begin = mappedBoundary(range.lowerBound, isEnd: false)
-            let end = mappedBoundary(range.upperBound, isEnd: true)
-            guard begin < end else { return nil }
-            let mapped = begin..<end
-            // A changed link or mention label may no longer identify the original target.
-            return !exact || old[range].elementsEqual(new[mapped]) ? mapped : nil
-        }
-
-        private func mappedBoundary(_ index: Int, isEnd: Bool) -> Int {
-            var displacement = 0
-            for change in changes {
-                if index < change.old.lowerBound { break }
-                if index <= change.old.upperBound {
-                    if change.old.isEmpty {
-                        return isEnd ? change.new.lowerBound : change.new.upperBound
-                    }
-                    let distance = (index - change.old.lowerBound) * change.new.count / change.old.count
-                    return change.new.lowerBound + distance
-                }
-                displacement = change.new.upperBound - change.old.upperBound
-            }
-            return index + displacement
-        }
-
-        private static func changedSpans(
-            _ old: ArraySlice<Unicode.Scalar>,
-            _ new: ArraySlice<Unicode.Scalar>
-        ) -> [Change] {
-            guard !old.isEmpty || !new.isEmpty else { return [] }
-            // Typical edits diff only the interior after equal prefix/suffix.
-            // Bound work when a very large body is replaced in one edit.
-            guard old.count <= 2048, new.count <= 2048 else {
-                return [Change(old: old.startIndex..<old.endIndex, new: new.startIndex..<new.endIndex)]
-            }
-            let diff = new.difference(from: old)
-            func offset(_ change: CollectionDifference<Unicode.Scalar>.Change) -> Int {
-                switch change {
-                case .insert(let offset, _, _), .remove(let offset, _, _): return offset
-                }
-            }
-            let removed = Set(diff.removals.map(offset)), inserted = Set(diff.insertions.map(offset))
-            var x = 0, y = 0, startX = 0, startY = 0
-            var changes: [Change] = []
-            func recordGap() {
-                if x != startX || y != startY {
-                    changes.append(Change(old: (old.startIndex + startX)..<(old.startIndex + x),
-                                          new: (new.startIndex + startY)..<(new.startIndex + y)))
-                }
-            }
-            while x < old.count && y < new.count {
-                if removed.contains(x) { x += 1; continue }
-                if inserted.contains(y) { y += 1; continue }
-                recordGap()
-                x += 1
-                y += 1
-                startX = x
-                startY = y
-            }
-            x = old.count
-            y = new.count
-            recordGap()
-            return changes
         }
     }
 }

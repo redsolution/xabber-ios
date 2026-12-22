@@ -757,6 +757,8 @@ extension MessageManager {
         guard forwardMarkers.count == admittedInlineForwardReferences(in: message).count else {
             throw ForwardOutgoingAdmissionError.mismatchedPreparedContent
         }
+        let coordinates = MessageBodyCoordinates(originalBody)
+        let web = coordinates.dialect(for: allReferences) == .web
         var protected: [(reference: DDXMLElement, begin: Int, end: Int)] = []
         for reference in allReferences {
             if reference.attributeStringValue(forName: "type") == "decoration" {
@@ -764,12 +766,11 @@ extension MessageManager {
                 continue
             }
             guard reference.attributeStringValue(forName: "type") == "mutable" else { continue }
-            guard let begin = Int(reference.attributeStringValue(forName: "begin") ?? ""),
-                  let end = Int(reference.attributeStringValue(forName: "end") ?? ""),
-                  forwardWireSubstring(originalBody, begin: begin, end: end) != nil else {
+            guard let raw = coordinates.range(of: reference, as: web ? .web : .native) else {
                 throw ForwardOutgoingAdmissionError.mismatchedPreparedContent
             }
-            protected.append((reference, begin, end))
+            let native = coordinates.wire(raw, as: .native)
+            protected.append((reference, native.lowerBound, native.upperBound))
         }
         protected.sort { $0.begin < $1.begin }
         var previousEnd = 0
@@ -808,6 +809,22 @@ extension MessageManager {
             message.addChild(copy)
         }
         if let mentions { message.addChild(mentions.copy() as! DDXMLElement) }
+        // A correction keeps the original envelope. Keep its dialect across the entire
+        // new body including moved fallbacks, without modifying nested forwarded stanzas.
+        if web {
+            let target = MessageBodyCoordinates(prefix + body)
+            for ref in SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references")
+                where ref.attributeStringValue(forName: "type") != "data" {
+                guard let range = target.range(of: ref, as: .native) else {
+                    throw ForwardOutgoingAdmissionError.mismatchedPreparedContent
+                }
+                let converted = target.wire(range, as: .web)
+                ref.removeAttribute(forName: "begin")
+                ref.removeAttribute(forName: "end")
+                ref.addAttribute(withName: "begin", integerValue: converted.lowerBound)
+                ref.addAttribute(withName: "end", integerValue: converted.upperBound)
+            }
+        }
         return message
     }
 
@@ -1184,8 +1201,10 @@ extension MessageManager {
             for row in rows {
                 guard row.save(commitTransaction: false) else { throw ForwardOutgoingAdmissionError.persistenceFailed }
             }
-            realm.object(ofType: LastChatsStorageItem.self,
-                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: owner, conversationType: conversationType))?.draftMessage = nil
+            let chat = realm.object(ofType: LastChatsStorageItem.self,
+                forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: owner, conversationType: conversationType))
+            chat?.draftMessage = nil
+            chat?.draftFormatting = nil
         }
         for row in rows {
             publishLocalOutgoingAdmission(primaryID: row.primary, conversationJID: conversationJID, conversationType: conversationType)
@@ -1435,6 +1454,7 @@ extension MessageManager {
                 let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: LastChatsStorageItem.genPrimary(jid: conversationJID, owner: self.owner, conversationType: conversationType))
                 if !preserveDraft {
                     chat?.draftMessage = nil
+                    chat?.draftFormatting = nil
                 }
             }
             if let existingBotStartMessageID { return existingBotStartMessageID }

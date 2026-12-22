@@ -512,6 +512,52 @@ final class ForwardComposerIntentTests: XCTestCase {
         XCTAssertFalse(chat.isComposerSendAdmissionInFlight)
     }
 
+    func testEditingRestoresStylesAfterDraftAndPreservesEscapedOffsets() throws {
+        let chat = try makeController()
+        let input = try XCTUnwrap(chat.xabberInputView)
+        let markup = MessageReferenceStorageItem()
+        markup.kind = .markup
+        markup.range = NSRange(location: 4, length: 4)
+        markup.metadata = ["styles": ["bold", "uri"], "uri": "https://example.test"]
+        input.setComposerBody("a & Help", references: [markup])
+        let font = try XCTUnwrap(input.textField.attributedText.attribute(.font, at: 4, effectiveRange: nil) as? UIFont)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitBold))
+        input.textField.textStorage.insert(NSAttributedString(string: "🙂 "), at: 0)
+        let text = "🙂 a & Help"
+        let draft = try XCTUnwrap(ComposerDecorationDraft.decode(input.draftSnapshot().data(for: text), body: text))
+        input.clearComposer()
+        input.setComposerBody(text, references: draft.projected(onto: text))
+        let ref = try XCTUnwrap(input.currentPayload().references.first)
+        XCTAssertEqual(ref.range, NSRange(location: 10, length: 4))
+        XCTAssertEqual(ref.url, "https://example.test")
+        input.setComposerText("unrelated")
+        XCTAssertTrue(input.currentPayload().references.isEmpty)
+    }
+
+    func testLeavingBeforeDebouncePersistsMarkupWithDraft() async throws {
+        let chat = try makeController()
+        let row = LastChatsStorageItem()
+        row.primary = LastChatsStorageItem.genPrimary(jid: chat.jid, owner: chat.owner, conversationType: chat.conversationType)
+        row.owner = chat.owner
+        row.jid = chat.jid
+        row.conversationType = chat.conversationType
+        try keeper.write { keeper.add(row, update: .modified) }
+        let ref = MessageReferenceStorageItem()
+        ref.kind = .markup
+        ref.range = NSRange(location: 0, length: 4)
+        ref.metadata = ["styles": ["italic"]]
+        chat.xabberInputView.setComposerBody("word", references: [ref])
+        chat.draftMessageText.accept("word")
+        chat.persistComposerDraft()
+        for _ in 0..<50 where row.draftFormatting == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            keeper.refresh()
+        }
+        XCTAssertEqual(row.draftMessage, "word")
+        let restored = try XCTUnwrap(ComposerDecorationDraft.decode(row.draftFormatting, body: "word"))
+        XCTAssertEqual(restored.projected(onto: "word").first?.metadata?["styles"] as? [String], ["italic"])
+    }
+
     private func makeController() throws -> ChatViewController {
         let chat = ChatViewController()
         chat.owner = "composer-forward@example.test"

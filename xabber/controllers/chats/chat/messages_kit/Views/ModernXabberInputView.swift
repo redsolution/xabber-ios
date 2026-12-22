@@ -4545,6 +4545,7 @@ class ModernXabberInputView: UIView {
             ChatUIResponsivenessGate.shared.activate(reason: .typing)
         }
         let rawText = textField.text ?? ""
+        if rawText.isEmpty { decorationDraft = ComposerDecorationDraft(body: "", references: []) }
         if rawText.isEmpty && botStartDismissedForCommand {
             botStartDismissedForCommand = false
             updateBotStartControl()
@@ -4609,10 +4610,16 @@ class ModernXabberInputView: UIView {
         return attributes
     }
 
+    private var decorationDraft = ComposerDecorationDraft(body: "", references: [])
+
+    func draftSnapshot() -> ComposerDecorationDraft.Snapshot {
+        .init(original: decorationDraft, text: NSAttributedString(attributedString: textField.attributedText ?? NSAttributedString()))
+    }
+
     func currentPayload() -> ComposerMessagePayload {
-        let serialized = ComposerMentionSerializer.payload(
+        let serialized = decorationDraft.outgoing(ComposerMentionSerializer.payload(
             from: self.textField.attributedText ?? NSAttributedString(string: "", attributes: self.baseComposerAttributes())
-        )
+        ))
         return ComposerMessagePayload(
             body: serialized.body,
             references: serialized.references,
@@ -4623,14 +4630,17 @@ class ModernXabberInputView: UIView {
     }
 
     func setComposerText(_ text: String?) {
+        decorationDraft = ComposerDecorationDraft(body: "", references: [])
         let value = text ?? ""
         let attributed = NSAttributedString(string: value, attributes: self.baseComposerAttributes())
         self.applyComposerAttributedText(attributed, selectedRange: NSRange(location: attributed.length, length: 0))
     }
 
     func setComposerBody(_ body: String, references: [MessageReferenceStorageItem]) {
+        decorationDraft = ComposerDecorationDraft(body: body, references: references)
         let attributed = ComposerMentionSerializer.attributedText(
             body: body,
+            displayRanges: true,
             references: references,
             baseAttributes: self.baseComposerAttributes(),
             mentionAttributesProvider: { [weak self] entity in
@@ -6219,6 +6229,116 @@ struct ComposerMentionCandidate: Equatable {
     }
 }
 
+/// Immutable display ranges. A draft can cross the debounce queue without carrying Realm objects.
+struct ComposerDecorationDraft: Codable {
+    struct Snapshot {
+        let original: ComposerDecorationDraft
+        let text: NSAttributedString
+
+        func data(for body: String) -> Data? {
+            guard text.string.utf8.elementsEqual(body.utf8) else { return nil }
+            let payload = ComposerMentionSerializer.payload(from: text)
+            return ComposerDecorationDraft(body: body, references: original.currentReferences(payload)).data
+        }
+    }
+
+    private struct Span: Codable {
+        let kind: String
+        let start: Int
+        let end: Int
+        let metadata: String
+    }
+
+    private let body: String
+    private let spans: [Span]
+
+    init(body: String, references: [MessageReferenceStorageItem]) {
+        self.body = body
+        spans = references.compactMap { ref in
+            guard [.markup, .quote, .mention].contains(ref.kind), ref.begin >= 0,
+                  ref.begin < ref.end, ref.end <= body.utf16.count else { return nil }
+            return Span(kind: ref.kind.rawValue, start: ref.begin, end: ref.end, metadata: ref.metadata_)
+        }
+    }
+
+    var data: Data? { spans.isEmpty ? nil : try? JSONEncoder().encode(self) }
+
+    static func decode(_ data: Data?, body: String) -> Self? {
+        guard let data, let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.body.utf8.elementsEqual(body.utf8) else { return nil }
+        return value
+    }
+
+    func projected(onto edited: String) -> [MessageReferenceStorageItem] {
+        guard !spans.isEmpty, !edited.isEmpty else { return [] }
+        let old = MessageBodyCoordinates(body)
+        let new = MessageBodyCoordinates(edited)
+        let edit = MessageTextEdit(old: body, new: edited)
+        return spans.compactMap { span in
+            guard let kind = MessageReferenceStorageItem.Kind(rawValue: span.kind),
+                  [.markup, .mention, .quote].contains(kind), span.start < span.end,
+                  let original = old.scalars(forDisplay: span.start..<span.end),
+                  let mapped = edit.map(original, exact: kind == .mention) else { return nil }
+            let display = new.displayRange(mapped)
+            let ref = MessageReferenceStorageItem()
+            ref.kind = kind
+            ref.begin = display.lowerBound
+            ref.end = display.upperBound
+            ref.metadata_ = span.metadata
+            if !old.scalars[original].elementsEqual(new.scalars[mapped]), var metadata = ref.metadata {
+                metadata.removeValue(forKey: "uri")
+                let styles = (metadata["styles"] as? [String] ?? []).filter { $0 != "uri" }
+                metadata["styles"] = styles
+                if kind == .markup && styles.isEmpty && metadata["markupLeaves"] == nil { return nil }
+                ref.metadata = metadata
+            }
+            ref.url = ref.metadata?["uri"] as? String
+            return ref
+        }
+    }
+
+    /// The text view owns mentions. Map their current ranges alongside formatting from the edit snapshot.
+    func currentReferences(_ payload: ComposerMessagePayload) -> [MessageReferenceStorageItem] {
+        var result = projected(onto: payload.body).filter { $0.kind != .mention }
+        for reference in payload.references where reference.kind == .mention {
+            guard let range = ComposerMentionRangeCodec.rawRange(for: reference.range, in: payload.body) else { continue }
+            let copy = MessageReferenceStorageItem(value: reference)
+            copy.begin = range.location
+            copy.end = NSMaxRange(range)
+            result.append(copy)
+        }
+        return result
+    }
+
+    func outgoing(_ payload: ComposerMessagePayload) -> ComposerMessagePayload {
+        guard spans.contains(where: { $0.kind != "mention" }) else { return payload }
+        let refs = currentReferences(payload)
+        let source = MessageBodyCoordinates(payload.body)
+        var markers = Set<Int>()
+        for ref in refs where ref.kind == .quote {
+            guard let range = source.scalars(forDisplay: ref.begin..<ref.end) else { continue }
+            for i in range where i == 0 || source.scalars[i - 1] == "\n" { markers.insert(i) }
+        }
+        var body = ""
+        var offsets = [0]
+        for (i, scalar) in source.scalars.enumerated() {
+            if markers.contains(i) { body += "> " }
+            body.unicodeScalars.append(scalar)
+            offsets.append(offsets[i] + (markers.contains(i) ? 3 : 1))
+        }
+        let target = MessageBodyCoordinates(body)
+        for ref in refs {
+            guard let range = source.scalars(forDisplay: ref.begin..<ref.end) else { continue }
+            let skipMarker = ref.kind != .quote && markers.contains(range.lowerBound)
+            let start = offsets[range.lowerBound] + (skipMarker ? 2 : 0)
+            let wire = target.wire(start..<offsets[range.upperBound], as: .native)
+            ref.begin = wire.lowerBound
+            ref.end = wire.upperBound
+        }
+        return ComposerMessagePayload(body: body, references: refs, groupMentionIntent: payload.groupMentionIntent)
+    }
+}
+
 struct ComposerMessagePayload {
     let body: String
     let references: [MessageReferenceStorageItem]
@@ -6513,13 +6633,19 @@ enum ComposerMentionSerializer {
 
     static func attributedText(
         body: String,
+        displayRanges: Bool = false,
         references: [MessageReferenceStorageItem],
         baseAttributes: [NSAttributedString.Key: Any],
         mentionAttributesProvider: (ComposerMentionEntity) -> [NSAttributedString.Key: Any]
     ) -> NSAttributedString {
-        let output = NSMutableAttributedString(string: body, attributes: baseAttributes)
+        let markup = references.filter { $0.kind == .markup }.map {
+            ChatAttributedBodyReference(storageReference: $0, mentionColor: nil)
+        }
+        let output = NSMutableAttributedString(attributedString: ChatAttributedBodyFormatter.format(
+            body: body, references: markup, attributes: baseAttributes, detectsPlainURLs: false))
         for reference in references where reference.kind == .mention {
-            guard let rawRange = ComposerMentionRangeCodec.rawRange(for: reference.range, in: body),
+            guard let rawRange = displayRanges ? reference.range : ComposerMentionRangeCodec.rawRange(for: reference.range, in: body),
+                  rawRange.location >= 0, rawRange.length > 0, NSMaxRange(rawRange) <= output.length,
                   let entity = mentionEntity(from: reference) else {
                 continue
             }

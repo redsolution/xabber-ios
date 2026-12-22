@@ -53,6 +53,30 @@ enum ChatSendButtonReadinessPolicy {
 }
 
 extension ChatViewController {
+    private static let draftWriter = DispatchQueue(label: "chat.drafts", qos: .utility)
+
+    func persistComposerDraft() {
+        guard let input = xabberInputView, !owner.isEmpty, !jid.isEmpty else { return }
+        let key = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: conversationType)
+        let text = draftMessageText.value.map { input.textField.text ?? $0 }
+        let snapshot = input.draftSnapshot()
+        Self.draftWriter.async {
+            do {
+                let realm = try WRealm.safe()
+                guard let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: key) else { return }
+                let formatting = text.flatMap { snapshot.data(for: $0) }
+                if chat.draftMessage == text && chat.draftFormatting == formatting { return }
+                try realm.write {
+                    chat.draftMessage = text
+                    chat.draftFormatting = formatting
+                }
+            } catch {
+                DDLogDebug("Chat draft persistence failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+
     internal func pendingOrFailedMessageBlocksSend(in realm: Realm) -> Bool {
         guard ChatSendButtonReadinessPolicy.shouldBlockForPendingOrFailedMessages(
             conversationType: self.conversationType
@@ -501,33 +525,12 @@ extension ChatViewController {
         }.disposed(by: self.bag)
 
         
-        let draftOwner = self.owner
-        let draftJID = self.jid
-        let draftConversationType = self.conversationType
-        let draftPersistenceScheduler = ConcurrentDispatchQueueScheduler(qos: .utility)
         self.draftMessageText
             .asObservable()
-            .distinctUntilChanged()
-            .debounce(.milliseconds(800), scheduler: draftPersistenceScheduler)
-            .observe(on: draftPersistenceScheduler)
-            .subscribe { value in
-                do {
-                    let realm  = try WRealm.safe()
-                    try realm.write {
-                        realm.object(
-                            ofType: LastChatsStorageItem.self,
-                            forPrimaryKey: LastChatsStorageItem.genPrimary(
-                                jid: draftJID,
-                                owner: draftOwner,
-                                conversationType: draftConversationType
-                            )
-                        )?.draftMessage = value
-                    }
-                } catch {
-                    DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
-                }
-            }.disposed(by: self.bag)
-        
+            .debounce(.milliseconds(800), scheduler: MainScheduler.instance)
+            .subscribe(onNext: { [weak self] _ in self?.persistComposerDraft() })
+            .disposed(by: self.bag)
+
 //        self.bottomVisibleMessageId
 //            .asObservable()
 //            .debounce(.milliseconds(800), scheduler: MainScheduler.asyncInstance)
