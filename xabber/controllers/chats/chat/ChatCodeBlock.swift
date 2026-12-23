@@ -253,3 +253,22 @@ private extension ChatCodeSyntax {
             : UIColor(red: 0.12, green: 0.2, blue: 0.76, alpha: 1)
     }
 }
+
+extension ChatCodeSyntax {
+    /// Web's markdownToRuns._tableRunEnd emits one unlabelled pre per table.
+    /// Inspect only that entire range, leaving ordinary text and declared code alone.
+    static func isWebTable(_ source: String, declaredLanguage: String) -> Bool {
+        guard declaredLanguage.isEmpty, source.utf8.contains(0x7C) else { return false }
+        var rows = 0
+        var hasDelimiter = false
+        for line in source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            guard line.contains("|") else { return false }
+            rows += 1
+            if !hasDelimiter, line.contains("-"),
+               line.allSatisfy({ $0.isWhitespace || $0 == "|" || $0 == ":" || $0 == "-" }) {
+                hasDelimiter = true
+            }
+        }
+        return rows > 1 && hasDelimiter
+    }
+}

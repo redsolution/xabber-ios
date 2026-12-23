@@ -140,7 +140,8 @@ open class MessageLabel: UILabel {
             let view: UIView
             if let declared = part.language, let font = part.font {
                 let hidden = overlapsSpoiler(part.range)
-                let language = ChatCodeSyntax.language(declared, source: hidden ? "" : fragment.string)
+                let table = !hidden && ChatCodeSyntax.isWebTable(fragment.string, declaredLanguage: declared)
+                let language = table ? "" : ChatCodeSyntax.language(declared, source: hidden ? "" : fragment.string)
                 let source = hidden ? nil : ChatAttributedBodyFormatter.codeForCopy(in: text, at: part.range.location)
                 let card = ChatCodeBlockView(part: part, language: language, source: source)
                 view = card
@@ -152,7 +153,11 @@ open class MessageLabel: UILabel {
                 fragment.enumerateAttribute(.backgroundColor, in: full) { color, range, _ in
                     if color as? UIColor == .tertiarySystemFill { fragment.removeAttribute(.backgroundColor, range: range) }
                 }
-                ChatCodeSyntax.highlight(fragment, language: language)
+                if table {
+                    fragment.addAttribute(.foregroundColor, value: UIColor.label, range: full)
+                } else {
+                    ChatCodeSyntax.highlight(fragment, language: language)
+                }
             } else {
                 label = MessageLabel(frame: part.frame)
                 view = label
