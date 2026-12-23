@@ -300,3 +300,35 @@ extension ChatAttributedBodyFormattingTests {
         XCTAssertNotEqual(key(1), key(3))
     }
 }
+
+extension ChatAttributedBodyFormattingTests {
+    func testIndentedMessagesFitAllGlyphsIncludingTrailingEmoji() {
+        let cases = [
+            ("- P13·006 Маршрут вдоль озера 🌲", ["li": "2", "listType": "ordered"]),
+            ("P13·005 Маршрут вдоль озера 🌲\nВстреча в восемь утра у старого моста.", ["quote": "1"])
+        ]
+        for (body, fields) in cases {
+            let text = ChatAttributedBodyFormatter.format(
+                body: body,
+                references: [.markup(begin: 0, end: body.utf16.count, styles: [], structure: fields)],
+                attributes: [.font: UIFont.systemFont(ofSize: 17)], spoilerMode: .timeline
+            )
+            for width in [390, 1180] {
+                let context = ChatMessageLayoutContext(width: CGFloat(width),
+                    contentSizeCategory: UIContentSizeCategory.large.rawValue, localeIdentifier: "ru_RU",
+                    interfaceStyleRawValue: UIUserInterfaceStyle.light.rawValue,
+                    messageStyle: "bubble", cornerRadius: "16", avatarMode: "bottom")
+                let layout = ChatMessageLayoutCalculator.measure(makeDatasource(attributedText: text), context)
+                let storage = NSTextStorage(attributedString: text)
+                let manager = NSLayoutManager()
+                let container = NSTextContainer(size: layout.textInlineViewSize)
+                container.lineFragmentPadding = 0
+                container.lineBreakMode = .byWordWrapping
+                manager.addTextContainer(container)
+                storage.addLayoutManager(manager)
+                let glyphs = manager.glyphRange(for: container)
+                XCTAssertEqual(NSMaxRange(glyphs), manager.numberOfGlyphs, "\(fields) at \(width) pt")
+            }
+        }
+    }
+}

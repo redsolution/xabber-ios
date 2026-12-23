@@ -576,8 +576,16 @@ enum ChatMessageLayoutCalculator {
                 options: [.usesLineFragmentOrigin],
                 context: nil
             ).standardized
-            let size = CGSize(width: ceil(rect.width), height: ceil(rect.height))
-            return size.width == 0 ? .zero : size
+            // The glyph bounds exclude the leading space reserved by TextKit.
+            // Dropping that space when fitting the bubble can wrap the last word
+            // onto a line for which the original measurement reserved no height.
+            var indent: CGFloat = 0
+            text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+                guard let style = value as? NSParagraphStyle else { return }
+                indent = max(indent, style.firstLineHeadIndent, style.headIndent)
+            }
+            let width = indent > 0 ? min(maxWidth, ceil(rect.width + indent)) : ceil(rect.width)
+            return width == 0 ? .zero : CGSize(width: width, height: ceil(rect.height))
         }
 
         private func lastLineLabelSize(for text: NSAttributedString?, size: CGSize) -> CGSize {
