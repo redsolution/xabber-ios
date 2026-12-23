@@ -73,6 +73,7 @@ struct ChatMessageLayout: Equatable {
     var contactsInlineViewSize: CGSize
     var filesInlineViewSize: CGSize
     var linkPreviewLayouts: [ChatLinkPreviewLayout] = []
+    var linkPreviewFallbacks: [Int: ChatLinkPreviewLayout] = [:]
     var textInlineViewSize: CGSize
     var warningInlineViewSize: CGSize
     var botKeyboardInlineViewSize: CGSize

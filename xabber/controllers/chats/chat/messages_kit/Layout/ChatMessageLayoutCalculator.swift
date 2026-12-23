@@ -223,6 +223,13 @@ enum ChatMessageLayoutCalculator {
             layout.contactsInlineViewSize = contactsSize
             layout.filesInlineViewSize = filesSize
             layout.linkPreviewLayouts = cards
+            // Premeasure both variants so a failed image never measures text during scrolling.
+            for (index, card) in message.linkPreviews.enumerated() where card.image != nil {
+                layout.linkPreviewFallbacks[index] = ChatLinkPreviewLayout(
+                    card, width: maxWidth, category: UIContentSizeCategory(rawValue: context.contentSizeCategory),
+                    showImage: false
+                )
+            }
             layout.textInlineViewSize = labelSize
             layout.warningInlineViewSize = warningSize
             layout.botKeyboardInlineViewSize = keyboardSize

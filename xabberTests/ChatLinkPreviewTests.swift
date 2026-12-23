@@ -284,3 +284,81 @@ extension ChatLinkPreviewTests {
         }
     }
 }
+
+extension ChatLinkPreviewTests {
+    private func illustrated(_ path: String, height: Int = 400) throws -> ChatLinkPreview {
+        try XCTUnwrap(ChatLinkPreview(metadata: [
+            "url": url, "og:title": "Ладожские шхеры", "og:description": "Поход на два дня",
+            "og:image": "https://image.example/" + path, "og:image:width": "800", "og:image:height": String(height)
+        ]))
+    }
+
+    @MainActor
+    func testFailedCoverShrinksOnlyMatchingPreviewAndKeepsFooter() throws {
+        let owner = "me@example.org", jid = "you@example.org", outgoing = false
+        let text = NSAttributedString(string: url, attributes: [.font: UIFont.systemFont(ofSize: 17)])
+        let card = try illustrated("banner")
+        var item = ChatViewController.Datasource(
+            primary: "archive-test", jid: jid, owner: owner, outgoing: outgoing, sender: Sender(id: jid, displayName: "A"),
+            messageId: "archive-test", sentDate: Date(), editDate: nil, kind: .attributedText(text),
+            withAuthor: false, withAvatar: false, error: false, errorType: "", canPinMessage: false,
+            canEditMessage: false, canDeleteMessage: true, forwards: [], isOutgoing: outgoing, isEdited: false,
+            groupchatAuthorRole: "", groupchatAuthorId: "", groupchatAuthorNickname: "", groupchatAuthorBadge: "",
+            isHasAttachedMessages: false, isDownloaded: true, state: .deliver, searchString: nil, burnDate: -1,
+            afterburnInterval: -1, archivedId: "200", queryIds: nil, isRead: true, images: [], videos: [],
+            files: [], audios: [], timeMarkerText: NSAttributedString(string: "11:23"), indicator: .none, avatarUrl: nil, linkPreviews: [card])
+        let context = ChatMessageLayoutContext(width: 390,
+            contentSizeCategory: UIContentSizeCategory.large.rawValue, localeIdentifier: "ru_RU",
+            interfaceStyleRawValue: UIUserInterfaceStyle.light.rawValue,
+            messageStyle: "bubble", cornerRadius: "16", avatarMode: "bottom")
+        let thumb = try illustrated("portrait", height: 1100)
+        item.linkPreviews.append(thumb)
+        let layout = ChatMessageLayoutCalculator.measure(item, context)
+        let flow = MessagesCollectionViewFlowLayout()
+        flow.previewImageFailed(primary: item.primary, card: card)
+        let first = flow.previewLayout(layout, for: item)
+        XCTAssertEqual(first.linkPreviewLayouts.map(\.style), [.text, .thumbnail])
+        XCTAssertLessThan(first.cellSize.height, layout.cellSize.height)
+        XCTAssertEqual(first.cellSize.height - first.messageContainerSize.height,
+                       layout.cellSize.height - layout.messageContainerSize.height)
+        XCTAssertEqual(first.timeMarkerSize, layout.timeMarkerSize)
+        XCTAssertEqual(first, flow.previewLayout(layout, for: item))
+        flow.previewImageFailed(primary: item.primary, card: thumb)
+        let both = flow.previewLayout(layout, for: item)
+        XCTAssertEqual(both.linkPreviewLayouts.map(\.style), [.text, .text])
+        XCTAssertLessThan(both.linkPreviewLayouts[1].titleFrame.minX, first.linkPreviewLayouts[1].titleFrame.minX)
+        item.linkPreviews[0] = try illustrated("new")
+        let updated = ChatMessageLayoutCalculator.measure(item, context)
+        XCTAssertEqual(flow.previewLayout(updated, for: item).linkPreviewLayouts.map(\.style), [.banner, .text])
+        XCTAssertEqual(MessagesCollectionViewFlowLayout().previewLayout(updated, for: item), updated)
+    }
+
+    @MainActor
+    func testFailedResolutionReportsOnceAndCancellationAllowsResume() async throws {
+        let card = try illustrated("failure")
+        var requests = 0
+        let started = expectation(description: "First request started")
+        let view = ChatLinkPreviewView(card: card, outgoing: false, owner: "me@example.org") { _, _ in
+            requests += 1
+            if requests == 1 {
+                started.fulfill()
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+            throw URLError(.timedOut)
+        }
+        let failure = expectation(description: "Only the second request failed")
+        var failures = 0
+        view.onImageFailure = { failures += 1; failure.fulfill() }
+        view.resume()
+        await fulfillment(of: [started], timeout: 2)
+        view.cancel()
+        view.resume()
+        await fulfillment(of: [failure], timeout: 2)
+        view.resume()
+        await Task.yield()
+        XCTAssertEqual(failures, 1)
+        XCTAssertEqual(requests, 2)
+        XCTAssertTrue(view.subviews.compactMap { $0 as? UIImageView }.allSatisfy(\.isHidden))
+        XCTAssertTrue(view.accessibilityLabel?.contains(card.domain) == true)
+    }
+}

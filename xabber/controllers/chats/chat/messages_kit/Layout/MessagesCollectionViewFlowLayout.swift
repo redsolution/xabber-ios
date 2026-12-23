@@ -609,12 +609,52 @@ class MessagesCollectionViewFlowLayout: UICollectionViewFlowLayout {
     }
 
     func sizeForMessage(_ message: MessageType) -> CGSize {
-        cache.layout(forPrimary: message.primary)?.cellSize ?? .zero
+        guard let layout = cache.layout(forPrimary: message.primary) else { return .zero }
+        return previewLayout(layout, for: message).cellSize
     }
 
     private func readyLayout(for message: MessageType) -> ChatMessageLayout {
-        cache.layout(forPrimary: message.primary)
-            ?? ChatMessageLayout.fallback(for: message, width: itemWidth)
+        guard let layout = cache.layout(forPrimary: message.primary) else {
+            return ChatMessageLayout.fallback(for: message, width: itemWidth)
+        }
+        return previewLayout(layout, for: message)
+    }
+
+    // Local to this conversation view. A new image or reopening the chat can retry.
+    private struct FailedCover: Hashable {
+        let primary: String
+        let url: URL
+        let image: URL
+    }
+    private var failedCovers = Set<FailedCover>()
+
+    func hasFailedCover(primary: String, card: ChatLinkPreview) -> Bool {
+        guard let image = card.image else { return false }
+        return failedCovers.contains(FailedCover(primary: primary, url: card.url, image: image))
+    }
+
+    func previewImageFailed(primary: String, card: ChatLinkPreview) {
+        guard let image = card.image,
+              failedCovers.insert(FailedCover(primary: primary, url: card.url, image: image)).inserted,
+              collectionView != nil else { return }
+        let context = UICollectionViewFlowLayoutInvalidationContext()
+        context.invalidateFlowLayoutDelegateMetrics = true
+        context.invalidateFlowLayoutAttributes = true
+        invalidateLayout(with: context)
+    }
+
+    func previewLayout(_ original: ChatMessageLayout, for message: MessageType) -> ChatMessageLayout {
+        guard !failedCovers.isEmpty, !original.linkPreviewFallbacks.isEmpty else { return original }
+        var layout = original
+        for (index, fallback) in original.linkPreviewFallbacks {
+            guard message.linkPreviews.indices.contains(index),
+                  hasFailedCover(primary: message.primary, card: message.linkPreviews[index]) else { continue }
+            let delta = fallback.height - layout.linkPreviewLayouts[index].height
+            layout.linkPreviewLayouts[index] = fallback
+            layout.messageContainerSize.height += delta
+            layout.cellSize.height += delta
+        }
+        return layout
     }
     
     public final func invalidateLastMessageCachedSize(primary: String?) {

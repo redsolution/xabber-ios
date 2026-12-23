@@ -484,11 +484,16 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         previewViews.removeAll()
     }
 
-    private func configurePreviews(_ message: MessageType, interactive: Bool) {
+    private func configurePreviews(_ message: MessageType, flow: MessagesCollectionViewFlowLayout?) {
         clearPreviews()
         for card in message.linkPreviews {
+            let primary = message.primary
+            let canLoad = flow?.hasFailedCover(primary: primary, card: card) == false
             let view = ChatLinkPreviewView(card: card, outgoing: message.isOutgoing,
-                                           owner: interactive ? message.owner : nil)
+                                           owner: canLoad ? message.owner : nil)
+            view.onImageFailure = { [weak flow] in
+                flow?.previewImageFailed(primary: primary, card: card)
+            }
             view.openLink = { [weak self] in
                 guard let delegate = self?.delegate, !delegate.isInSelection() else { return false }
                 delegate.didSelectURL(card.url, displayText: card.url.absoluteString)
@@ -1100,6 +1105,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             with: message,
             reuseInlineViews: reuseInlineViews,
             configuresInteractiveContent: true,
+            previewFlow: messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout,
             chatKind: (messagesCollectionView.messagesDataSource as? ChatViewController).map { DataStorageChatKind(conversationType: $0.conversationType) } ?? .privateChat
         )
         applyPendingLayout()
@@ -1146,9 +1152,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         with message: MessageType,
         reuseInlineViews: Bool,
         configuresInteractiveContent: Bool,
+        previewFlow: MessagesCollectionViewFlowLayout? = nil,
         chatKind: DataStorageChatKind = .privateChat
     ) {
-        configurePreviews(message, interactive: configuresInteractiveContent)
+        configurePreviews(message, flow: previewFlow)
         let previewButtons = message.botKeyboardInlinePreviewRows
         var handles: [String: BotKeyboardInlineHandle] = [:]
         let items: [[BotKeyboardGridView.Item]]

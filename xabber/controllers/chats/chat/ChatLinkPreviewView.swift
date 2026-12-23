@@ -15,7 +15,7 @@ struct ChatLinkPreviewLayout: Equatable {
     let descriptionFont: UIFont
     let domainFont: UIFont
 
-    init(_ card: ChatLinkPreview, width: CGFloat, category: UIContentSizeCategory) {
+    init(_ card: ChatLinkPreview, width: CGFloat, category: UIContentSizeCategory, showImage: Bool = true) {
         self.width = width
         let traits = UITraitCollection(preferredContentSizeCategory: category)
         func font(_ size: CGFloat, _ weight: UIFont.Weight = .regular) -> UIFont {
@@ -26,7 +26,7 @@ struct ChatLinkPreviewLayout: Equatable {
         domainFont = font(13)
         let ratio = card.height > 0 && card.width > 0 ? CGFloat(card.width) / CGFloat(card.height) : 1.91
         let compact = ratio < 1.4 && width >= 240 && !category.isAccessibilityCategory
-        style = card.image == nil ? .text : (compact ? .thumbnail : .banner)
+        style = !showImage || card.image == nil ? .text : (compact ? .thumbnail : .banner)
         let side = style == .thumbnail ? min(96, floor(width * 0.32)) : 0
         let banner = style == .banner ? ceil(width / min(3, max(1.4, ratio))) : 0
         let x = side > 0 ? side + 20 : 10
@@ -64,10 +64,17 @@ final class ChatLinkPreviewView: UIView {
     private let detail = UILabel()
     private let domain = UILabel()
     private var request: Task<Void, Never>?
-    private var loaded = false
+    private var requestID: UUID?
+    private var finished = false
+    private let resolveImage: (URL, String) async throws -> URL
+    var onImageFailure: (() -> Void)?
     var openLink: (() -> Bool)?
 
-    init(card: ChatLinkPreview, outgoing: Bool, owner: String?) {
+    init(card: ChatLinkPreview, outgoing: Bool, owner: String?,
+         resolveImage: @escaping (URL, String) async throws -> URL = {
+             try await PrivacyProxyMediaRouter.shared.resolveLinkPreviewImage($0, owner: $1)
+         }) {
+        self.resolveImage = resolveImage
         self.card = card
         self.owner = owner
         super.init(frame: .zero)
@@ -108,33 +115,65 @@ final class ChatLinkPreviewView: UIView {
         title.frame = layout.titleFrame
         detail.frame = layout.descriptionFrame
         domain.frame = layout.domainFrame
+        cover.isHidden = layout.style == .text
         cover.frame = layout.imageFrame
         cover.layer.cornerRadius = layout.style == .thumbnail ? 7 : 0
     }
 
     func cancel() {
+        requestID = nil
         request?.cancel()
         request = nil
         cover.kf.cancelDownloadTask()
     }
 
+    private func fail(_ id: UUID) {
+        guard requestID == id else { return }
+        requestID = nil
+        request = nil
+        finished = true
+        cover.image = nil
+        cover.isHidden = true
+        onImageFailure?()
+    }
+
     func resume() {
-        guard let owner, let image = card.image, request == nil, !loaded else { return }
+        guard let owner, let image = card.image, requestID == nil, !finished else { return }
+        let id = UUID()
+        requestID = id
         cover.contentMode = .center
         cover.image = UIImage(systemName: "photo")
-        request = Task { [weak self] in
-            guard let resolved = try? await PrivacyProxyMediaRouter.shared.resolveLinkPreviewImage(image, owner: owner),
-                  !Task.isCancelled, let self,
-                  let redirects = PrivacyProxyMediaRouter.redirectHandler(for: image, resolvedURL: resolved,
-                                                                           owner: owner, force: true) else { return }
+        request = Task { [weak self, resolveImage] in
+            let resolved: URL
+            do {
+                try Task.checkCancellation()
+                resolved = try await resolveImage(image, owner)
+            } catch {
+                self?.fail(id)
+                return
+            }
+            guard let self, self.requestID == id else { return }
+            guard let redirects = PrivacyProxyMediaRouter.redirectHandler(
+                for: image, resolvedURL: resolved, owner: owner, force: true
+            ) else {
+                self.fail(id)
+                return
+            }
             self.cover.kf.setImage(with: resolved, placeholder: self.cover.image, options: [
                 .downloader(PrivacyProxyMediaRouter.protectedImageDownloader), .redirectHandler(redirects),
                 .processor(DownsamplingImageProcessor(size: CGSize(width: 1024, height: 1024))),
                 .cacheMemoryOnly, .onlyLoadFirstFrame
             ]) { [weak self] result in
-                guard case .success = result else { return }
-                self?.loaded = true
-                self?.cover.contentMode = .scaleAspectFill
+                guard let self, self.requestID == id else { return }
+                switch result {
+                case .success:
+                    self.requestID = nil
+                    self.request = nil
+                    self.finished = true
+                    self.cover.contentMode = .scaleAspectFill
+                case .failure:
+                    self.fail(id)
+                }
             }
         }
     }
