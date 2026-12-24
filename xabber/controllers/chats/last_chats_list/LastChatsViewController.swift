@@ -2203,12 +2203,12 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     let pinnedVoicePlayerView = AudioPlayerBarView(frame: .zero, appearance: .listBanner)
     let contactRequestBanner = LastChatsNotificationBannerView(identifier: "last-chats.contact-request")
     let groupInviteBanner = LastChatsNotificationBannerView(identifier: "last-chats.group-invite")
-    var pinnedBannerLeadingConstraint: NSLayoutConstraint?
-    var pinnedBannerTrailingConstraint: NSLayoutConstraint?
+    var notificationBannerWidthConstraint: NSLayoutConstraint?
     private(set) var notificationBannerItems: [Datasource] = []
     lazy var pinnedBannerStack: UIStackView = {
         let stack = UIStackView(arrangedSubviews: [pinnedVoicePlayerView, contactRequestBanner, groupInviteBanner])
         stack.axis = .vertical
+        stack.alignment = .center
         stack.spacing = LastChatsBannerStyle.spacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         return stack
@@ -3791,8 +3791,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             let top = safeArea.top + max(recentsSectionTop, pinnedBannerBottomGap(height: height))
             let insets = UIEdgeInsets(top: top, left: margins.left, bottom: 0, right: margins.right)
             frame = tableView.convert(tableView.bounds.inset(by: insets), to: tableView.superview)
-            pinnedBannerLeadingConstraint?.constant = frame.minX
-            pinnedBannerTrailingConstraint?.constant = frame.maxX - view.bounds.maxX
+            notificationBannerWidthConstraint?.constant = frame.width - view.bounds.width
             // The voice player stays live above the notification placeholders.
             let count = banners.filter { $0 === contactRequestBanner || $0 === groupInviteBanner }.count
             let stride = LastChatsBannerStyle.height + pinnedBannerStack.spacing

@@ -232,14 +232,18 @@ extension LastChatsViewController {
 
         view.addSubview(pinnedBannerStack)
         let safeArea = view.safeAreaLayoutGuide
-        let leading = pinnedBannerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: LastChatsBannerStyle.horizontalInset)
-        let trailing = pinnedBannerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -LastChatsBannerStyle.horizontalInset)
-        pinnedBannerLeadingConstraint = leading
-        pinnedBannerTrailingConstraint = trailing
+        let notificationWidth = contactRequestBanner.widthAnchor.constraint(
+            equalTo: view.widthAnchor, constant: -2 * LastChatsBannerStyle.horizontalInset
+        )
+        notificationBannerWidthConstraint = notificationWidth
         NSLayoutConstraint.activate([
             pinnedBannerStack.topAnchor.constraint(equalTo: safeArea.topAnchor, constant: LastChatsBannerStyle.topGap),
-            leading,
-            trailing
+            pinnedBannerStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pinnedVoicePlayerView.widthAnchor.constraint(
+                equalTo: view.widthAnchor, constant: -2 * LastChatsBannerStyle.horizontalInset
+            ),
+            notificationWidth,
+            groupInviteBanner.widthAnchor.constraint(equalTo: contactRequestBanner.widthAnchor)
         ])
         updatePinnedNotificationBanners()
     }
@@ -249,8 +253,7 @@ extension LastChatsViewController {
               let cell = cell ?? tableView.visibleCells.first,
               cell.bounds.width > 0 else { return }
         let frame = cell.convert(cell.bounds, to: view)
-        pinnedBannerLeadingConstraint?.constant = frame.minX
-        pinnedBannerTrailingConstraint?.constant = frame.maxX - view.bounds.maxX
+        notificationBannerWidthConstraint?.constant = frame.width - view.bounds.width
         if cell.layer.cornerRadius > 0 {
             for banner in pinnedBannerStack.arrangedSubviews where banner.layer.cornerRadius != cell.layer.cornerRadius {
                 banner.layer.cornerRadius = cell.layer.cornerRadius

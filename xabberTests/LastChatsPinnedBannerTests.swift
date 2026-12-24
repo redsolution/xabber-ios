@@ -139,8 +139,8 @@ final class LastChatsPinnedBannerTests: XCTestCase {
         controller.view.layoutIfNeeded()
 
         let playerFrame = frame(of: player, in: controller)
-        XCTAssertEqual(playerFrame.minX, initialContactFrame.minX, accuracy: 1)
-        XCTAssertEqual(playerFrame.width, initialContactFrame.width, accuracy: 1)
+        XCTAssertEqual(playerFrame.minX, 16, accuracy: 0.5)
+        XCTAssertEqual(controller.view.bounds.width - playerFrame.maxX, 16, accuracy: 0.5)
         XCTAssertLessThan(playerFrame.maxY, frame(of: contact, in: controller).minY)
         let inviteFrame = frame(of: try banner("group-invite", in: controller), in: controller)
         let firstChat = table.convert(table.rectForRow(at: IndexPath(row: 0, section: 0)), to: controller.view)
@@ -150,6 +150,13 @@ final class LastChatsPinnedBannerTests: XCTestCase {
         XCTAssertEqual(player.layer.cornerRadius, contact.layer.cornerRadius)
         XCTAssertEqual(player.timeLabel.text, "0:03 / 0:12")
 
+        for width: CGFloat in [320, 414, 632] {
+            controller.view.frame.size.width = width
+            controller.view.layoutIfNeeded()
+            let resized = frame(of: player, in: controller)
+            XCTAssertEqual(resized.minX, 16, accuracy: 0.5)
+            XCTAssertEqual(width - resized.maxX, 16, accuracy: 0.5)
+        }
         player.render(snapshot: nil)
         controller.view.layoutIfNeeded()
 
