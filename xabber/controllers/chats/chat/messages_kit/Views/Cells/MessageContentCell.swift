@@ -555,9 +555,12 @@ extension MessageContentCell: UIGestureRecognizerDelegate {
 extension ChatMessageBubbleGeometry {
     static func containerFrame(width: CGFloat, size: CGSize, margin: UIEdgeInsets,
                                side: MessageSide, avatarWidth: CGFloat) -> CGRect {
-        // The outgoing bubble body ends one tail width inside its container.
-        let trailingInset = max(margin.right, NativeGlassBarStyle.horizontalInset - tailPadding)
-        let x = side == .left ? avatarWidth + margin.left : width - avatarWidth - size.width - trailingInset
+        // The tail occupies the outer edge of the container on either side.
+        let edgeInset = NativeGlassBarStyle.horizontalInset - tailPadding
+        let leadingInset = avatarWidth > 0 ? margin.left : max(margin.left, edgeInset)
+        let x = side == .left
+            ? avatarWidth + leadingInset
+            : width - avatarWidth - size.width - max(margin.right, edgeInset)
         return CGRect(origin: CGPoint(x: x, y: margin.top),
                       size: size.padding(width: 0, height: margin.vertical))
     }
