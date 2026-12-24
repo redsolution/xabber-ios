@@ -1219,6 +1219,8 @@ enum ChatPinnedMessageBarHeightPolicy {
 }
 
 final class ChatPinnedMessagePanelView: UIControl {
+    static let horizontalInsets = 2 * ModernXabberInputView.edgeHorizontalInset
+
     enum Metrics {
         static let height = ChatPinnedMessageBarHeightPolicy.minimumHeight
         static let iconSize = NativeGlassBarStyle.iconSize
@@ -6874,7 +6876,11 @@ class ChatViewController: MessagesViewController {
             floatingBubblesStackView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             floatingBubblesStackView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             topPanelHostView.widthAnchor.constraint(equalTo: floatingBubblesStackView.widthAnchor),
-            pinnedMessageBubbleView.widthAnchor.constraint(equalTo: floatingBubblesStackView.widthAnchor, constant: -legacyHorizontalPadding)
+            pinnedMessageBubbleView.centerXAnchor.constraint(equalTo: floatingBubblesStackView.centerXAnchor),
+            pinnedMessageBubbleView.widthAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.widthAnchor,
+                constant: -ChatPinnedMessagePanelView.horizontalInsets
+            )
         ])
     }
 

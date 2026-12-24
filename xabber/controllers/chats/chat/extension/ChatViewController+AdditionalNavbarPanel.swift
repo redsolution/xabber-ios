@@ -167,7 +167,7 @@ extension ChatViewController {
     }
 
     private func pinnedMessagePanelAvailableWidth() -> CGFloat {
-        let stackHorizontalInset: CGFloat = 24
+        let stackHorizontalInset = ChatPinnedMessagePanelView.horizontalInsets
         let bubbleHorizontalContentInset: CGFloat = 20
         let screenWidth = view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
         let safeAreaInset = view.safeAreaInsets.left + view.safeAreaInsets.right

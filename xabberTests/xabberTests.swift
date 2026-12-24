@@ -4631,6 +4631,20 @@ final class ChatSubscriptionTopBarStyleTests: XCTestCase {
 }
 
 final class ChatVerificationTopBarStyleTests: XCTestCase {
+    func testPinnedBubbleAlignsWithBothComposerEdges() {
+        let chat = makeChatForBannerLayout()
+        chat.floatingBubblesStackView.isHidden = false
+        let bubble = chat.pinnedMessageBubbleView
+        bubble.isHidden = false
+        for width: CGFloat in [320, 390, 632] {
+            chat.view.frame.size.width = width
+            chat.view.layoutIfNeeded()
+            let frame = bubble.convert(bubble.bounds, to: chat.view)
+            XCTAssertEqual(frame.minX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+            XCTAssertEqual(width - frame.maxX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+        }
+    }
+
     func testSharedTopBubbleUsesNativeGlassSurfaceWithoutCustomChrome() throws {
         let bubble = ChatFloatingGlassBubbleView(contentHeight: NativeGlassBarStyle.minimumHeight)
         let effectView = try XCTUnwrap(visualEffectViews(in: bubble).first)
