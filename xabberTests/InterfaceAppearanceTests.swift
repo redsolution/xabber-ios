@@ -1036,10 +1036,11 @@ final class InterfaceAppearanceTests: XCTestCase {
 
         XCTAssertEqual(incoming.messageLabel.text, "How’s your morning going? I hope the weather is good today.")
         XCTAssertEqual(outgoing.messageLabel.text, "Really good — Tokyo is beautiful. I found a quiet café near the park. 😎")
-        XCTAssertEqual(incomingAvatarFrame.minX, preview.bounds.minX + 4, accuracy: 0.01)
-        XCTAssertEqual(incomingAvatarFrame.width, 32, accuracy: 0.01)
+        XCTAssertEqual(incomingAvatarFrame.minX, preview.bounds.minX + NativeGlassBarStyle.horizontalInset, accuracy: 0.01)
+        XCTAssertEqual(incomingAvatarFrame.width, NativeGlassBarStyle.buttonSize, accuracy: 0.01)
         XCTAssertEqual(incomingContainerFrame.minX, incomingAvatarFrame.maxX, accuracy: 0.01)
-        XCTAssertEqual(outgoingContainerFrame.maxX, preview.bounds.maxX - 4, accuracy: 0.01)
+        let outgoingBody = ChatMessageBubbleGeometry.bodyFrame(in: outgoingContainerFrame, side: .right)
+        XCTAssertEqual(outgoingBody.maxX, preview.bounds.maxX - NativeGlassBarStyle.horizontalInset, accuracy: 0.01)
         XCTAssertEqual(
             outgoingContainerFrame.minY - incomingContainerFrame.maxY,
             8,
@@ -1758,8 +1759,10 @@ final class InterfaceAppearanceTests: XCTestCase {
             textCells[1].messageContainerView.bounds,
             to: preview
         )
-        XCTAssertEqual(firstTextContainer.minX, preview.bounds.minX + 4, accuracy: 0.5)
-        XCTAssertEqual(secondTextContainer.maxX, preview.bounds.maxX - 4, accuracy: 0.5)
+        let incomingBody = ChatMessageBubbleGeometry.bodyFrame(in: firstTextContainer, side: .left)
+        let outgoingBody = ChatMessageBubbleGeometry.bodyFrame(in: secondTextContainer, side: .right)
+        XCTAssertEqual(incomingBody.minX, preview.bounds.minX + NativeGlassBarStyle.horizontalInset, accuracy: 0.5)
+        XCTAssertEqual(outgoingBody.maxX, preview.bounds.maxX - NativeGlassBarStyle.horizontalInset, accuracy: 0.5)
         XCTAssertEqual(
             secondTextContainer.minY - firstTextContainer.maxY,
             8,
@@ -2103,10 +2106,10 @@ final class InterfaceAppearanceTests: XCTestCase {
         }
         for frame in messageFrames {
             XCTAssertEqual(
-                frame.maxX,
-                gallery.bounds.maxX - 4,
+                ChatMessageBubbleGeometry.bodyFrame(in: frame, side: .right).maxX,
+                gallery.bounds.maxX - NativeGlassBarStyle.horizontalInset,
                 accuracy: 0.5,
-                "Outgoing gallery messages must use ChatViewController's 4 pt trailing inset"
+                "Outgoing gallery bubbles must align with the composer"
             )
         }
 
