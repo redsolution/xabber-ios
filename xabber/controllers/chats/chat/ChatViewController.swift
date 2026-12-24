@@ -2787,6 +2787,7 @@ class ChatViewController: MessagesViewController {
     var archiveOpeningWaitExpired = false
     var archiveOpeningSkeletonSuppressedForConversation: ChatTimelineConversationKey?
     var archiveExplicitLatestIntentID: UUID?
+    private var animatedScrollDownIntentID: UUID?
     var archiveDeferredLatestViewportApplyGeneration: UInt64?
     var archiveHistoryFailureFallbackRequestID: UUID?
     var archiveHistoryFailureFallbackIsVisible = false
@@ -4844,6 +4845,7 @@ class ChatViewController: MessagesViewController {
     
     @objc
     internal func onScrollDownChatButtonTouchUpInside(_ sender: UIButton) {
+        let animated = !UIAccessibility.isReduceMotionEnabled
         switch self.scrollDownButtonTarget() {
         case .unreadBoundary(let boundaryId):
             let request = self.makeScrollDownUnreadBoundaryRequest(boundaryId: boundaryId)
@@ -4851,9 +4853,9 @@ class ChatViewController: MessagesViewController {
                 request,
                 hooks: ChatAnchorExecutionHooks(
                     direction: .down,
-                    animatedScroll: true,
+                    animatedScroll: animated,
                     onFailed: { [weak self] in
-                        self?.scrollToLatestFromScrollDownButton(animated: true)
+                        self?.scrollToLatestFromScrollDownButton(animated: animated)
                     },
                     onPositioned: { [weak self] in
                         self?.refreshUnreadViewportControls()
@@ -4861,7 +4863,7 @@ class ChatViewController: MessagesViewController {
                 )
             )
         case .latest:
-            self.scrollToLatestFromScrollDownButton(animated: true)
+            self.scrollToLatestFromScrollDownButton(animated: animated)
         }
     }
 
@@ -5123,13 +5125,15 @@ class ChatViewController: MessagesViewController {
         )
     }
 
-    internal func scrollToLatestTimeline(animated: Bool) {
+    internal func scrollToLatestTimeline(animated: Bool, fromScrollDownButton: Bool = false) {
         if !self.hasDirtyArchiveSyncHead,
            self.committedTimelineScope() != nil,
            self.timelineSession?.snapshot.state.isResidentAtLiveTail == true {
             self.finishLatestBottomScroll(animated: animated, consumePendingForceLatest: true)
         } else {
-            _ = self.submitArchiveEngineLatestTarget()
+            let submitted = self.submitArchiveEngineLatestTarget()
+            animatedScrollDownIntentID = submitted && fromScrollDownButton && animated
+                ? archiveExplicitLatestIntentID : nil
         }
         self.pendingForceLatestOpen = false
         self.pendingForceLatestOpenAnimated = false
@@ -5202,7 +5206,42 @@ class ChatViewController: MessagesViewController {
     internal func scrollToLatestFromScrollDownButton(animated: Bool) {
         unreadViewport.release()
         retainedMessageAnchor = nil
-        self.scrollToLatestTimeline(animated: animated)
+        self.scrollToLatestTimeline(animated: animated, fromScrollDownButton: true)
+    }
+
+    internal var hasPendingScrollDownTransition: Bool {
+        if let id = animatedScrollDownIntentID,
+           id == archiveWindowIntent?.id, id == archiveExplicitLatestIntentID {
+            return true
+        }
+        return pendingOpenMessageRequest?.source == .initialUnreadBoundary &&
+            activeAnchorExecutionHooks?.animatedScroll == true
+    }
+
+    // Disjoint archive windows have no continuous scroll range. Animate only the
+    // committed replacement so intermediate rows never drive paging or reads.
+    internal func takeScrollDownTransition(
+        request: ChatOpenMessageRequest?,
+        reduceMotion: Bool
+    ) -> CATransition? {
+        guard hasPendingScrollDownTransition, request == pendingOpenMessageRequest else { return nil }
+        if request == nil { animatedScrollDownIntentID = nil }
+        guard !reduceMotion else { return nil }
+        let transition = CATransition()
+        transition.type = .push
+        // In UIKit coordinates the previous rows move up and new rows enter below.
+        transition.subtype = .fromTop
+        transition.duration = 0.25
+        transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        return transition
+    }
+
+    internal func animateCommittedScrollDown(request: ChatOpenMessageRequest?) {
+        guard let transition = takeScrollDownTransition(
+            request: request, reduceMotion: UIAccessibility.isReduceMotionEnabled
+        ), messagesCollectionView.window != nil,
+           !messagesCollectionView.isDragging, !datasource.isEmpty else { return }
+        messagesCollectionView.layer.add(transition, forKey: "chat.scrollDown")
     }
 
     internal func unreadMentionsNavigatorVisibleFrame() -> CGRect? {

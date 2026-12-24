@@ -7892,6 +7892,11 @@ extension ChatViewController {
         }
 
         if presentationCommitMode == .atomicInitialFrame {
+            // Keep the old frame until the winning completion can attach its
+            // transition. The inner transaction disables implicit layout actions.
+            let holdsScrollFrame = hasPendingScrollDownTransition
+            if holdsScrollFrame { CATransaction.begin() }
+            defer { if holdsScrollFrame { CATransaction.commit() } }
             runAtomicInitialFrameVisualCommit {
                 let install = {
                     if let preparedLayouts { flowLayout?.cache.install(preparedLayouts) }

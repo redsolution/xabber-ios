@@ -5078,6 +5078,9 @@ extension ChatViewController {
                             }
                             self.archiveWindowCommittedCoverageGeneration =
                                 snapshot.coverageGeneration
+                            if snapshot.target == .latest || targetFirstFramePlan.canCompletePreparation {
+                                self.animateCommittedScrollDown(request: commitReceipt.initialTargetFirstFrameRequest)
+                            }
                             self.archiveExplicitLatestIntentID = nil
                             self.savedPositionCachePresentationContext = nil
                             self.syncCurrentPage(

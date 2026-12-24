@@ -3313,6 +3313,7 @@ extension ChatViewController {
             minIndex: 0,
             maxIndex: committed.items.count
         ))
+        self.animateCommittedScrollDown(request: context.request)
         guard self.performLoadedOpenMessageRequestIfPossible(context.request) else {
             self.failActiveAnchorExecution(
                 token: context.transactionToken,
