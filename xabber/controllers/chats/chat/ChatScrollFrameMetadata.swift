@@ -20,7 +20,7 @@ struct ChatScrollVisibleRow: Equatable {
     let isFakeMessage: Bool
     let sentDate: Date
     let floatingDateDay: Date
-    let voiceDescriptors: [VoiceMessageDescriptor]
+    var voiceDescriptors: [VoiceMessageDescriptor]
 
     init(
         section: Int,
@@ -83,8 +83,8 @@ struct ChatScrollResidentMetadata: Equatable {
     let residentRowCount: Int
     let firstRealSection: Int?
     let lastRealSection: Int?
-    private let rowsBySection: [Int: ChatScrollVisibleRow]
-    private let rowsByPrimary: [String: ChatScrollVisibleRow]
+    private var rowsBySection: [Int: ChatScrollVisibleRow]
+    private var rowsByPrimary: [String: ChatScrollVisibleRow]
 
     init(
         generation: UInt64,
@@ -471,34 +471,19 @@ struct ChatObserverRefreshGenerationCoalescer {
 extension ChatViewController {
     internal func rebuildScrollResidentMetadata() {
         scrollResidentMetadataGeneration &+= 1
-        let sessionSnapshot = timelineSession?.snapshot
-        let rows = datasource.enumerated().map { section, item -> ChatScrollVisibleRow in
-            let position = sessionSnapshot?.item(primary: item.primary).map(ChatTimelinePositionKey.init(message:))
-                ?? ChatTimelinePositionKey(
-                    primary: item.primary,
-                    archivedId: item.mamArchiveCursorID,
-                    messageId: item.messageId,
-                    date: item.sentDate
-                )
-            return ChatScrollVisibleRow(
-                section: section,
-                primary: item.primary,
-                position: position,
-                isOutgoing: item.isOutgoing,
-                isRead: item.isRead,
-                isUnresolvedLiveUnread: item.isUnresolvedLiveUnread,
-                rowKind: ChatVisiblePositionPolicy.rowKind(for: item.kind),
-                isFakeMessage: item.isFakeMessage,
-                sentDate: item.sentDate,
-                voiceDescriptors: preparedVisibleVoiceDescriptors(in: item)
-            )
+        defer { pendingScrollMetadata = nil }
+        if let prepared = pendingScrollMetadata,
+           prepared.metadata.generation == scrollResidentMetadataGeneration,
+           prepared.metadata.residentRowCount == datasource.count {
+            scrollResidentMetadata = prepared.metadata.resolvingVoiceSections(prepared.voiceSections, in: datasource) {
+                preparedVisibleVoiceDescriptors(in: $0)
+            }
+            return
         }
-        scrollResidentMetadata = ChatScrollResidentMetadata(
-            generation: scrollResidentMetadataGeneration,
-            rows: rows,
-            firstRealSection: datasource.firstIndex(where: { !$0.isFakeMessage }),
-            lastRealSection: datasource.lastIndex(where: { !$0.isFakeMessage })
-        )
+        scrollResidentMetadata = .prepare(datasource, generation: scrollResidentMetadataGeneration,
+                                          session: timelineSession?.snapshot) {
+            preparedVisibleVoiceDescriptors(in: $0)
+        }
     }
 
     internal func preparedVisibleVoiceDescriptors(
@@ -533,4 +518,58 @@ extension ChatViewController {
         return descriptors
     }
 
+}
+
+extension ChatScrollResidentMetadata {
+    func resolvingVoiceSections(
+        _ sections: [Int],
+        in items: [ChatViewController.Datasource],
+        resolve: (ChatViewController.Datasource) -> [VoiceMessageDescriptor]
+    ) -> Self {
+        var result = self
+        for section in sections {
+            guard var row = rowsBySection[section], items.indices.contains(section) else { continue }
+            let descriptors = resolve(items[section])
+            guard !descriptors.isEmpty else { continue }
+            row.voiceDescriptors = descriptors
+            result.rowsBySection[section] = row
+            result.rowsByPrimary[row.primary] = row
+        }
+        return result
+    }
+
+    static func prepare(
+        _ datasource: [ChatViewController.Datasource],
+        generation: UInt64,
+        session: ChatTimelineSessionSnapshot?,
+        voiceDescriptors: (ChatViewController.Datasource) -> [VoiceMessageDescriptor] = { _ in [] }
+    ) -> ChatScrollResidentMetadata {
+        let rows = datasource.enumerated().map { section, item -> ChatScrollVisibleRow in
+            let position = session?.item(primary: item.primary).map(ChatTimelinePositionKey.init(message:))
+                ?? ChatTimelinePositionKey(
+                    primary: item.primary,
+                    archivedId: item.mamArchiveCursorID,
+                    messageId: item.messageId,
+                    date: item.sentDate
+                )
+            return ChatScrollVisibleRow(
+                section: section,
+                primary: item.primary,
+                position: position,
+                isOutgoing: item.isOutgoing,
+                isRead: item.isRead,
+                isUnresolvedLiveUnread: item.isUnresolvedLiveUnread,
+                rowKind: ChatVisiblePositionPolicy.rowKind(for: item.kind),
+                isFakeMessage: item.isFakeMessage,
+                sentDate: item.sentDate,
+                voiceDescriptors: voiceDescriptors(item)
+            )
+        }
+        return ChatScrollResidentMetadata(
+            generation: generation,
+            rows: rows,
+            firstRealSection: datasource.firstIndex(where: { !$0.isFakeMessage }),
+            lastRealSection: datasource.lastIndex(where: { !$0.isFakeMessage })
+        )
+    }
 }

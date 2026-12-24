@@ -1093,6 +1093,24 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         XCTAssertEqual(controller.messagesCollectionView.contentOffset.y, committedOffsetY, accuracy: 0.001)
     }
 
+    func testPreparedScrollMetadataMatchesInstalledRowsAndExpiresAfterReplacement() throws {
+        let controller = makeController()
+        let rows = (0..<12).map { makeDatasource(primary: "scroll-\($0)") }
+        controller.datasource = rows
+        let expected = controller.scrollResidentMetadata
+        let prepared = ChatScrollResidentMetadata.prepare(rows, generation: expected.generation, session: nil)
+        XCTAssertEqual(prepared, expected)
+        var resolved = [String]()
+        let updated = prepared.resolvingVoiceSections([3, 5], in: rows) {
+            resolved.append($0.primary)
+            return []
+        }
+        XCTAssertEqual(updated, expected)
+        XCTAssertEqual(resolved, ["scroll-3", "scroll-5"])
+        controller.datasource = []
+        XCTAssertEqual(controller.scrollResidentMetadata.residentRowCount, 0)
+    }
+
     func testArchiveBatchSizesAreScopedToTheCollectionUpdate() throws {
         let controller = makeController()
         let layout = try XCTUnwrap(controller.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)

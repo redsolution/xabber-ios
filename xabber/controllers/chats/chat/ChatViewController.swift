@@ -2839,6 +2839,7 @@ class ChatViewController: MessagesViewController {
     internal var datasourceDidSetForTests: (([Datasource]) -> Void)?
 #endif
     var datasourceSnapshot: ChatDatasourceSnapshot = .empty
+    var pendingScrollMetadata: (metadata: ChatScrollResidentMetadata, voiceSections: [Int])?
     var scrollResidentMetadata: ChatScrollResidentMetadata = .empty
     var scrollResidentMetadataGeneration: UInt64 = 0
     internal let scrollFrameOperationCounter = ChatRenderOperationCounter(

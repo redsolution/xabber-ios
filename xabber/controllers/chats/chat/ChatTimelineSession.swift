@@ -544,6 +544,7 @@ enum ChatTimelineVerifiedBoundaryPreparationResult {
 }
 
 final class ChatTimelinePreparedVerifiedBoundaryPage {
+    let residentIndex: ChatTimelineResidentIndex?
     fileprivate let sessionID: UUID
     fileprivate let baseGeneration: UInt64
     fileprivate let direction: ChatHistoryPageDirection
@@ -566,6 +567,11 @@ final class ChatTimelinePreparedVerifiedBoundaryPage {
         self.direction = direction
         self.verifiedScope = verifiedScope
         self.outcome = outcome
+        if case .local(let candidate) = outcome {
+            residentIndex = ChatTimelineResidentIndex(items: candidate.items)
+        } else {
+            residentIndex = nil
+        }
     }
 
     fileprivate func consume() -> Bool {
@@ -1552,6 +1558,19 @@ final class ChatTimelineSession {
                   verifiedScope == prepared.verifiedScope else {
                 return .invalidProof
             }
+            // The preparation already attached provisional rows and bounded
+            // this exact window under the same proof and base generation.
+            if case .local(let candidate) = prepared.outcome, let index = prepared.residentIndex {
+                return .local(publish(
+                    items: candidate.items,
+                    state: candidate.state,
+                    anchorRestore: candidate.anchorRestore,
+                    readBoundary: base.readBoundary,
+                    unreadMetadata: base.unreadMetadata,
+                    retentionDirection: prepared.direction,
+                    preparedIndex: index
+                ))
+            }
             return commitEngineBoundaryOutcome(
                 prepared.outcome,
                 direction: prepared.direction,
@@ -1867,7 +1886,7 @@ final class ChatTimelineSession {
             hardLimit: base.residentHardLimit
         )
         return .local(ChatTimelineSnapshot(
-            items: merged.items,
+            items: merged.items.map(Self.frozen),
             state: stateByReplacingResidentItems(
                 merged.verifiedItems,
                 in: candidate.state,
@@ -2144,9 +2163,8 @@ final class ChatTimelineSession {
                 scopedReadBoundary = nil
             }
         }
-        // The verified candidate was frozen, ordered and bounded under the
-        // operation lock. Only the single-use generation-checked commit can
-        // reuse that exact order and its index.
+        // Verified windows and key-preserving edits already carry frozen
+        // items and the exact index for their verified order.
         let ordered = preparedIndex == nil
             ? orderedPresentationItems(items.map(Self.frozen), scope: orderingScope)
             : items
@@ -2214,8 +2232,10 @@ final class ChatTimelineSession {
             }
             return (next, storedSnapshotHandler)
         }
-        let installedObservation = lock.withLock { observation }
-        installedObservation?.replaceResidentItems(result.0.items)
+        if preparedIndex == nil || residentChangeSet == nil {
+            let installedObservation = lock.withLock { observation }
+            installedObservation?.replaceResidentItems(result.0.items)
+        }
         result.1?(result.0)
         return result.0
     }
@@ -2521,7 +2541,9 @@ final class ChatTimelineSession {
                 currentItems: base.items,
                 mutations: authorizedBatch.mutations,
                 isResidentAtLiveTail: base.state.isResidentAtLiveTail,
-                hardLimit: base.residentHardLimit
+                hardLimit: base.residentHardLimit,
+                verifiedIndex: verifiedScope != nil && provisionalPresentationPrimaryIDs.isEmpty
+                    ? base.residentIndex : nil
             )
             let unreadMetadata: ChatTimelineUnreadMetadata
             if let preparedUnreadMetadata {
@@ -2537,11 +2559,12 @@ final class ChatTimelineSession {
             }
             return publish(
                 items: result.items,
-                state: stateByReplacingResidentItems(result.items, in: base.state),
+                state: result.reusedVerifiedOrder ? base.state : stateByReplacingResidentItems(result.items, in: base.state),
                 anchorRestore: base.anchorRestore,
                 readBoundary: base.readBoundary,
                 unreadMetadata: unreadMetadata,
-                residentChangeSet: result.changeSet
+                residentChangeSet: result.changeSet,
+                preparedIndex: result.reusedVerifiedOrder ? base.residentIndex : nil
             )
         }
     }
@@ -3279,11 +3302,11 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
 
     func replaceResidentItems(_ items: [MessageStorageItem]) {
         let frozen = items.map(Self.frozen)
-        let keys = Array(Set(frozen.map(\.primary))).sorted()
+        let keys = Set(frozen.map(\.primary))
         let request: (generation: UInt64, previousPendingIdentifier: String?)? =
             lock.withLock {
                 guard !invalidated else { return nil }
-                let currentKeys = Array(Set(requestedResidentItems.map(\.primary))).sorted()
+                let currentKeys = Set(requestedResidentItems.map(\.primary))
                 guard currentKeys != keys else { return nil }
                 requestedResidentItems = frozen
                 let previousGeneration = requestedResidentGeneration

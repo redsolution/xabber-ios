@@ -686,6 +686,34 @@ final class ChatArchiveVirtualTimelineIntegrationTests: XCTestCase {
         XCTAssertEqual(store.olderCallCount, 1)
     }
 
+    func testLocalArchivePagePublishesExactlyThePreparedOrderOnce() throws {
+        let session = makeSession(store: BlockingVirtualTimelineSessionStore(messages: makeMessages(1...1_000)))
+        _ = try XCTUnwrap(session.installArchiveEngineVerifiedWindow(
+            try makeWindow(primaryIDs: primaryIDs(501...1_000), target: .latest, generation: 1)
+        ))
+        let done = expectation(description: "prepared local archive")
+        let generation = session.snapshot.generation
+        session.prepareVerifiedLocalBoundary(.older, expectedGeneration: generation) { result in
+            defer { done.fulfill() }
+            guard case .prepared(let page) = result,
+                  case .local(let candidate) = session.inspectPreparedVerifiedLocalBoundary(page) else {
+                return XCTFail("Expected a locally verified page")
+            }
+            XCTAssertEqual(session.snapshot.generation, generation)
+            XCTAssertEqual(page.residentIndex?.count, candidate.items.count)
+            guard case .local(let committed) = session.commitPreparedVerifiedLocalBoundary(page) else {
+                return XCTFail("Prepared page failed to commit")
+            }
+            XCTAssertEqual(committed.items.map(\.primary), candidate.items.map(\.primary))
+            XCTAssertEqual(committed.state, candidate.state)
+            XCTAssertEqual(committed.residentIndex.primaryIndexByID, page.residentIndex?.primaryIndexByID)
+            guard case .invalidProof = session.commitPreparedVerifiedLocalBoundary(page) else {
+                return XCTFail("A local page must be consumed once")
+            }
+        }
+        wait(for: [done], timeout: 3)
+    }
+
     func testPreparedVerifiedWindowDoesNotMutateSessionUntilCommit() throws {
         let store = BlockingVirtualTimelineSessionStore(
             messages: makeMessages(1...1_000)

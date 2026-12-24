@@ -4,6 +4,25 @@ import CoreLocation
 
 @MainActor
 final class TextMessageCellReuseTests: XCTestCase {
+    func testAvatarReusesMaskUntilAppearanceOrMaskChanges() throws {
+        let view = AvatarView()
+        let manager = AccountMasksManager.shared
+        let previous = String(manager.mask32pt.dropLast("_32pt".count))
+        defer { manager.update(mask: previous) }
+        manager.update(mask: "circle")
+        view.frame = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let mask = try XCTUnwrap(view.mask)
+        view.frame.origin.y = 25
+        view.bounds.origin.x = 1
+        XCTAssertTrue(view.mask === mask)
+        manager.update(mask: "square")
+        view.frame.origin.y = 30
+        XCTAssertNil(view.mask)
+        manager.update(mask: "circle")
+        view.frame.origin.y = 35
+        XCTAssertNotNil(view.mask)
+    }
+
     func testEarlyLayoutForReplacementMessageIsAppliedWhenItsContentArrives() throws {
         let cell = makeCell(loader: FakeAvatarLoader())
         var old = makeMessage(primary: "old")

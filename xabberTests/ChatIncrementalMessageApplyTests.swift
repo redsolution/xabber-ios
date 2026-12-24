@@ -87,6 +87,30 @@ final class ChatIncrementalMessageApplyTests: XCTestCase {
         XCTAssertEqual(mutation.payload, "new")
     }
 
+    func testVerifiedContentUpdatePreservesLedgerOrderAndRejectsChangedKeys() {
+        var reducer = ChatIncrementalResidentReducer()
+        let rows = [message(primary: "a", messageId: "a", date: 2),
+                    message(primary: "b", messageId: "b", date: 1)]
+        let index = ChatTimelineResidentIndex(items: rows)
+        let edit = message(primary: "b", messageId: "b", date: 1)
+        edit.body = "edited"
+        func apply(_ revision: UInt64) -> ChatIncrementalResidentApplyResult {
+            reducer.apply(currentItems: rows, mutations: [
+                .upsert(identity: .init(message: edit), revision: revision, payload: edit)
+            ], isResidentAtLiveTail: false, hardLimit: 2, verifiedIndex: index)
+        }
+        let result = apply(3)
+        XCTAssertTrue(result.reusedVerifiedOrder)
+        XCTAssertEqual(result.items.map(\.primary), ["a", "b"])
+        XCTAssertEqual(result.items.last?.body, "edited")
+        XCTAssertTrue(apply(2).changeSet.isEmpty)
+        edit.mamArchiveId = "new-cursor"
+        XCTAssertFalse(apply(4).reusedVerifiedOrder)
+        edit.mamArchiveId = ""
+        edit.date = .distantFuture
+        XCTAssertFalse(apply(5).reusedVerifiedOrder)
+    }
+
     func testStaleArchiveAliasMutationCannotDeleteReconciledServerItem() {
         var reducer = ChatIncrementalResidentReducer()
         let optimistic = message(primary: "optimistic-owner", messageId: "")

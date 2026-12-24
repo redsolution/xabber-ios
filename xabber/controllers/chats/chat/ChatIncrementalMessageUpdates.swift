@@ -267,6 +267,7 @@ struct ChatIncrementalResidentApplyDiagnostics: Equatable {
 }
 
 struct ChatIncrementalResidentApplyResult {
+    let reusedVerifiedOrder: Bool
     let items: [MessageStorageItem]
     let changeSet: ChatIncrementalResidentChangeSet
     let diagnostics: ChatIncrementalResidentApplyDiagnostics
@@ -279,8 +280,25 @@ struct ChatIncrementalResidentReducer {
         currentItems: [MessageStorageItem],
         mutations: [ChatIncrementalMessageMutation<MessageStorageItem>],
         isResidentAtLiveTail: Bool,
-        hardLimit: Int
+        hardLimit: Int,
+        verifiedIndex: ChatTimelineResidentIndex? = nil
     ) -> ChatIncrementalResidentApplyResult {
+        // A Realm content edit cannot change the verified archive order. Check
+        // the entire batch before applying any revisions or reusing its index.
+        let stable = verifiedIndex.map { index in
+            currentItems.count <= hardLimit && mutations.allSatisfy { mutation in
+                guard case .upsert(let next) = mutation.operation,
+                      !next.isDeleted, !next.isLocallyHiddenByReport,
+                      let position = index.primaryIndexByID[mutation.identity.primary],
+                      currentItems.indices.contains(position) else { return false }
+                let old = currentItems[position]
+                return old.primary == next.primary && old.date == next.date &&
+                    old.messageId == next.messageId && old.archivedId == next.archivedId &&
+                    old.mamArchiveId.utf8.elementsEqual(next.mamArchiveId.utf8) &&
+                    old.usesDisambiguatedArchiveIdentity == next.usesDisambiguatedArchiveIdentity &&
+                    ChatIncrementalMessageIdentity(message: old) == mutation.identity
+            }
+        } ?? false
         var items = currentItems
         // Capture once: every unknown upsert in this batch is classified
         // against the same committed live-tail boundary.
@@ -293,7 +311,7 @@ struct ChatIncrementalResidentReducer {
         var applied = 0
 
         for mutation in mutations {
-            let existingIndex = items.firstIndex {
+            let existingIndex = stable ? verifiedIndex?.primaryIndexByID[mutation.identity.primary] : items.firstIndex {
                 ChatIncrementalMessageIdentity(message: $0).matches(mutation.identity)
             }
             let existingIdentity = existingIndex.map {
@@ -327,7 +345,7 @@ struct ChatIncrementalResidentReducer {
                 }
                 if let existingIndex {
                     let stablePrimary = items[existingIndex].primary
-                    items[existingIndex] = item
+                    items[existingIndex] = stable && item.realm != nil && !item.isFrozen ? item.freeze() : item
                     updated.append(stablePrimary)
                     applied += 1
                 } else if isResidentAtLiveTail,
@@ -348,15 +366,13 @@ struct ChatIncrementalResidentReducer {
             }
         }
 
-        let ordered = ChatTimelineOrdering.deduplicatedChronological(items)
+        let ordered = stable ? items : ChatTimelineOrdering.deduplicatedChronological(items)
         let limit = max(1, hardLimit)
         let boundedItems = ordered.count > limit ? Array(ordered.suffix(limit)) : ordered
-        let boundedPrimaries = Set(boundedItems.map(\.primary))
-        let trimmed = ordered
-            .map(\.primary)
-            .filter { !boundedPrimaries.contains($0) }
+        let trimmed = ordered.prefix(ordered.count - boundedItems.count).map(\.primary)
 
         return ChatIncrementalResidentApplyResult(
+            reusedVerifiedOrder: stable,
             items: boundedItems,
             changeSet: ChatIncrementalResidentChangeSet(
                 insertedPrimaries: Self.unique(inserted),

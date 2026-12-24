@@ -2417,7 +2417,7 @@ extension ChatViewController {
 
     internal func captureArchivePageContext() -> ChatDatasourceMappingContext {
         var context = captureDatasourceMappingContext()
-        context.archiveBase = (datasourceSnapshot, scrollResidentMetadataGeneration)
+        context.archiveBase = (datasourceSnapshot, scrollResidentMetadataGeneration, timelineSession?.snapshot)
         return context
     }
 

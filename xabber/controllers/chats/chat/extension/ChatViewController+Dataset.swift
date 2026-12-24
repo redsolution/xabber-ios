@@ -1334,7 +1334,7 @@ enum ChatDatasourceMappingPurpose {
 }
 
 struct ChatDatasourceMappingContext {
-    var archiveBase: (snapshot: ChatDatasourceSnapshot, generation: UInt64)? = nil
+    var archiveBase: (snapshot: ChatDatasourceSnapshot, generation: UInt64, session: ChatTimelineSessionSnapshot?)? = nil
     let owner: String
     let jid: String
     let conversationType: ClientSynchronizationManager.ConversationType
@@ -1611,9 +1611,11 @@ struct ChatArchivePageUpdate {
     let reloads: IndexSet
 
     let sizes: [CGSize]?
+    let scrollMetadata: (metadata: ChatScrollResidentMetadata, voiceSections: [Int])
 
     init?(previous: ChatDatasourceSnapshot, generation: UInt64,
-          items: [ChatViewController.Datasource], layouts: ChatMessageLayoutSnapshot = .empty) {
+          items: [ChatViewController.Datasource], layouts: ChatMessageLayoutSnapshot = .empty,
+          session: ChatTimelineSessionSnapshot? = nil) {
         guard !previous.items.isEmpty, !previous.hasDuplicatePrimaries, !items.isEmpty else { return nil }
         let next = ChatDatasourceSnapshot(items: items)
         guard !next.hasDuplicatePrimaries,
@@ -1645,6 +1647,9 @@ struct ChatArchivePageUpdate {
         snapshot = next
         let prepared = items.compactMap { layouts.layout(forPrimary: $0.primary)?.cellSize }
         sizes = prepared.count == items.count ? prepared : nil
+        // Audio resolution reads controller-owned state. Leave that path on main.
+        let voiceSections = items.indices.filter { !items[$0].audios.isEmpty || !items[$0].forwards.isEmpty }
+        scrollMetadata = (.prepare(items, generation: generation &+ 1, session: session), voiceSections)
         deletes = IndexSet(integersIn: 0..<oldStart).union(IndexSet(integersIn: (oldStart + length)..<previous.items.count))
         inserts = IndexSet(integersIn: 0..<newStart).union(IndexSet(integersIn: (newStart + length)..<items.count))
         reloads = changed
@@ -7879,6 +7884,7 @@ extension ChatViewController {
             runAtomicInitialFrameVisualCommit {
                 let install = {
                     if let preparedLayouts { flowLayout?.cache.install(preparedLayouts) }
+                    self.pendingScrollMetadata = pageUpdate?.scrollMetadata
                     self.datasource = items
                     self.datasourceSnapshot = newSnapshot
                 }
@@ -9272,7 +9278,7 @@ extension ChatViewController {
             )
         }
         let update = context.archiveBase.flatMap {
-            ChatArchivePageUpdate(previous: $0.snapshot, generation: $0.generation, items: out, layouts: layoutSnapshot)
+            ChatArchivePageUpdate(previous: $0.snapshot, generation: $0.generation, items: out, layouts: layoutSnapshot, session: $0.session)
         }
         return ChatDatasourceMappingResult(
             archiveUpdate: update,
