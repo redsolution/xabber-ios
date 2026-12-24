@@ -69,23 +69,6 @@ public class MessageContentCell: MessageCollectionViewCell {
         return view
     }()
     
-    var cellTopLabelBackplateView: UIView = {
-        let view = UIView()
-        
-        view.backgroundColor = UIColor.black.withAlphaComponent(0.2)
-        view.layer.cornerRadius = 12
-        view.layer.masksToBounds = true
-        
-        return view
-    }()
-    
-    var cellTopLabel: InsetLabel = {
-        let label = InsetLabel()
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        return label
-    }()
-    
     var messageTopLabel: InsetLabel = {
         let label = InsetLabel()
         label.numberOfLines = 0
@@ -98,35 +81,7 @@ public class MessageContentCell: MessageCollectionViewCell {
         return label
     }()
     
-    var messageDeliveryIndicator: UIImageView = {
-        let view = UIImageView()
-//        view.isHidden = true
-        return view
-    }()
-    
-    let messageErrorButton: UIButton = {
-        let button = UIButton(frame: CGRect(square: 16))//24
-        button.backgroundColor = .clear
-        button.setImage(imageLiteral("exclamationmark.circle.fill"), for: .normal)
-        button.tintColor = MDCPalette.red.tint700
-        
-        return button
-    }()
-    
-    let errorButtonBackgroundView: UIView = {
-        let view = UIView(frame: CGRect(square: 30))
-        
-        view.layer.cornerRadius = 15
-        view.layer.masksToBounds = true
-        view.backgroundColor = .clear
-        let blurEffect = UIBlurEffect(style: UIBlurEffect.Style.regular)
-        let blurEffectView = UIVisualEffectView(effect: blurEffect)
-        blurEffectView.frame = view.bounds
-        blurEffectView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.insertSubview(blurEffectView, at: 0)
-        
-        return view
-    }()
+    lazy var messageDeliveryIndicator = UIImageView()
     
     let backgroundContentView: UIView = {
         let view = UIView()
@@ -226,14 +181,11 @@ public class MessageContentCell: MessageCollectionViewCell {
         isSelectedMessage = false
         drawSelectionMode()
         ChatAnchorHighlightOverlay.remove(from: self)
-        cellTopLabel.text = nil
         messageTopLabel.text = nil
         messageBottomLabel.text = nil
         canPerformAction = true
         error = false
         avatarView.isHidden = false
-        self.messageErrorButton.isHidden = true
-        self.errorButtonBackgroundView.isHidden = true
         avatarView.image = nil
         self.replyIcon.frame = .zero
         self.replyIconBackground.frame = .zero

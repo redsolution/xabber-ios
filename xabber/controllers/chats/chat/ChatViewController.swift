@@ -2842,7 +2842,7 @@ class ChatViewController: MessagesViewController {
     internal var datasourceDidSetForTests: (([Datasource]) -> Void)?
 #endif
     var datasourceSnapshot: ChatDatasourceSnapshot = .empty
-    var pendingScrollMetadata: (metadata: ChatScrollResidentMetadata, voiceSections: [Int])?
+    var pendingScrollMetadata: ChatScrollResidentMetadata?
     var scrollResidentMetadata: ChatScrollResidentMetadata = .empty
     var scrollResidentMetadataGeneration: UInt64 = 0
     internal let scrollFrameOperationCounter = ChatRenderOperationCounter(
@@ -9912,7 +9912,7 @@ extension ChatViewController {
                 return descriptor
             }
         }
-        return voiceMessageDescriptorFromRealm(referencePrimary: referencePrimary, containerPrimary: nil, sentDate: Date.distantPast)
+        return voiceLookup.resolve(referencePrimary: referencePrimary, containerPrimary: nil, sentDate: .distantPast)
     }
 
     internal func visibleVoiceMessageDescriptors() -> [VoiceMessageDescriptor] {
@@ -9944,7 +9944,48 @@ extension ChatViewController {
         ).descriptors.first
     }
 
+    // Taps must recheck the latest cache and account binding even if an
+    // earlier scroll snapshot has already resolved this attachment.
+    private var voiceLookup: ChatVoiceDescriptorLookup {
+        ChatVoiceDescriptorLookup(owner: owner, jid: jid, conversationType: conversationType)
+    }
+
     internal func voiceMessageDescriptor(
+        audio: AudioAttachment,
+        containerPrimary: String,
+        sentDate: Date
+    ) -> VoiceMessageDescriptor? {
+        voiceLookup.descriptor(audio: audio, containerPrimary: containerPrimary, sentDate: sentDate)
+    }
+}
+
+/// One synchronous mapping pass or user action. The Realm never leaves its
+/// originating thread. Only value descriptors are published to the viewport.
+final class ChatVoiceDescriptorLookup {
+    private let owner: String
+    private let jid: String
+    private let conversationType: ClientSynchronizationManager.ConversationType
+    private let openRealm: () throws -> Realm
+    private lazy var realm: Realm? = {
+        do {
+            let realm = try openRealm()
+            if !realm.isInWriteTransaction { realm.refresh() }
+            return realm
+        } catch {
+            DDLogDebug("ChatVoiceDescriptorLookup: \(error.localizedDescription)")
+            return nil
+        }
+    }()
+
+    init(owner: String, jid: String, conversationType: ClientSynchronizationManager.ConversationType,
+         openRealm: @escaping () throws -> Realm = { try WRealm.safe() }) {
+        self.owner = owner
+        self.jid = jid
+        self.conversationType = conversationType
+        self.openRealm = openRealm
+    }
+
+    func descriptor(
         audio: AudioAttachment,
         containerPrimary: String,
         sentDate: Date
@@ -9961,7 +10002,7 @@ extension ChatViewController {
             encryptedAttachment: audio.encryptedAttachment,
             owner: owner
         )
-        return voiceMessageDescriptorFromRealm(
+        return resolve(
             referencePrimary: audio.primary,
             containerPrimary: containerPrimary,
             sentDate: sentDate,
@@ -9969,7 +10010,7 @@ extension ChatViewController {
         )
     }
 
-    private func voiceMessageDescriptorFromRealm(
+    fileprivate func resolve(
         referencePrimary: String,
         containerPrimary: String?,
         sentDate: Date,
@@ -9982,36 +10023,31 @@ extension ChatViewController {
             }
             return value
         }
-        do {
-            let realm = try WRealm.safe()
-            guard !realm.isInWriteTransaction else { return nil }
-            realm.refresh()
-            guard let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) else {
-                return fallback
-            }
-            guard reference.owner == owner, reference.jid == jid, reference.conversationType == conversationType else { return nil }
-            let attachment = ChatEncryptedAttachmentDescriptor(metadata: reference.metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
-            let authenticatedCacheIdentity = reference.metadata?["authenticated-media-cache-identity"] as? String
-            let authenticatedLocal = attachment.state == .encrypted && authenticatedCacheIdentity == attachment.cacheIdentity && reference.isDownloaded && reference.decodedUrl?.isFileURL == true
-            let decodedURL = attachment.requiresAuthentication ? (authenticatedLocal ? reference.decodedUrl : nil) : (reference.decodedUrl ?? fallback?.decodedURL)
-            let downloaded = attachment.requiresAuthentication ? authenticatedLocal : (reference.isDownloaded || decodedURL != nil || fallback?.downloaded == true)
-            return VoiceMessageDescriptor(
-                referencePrimary: reference.primary,
-                containerMessagePrimary: containerPrimary ?? reference.messageId,
-                remoteURL: reference.downloadUrl,
-                decodedURL: decodedURL,
-                duration: TimeInterval(reference.duration ?? Int(fallback?.duration ?? 0)),
-                downloaded: downloaded,
-                pcm: reference.meteringLevels ?? fallback?.pcm ?? [],
-                sentDate: sentDate == Date.distantPast ? reference.sentDate : sentDate,
-                encryptedAttachment: attachment.requiresAuthentication ? attachment : nil,
-                authenticatedAttachmentCacheIdentity: authenticatedCacheIdentity,
-                owner: reference.owner
-            )
-        } catch {
-            DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
+        guard let realm else { return fallback }
+        guard !realm.isInWriteTransaction else { return nil }
+        guard let reference = realm.object(ofType: MessageReferenceStorageItem.self, forPrimaryKey: referencePrimary) else {
             return fallback
         }
+        guard reference.owner == owner, reference.jid == jid, reference.conversationType == conversationType else { return nil }
+        let metadata = reference.metadata
+        let attachment = ChatEncryptedAttachmentDescriptor(metadata: metadata, url: reference.downloadUrl, owner: reference.owner, referenceIdentity: reference.primary)
+        let authenticatedCacheIdentity = metadata?["authenticated-media-cache-identity"] as? String
+        let authenticatedLocal = attachment.state == .encrypted && authenticatedCacheIdentity == attachment.cacheIdentity && reference.isDownloaded && reference.decodedUrl?.isFileURL == true
+        let decodedURL = attachment.requiresAuthentication ? (authenticatedLocal ? reference.decodedUrl : nil) : (reference.decodedUrl ?? fallback?.decodedURL)
+        let downloaded = attachment.requiresAuthentication ? authenticatedLocal : (reference.isDownloaded || decodedURL != nil || fallback?.downloaded == true)
+        return VoiceMessageDescriptor(
+            referencePrimary: reference.primary,
+            containerMessagePrimary: containerPrimary ?? reference.messageId,
+            remoteURL: reference.downloadUrl,
+            decodedURL: decodedURL,
+            duration: TimeInterval(reference.duration ?? Int(fallback?.duration ?? 0)),
+            downloaded: downloaded,
+            pcm: reference.meteringLevels ?? fallback?.pcm ?? [],
+            sentDate: sentDate == Date.distantPast ? reference.sentDate : sentDate,
+            encryptedAttachment: attachment.requiresAuthentication ? attachment : nil,
+            authenticatedAttachmentCacheIdentity: authenticatedCacheIdentity,
+            owner: reference.owner
+        )
     }
 }
 

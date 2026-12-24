@@ -195,6 +195,35 @@ final class ChatAuthenticatedMediaOpeningTests: XCTestCase {
         let (chat, _) = controller()
         XCTAssertNil(chat.voiceMessageDescriptor(audio: audio, containerPrimary: "message", sentDate: Date(timeIntervalSince1970: 1)))
     }
+    func testArchiveVoiceLookupUsesOneBackgroundRealmAndValidatesEachBinding() throws {
+        let local = try reference()
+        let expected = ChatEncryptedAttachmentDescriptor(metadata: local.metadata, url: source,
+            owner: owner, referenceIdentity: local.primary)
+        _ = try reference(primary: "other", jid: "elsewhere@example.test")
+        let done = expectation(description: "audio lookup")
+        DispatchQueue(label: "test.archive.voices").async { [owner, peer, source] in
+            var opens = 0
+            let lookup = ChatVoiceDescriptorLookup(owner: owner, jid: peer, conversationType: .omemo) {
+                opens += 1
+                return try WRealm.safe()
+            }
+            XCTAssertEqual(opens, 0)
+            func resolve(_ key: String) -> VoiceMessageDescriptor? {
+                let audio = AudioAttachment(primary: key, url: source, size: 12, name: "voice",
+                                            duration: 1, downloaded: true, pcm: [])
+                return lookup.descriptor(audio: audio, containerPrimary: "message", sentDate: .distantPast)
+            }
+            XCTAssertFalse(Thread.isMainThread)
+            let descriptor = resolve("reference")
+            XCTAssertEqual(descriptor?.encryptedAttachment, expected)
+            XCTAssertNil(descriptor?.decodedURL)
+            XCTAssertNil(resolve("other"))
+            XCTAssertEqual(opens, 1)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 3)
+    }
+
     func testVoiceBuilderReplacesStaleMappedMetadataWithCurrentRealmBinding() throws {
         let ref = try reference(), descriptor = ChatEncryptedAttachmentDescriptor(metadata: ref.metadata, url: source, owner: owner, referenceIdentity: ref.primary)
         let audio = AudioAttachment(primary: ref.primary, url: source, size: 22, name: "voice", duration: 1, downloaded: false, pcm: [])

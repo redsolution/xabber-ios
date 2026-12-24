@@ -158,9 +158,10 @@ class MessagesCollectionViewFlowLayout: UICollectionViewFlowLayout {
     
     override init() {
         super.init()
-        self.sectionFootersPinToVisibleBounds = true
-//        self.sectionHeadersPinToVisibleBounds = true
-//        sectionInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+        // Dates and unread markers are rows. Keep the zero supplementary
+        // sizes on the layout instead of querying UIKit delegates per row.
+        headerReferenceSize = .zero
+        footerReferenceSize = .zero
 
         NotificationCenter.default.addObserver(self, selector: #selector(MessagesCollectionViewFlowLayout.handleOrientationChange(_:)), name: UIDevice.orientationDidChangeNotification, object: nil)
     }

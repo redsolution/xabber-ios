@@ -216,6 +216,45 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertFalse(oldHandle.matches(referencePrimary: "new-reference", button: newButton))
     }
 
+    func testOrdinaryMessageDoesNotAllocateGlassForAbsentKeyboard() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        configure(cell, with: makeMessage(primary: "plain"))
+        XCTAssertFalse(cell.botKeyboardGrid.subviews.contains { $0 is UIVisualEffectView })
+        cell.prepareForReuse()
+        var keyboard = makeMessage(primary: "keyboard")
+        keyboard.botKeyboardPreviewRows = [["Open"]]
+        configure(cell, with: keyboard)
+        let surface = try XCTUnwrap(cell.botKeyboardGrid.subviews.first { $0 is UIVisualEffectView })
+        cell.prepareForReuse()
+        configure(cell, with: keyboard)
+        XCTAssertTrue(cell.botKeyboardGrid.subviews.first { $0 is UIVisualEffectView } === surface)
+    }
+
+    func testEmptyAttachmentFramesStayZeroAfterMixedRowWithAuthor() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let message = makeMessage(primary: "content")
+        configure(cell, with: message)
+        let attributes = makeForwardAttributes(for: message)
+        attributes.authorInlineSize = CGSize(width: 120, height: 22)
+        attributes.forwardsContainerViewSize = .zero
+        attributes.contactsInlineViewSize = CGSize(width: 140, height: 48)
+        attributes.audioInlineViewSize = CGSize(width: 140, height: 44)
+        attributes.filesInlineViewSize = CGSize(width: 140, height: 32)
+        cell.apply(attributes)
+        XCTAssertEqual(cell.audiosView.frame.minY, 70)
+        XCTAssertEqual(cell.filesView.frame.minY, 114)
+        XCTAssertEqual(cell.labelContainer.frame.minY, 146)
+        attributes.contactsInlineViewSize = .zero
+        attributes.audioInlineViewSize = .zero
+        attributes.filesInlineViewSize = .zero
+        cell.apply(attributes)
+        XCTAssertEqual(cell.contactsView.frame, .zero)
+        XCTAssertEqual(cell.audiosView.frame, .zero)
+        XCTAssertEqual(cell.filesView.frame, .zero)
+        XCTAssertEqual(cell.forwardsContainer.frame, .zero)
+        XCTAssertEqual(cell.labelContainer.frame.minY, 22)
+    }
+
     func testTextOnlyLayoutClearsMediaGeometryAndRestoresItWhenRebound() {
         let cell = makeCell(loader: FakeAvatarLoader())
         let message = makeMessage(primary: "row")

@@ -61,6 +61,17 @@ struct ChatDatasourceSnapshot {
             hasDuplicateArchivedIds
     }
 
+    func hasSamePrimaryOrder(as other: Self) -> Bool {
+        guard items.count == other.items.count else { return false }
+        // The committed snapshot normally shares the same index storage.
+        // A duplicate key loses its previous position in the index.
+        if !hasDuplicatePrimaries, !other.hasDuplicatePrimaries,
+           primaryIndex.count == items.count, other.primaryIndex.count == items.count {
+            return primaryIndex == other.primaryIndex
+        }
+        return items.elementsEqual(other.items) { $0.primary == $1.primary }
+    }
+
     init(items: [ChatViewController.Datasource]) {
         self.items = items
         var primaryIndex: [String: Int] = [:]
@@ -1611,11 +1622,12 @@ struct ChatArchivePageUpdate {
     let reloads: IndexSet
 
     let sizes: [CGSize]?
-    let scrollMetadata: (metadata: ChatScrollResidentMetadata, voiceSections: [Int])
+    let scrollMetadata: ChatScrollResidentMetadata
 
     init?(previous: ChatDatasourceSnapshot, generation: UInt64,
           items: [ChatViewController.Datasource], layouts: ChatMessageLayoutSnapshot = .empty,
-          session: ChatTimelineSessionSnapshot? = nil) {
+          session: ChatTimelineSessionSnapshot? = nil,
+          voiceDescriptors: (ChatViewController.Datasource) -> [VoiceMessageDescriptor] = { _ in [] }) {
         guard !previous.items.isEmpty, !previous.hasDuplicatePrimaries, !items.isEmpty else { return nil }
         let next = ChatDatasourceSnapshot(items: items)
         guard !next.hasDuplicatePrimaries,
@@ -1647,9 +1659,8 @@ struct ChatArchivePageUpdate {
         snapshot = next
         let prepared = items.compactMap { layouts.layout(forPrimary: $0.primary)?.cellSize }
         sizes = prepared.count == items.count ? prepared : nil
-        // Audio resolution reads controller-owned state. Leave that path on main.
-        let voiceSections = items.indices.filter { !items[$0].audios.isEmpty || !items[$0].forwards.isEmpty }
-        scrollMetadata = (.prepare(items, generation: generation &+ 1, session: session), voiceSections)
+        scrollMetadata = .prepare(items, generation: generation &+ 1, session: session,
+                                  voiceDescriptors: voiceDescriptors)
         deletes = IndexSet(integersIn: 0..<oldStart).union(IndexSet(integersIn: (oldStart + length)..<previous.items.count))
         inserts = IndexSet(integersIn: 0..<newStart).union(IndexSet(integersIn: (newStart + length)..<items.count))
         reloads = changed
@@ -7690,7 +7701,7 @@ extension ChatViewController {
             let didCommitCurrentConversationContent = transactionCommitted &&
                 containsRealMessages &&
                 applyConversationKey == self.chatTimelineConversationKey &&
-                self.datasourceSnapshot.items.map(\.primary) == newSnapshot.items.map(\.primary)
+                self.datasourceSnapshot.hasSamePrimaryOrder(as: newSnapshot)
             if didCommitCurrentConversationContent {
                 self.archiveOpeningSkeletonSuppressedForConversation = applyConversationKey
                 self.setShouldShowInitialMessage(false)
@@ -9278,7 +9289,12 @@ extension ChatViewController {
             )
         }
         let update = context.archiveBase.flatMap {
-            ChatArchivePageUpdate(previous: $0.snapshot, generation: $0.generation, items: out, layouts: layoutSnapshot, session: $0.session)
+            let lookup = ChatVoiceDescriptorLookup(owner: context.owner, jid: context.jid,
+                                                   conversationType: context.conversationType)
+            return ChatArchivePageUpdate(previous: $0.snapshot, generation: $0.generation, items: out,
+                                         layouts: layoutSnapshot, session: $0.session) { row in
+                lookup.descriptors(in: row)
+            }
         }
         return ChatDatasourceMappingResult(
             archiveUpdate: update,

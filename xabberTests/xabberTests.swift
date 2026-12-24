@@ -29425,10 +29425,10 @@ final class ChatSkeletonViewTests: XCTestCase {
                 bubble.configure(tail: row.tail, side: row.side, radiusLU: radius.leftUpper,
                     radiusRU: radius.rightUpper, radiusRB: radius.rightBottom, radiusLB: radius.leftBottom,
                     padding: ChatMessageBubbleGeometry.tailPadding, topCorner: mode == "top")
-                let mask = try XCTUnwrap(bubble.bubble.layer.mask as? CAShapeLayer)
+                let body = try XCTUnwrap(bubble.bubble.layer as? CAShapeLayer)
                 var transform = bubble.bubble.transform
                 transform.ty = mode == "top" ? first.frame.height : 0
-                XCTAssertEqual(first.path, mask.path?.copy(using: &transform))
+                XCTAssertEqual(first.path, body.path?.copy(using: &transform))
             }
         }
     }

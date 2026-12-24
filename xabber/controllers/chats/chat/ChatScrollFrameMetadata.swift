@@ -20,7 +20,7 @@ struct ChatScrollVisibleRow: Equatable {
     let isFakeMessage: Bool
     let sentDate: Date
     let floatingDateDay: Date
-    var voiceDescriptors: [VoiceMessageDescriptor]
+    let voiceDescriptors: [VoiceMessageDescriptor]
 
     init(
         section: Int,
@@ -83,8 +83,8 @@ struct ChatScrollResidentMetadata: Equatable {
     let residentRowCount: Int
     let firstRealSection: Int?
     let lastRealSection: Int?
-    private var rowsBySection: [Int: ChatScrollVisibleRow]
-    private var rowsByPrimary: [String: ChatScrollVisibleRow]
+    private let rowsBySection: [Int: ChatScrollVisibleRow]
+    private let rowsByPrimary: [String: ChatScrollVisibleRow]
 
     init(
         generation: UInt64,
@@ -473,40 +473,42 @@ extension ChatViewController {
         scrollResidentMetadataGeneration &+= 1
         defer { pendingScrollMetadata = nil }
         if let prepared = pendingScrollMetadata,
-           prepared.metadata.generation == scrollResidentMetadataGeneration,
-           prepared.metadata.residentRowCount == datasource.count {
-            scrollResidentMetadata = prepared.metadata.resolvingVoiceSections(prepared.voiceSections, in: datasource) {
-                preparedVisibleVoiceDescriptors(in: $0)
-            }
+           prepared.generation == scrollResidentMetadataGeneration,
+           prepared.residentRowCount == datasource.count {
+            scrollResidentMetadata = prepared
             return
         }
+        let lookup = ChatVoiceDescriptorLookup(owner: owner, jid: jid, conversationType: conversationType)
         scrollResidentMetadata = .prepare(datasource, generation: scrollResidentMetadataGeneration,
                                           session: timelineSession?.snapshot) {
-            preparedVisibleVoiceDescriptors(in: $0)
+            lookup.descriptors(in: $0)
         }
     }
+}
 
-    internal func preparedVisibleVoiceDescriptors(
-        in item: Datasource,
+extension ChatVoiceDescriptorLookup {
+    func descriptors(
+        in item: ChatViewController.Datasource,
         budget: ChatPreparedVoiceTraversalBudget = ChatPreparedVoiceTraversalBudget(
             maxDepth: 6,
             maxVisitedNodes: 64
         )
     ) -> [VoiceMessageDescriptor] {
         var descriptors = item.audios.compactMap {
-            voiceMessageDescriptor(
+            descriptor(
                 audio: $0,
                 containerPrimary: item.primary,
                 sentDate: item.sentDate
             )
         }
+        guard !item.forwards.isEmpty else { return descriptors }
         let forwarded = ChatPreparedVoiceTraversal.prepare(
             roots: item.forwards,
             budget: budget,
             children: \.subforwards,
             descriptors: { attachment in
                 attachment.audios.compactMap {
-                    voiceMessageDescriptor(
+                    descriptor(
                         audio: $0,
                         containerPrimary: item.primary,
                         sentDate: item.sentDate
@@ -521,23 +523,6 @@ extension ChatViewController {
 }
 
 extension ChatScrollResidentMetadata {
-    func resolvingVoiceSections(
-        _ sections: [Int],
-        in items: [ChatViewController.Datasource],
-        resolve: (ChatViewController.Datasource) -> [VoiceMessageDescriptor]
-    ) -> Self {
-        var result = self
-        for section in sections {
-            guard var row = rowsBySection[section], items.indices.contains(section) else { continue }
-            let descriptors = resolve(items[section])
-            guard !descriptors.isEmpty else { continue }
-            row.voiceDescriptors = descriptors
-            result.rowsBySection[section] = row
-            result.rowsByPrimary[row.primary] = row
-        }
-        return result
-    }
-
     static func prepare(
         _ datasource: [ChatViewController.Datasource],
         generation: UInt64,
@@ -562,7 +547,7 @@ extension ChatScrollResidentMetadata {
                 rowKind: ChatVisiblePositionPolicy.rowKind(for: item.kind),
                 isFakeMessage: item.isFakeMessage,
                 sentDate: item.sentDate,
-                voiceDescriptors: voiceDescriptors(item)
+                voiceDescriptors: item.audios.isEmpty && item.forwards.isEmpty ? [] : voiceDescriptors(item)
             )
         }
         return ChatScrollResidentMetadata(

@@ -143,6 +143,29 @@ final class ChatWaveformRenderingTests: XCTestCase {
         XCTAssertEqual(ChatWaveformRenderInstrumentation.snapshot.staticPathBuildCount, 1)
     }
 
+    func testGridReusesOneResetVoiceViewAndRejectsPlaybackForOldReference() throws {
+        let grid = InlineAudiosGridView(frame: CGRect(x: 0, y: 0, width: 280, height: 44))
+        grid.stateProvider = { _ in .downloaded }
+        grid.configure([attachment(primary: "first", pcm: [0.2])], palette: .blue)
+        let view = try XCTUnwrap(grid.views.first)
+        XCTAssertTrue(grid.render(state: .playing(currentTime: 3, duration: 10), for: "first"))
+        grid.resetState()
+        XCTAssertTrue(grid.views.isEmpty)
+        XCTAssertNil(view.superview)
+        XCTAssertNil(view.url)
+        XCTAssertNil(view.iconButton.accessibilityIdentifier)
+        XCTAssertFalse(view.iconButton.isPulseActive)
+        XCTAssertEqual(view.waveform.activeClockCount, 0)
+        grid.configure([attachment(primary: "second", pcm: [0.8])], palette: .green)
+        XCTAssertTrue(grid.views.first === view)
+        XCTAssertEqual(view.primary, "second")
+        XCTAssertEqual(view.url?.lastPathComponent, "second.m4a")
+        XCTAssertFalse(grid.render(state: .downloading(progress: 0.6), for: "first"))
+        XCTAssertEqual(view.renderedState, .downloaded)
+        XCTAssertEqual(view.waveform.currentGradientPercentage, 0)
+        XCTAssertEqual(view.waveform.gestureRecognizers?.count, 1)
+    }
+
     func testGridRoutesStateOnlyToMatchingReference() throws {
         let grid = InlineAudiosGridView(frame: CGRect(x: 0, y: 0, width: 320, height: 88))
         grid.configure(

@@ -1093,6 +1093,20 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         XCTAssertEqual(controller.messagesCollectionView.contentOffset.y, committedOffsetY, accuracy: 0.001)
     }
 
+    func testArchiveCommitChecksExactPrimaryOrderIncludingDuplicateRows() {
+        let a = makeDatasource(primary: "a")
+        let b = makeDatasource(primary: "b")
+        let original = ChatDatasourceSnapshot(items: [a, b])
+        XCTAssertTrue(original.hasSamePrimaryOrder(as: original))
+        XCTAssertTrue(original.hasSamePrimaryOrder(as: .init(items: [a, b])))
+        XCTAssertFalse(original.hasSamePrimaryOrder(as: .init(items: [b, a])))
+        XCTAssertFalse(original.hasSamePrimaryOrder(as: .init(items: [a])))
+        // Both indexes point at the same final occurrences.
+        let duplicate = ChatDatasourceSnapshot(items: [a, b, a, b])
+        XCTAssertTrue(duplicate.hasSamePrimaryOrder(as: .init(items: [a, b, a, b])))
+        XCTAssertFalse(duplicate.hasSamePrimaryOrder(as: .init(items: [b, a, a, b])))
+    }
+
     func testPreparedScrollMetadataMatchesInstalledRowsAndExpiresAfterReplacement() throws {
         let controller = makeController()
         let rows = (0..<12).map { makeDatasource(primary: "scroll-\($0)") }
@@ -1100,15 +1114,42 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         let expected = controller.scrollResidentMetadata
         let prepared = ChatScrollResidentMetadata.prepare(rows, generation: expected.generation, session: nil)
         XCTAssertEqual(prepared, expected)
+        var voiceRows = rows
+        let voice = AudioAttachment(primary: "local-voice-test", url: nil, size: 12, name: "voice",
+                                    duration: 1, downloaded: false, pcm: [0.2])
+        voiceRows[3].audios = [voice]
+        voiceRows[5].forwards = [MessageAttachment(
+            primary: "forward", author: "Peer", jid: jid, outgoing: false, textMessage: nil,
+            images: [], videos: [], files: [], audios: [voice],
+            timeMarker: NSAttributedString(string: ""), subforwards: []
+        )]
         var resolved = [String]()
-        let updated = prepared.resolvingVoiceSections([3, 5], in: rows) {
-            resolved.append($0.primary)
-            return []
-        }
-        XCTAssertEqual(updated, expected)
+        let lookup = ChatVoiceDescriptorLookup(owner: owner, jid: jid, conversationType: .regular)
+        let page = try XCTUnwrap(ChatArchivePageUpdate(previous: .init(items: rows),
+            generation: expected.generation, items: voiceRows, voiceDescriptors: { row in
+                resolved.append(row.primary)
+                return lookup.descriptors(in: row)
+            }))
         XCTAssertEqual(resolved, ["scroll-3", "scroll-5"])
+        let visible = page.scrollMetadata.capture(indexPaths: [3, 5].map { IndexPath(item: 0, section: $0) })
+        let voices = visible.rows.flatMap(\.voiceDescriptors)
+        XCTAssertEqual(voices.map(\.containerMessagePrimary), ["scroll-3", "scroll-5"])
+        XCTAssertEqual(voices.map(\.pcm), [[0.2], [0.2]])
+        controller.pendingScrollMetadata = page.scrollMetadata
+        controller.datasource = voiceRows
+        XCTAssertEqual(controller.scrollResidentMetadata, page.scrollMetadata)
         controller.datasource = []
         XCTAssertEqual(controller.scrollResidentMetadata.residentRowCount, 0)
+    }
+
+    func testChatUsesFixedZeroSupplementarySizesWithoutPerSectionDelegateCalls() throws {
+        let controller = makeController()
+        let layout = try XCTUnwrap(controller.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)
+        XCTAssertEqual(layout.headerReferenceSize, .zero)
+        XCTAssertEqual(layout.footerReferenceSize, .zero)
+        XCTAssertFalse(layout.sectionFootersPinToVisibleBounds)
+        XCTAssertFalse(controller.responds(to: #selector(UICollectionViewDelegateFlowLayout.collectionView(_:layout:referenceSizeForHeaderInSection:))))
+        XCTAssertFalse(controller.responds(to: #selector(UICollectionViewDelegateFlowLayout.collectionView(_:layout:referenceSizeForFooterInSection:))))
     }
 
     func testArchiveBatchSizesAreScopedToTheCollectionUpdate() throws {

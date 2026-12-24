@@ -641,10 +641,11 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     func layoutForwardsContainer(with attributes: MessagesCollectionViewLayoutAttributes) {
-        let offsetItems = [
-            attributes.authorInlineSize
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
+        guard attributes.forwardsContainerViewSize != .zero else {
+            if forwardsContainer.frame != .zero { forwardsContainer.frame = .zero }
+            return
+        }
+        let offset = attributes.authorInlineSize.height
         self.forwardsContainer.frame = CGRect(
             origin: CGPoint(x: 0, y: offset).padding(x: 0, y:0),
             size: attributes.forwardsContainerViewSize.padding(width: 0, height: 4)
@@ -785,6 +786,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     func layoutAudiosView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.audioInlineViewSize != .zero else {
+            if audiosView.frame != .zero { audiosView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -847,6 +852,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     func layoutContactsView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.contactsInlineViewSize != .zero else {
+            if contactsView.frame != .zero { contactsView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -862,6 +871,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     func layoutFilesView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.filesInlineViewSize != .zero else {
+            if filesView.frame != .zero { filesView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -907,6 +920,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     func layoutWarningLabel(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.warningInlineViewSize != .zero else {
+            if warningLabel.frame != .zero { warningLabel.frame = .zero }
+            return
+        }
         let labelContainerSize = CGSize(
             width: attributes.textInlineViewSize.width + attributes.messageLabelInsets.horizontal,
             height: attributes.textInlineViewSize == .zero ? 0 : attributes.textInlineViewSize.height + attributes.messageLabelInsets.vertical
@@ -977,14 +994,15 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         avatarView.image = nil
         avatarView.isHidden = true
         messageLabel.bindMessage(nil, primary: "", reveals: nil)
-        messageLabel.text = nil
         forwardsContainer.resetState()
         resetReusableAttachmentState()
         hasInlineAttachments = false
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
-        botKeyboardGrid.configure(rows: [], onTap: { _ in })
+        if !botKeyboardGrid.buttons.isEmpty {
+            botKeyboardGrid.configure(rows: [], onTap: { _ in })
+        }
         botKeyboardGrid.isHidden = true
     }
     
@@ -1189,10 +1207,12 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 }
             }
         }
-        botKeyboardGrid.configure(rows: items, onTap: { [weak self] id in
-            guard let self, let handle = handles[id], self.messagePrimary == handle.sourcePrimary else { return }
-            self.delegate?.didTapBotKeyboard(handle)
-        })
+        if !items.isEmpty || !botKeyboardGrid.buttons.isEmpty {
+            botKeyboardGrid.configure(rows: items, onTap: { [weak self] id in
+                guard let self, let handle = handles[id], self.messagePrimary == handle.sourcePrimary else { return }
+                self.delegate?.didTapBotKeyboard(handle)
+            })
+        }
         botKeyboardGrid.isHidden = items.isEmpty
         messageLabel.configure {
             switch message.kind {
