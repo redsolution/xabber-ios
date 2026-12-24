@@ -10,6 +10,23 @@ import UIKit
 @testable import xabber
 
 final class InterfaceAppearanceTests: XCTestCase {
+    @MainActor
+    func testReusedBubbleSwitchesSidesAndRestoresLivePaletteAfterPreview() {
+        let view = ModernMessageContainerView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
+        view.setup()
+        let current = AppearanceCoordinator.shared.snapshot(for: view.traitCollection).palette
+        view.configure(tail: "none", side: .left)
+        XCTAssertEqual(view.bubble.backgroundColor, current.incomingBubble.uiColor)
+        var preview = current
+        preview.outgoingBubble = .systemBlue
+        view.appearancePaletteOverride = preview
+        view.configure(tail: "none", side: .right)
+        XCTAssertEqual(view.bubble.backgroundColor, preview.outgoingBubble.uiColor)
+        view.appearancePaletteOverride = nil
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.bubble.backgroundColor, current.outgoingBubble.uiColor)
+    }
+
     private struct AppearanceEntitlementStub: AppearanceEntitlementProviding {
         let hasActiveAppearanceEntitlement: Bool
         let areSubscriptionsEnabled: Bool

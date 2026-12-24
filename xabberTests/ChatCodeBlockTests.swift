@@ -50,6 +50,32 @@ final class ChatCodeBlockTests: XCTestCase {
         XCTAssertNil(find("copy", in: render("pwd")))
     }
 
+    func testCardReuseClearsCopyTextConfirmationAndHorizontalScroll() throws {
+        let label = render(String(repeating: swift, count: 6), language: "swift")
+        let card = try XCTUnwrap(label.subviews.compactMap { $0 as? ChatCodeBlockView }.first)
+        let button = try XCTUnwrap(find("copy", in: label) as? UIButton)
+        let scroll = try XCTUnwrap(find("scroll", in: label) as? UIScrollView)
+        scroll.contentOffset.x = 24
+        let caption = button.accessibilityLabel
+        card.copyText = { _ in }
+        button.sendActions(for: .touchUpInside)
+        label.bindMessage(nil, primary: "", reveals: nil)
+        XCTAssertNil(card.superview)
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertNil(card.sourceLabel.attributedText)
+
+        label.bindMessage(render(python, language: "py").attributedText, primary: "next", reveals: nil)
+        label.layoutIfNeeded()
+        XCTAssertTrue(card.superview === label)
+        XCTAssertEqual(scroll.contentOffset.x, 0)
+        XCTAssertEqual(button.accessibilityLabel, caption)
+        XCTAssertEqual(card.sourceLabel.attributedText?.string, python)
+        var copied: String?
+        card.copyText = { copied = $0 }
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(copied, python)
+    }
+
     func testCopyRequiresRevealingSpoiler() throws {
         let label = render(swift, language: "swift", hidden: true)
         XCTAssertFalse(try XCTUnwrap(find("copy", in: label) as? UIButton).isEnabled)

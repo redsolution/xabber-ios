@@ -197,6 +197,26 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertFalse(oldHandle.matches(referencePrimary: "new-reference", button: newButton))
     }
 
+    func testTextOnlyLayoutClearsMediaGeometryAndRestoresItWhenRebound() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let message = makeMessage(primary: "row")
+        configure(cell, with: message)
+        let media = makeForwardAttributes(for: message)
+        media.forwardsContainerViewSize = .zero
+        media.imagesInlineViewSize = CGSize(width: 120, height: 100)
+        cell.apply(media)
+        XCTAssertFalse(cell.imagesView.frame.isEmpty)
+        let text = makeForwardAttributes(for: message)
+        text.forwardsContainerViewSize = .zero
+        text.authorInlineSize = CGSize(width: 120, height: 22)
+        cell.apply(text)
+        XCTAssertEqual(cell.imagesView.frame, .zero)
+        XCTAssertEqual(cell.videosView.frame, .zero)
+        XCTAssertEqual(cell.locationsView.frame, .zero)
+        cell.apply(media)
+        XCTAssertFalse(cell.imagesView.frame.isEmpty)
+    }
+
     func testAttachmentReconfigurationReusesFileViewWhenIdentityMatches() throws {
         let loader = FakeAvatarLoader()
         let cell = makeCell(loader: loader)
@@ -225,6 +245,20 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertEqual(reusedView.primary, "file-1")
         XCTAssertEqual(reusedView.filenameLabel.text, "updated.pdf")
         XCTAssertEqual(reusedView.sizeLabel.text, "2 KB")
+    }
+
+    func testLiveEditRemovingLastAttachmentClearsViewsWithoutPrepareForReuse() {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        cell.filesView.frame = CGRect(x: 0, y: 0, width: 220, height: 44)
+        let file = FileAttachment(primary: "file", url: URL(fileURLWithPath: "/tmp/example.pdf"),
+                                  size: 1024, name: "example.pdf", downloaded: true)
+        let attached = makeMessage(primary: "row", files: [file])
+        configure(cell, with: attached)
+        XCTAssertEqual(cell.filesView.views.count, 1)
+        configure(cell, with: makeMessage(primary: "row"))
+        XCTAssertTrue(cell.filesView.views.isEmpty)
+        configure(cell, with: attached)
+        XCTAssertEqual(cell.filesView.views.first?.primary, "file")
     }
 
     func testPrepareForReuseRemovesFileViewBeforeNextRepresentation() throws {

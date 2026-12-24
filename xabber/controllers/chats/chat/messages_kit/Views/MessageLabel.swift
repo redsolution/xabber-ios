@@ -111,6 +111,8 @@ open class MessageLabel: UILabel {
     }
 
 
+    // Retain at most one empty card per label, regardless of the previous block count.
+    private var reusableCard: ChatCodeBlockView?
     private var codeParts: [(view: UIView, label: MessageLabel)] = []
     private var hasCodeBlocks = false
     private var codeWidth: CGFloat?
@@ -118,7 +120,14 @@ open class MessageLabel: UILabel {
 
     private func clearCodeParts() {
         guard codeWidth != nil else { return }
-        codeParts.forEach { $0.view.removeFromSuperview() }
+        for part in codeParts {
+            part.view.removeFromSuperview()
+            if reusableCard == nil, let card = part.view as? ChatCodeBlockView {
+                part.label.segmentReveal = nil
+                card.prepareForReuse()
+                reusableCard = card
+            }
+        }
         codeParts.removeAll()
         codeWidth = nil
         isAccessibilityElement = true
@@ -143,7 +152,14 @@ open class MessageLabel: UILabel {
                 let table = !hidden && ChatCodeSyntax.isWebTable(fragment.string, declaredLanguage: declared)
                 let language = table ? "" : ChatCodeSyntax.language(declared, source: hidden ? "" : fragment.string)
                 let source = hidden ? nil : ChatAttributedBodyFormatter.codeForCopy(in: text, at: part.range.location)
-                let card = ChatCodeBlockView(part: part, language: language, source: source)
+                let card: ChatCodeBlockView
+                if let available = reusableCard {
+                    reusableCard = nil
+                    available.rebind(part: part, language: language, source: source)
+                    card = available
+                } else {
+                    card = ChatCodeBlockView(part: part, language: language, source: source)
+                }
                 view = card
                 label = card.sourceLabel
                 fragment.removeAttribute(ChatAttributedBodyFormatter.codeBlock, range: full)

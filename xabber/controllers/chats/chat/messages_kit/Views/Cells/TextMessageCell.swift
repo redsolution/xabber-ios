@@ -653,6 +653,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     func layoutImagesView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.imagesInlineViewSize != .zero else {
+            if imagesView.frame != .zero { imagesView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize
@@ -735,6 +739,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
     
     func layoutVideosView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.videosInlineViewSize != .zero else {
+            if videosView.frame != .zero { videosView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -793,6 +801,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     func layoutLocationsView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        guard attributes.locationsInlineViewSize != .zero else {
+            if locationsView.frame != .zero { locationsView.frame = .zero }
+            return
+        }
         let offsetItems = [
             attributes.authorInlineSize,
             attributes.forwardsContainerViewSize,
@@ -968,6 +980,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         messageLabel.text = nil
         forwardsContainer.resetState()
         resetReusableAttachmentState()
+        hasInlineAttachments = false
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
@@ -1148,6 +1161,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         forwardsContainer.inlineViews.forEach { $0.timeMarker.isHidden = true }
     }
 
+    private var hasInlineAttachments = false
+
     private func applyTextVisualContent(
         with message: MessageType,
         reuseInlineViews: Bool,
@@ -1190,12 +1205,30 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         authorView.attributedText = message.attributedAuthor
         warningLabel.text = message.messageWarningText
         warningLabel.isHidden = message.messageWarningText == nil
-        let palette = AccountColorManager.shared.palette(for: message.owner)
         self.timeMarker.configure(
             text: message.timeMarkerText,
             indicator: message.indicator,
             withBackplate: usesTimeMarkerBackplate(for: message)
         )
+        let needsAttachments = !message.images.isEmpty || !message.videos.isEmpty || !message.locations.isEmpty
+            || !message.contacts.isEmpty || !message.files.isEmpty || !message.audios.isEmpty || !message.forwards.isEmpty
+        if needsAttachments {
+            configureInlineAttachments(with: message, reuseInlineViews: reuseInlineViews, chatKind: chatKind)
+        } else if hasInlineAttachments {
+            // A live edit can remove the last attachment without a reuse callback.
+            forwardsContainer.resetState()
+            resetReusableAttachmentState()
+        }
+        hasInlineAttachments = needsAttachments
+
+        if configuresInteractiveContent {
+            ensureLongPressGestureInstalled()
+            configureAvatar(for: message)
+        }
+    }
+
+    private func configureInlineAttachments(with message: MessageType, reuseInlineViews: Bool, chatKind: DataStorageChatKind) {
+        let palette = AccountColorManager.shared.palette(for: message.owner)
         let allowsPhotos = DataStorageMediaPolicy.automaticallyLoadPhotos(enabled: DataStoragePreferences.shared.photos(chatKind), outgoing: message.isOutgoing, local: false)
         imagesView.allowsAutomaticPhotos = allowsPhotos
         forwardsContainer.allowsAutomaticPhotos = DataStoragePreferences.shared.photos(chatKind)
@@ -1237,11 +1270,6 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             self.videosView.configure(message.videos, representedBy: message.primary, owner: message.owner)
         }
         self.imagesView.layer.backgroundColor = MDCPalette.grey.tint100.cgColor
-
-        if configuresInteractiveContent {
-            ensureLongPressGestureInstalled()
-            configureAvatar(for: message)
-        }
     }
 
     private func usesTimeMarkerBackplate(for message: MessageType) -> Bool {

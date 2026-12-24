@@ -135,8 +135,8 @@ final class ChatCodeBlockView: UIView, UIScrollViewDelegate {
     private let button = CopyButton(type: .custom)
     private let scroll = UIScrollView()
     let sourceLabel = MessageLabel()
-    private let sourceWidth: CGFloat
-    private let source: String?
+    private var sourceWidth: CGFloat
+    private var source: String?
     private var reset: DispatchWorkItem?
     var copyText: (String) -> Void = { UIPasteboard.general.string = $0 }
 
@@ -171,6 +171,29 @@ final class ChatCodeBlockView: UIView, UIScrollViewDelegate {
         header.addSubview(button)
         addSubview(scroll)
         scroll.addSubview(sourceLabel)
+        showConfirmation(false)
+    }
+
+    func prepareForReuse() {
+        reset?.cancel()
+        reset = nil
+        source = nil
+        button.isEnabled = false
+        button.accessibilityValue = nil
+        title.text = nil
+        copyText = { UIPasteboard.general.string = $0 }
+        sourceLabel.delegate = nil
+        sourceLabel.bindMessage(nil, primary: "", reveals: nil)
+        scroll.isScrollEnabled = false
+        scroll.setContentOffset(.zero, animated: false)
+    }
+
+    func rebind(part: ChatCodeLayout.Part, language: String, source: String?) {
+        self.source = source
+        sourceWidth = part.sourceWidth
+        frame = part.frame
+        title.text = language
+        button.isEnabled = source?.isEmpty == false
         showConfirmation(false)
     }
 

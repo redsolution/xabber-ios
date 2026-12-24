@@ -178,17 +178,9 @@ open class ModernMessageContainerView: UIView {
             lastBackgroundSignature = nil
             return
         }
-        let palette: AppearancePalette
-        if let appearancePaletteOverride {
-            palette = appearancePaletteOverride
-        } else {
-            let document = AppearanceSettingsStore()?.load()
-                ?? AppearanceSettingsDocument(profile: .default(accent: .systemBlue))
-            palette = AppearanceResolver.resolve(
-                document: document,
-                traitStyle: traitCollection.userInterfaceStyle
-            ).palette
-        }
+        // A visible bubble can be laid out several times per frame. Use the
+        // live document already loaded by the coordinator, including trait changes.
+        let palette = appearancePaletteOverride ?? AppearanceCoordinator.shared.snapshot(for: traitCollection).palette
         bubble.backgroundColor = side == .left
             ? palette.incomingBubble.uiColor
             : palette.outgoingBubble.uiColor
