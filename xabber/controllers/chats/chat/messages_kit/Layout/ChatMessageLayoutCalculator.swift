@@ -13,6 +13,8 @@ import UIKit
 /// The bubble body excludes the space reserved for its tail, even for the
 /// no-tail style. Incoming bubbles mirror this space to the leading edge.
 enum ChatMessageBubbleGeometry {
+    static let avatarSize = CGSize(square: NativeGlassBarStyle.buttonSize)
+    static let avatarInset = NativeGlassBarStyle.horizontalInset
     static let tailPadding: CGFloat = 8
 
     static func bodyFrame(in frame: CGRect, side: MessageSide) -> CGRect {
@@ -36,13 +38,13 @@ enum ChatMessageLayoutCalculator {
     ) -> ChatMessageLayout {
         switch message.kind {
         case .attributedText, .emoji:
-            return Worker(context: context).commonLayout(for: message)
+            return Worker(context: context, reservesAvatarSpace: message.reservesAvatarSpace).commonLayout(for: message)
         case .system, .date, .unread, .call:
-            return Worker(context: context).systemLayout(for: message)
+            return Worker(context: context, reservesAvatarSpace: message.reservesAvatarSpace).systemLayout(for: message)
         case .initial:
-            return Worker(context: context).initialLayout(for: message)
+            return Worker(context: context, reservesAvatarSpace: message.reservesAvatarSpace).initialLayout(for: message)
         case .sticker:
-            return Worker(context: context).stickerLayout(for: message)
+            return Worker(context: context, reservesAvatarSpace: message.reservesAvatarSpace).stickerLayout(for: message)
         }
     }
 
@@ -52,10 +54,14 @@ enum ChatMessageLayoutCalculator {
         private let messageContainerPadding = UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
         private let messageLabelInsets = UIEdgeInsets(top: 0, left: 6, bottom: 2, right: 6)
         private let timeMarkerInsets = UIEdgeInsets(top: 0, left: 0, bottom: 4, right: 0)
-        private let messagePadding: CGFloat = 64
+        private let messagePadding: CGFloat
         private let inlineContainerSizePadding = UIEdgeInsets(top: 2, left: 2, bottom: 0, right: 2)
 
-        init(context: ChatMessageLayoutContext) {
+        init(context: ChatMessageLayoutContext, reservesAvatarSpace: Bool) {
+            // Reserve the avatar column and keep space at the opposite edge.
+            messagePadding = reservesAvatarSpace
+                ? ChatMessageBubbleGeometry.avatarInset + ChatMessageBubbleGeometry.avatarSize.width + 28
+                : 64
             self.context = context
         }
 
@@ -248,9 +254,7 @@ enum ChatMessageLayoutCalculator {
                 : AvatarPosition(horizontal: .cellLeading, vertical: .cellBottom)
             layout.isImageMessage = isImageMessage
             layout.timeMarkerWithBackplate = timeMarkerWithBackplate
-            if message.reservesAvatarSpace {
-                layout.avatarSize = CGSize(square: 32)
-            }
+            layout.reserveAvatarSpaceIfNeeded(for: message)
             return layout
         }
 
@@ -380,9 +384,7 @@ enum ChatMessageLayoutCalculator {
             layout.timeMarkerIndicator = message.indicator
             layout.timeMarkerInsets = timeMarkerInsets
             layout.timeMarkerWithBackplate = hasTimeMarker
-            if message.reservesAvatarSpace {
-                layout.avatarSize = CGSize(square: 32)
-            }
+            layout.reserveAvatarSpaceIfNeeded(for: message)
             return layout
         }
 

@@ -1314,7 +1314,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             colorKey: message.groupchatAuthorId.isNotEmpty
                 ? message.groupchatAuthorId
                 : message.owner,
-            displaySize: ChatCollectionPrefetchSize(width: 32, height: 32),
+            displaySize: ChatCollectionPrefetchSize(width: NativeGlassBarStyle.buttonSize, height: NativeGlassBarStyle.buttonSize),
             scale: Double(window?.screen.scale ?? UIScreen.main.scale),
             traitStyle: ChatThumbnailTraitStyle(traitCollection.userInterfaceStyle),
             owner: message.owner

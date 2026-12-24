@@ -202,7 +202,7 @@ struct ChatCollectionPrefetchContext {
     init(
         locationSnapshotSize: ChatCollectionPrefetchSize,
         mediaContainerSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: 220, height: 220),
-        avatarSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: 32, height: 32),
+        avatarSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: NativeGlassBarStyle.buttonSize, height: NativeGlassBarStyle.buttonSize),
         contactAvatarSize: ChatCollectionPrefetchSize = ChatCollectionPrefetchSize(width: 36, height: 36),
         screenScale: Double = 2,
         traitStyle: ChatThumbnailTraitStyle = .unspecified
@@ -775,7 +775,7 @@ extension ChatViewController {
         return ChatCollectionPrefetchContext(
             locationSnapshotSize: mediaSize,
             mediaContainerSize: mediaSize,
-            avatarSize: ChatCollectionPrefetchSize(width: 32, height: 32),
+            avatarSize: ChatCollectionPrefetchSize(width: NativeGlassBarStyle.buttonSize, height: NativeGlassBarStyle.buttonSize),
             contactAvatarSize: ChatCollectionPrefetchSize(width: 36, height: 36),
             screenScale: Double(view.window?.screen.scale ?? UIScreen.main.scale),
             traitStyle: ChatThumbnailTraitStyle(traitCollection.userInterfaceStyle)

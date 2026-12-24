@@ -68,6 +68,7 @@ open class AvatarView: UIImageView {
             installedMask = view
             installedMaskName = name
         }
+        installedMask?.frame = bounds
     }
 
     // MARK: - Overridden Properties

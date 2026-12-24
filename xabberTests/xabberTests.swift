@@ -4607,11 +4607,11 @@ final class ChatSubscriptionTopBarStyleTests: XCTestCase {
         let panel = ChatPinnedMessagePanelView(frame: .zero)
         panel.configure(
             title: NSAttributedString(string: "Alice"),
-            preview: "A longer pinned message preview that should wrap cleanly without pushing the bar past its visual limit.",
+            preview: "First line\nSecond line\nThird line",
             showsUnpinButton: true
         )
 
-        let fittingHeight = panel.preferredContentHeight(width: 320)
+        let fittingHeight = panel.preferredContentHeight(width: 340)
         bubble.setHostedView(panel, contentHeight: fittingHeight)
         bubble.frame = CGRect(x: 0, y: 0, width: 360, height: bubble.measuredHeight())
         bubble.layoutIfNeeded()
@@ -4624,7 +4624,9 @@ final class ChatSubscriptionTopBarStyleTests: XCTestCase {
         XCTAssertEqual(effectView.layer.borderWidth, 0, accuracy: 0.001)
         XCTAssertEqual(effectView.layer.shadowOpacity, 0, accuracy: 0.001)
         XCTAssertFalse(panel.unpinButton.isHidden)
-        XCTAssertLessThanOrEqual(panel.previewLabel.frame.maxY, panel.bounds.maxY + 0.5)
+        let textFrame = try XCTUnwrap(panel.previewLabel.superview).frame
+        XCTAssertGreaterThanOrEqual(textFrame.minY, 4)
+        XCTAssertGreaterThanOrEqual(panel.bounds.maxY - textFrame.maxY, 4)
     }
 }
 

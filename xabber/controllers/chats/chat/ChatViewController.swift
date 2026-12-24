@@ -1225,6 +1225,7 @@ final class ChatPinnedMessagePanelView: UIControl {
         static let unpinButtonSize = NativeGlassBarStyle.buttonSize
         static let horizontalSpacing = NativeGlassBarStyle.interItemSpacing
         static let verticalTextSpacing: CGFloat = 1
+        static let textInset: CGFloat = 4
     }
 
     let pinIconView: UIImageView = {
@@ -1327,8 +1328,8 @@ final class ChatPinnedMessagePanelView: UIControl {
 
             textStack.leadingAnchor.constraint(equalTo: pinIconView.trailingAnchor, constant: Metrics.horizontalSpacing),
             textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
-            textStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: Metrics.textInset),
+            textStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -Metrics.textInset),
 
             textTrailingToUnpin,
             unpinButton.trailingAnchor.constraint(equalTo: trailingAnchor),

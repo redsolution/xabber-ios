@@ -47,7 +47,7 @@ final class ChatGroupMessageChromePolicyTests: XCTestCase {
         let rows = ChatSkeletonRow.local(mapped)
         let bubbles = rows.filter { $0.kind == .bubble }
         XCTAssertEqual(bubbles.map(\.showsAvatar), [false, true])
-        XCTAssertEqual(bubbles.map(\.avatarWidth), [32, 32])
+        XCTAssertEqual(bubbles.map(\.avatarWidth), [44, 44])
         for (row, item) in zip(bubbles, items) {
             let layout = try XCTUnwrap(mapped.layoutSnapshot.layout(forPrimary: item.primary))
             XCTAssertEqual(row.containerSize, layout.messageContainerSize)
@@ -91,7 +91,7 @@ final class ChatGroupMessageChromePolicyTests: XCTestCase {
         let resized = original.resized(context: narrow, height: 320, section: .zero, alignment: .top)
         let index = try XCTUnwrap(window.index)
         XCTAssertGreaterThan(original.local[index].containerSize.width, 320)
-        XCTAssertEqual(resized.local[index].avatarWidth, 32)
+        XCTAssertEqual(resized.local[index].avatarWidth, 44)
         XCTAssertFalse(resized.local[index].showsAvatar)
         XCTAssertEqual(resized.bottom - resized.local[index...].reduce(0) { $0 + $1.height }, 0, accuracy: 0.5)
         let shapes = ChatSkeletonRow.shapes(rows: resized.rows, size: CGSize(square: 320),

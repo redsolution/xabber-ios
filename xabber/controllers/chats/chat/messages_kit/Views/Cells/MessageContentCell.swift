@@ -564,7 +564,7 @@ extension ChatMessageBubbleGeometry {
                             bubble: CGRect, labelTop: CGFloat = 0) -> CGRect {
         var origin = CGPoint.zero
         switch position.horizontal {
-        case .cellLeading: origin.x = 4
+        case .cellLeading: origin.x = ChatMessageBubbleGeometry.avatarInset
         case .cellTrailing: origin.x = cellSize.width - size.width
         case .natural: break
         }

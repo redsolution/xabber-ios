@@ -94,6 +94,16 @@ struct ChatMessageLayout: Equatable {
         ChatMessageLayout(cellSize: cellSize)
     }
 
+    mutating func reserveAvatarSpaceIfNeeded(for message: MessageType) {
+        guard message.reservesAvatarSpace else { return }
+        avatarSize = ChatMessageBubbleGeometry.avatarSize
+        avatarPosition = AvatarPosition(horizontal: .cellLeading, vertical: avatarPosition.vertical)
+        messageContainerMargin.left = ChatMessageBubbleGeometry.avatarInset
+        if message.withAvatar {
+            cellSize.height = max(cellSize.height, avatarSize.height + 4)
+        }
+    }
+
     /// Constant-time emergency geometry for tests and defensive recovery when
     /// a caller bypasses the atomic datasource mapping pipeline. It performs
     /// no text or media measurement and is never installed as a ready layout.
@@ -117,9 +127,7 @@ struct ChatMessageLayout: Equatable {
         layout.messageContainerPadding = UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
         layout.messageLabelInsets = UIEdgeInsets(top: 0, left: 6, bottom: 2, right: 6)
         layout.tailWidth = CommonMessageSizeCalculator.tailWidth
-        if message.reservesAvatarSpace {
-            layout.avatarSize = CGSize(square: 32)
-        }
+        layout.reserveAvatarSpaceIfNeeded(for: message)
         return layout
     }
 
