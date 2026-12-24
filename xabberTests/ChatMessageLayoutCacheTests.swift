@@ -2,6 +2,17 @@ import XCTest
 @testable import xabber
 
 final class ChatMessageLayoutCacheTests: XCTestCase {
+    func testOutgoingBubbleBodyAlignsWithComposerButton() {
+        for width: CGFloat in [320, 390, 768] {
+            let frame = ChatMessageBubbleGeometry.containerFrame(
+                width: width, size: CGSize(width: 90, height: 48),
+                margin: UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4),
+                side: .right, avatarWidth: 0)
+            let body = ChatMessageBubbleGeometry.bodyFrame(in: frame, side: .right)
+            XCTAssertEqual(width - body.maxX, NativeGlassBarStyle.horizontalInset)
+        }
+    }
+
     func testGroupAvatarAlignsWithComposerAndLeavesRoomForBubble() {
         let message = makeDatasource(primary: "group", text: "+", withAvatar: true)
         let layout = ChatMessageLayoutCalculator.measure(message, context(width: 390))
