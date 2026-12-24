@@ -720,6 +720,10 @@ final class ChatArchiveVirtualTimelineIntegrationTests: XCTestCase {
             session.commitPreparedArchiveEngineVerifiedWindow(prepared)
         )
         XCTAssertEqual(committed.items.map(\.primary), primaryIDs(401...1_000))
+        XCTAssertEqual(prepared.residentIndex.primaryIndexByID, committed.residentIndex.primaryIndexByID)
+        for (index, item) in candidate.items.enumerated() {
+            XCTAssertEqual(committed.residentIndex.primaryIndexByID[item.primary], index)
+        }
         XCTAssertEqual(session.verifiedScope?.coverageGeneration, 2)
         XCTAssertNil(session.commitPreparedArchiveEngineVerifiedWindow(prepared))
     }

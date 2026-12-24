@@ -6017,7 +6017,7 @@ class ChatViewController: MessagesViewController {
             cancellationCheckInterval: 16
         )
         timelineStoreSnapshotMappingToken = mappingToken
-        let mappingContext = captureDatasourceMappingContext()
+        let mappingContext = captureArchivePageContext()
         let presentationEpoch = timelineStorePresentationEpoch(
             mappingContext: mappingContext
         )
@@ -6237,6 +6237,7 @@ class ChatViewController: MessagesViewController {
             restoreAnchor: restoreAnchor,
             presentationOwner: .archiveEngine,
             presentationCommitMode: .atomicInitialFrame,
+            archiveUpdate: mappingResult.archiveUpdate,
             transactionCommitAuthorization: transactionCommitAuthorization,
             transactionCompletion: { [weak self, weak session] result in
                 guard let self else { return }

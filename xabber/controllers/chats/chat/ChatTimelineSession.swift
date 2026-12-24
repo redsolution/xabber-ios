@@ -633,6 +633,7 @@ final class ChatTimelinePreparedVerifiedWindow {
     fileprivate let scope: ChatTimelineVerifiedScope
     fileprivate let direction: ChatHistoryPageDirection?
     fileprivate let candidate: ChatTimelineSnapshot
+    let residentIndex: ChatTimelineResidentIndex
 
     private let lock = NSLock()
     private var consumed = false
@@ -651,6 +652,7 @@ final class ChatTimelinePreparedVerifiedWindow {
         self.scope = scope
         self.direction = direction
         self.candidate = candidate
+        self.residentIndex = ChatTimelineResidentIndex(items: candidate.items)
     }
 
     fileprivate var isAvailable: Bool {
@@ -1061,7 +1063,8 @@ final class ChatTimelineSession {
                 readBoundary: base.readBoundary,
                 unreadMetadata: base.unreadMetadata,
                 retentionDirection: prepared.direction,
-                verifiedScopeMutation: .replace(prepared.scope)
+                verifiedScopeMutation: .replace(prepared.scope),
+                preparedIndex: prepared.residentIndex
             )
         }
     }
@@ -1750,7 +1753,7 @@ final class ChatTimelineSession {
             scope: scope
         )
         return ChatTimelineSnapshot(
-            items: merged.items,
+            items: merged.items.map(Self.frozen),
             state: stateByReplacingResidentItems(
                 merged.verifiedItems,
                 in: candidate.state,
@@ -2120,10 +2123,10 @@ final class ChatTimelineSession {
         residentChangeSet: ChatIncrementalResidentChangeSet? = nil,
         retentionDirection: ChatHistoryPageDirection? = nil,
         verifiedScopeMutation: ChatTimelineVerifiedScopeMutation = .unchanged,
-        snapshotCause: ChatTimelineSessionSnapshotCause? = nil
+        snapshotCause: ChatTimelineSessionSnapshotCause? = nil,
+        preparedIndex: ChatTimelineResidentIndex? = nil
     ) -> ChatTimelineSessionSnapshot {
         let hardLimit = ChatBoundedTimelineWindowPolicy.hardLimit(pageSize: pageSize)
-        let immutableItems = items.map(Self.frozen)
         let orderingScope: ChatTimelineVerifiedScope?
         switch verifiedScopeMutation {
         case .unchanged: orderingScope = verifiedScope
@@ -2141,7 +2144,12 @@ final class ChatTimelineSession {
                 scopedReadBoundary = nil
             }
         }
-        let ordered = orderedPresentationItems(immutableItems, scope: orderingScope)
+        // The verified candidate was frozen, ordered and bounded under the
+        // operation lock. Only the single-use generation-checked commit can
+        // reuse that exact order and its index.
+        let ordered = preparedIndex == nil
+            ? orderedPresentationItems(items.map(Self.frozen), scope: orderingScope)
+            : items
         let boundedItems: [MessageStorageItem]
         if ordered.count > hardLimit {
             switch retentionDirection {
@@ -2164,12 +2172,14 @@ final class ChatTimelineSession {
 
         let result: (ChatTimelineSessionSnapshot, SnapshotHandler?) = lock.withLock {
             let previous = storedSnapshot
-            provisionalPresentationPrimaryIDs.formIntersection(
-                Set(boundedItems.map(\.primary))
-            )
-            provisionalPresentationPrimaryIDs.subtract(
-                Set(boundedState.residentPrimaryKeys)
-            )
+            if !provisionalPresentationPrimaryIDs.isEmpty {
+                provisionalPresentationPrimaryIDs.formIntersection(
+                    Set(boundedItems.map(\.primary))
+                )
+                provisionalPresentationPrimaryIDs.subtract(
+                    Set(boundedState.residentPrimaryKeys)
+                )
+            }
             let next = ChatTimelineSessionSnapshot(
                 generation: previous.generation &+ 1,
                 cause: snapshotCause ?? (
@@ -2179,17 +2189,19 @@ final class ChatTimelineSession {
                 state: boundedState,
                 anchorRestore: anchorRestore,
                 pageSize: pageSize,
-                residentIndex: ChatTimelineResidentIndex(items: boundedItems),
+                residentIndex: boundedItems.count == ordered.count
+                    ? (preparedIndex ?? ChatTimelineResidentIndex(items: boundedItems))
+                    : ChatTimelineResidentIndex(items: boundedItems),
                 readBoundary: scopedReadBoundary,
                 unreadMetadata: unreadMetadata,
                 residentHardLimit: hardLimit,
                 residentChangeSet: residentChangeSet,
                 authoritativeEmptyLiveTailAuthority:
                     storedAuthoritativeEmptyLiveTailAuthority,
-                provisionalLocalOutgoingPrimaryIDs: Set(boundedItems.lazy.filter {
+                provisionalLocalOutgoingPrimaryIDs: provisionalPresentationPrimaryIDs.isEmpty ? [] : Set(boundedItems.lazy.filter {
                     $0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
                 }.map(\.primary)),
-                provisionalLiveIncomingPrimaryIDs: Set(boundedItems.lazy.filter {
+                provisionalLiveIncomingPrimaryIDs: provisionalPresentationPrimaryIDs.isEmpty ? [] : Set(boundedItems.lazy.filter {
                     !$0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
                 }.map(\.primary))
             )
@@ -2348,6 +2360,7 @@ final class ChatTimelineSession {
             return ChatTimelineOrdering.deduplicatedChronological(items)
         }
         let verified = scope.ordered(items)
+        guard !provisionalPresentationPrimaryIDs.isEmpty else { return verified }
         let verifiedIdentityKeys = Set(verified.flatMap { ChatTimelineMessageIdentity.keys(for: $0) })
         let provisional = orderedProvisionalPresentationItems(items.filter {
             provisionalPresentationPrimaryIDs.contains($0.primary) &&

@@ -1093,6 +1093,78 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         XCTAssertEqual(controller.messagesCollectionView.contentOffset.y, committedOffsetY, accuracy: 0.001)
     }
 
+    func testArchiveBatchSizesAreScopedToTheCollectionUpdate() throws {
+        let controller = makeController()
+        let layout = try XCTUnwrap(controller.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout)
+        let size = CGSize(width: 350, height: 123)
+        let path = IndexPath(item: 0, section: 0)
+        XCTAssertNil(layout.archiveBatchSize(at: path))
+        layout.withArchiveBatchSizes([size]) { activate in
+            XCTAssertNil(layout.archiveBatchSize(at: path))
+            activate()
+            XCTAssertEqual(layout.sizeForItem(at: path), size)
+            XCTAssertNil(layout.archiveBatchSize(at: IndexPath(item: 0, section: 1)))
+        }
+        XCTAssertNil(layout.archiveBatchSize(at: path))
+    }
+
+    func testArchivePageRefreshUsesOldIndexesForEditedRowsAndPreservesTrimmedOverlap() throws {
+        let old = (0..<8).map { makeDatasource(primary: "row-\($0)") }
+        var rows = [makeDatasource(primary: "older")] + Array(old.dropLast(2))
+        rows[3].kind = .attributedText(NSAttributedString(string: "changed"))
+        rows[4].kind = .attributedText(NSAttributedString(string: "row-3", attributes: [.underlineStyle: 1]))
+        let page = try XCTUnwrap(ChatArchivePageUpdate(previous: .init(items: old), generation: 1, items: rows))
+        XCTAssertEqual(page.deletes, IndexSet([6, 7]))
+        XCTAssertEqual(page.inserts, IndexSet(integer: 0))
+        XCTAssertEqual(page.reloads, IndexSet([2, 3]))
+        rows.swapAt(1, 2)
+        XCTAssertNil(ChatArchivePageUpdate(previous: .init(items: old), generation: 1, items: rows))
+        XCTAssertNil(ChatArchivePageUpdate(previous: .init(items: old), generation: 1, items: old + [old[0]]))
+    }
+
+    func testStalePagePlanDoesNotSkipCurrentArchiveContent() throws {
+        let controller = makeController()
+        let rows = (0..<12).map { makeDatasource(primary: "row-\($0)") }
+        controller.applyChatDatasource(rows, mode: .fullReload(), animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+        let stale = ChatArchivePageUpdate(previous: controller.datasourceSnapshot,
+                                          generation: controller.scrollResidentMetadataGeneration, items: rows)
+        controller.rebuildScrollResidentMetadata()
+        controller.scrollFrameOperationCounter.reset()
+        controller.applyChatDatasource(rows, mode: .targetedDiff, animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine,
+                                       presentationCommitMode: .atomicInitialFrame, archiveUpdate: stale,
+                                       transactionCommitAuthorization: { true })
+        XCTAssertEqual(controller.scrollFrameOperationCounter.snapshot()[.reloads], 1)
+    }
+
+    func testAtomicArchiveRefreshCommitsIdenticalRowsWithoutReloadingVisibleCells() throws {
+        let controller = makeController()
+        let rows = (0..<81).map { makeDatasource(primary: "row-\($0)") }
+        controller.applyChatDatasource(rows, mode: .fullReload(), animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+        let collection = controller.messagesCollectionView
+        collection.layoutIfNeeded()
+        let path = try XCTUnwrap(collection.indexPathsForVisibleItems.first)
+        let cell = try XCTUnwrap(collection.cellForItem(at: path))
+        let offset = collection.contentOffset
+        controller.scrollFrameOperationCounter.reset()
+        var result: ChatViewportTransactionResult?
+        controller.applyChatDatasource(rows, mode: .targetedDiff, animated: false,
+                                       suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine,
+                                       presentationCommitMode: .atomicInitialFrame,
+                                       archiveUpdate: ChatArchivePageUpdate(
+                                           previous: controller.datasourceSnapshot,
+                                           generation: controller.scrollResidentMetadataGeneration, items: rows),
+                                       transactionCommitAuthorization: { true },
+                                       transactionCompletion: { result = $0 })
+
+        guard case .committed = result else { return XCTFail("Missing archive receipt") }
+        XCTAssertEqual(controller.scrollFrameOperationCounter.snapshot()[.reloads], 0)
+        XCTAssertIdentical(collection.cellForItem(at: path), cell)
+        XCTAssertEqual(collection.contentOffset, offset)
+    }
+
     func testArchiveEngineStyleAtomicPrependFullReloadCommitsWithoutDelayedAnchorDrift() throws {
         let controller = makeController()
         let initialItems = (67..<140).map { makeDatasource(primary: "m\($0)") }
@@ -1119,6 +1191,7 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         )
         var result: ChatViewportTransactionResult?
 
+        controller.scrollFrameOperationCounter.reset()
         controller.applyChatDatasource(
             expandedItems,
             mode: .fullReload(keepOffset: false),
@@ -1130,6 +1203,8 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
             restoreAnchor: anchor,
             presentationOwner: .archiveEngine,
             presentationCommitMode: .atomicInitialFrame,
+            archiveUpdate: ChatArchivePageUpdate(previous: controller.datasourceSnapshot,
+                generation: controller.scrollResidentMetadataGeneration, items: expandedItems),
             transactionCommitAuthorization: { true },
             transactionCompletion: { result = $0 }
         )
@@ -1137,6 +1212,7 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         guard case .committed(let diagnostics) = result else {
             return XCTFail("Expected atomic prepend transaction to commit")
         }
+        XCTAssertEqual(controller.scrollFrameOperationCounter.snapshot()[.reloads], 0)
         XCTAssertEqual(try viewportY(for: anchorPrimary, in: controller), viewportRelativeMinY, accuracy: 1)
         XCTAssertEqual(diagnostics.forcedLayoutCount, 1)
         XCTAssertLessThanOrEqual(diagnostics.programmaticOffsetMutationCount, 1)

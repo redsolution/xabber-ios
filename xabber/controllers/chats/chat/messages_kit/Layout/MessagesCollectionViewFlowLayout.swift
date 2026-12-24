@@ -34,6 +34,7 @@ enum ChatWidthTransitionInvalidationCommitMode: String, Equatable {
 enum ChatCollectionUpdateTargetContentOffset: Equatable {
     case bottom
     case message(IndexPath)
+    case archiveAnchor(IndexPath, CGFloat)
 }
 
 #if DEBUG || CHAT_PERFORMANCE_LAB
@@ -264,6 +265,11 @@ class MessagesCollectionViewFlowLayout: UICollectionViewFlowLayout {
             self.stagedCollectionUpdateTargetContentOffset = nil
             let targetMaxY: CGFloat
             switch stagedCollectionUpdateTargetContentOffset {
+            case .archiveAnchor(let path, let viewportY):
+                guard let attributes = layoutAttributesForItem(at: path) else { return defaultTarget }
+                let inset = messagesCollectionView.adjustedContentInset
+                let maxY = collectionViewContentSize.height - messagesCollectionView.bounds.height + inset.bottom
+                return CGPoint(x: defaultTarget.x, y: max(-inset.top, min(maxY, attributes.frame.minY - viewportY)))
             case .bottom:
                 targetMaxY = collectionViewContentSize.height
             case .message(let indexPath):
@@ -603,7 +609,22 @@ class MessagesCollectionViewFlowLayout: UICollectionViewFlowLayout {
         invalidateLayout()
     }
 
+    private var archiveBatchSizes: [CGSize]?
+
+    func withArchiveBatchSizes(_ sizes: [CGSize]?, perform: (_ activate: @escaping () -> Void) -> Void) {
+        let previous = archiveBatchSizes
+        defer { archiveBatchSizes = previous }
+        perform { self.archiveBatchSizes = sizes }
+    }
+
+    func archiveBatchSize(at path: IndexPath) -> CGSize? {
+        guard failedCovers.isEmpty, path.item == 0,
+              let sizes = archiveBatchSizes, sizes.indices.contains(path.section) else { return nil }
+        return sizes[path.section]
+    }
+
     func sizeForItem(at indexPath: IndexPath) -> CGSize {
+        if let size = archiveBatchSize(at: indexPath) { return size }
         let message = messagesDataSource.messageForItem(at: indexPath, in: messagesCollectionView)
         return readyLayout(for: message).cellSize
     }

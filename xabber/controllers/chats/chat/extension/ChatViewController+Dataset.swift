@@ -1334,6 +1334,7 @@ enum ChatDatasourceMappingPurpose {
 }
 
 struct ChatDatasourceMappingContext {
+    var archiveBase: (snapshot: ChatDatasourceSnapshot, generation: UInt64)? = nil
     let owner: String
     let jid: String
     let conversationType: ClientSynchronizationManager.ConversationType
@@ -1600,7 +1601,58 @@ enum ChatWidthTransitionBoundsAdjustmentPolicy {
     }
 }
 
+/// Indexes refer to the old snapshot for deletes/reloads and the new one for
+/// inserts. Only a single, ordered overlap is safe for an archive page.
+struct ChatArchivePageUpdate {
+    let generation: UInt64
+    let snapshot: ChatDatasourceSnapshot
+    let deletes: IndexSet
+    let inserts: IndexSet
+    let reloads: IndexSet
+
+    let sizes: [CGSize]?
+
+    init?(previous: ChatDatasourceSnapshot, generation: UInt64,
+          items: [ChatViewController.Datasource], layouts: ChatMessageLayoutSnapshot = .empty) {
+        guard !previous.items.isEmpty, !previous.hasDuplicatePrimaries, !items.isEmpty else { return nil }
+        let next = ChatDatasourceSnapshot(items: items)
+        guard !next.hasDuplicatePrimaries,
+              let start = previous.items.firstIndex(where: { !$0.isFakeMessage && next.primaryIndex[$0.primary] != nil }),
+              let destination = next.primaryIndex[previous.items[start].primary] else { return nil }
+        let prefix = start == destination ? start : 0
+        let oldStart = start - prefix
+        let newStart = destination - prefix
+        let length = min(previous.items.count - oldStart, items.count - newStart)
+        var changed = IndexSet()
+        for offset in 0..<length {
+            let index = oldStart + offset
+            let old = previous.items[index]
+            let new = items[newStart + offset]
+            guard old.primary == new.primary || (old.isFakeMessage && new.isFakeMessage) else { return nil }
+            if case .attributedText(let lhs) = old.kind, case .attributedText(let rhs) = new.kind,
+               !lhs.isEqual(to: rhs) {
+                changed.insert(index)
+                continue
+            }
+            if old.primary != new.primary || !ChatDatasourceStableIdentity.matches(old, new) ||
+                old.tailed != new.tailed || old.isOutgoing != new.isOutgoing ||
+                old.attributedAuthor != new.attributedAuthor || old.timeMarkerText != new.timeMarkerText ||
+                ChatMessageUpdatePolicy.shouldUpdateContent(old: old, new: new) {
+                changed.insert(index)
+            }
+        }
+        self.generation = generation
+        snapshot = next
+        let prepared = items.compactMap { layouts.layout(forPrimary: $0.primary)?.cellSize }
+        sizes = prepared.count == items.count ? prepared : nil
+        deletes = IndexSet(integersIn: 0..<oldStart).union(IndexSet(integersIn: (oldStart + length)..<previous.items.count))
+        inserts = IndexSet(integersIn: 0..<newStart).union(IndexSet(integersIn: (newStart + length)..<items.count))
+        reloads = changed
+    }
+}
+
 struct ChatDatasourceMappingResult {
+    var archiveUpdate: ChatArchivePageUpdate? = nil
     let datasource: [ChatViewController.Datasource]
     let editedMessagePrimariesNeedingLayoutInvalidation: [String]
     let layoutSnapshot: ChatMessageLayoutSnapshot
@@ -6878,6 +6930,7 @@ extension ChatViewController {
         restoreAnchor: ChatHistoryPageAnchor? = nil,
         presentationOwner: ChatDatasourcePresentationOwner,
         presentationCommitMode: ChatDatasourcePresentationCommitMode = .standard,
+        archiveUpdate: ChatArchivePageUpdate? = nil,
         transactionCommitAuthorization: (() -> Bool)? = nil,
         transactionCompletion: ((ChatViewportTransactionResult) -> Void)? = nil,
         completion: (() -> Void)? = nil
@@ -6921,14 +6974,28 @@ extension ChatViewController {
         )
         let oldFirstArchivedId = self.datasource.first?.archivedId
         let oldLastArchivedId = self.datasource.last?.archivedId
-        let newSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: items)
+        let pageUpdate = archiveUpdate.flatMap { update -> ChatArchivePageUpdate? in
+            guard presentationCommitMode == .atomicInitialFrame, !invalidateLayout,
+                  !self.isChatDatasourceStructuralTransactionActive,
+                  self.activeWidthTransitionLayoutTargetSize == nil,
+                  self.scrollResidentMetadataGeneration == update.generation,
+                  self.messagesCollectionView.numberOfSections == self.datasource.count,
+                  items.count == update.snapshot.items.count else { return nil }
+            if update.inserts.isEmpty && update.deletes.isEmpty {
+                guard case .targetedDiff = mode else { return nil }
+            } else if applyCategory != .olderAnchorReload || restoreAnchor == nil {
+                return nil
+            }
+            return update
+        }
+        let newSnapshot = pageUpdate?.snapshot ?? ChatDatasourceCoordinator.makeSnapshot(items: items)
         let previousDatasource = self.datasource
         let previousSnapshot = datasourceSnapshot
         let flowLayout = self.messagesCollectionView.collectionViewLayout as? MessagesCollectionViewFlowLayout
         let previousLayoutSnapshot = flowLayout?.cache.reuseSnapshot() ?? .empty
         let nextLayoutSnapshot = preparedLayouts ?? previousLayoutSnapshot
         let targetedDiff: ChatDatasourceCoordinator.DiffResult?
-        if case .targetedDiff = mode,
+        if pageUpdate == nil, case .targetedDiff = mode,
            !previousSnapshot.items.isEmpty,
            ChatDatasourceCoordinator.supportsTargetedApply(old: previousSnapshot, new: newSnapshot) {
             targetedDiff = ChatPerformanceSignposts.measure(.datasourceDiff) {
@@ -7120,36 +7187,42 @@ extension ChatViewController {
             atomicTailAppendTarget = nil
         }
         var contentChanges: ChatViewportContentChanges = []
-        switch mode {
-        case .fullReload, .windowReload:
-            contentChanges.insert(.reload)
-        case .targetedDiff:
-            if targetedDiff == nil {
-                contentChanges.insert(.reload)
-            }
-            if targetedDiff?.hasCollectionUpdates == true {
+        if let pageUpdate {
+            if !pageUpdate.inserts.isEmpty || !pageUpdate.deletes.isEmpty || !pageUpdate.reloads.isEmpty {
                 contentChanges.insert(.structural)
             }
-            if targetedDiff?.contentOnlyUpdates.isEmpty == false {
-                contentChanges.insert(.contentOnly)
+        } else {
+            switch mode {
+            case .fullReload, .windowReload:
+                contentChanges.insert(.reload)
+            case .targetedDiff:
+                if targetedDiff == nil {
+                    contentChanges.insert(.reload)
+                }
+                if targetedDiff?.hasCollectionUpdates == true {
+                    contentChanges.insert(.structural)
+                }
+                if targetedDiff?.contentOnlyUpdates.isEmpty == false {
+                    contentChanges.insert(.contentOnly)
+                }
             }
         }
         var layoutChanges: ChatViewportLayoutChanges = []
         if invalidateLayout {
             layoutChanges.insert(.invalidateLayout)
         }
-        if targetedDiff?.reloads.isEmpty == false {
+        if pageUpdate?.reloads.isEmpty == false || targetedDiff?.reloads.isEmpty == false {
             layoutChanges.insert(.reconfigureItems)
         }
         let viewportSnapshotDiff = ChatViewportSnapshotDiff(
             oldItemCount: previousSnapshot.items.count,
             newItemCount: newSnapshot.items.count,
-            insertedItemCount: targetedDiff?.inserts.count
+            insertedItemCount: pageUpdate?.inserts.count ?? targetedDiff?.inserts.count
                 ?? max(0, newSnapshot.items.count - previousSnapshot.items.count),
-            deletedItemCount: targetedDiff?.deletes.count
+            deletedItemCount: pageUpdate?.deletes.count ?? targetedDiff?.deletes.count
                 ?? max(0, previousSnapshot.items.count - newSnapshot.items.count),
             movedItemCount: targetedDiff?.moves.count ?? 0,
-            reloadedItemCount: targetedDiff?.reloads.count ?? 0,
+            reloadedItemCount: pageUpdate?.reloads.count ?? targetedDiff?.reloads.count ?? 0,
             contentOnlyItemCount: targetedDiff?.contentOnlyUpdates.count ?? 0
         )
         var completedViewportTransactionResult: ChatViewportTransactionResult?
@@ -7804,11 +7877,45 @@ extension ChatViewController {
 
         if presentationCommitMode == .atomicInitialFrame {
             runAtomicInitialFrameVisualCommit {
-                if let preparedLayouts {
-                    flowLayout?.cache.install(preparedLayouts)
+                let install = {
+                    if let preparedLayouts { flowLayout?.cache.install(preparedLayouts) }
+                    self.datasource = items
+                    self.datasourceSnapshot = newSnapshot
                 }
-                self.datasource = items
-                self.datasourceSnapshot = newSnapshot
+                if let pageUpdate, let flowLayout {
+                    let collection = self.messagesCollectionView
+                    if pageUpdate.inserts.isEmpty && pageUpdate.deletes.isEmpty {
+                        install()
+                        if !pageUpdate.reloads.isEmpty {
+                            collection.reloadSections(pageUpdate.reloads)
+                        }
+                        finish()
+                        return
+                    }
+                    if case .message(let anchor) = anchorStrategy,
+                       let section = newSnapshot.primaryIndex[anchor.primary],
+                       flowLayout.stageCollectionUpdateTargetContentOffset(
+                           .archiveAnchor(IndexPath(item: 0, section: section), anchor.viewportRelativeMinY)
+                       ) {
+                        self.scrollFrameOperationCounter.record(.structuralInserts, by: pageUpdate.inserts.count)
+                        self.scrollFrameOperationCounter.record(.structuralDeletes, by: pageUpdate.deletes.count)
+                        // UIKit may query the old sections before entering the
+                        // batch. Use the staged sizes only after switching rows.
+                        flowLayout.withArchiveBatchSizes(preparedLayouts == nil ? nil : pageUpdate.sizes) { activate in
+                            collection.performBatchUpdates {
+                                install()
+                                activate()
+                                collection.deleteSections(pageUpdate.deletes)
+                                collection.insertSections(pageUpdate.inserts)
+                                collection.reloadSections(pageUpdate.reloads)
+                            }
+                        }
+                        flowLayout.discardStagedCollectionUpdateTargetContentOffset()
+                        finish()
+                        return
+                    }
+                }
+                install()
                 let reloadStartedAt = Date()
                 self.scrollFrameOperationCounter.record(.reloads)
                 self.messagesCollectionView.reloadData()
@@ -9164,7 +9271,11 @@ extension ChatViewController {
                 wasCancelled: true
             )
         }
+        let update = context.archiveBase.flatMap {
+            ChatArchivePageUpdate(previous: $0.snapshot, generation: $0.generation, items: out, layouts: layoutSnapshot)
+        }
         return ChatDatasourceMappingResult(
+            archiveUpdate: update,
             datasource: out,
             editedMessagePrimariesNeedingLayoutInvalidation: editedMessagePrimariesNeedingLayoutInvalidation,
             layoutSnapshot: layoutSnapshot
