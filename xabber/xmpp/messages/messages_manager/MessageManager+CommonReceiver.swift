@@ -2859,14 +2859,17 @@ extension MessageManager {
            message.verifiedRewriteArchive == archive,
            existing.owner == message.owner, existing.opponent == message.opponent,
            existing.conversationType == message.conversationType, existing.outgoing == message.outgoing,
-           existing.mamArchiveId.isEmpty || ArchiveCursor(rawValue: existing.mamArchiveId) == ArchiveCursor(rawValue: expectedMAMArchiveID),
-           let source = message.originalStanza, let stamp = RewriteV3.replacementStamp(in: source),
-           existing.editDate.map({ stamp > $0 }) ?? true,
-           let original = MessageDeleteManager.originalForRewrite(existing, in: realm),
-           RewriteV3.hasSameArchiveTarget(original, source, archive: archive) {
-            _ = MessageDeleteManager.applyReplacement(source, to: existing, source: archive,
-                encryption: message.incomingEncryption, authenticatedSender: message.incomingAuthenticatedSender,
-                in: realm, replayFingerprint: message.incomingReplayFingerprint)
+           existing.mamArchiveId.isEmpty || ArchiveCursor(rawValue: existing.mamArchiveId) == ArchiveCursor(rawValue: expectedMAMArchiveID) {
+            MessageDeleteManager.restoreOutgoingTarget(for: existing, from: message, archive: archive,
+                                                       cursor: expectedMAMArchiveID, in: realm)
+            if let source = message.originalStanza, let stamp = RewriteV3.replacementStamp(in: source),
+               existing.editDate.map({ stamp > $0 }) ?? true,
+               let original = MessageDeleteManager.originalForRewrite(existing, in: realm),
+               RewriteV3.hasSameArchiveTarget(original, source, archive: archive) {
+                _ = MessageDeleteManager.applyReplacement(source, to: existing, source: archive,
+                    encryption: message.incomingEncryption, authenticatedSender: message.incomingAuthenticatedSender,
+                    in: realm, replayFingerprint: message.incomingReplayFingerprint)
+            }
         }
 
         let sideEffects = message.applyMessagePersistence(in: realm, silentNotifications: silentNotifications,

@@ -104,6 +104,71 @@ final class ChatFormattingInteropTests: XCTestCase {
     private let bold = "<bold xmlns='https://xabber.com/protocol/markup'/>"
     private let link = "<link xmlns='https://xabber.com/protocol/markup'>https://example.test</link>"
 
+    func testArchiveMarkdownEditPreservesLanguageAndEscapedRangeOnSync() throws {
+        let body = "# Header\n> default:lang\n```json\n{\"lat\":61.7}\n```"
+        let end = body.xmlEscaping(reverse: false).unicodeScalars.count
+        let original = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' default:lang='ru' type='chat'>
+          <body>\(body.xmlEscaping(reverse: false))</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='\(end)'>
+            <markdown xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+        </message>
+        """)
+        let refs = parseReferences(original, primary: "p", jid: "a@example.test", owner: "b@example.test")
+        let changed = body.replacingOccurrences(of: "Header", with: "🙂 & Header")
+        let payload = ComposerDecorationDraft(body: body, references: refs).outgoing(.init(body: changed, references: []))
+        let projection = MessageStorageItem()
+        projection.references.append(objectsIn: payload.references)
+        let edited = try MessageManager.messageByEditingForwardComment(original, body: changed,
+                                                                       references: projection.createReferences())
+        let operation = RewriteV3.replace(conversation: "a@example.test", target: .init(id: "1", by: "b@example.test"),
+                                           origin: nil, message: edited)
+        let wire = operation.xmlString
+        XCTAssertFalse(wire.contains("default:lang="))
+        XCTAssertTrue(wire.contains("xml:lang=\"ru\""))
+        XCTAssertTrue(wire.contains("> default:lang") || wire.contains("&gt; default:lang"))
+        let parsed = try XCTUnwrap(DDXMLDocument(xmlString: wire, options: 0).rootElement())
+        let wrapper = try XCTUnwrap(parsed.element(forName: "replacement"))
+        let synced = XMPPMessage(from: try XCTUnwrap(wrapper.element(forName: "message")))
+        XCTAssertEqual(synced.body, changed)
+        let result = parseReferences(synced, primary: "p", jid: "a@example.test", owner: "b@example.test")
+        XCTAssertEqual(result.first?.range, NSRange(location: 0, length: changed.utf16.count))
+        XCTAssertNotNil(MessageMarkup.fields(in: result.first?.metadata)["markdown"])
+    }
+
+    func testReopeningLocalMessageForEditingUsesDisplayOffsetsWithoutChangingRetry() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: UUID().uuidString))
+        let body = "🙂 & text"
+        let row = MessageStorageItem()
+        row.conversationType = .regular
+        let bold = MessageReferenceStorageItem()
+        bold.kind = .markup
+        bold.begin = 8
+        bold.end = 12
+        bold.metadata = ["styles": ["bold"]]
+        row.configureOutgoingMessage(body, legacy: body, messageId: "local", owner: "a@example.test",
+                                     opponent: "b@example.test", references: [bold], inlineForwards: [])
+        let xml = """
+        <message xmlns='jabber:client' from='a@example.test/phone' to='b@example.test' type='chat' id='local'>
+          <body>🙂 &amp; text</body>
+          <origin-id xmlns='urn:xmpp:sid:0' id='local'/>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='8' end='12'>
+            <bold xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+        </message>
+        """
+        let stored = MessageStanzaStorageItem()
+        stored.set(row.messageId, for: row.owner, with: xml, at: Date(), primary: row.primary)
+        try realm.write { realm.add(row); realm.add(stored) }
+        let draft = ComposerDecorationDraft(body: body, references: row.referencesForEditing())
+        XCTAssertEqual(draft.projected(onto: body).first?.range, NSRange(location: 5, length: 4))
+        XCTAssertEqual(draft.outgoing(.init(body: body, references: [])).references.first?.end, 12)
+        XCTAssertEqual(row.references.first?.end, 12)
+        try realm.write { stored.stanza = xml.replacingOccurrences(of: "text", with: "else") }
+        XCTAssertEqual(row.referencesForEditing().first?.end, 12)
+    }
+
     func testWebAndNativeOffsetsAfterEmoji() throws {
         for (start, resource) in [(3, "/xabber-web.0123456789abcdef"), (2, "/phone")] {
             let (body, refs) = try parse("🙂 AB", start, start + 1, bold, resource: resource)

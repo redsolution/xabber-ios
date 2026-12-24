@@ -1764,6 +1764,26 @@ class MessageStorageItem: Object {
         }
     }
     
+    /// Pending sends can still carry escaped wire offsets. Recover the display
+    /// projection from the exact authored stanza without modifying retry data.
+    func referencesForEditing() -> [MessageReferenceStorageItem] {
+        let saved = references.toArray()
+        guard outgoing, conversationType == .regular, displayAs == .text, !isDeleted,
+              !isLocallyHiddenByReport, deleteState == .visible, inlineForwards.isEmpty,
+              saved.allSatisfy({ $0.kind == .markup && !$0.isLocallyHiddenByReport }),
+              let realm, let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: primary + "_stanza"),
+              stored.owner == owner, stored.messageId == messageId, stored.stanza.utf8.count <= 262144,
+              let source = try? ForwardStanzaCompatibility.message(xml: stored.stanza),
+              source.type == "chat", source.from?.bare == owner, source.to?.bare == opponent,
+              RewriteV3.origin(in: source) == messageId, !SCEReceivePolicy.containsOMEMO2(source),
+              source.element(forName: "encrypted") == nil, source.body?.utf8.elementsEqual(body.utf8) == true
+        else { return saved }
+        let markup = SCEReceivePolicy.children(of: source, named: "reference", xmlns: "https://xabber.com/protocol/references")
+        guard !markup.isEmpty, markup.allSatisfy({ getReferenceType($0) == "markup" }) else { return saved }
+        let parsed = parseReferences(source, primary: primary, jid: opponent, owner: owner, sourceDate: sentDate)
+        return parsed.count == markup.count && parsed.count >= saved.count ? parsed : saved
+    }
+
     /// Older rows may retain the stanza but lack structural decorations.
     /// Recover presentation only. Preview destinations must already appear in the unchanged body.
     func storedDisplayMarkup(spoilersOnly: Bool = false, includePreviews: Bool = false) -> [MessageReferenceStorageItem] {

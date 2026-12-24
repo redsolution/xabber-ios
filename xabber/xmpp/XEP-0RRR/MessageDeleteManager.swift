@@ -802,10 +802,39 @@ class MessageDeleteManager: AbstractXMPPManager {
         }
     }
 
+    /// A locally queued stanza predates the archive-issued ID. Only a verified
+    /// replay of that exact outgoing record may supply the missing target.
+    static func restoreOutgoingTarget(for row: MessageStorageItem, from replay: MessageStorageItem,
+                                      archive: String, cursor: String, in realm: Realm) {
+        func matches(_ message: DDXMLElement) -> Bool {
+            guard let from = message.attributeStringValue(forName: "from"),
+                  let to = message.attributeStringValue(forName: "to") else { return false }
+            return message.attributeStringValue(forName: "type") == "chat" &&
+                message.attributeStringValue(forName: "id") == row.messageId &&
+                XMPPJID(string: from)?.bare == archive && XMPPJID(string: to)?.bare == row.opponent
+        }
+        guard row.outgoing, row.owner == archive, replay.incomingEncryption == .plaintext,
+              row.conversationType == .regular, row.editDate == nil, !row.isDeleted,
+              row.archivedId == cursor, row.messageId == replay.messageId,
+              let source = replay.originalStanza, !SCEReceivePolicy.containsOMEMO2(source),
+              RewriteV3.target(in: source, by: archive)?.id == cursor,
+              let origin = RewriteV3.origin(in: source), origin == row.messageId,
+              let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: row.primary + "_stanza"),
+              stored.messageId == row.messageId,
+              let local = originalForRewrite(row, in: realm),
+              SCEReceivePolicy.children(of: local, named: "stanza-id", xmlns: "urn:xmpp:sid:0").isEmpty,
+              !SCEReceivePolicy.containsOMEMO2(local), RewriteV3.origin(in: local) == origin,
+              matches(local), matches(source),
+              let issued = SCEReceivePolicy.children(of: source, named: "stanza-id", xmlns: "urn:xmpp:sid:0")
+                .first(where: { $0.attributeStringValue(forName: "by") == archive }) else { return }
+        local.addChild(SCEReceivePolicy.canonicalElementCopy(issued))
+        stored.stanza = local.xmlString
+    }
+
     static func originalForRewrite(_ row: MessageStorageItem, in realm: Realm) -> DDXMLElement? {
         let source: DDXMLElement
         if let stored = realm.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: row.primary + "_stanza") {
-            guard stored.owner == row.owner, let parsed = try? DDXMLElement(xmlString: stored.stanza) else { return nil }
+            guard stored.owner == row.owner, let parsed = try? ForwardStanzaCompatibility.detachedElement(xml: stored.stanza) else { return nil }
             source = parsed
         } else if let original = row.originalStanza {
             source = original
@@ -819,7 +848,7 @@ class MessageDeleteManager: AbstractXMPPManager {
         // namespace. Restore that context in a detached copy for comparison.
         let detached = source.copy() as! DDXMLElement
         detached.addNamespace(DDXMLNode.namespace(withName: "", stringValue: SCEReceivePolicy.client) as! DDXMLNode)
-        return try? DDXMLElement(xmlString: detached.xmlString)
+        return try? ForwardStanzaCompatibility.detachedElement(xml: detached.xmlString)
     }
 
     /// Use existing message visibility storage. It is shared by timeline and

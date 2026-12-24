@@ -169,7 +169,11 @@ enum RewriteV3 {
         let operation = request(.replace, conversation: conversation)
         addTarget(target, origin: origin, to: operation)
         let replacement = DDXMLElement(name: "replacement", xmlns: namespace)
-        replacement.addChild(SCEReceivePolicy.canonicalElementCopy(message))
+        // Archived stanzas can carry an unbound default:lang from older clients.
+        // Normalize the detached payload before it reaches the live XML stream.
+        let payload = SCEReceivePolicy.canonicalElementCopy(message)
+        ForwardStanzaCompatibility.normalizeUnboundLanguage(in: payload)
+        replacement.addChild(payload)
         operation.addChild(replacement)
         return operation
     }

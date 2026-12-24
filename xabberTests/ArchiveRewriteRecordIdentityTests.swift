@@ -79,7 +79,47 @@ final class ArchiveRewriteRecordIdentityTests: XCTestCase {
                                         annotation: annotation, body: "text"))
         XCTAssertEqual(replay.finishArchiveQueryBatchSummary(queryId: "language-replay").persistedRows, 1)
         realmAnchor.refresh()
+        let row = try XCTUnwrap(realmAnchor.objects(MessageStorageItem.self).first)
+        XCTAssertNotNil(MessageDeleteManager.originalForRewrite(row, in: realmAnchor))
         XCTAssertEqual(realmAnchor.objects(MessageStorageItem.self).count, 1)
+    }
+
+    func testVerifiedOutgoingReplayRestoresMissingTargetAndFormatting() throws {
+        let cursor = "own-stanza"
+        func replay(_ query: String, verified: Bool, origin: String = "shared-origin", edit: Bool = false) throws {
+            let manager = manager(query: query)
+            let stamp = firstDate.addingTimeInterval(60).XMPPFormattedDate
+            let annotation = edit ? """
+            <replaced xmlns='https://xabber.com/protocol/rewrite' stamp='\(stamp)'/>
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='9'>
+              <bold xmlns='https://xabber.com/protocol/markup'/>
+            </reference>
+            """ : ""
+            let message = try wire(query: query, cursor: cursor, offset: 0, annotation: annotation,
+                                   body: edit ? "A &amp; B" : "text")
+            let inner = try XCTUnwrap(message.element(forName: "result")?.element(forName: "forwarded")?.element(forName: "message"))
+            inner.attribute(forName: "from")?.stringValue = owner
+            inner.attribute(forName: "to")?.stringValue = peer
+            inner.element(forName: "origin-id")?.attribute(forName: "id")?.stringValue = origin
+            manager.receiveArchived(message, encryption: .plaintext, verifiedRewriteArchive: verified ? owner : nil)
+            _ = manager.finishArchiveQueryBatchSummary(queryId: query)
+            realmAnchor.refresh()
+        }
+        try replay("initial", verified: true)
+        let row = try XCTUnwrap(realmAnchor.objects(MessageStorageItem.self).first)
+        XCTAssertTrue(row.outgoing)
+        let stored = try XCTUnwrap(realmAnchor.object(ofType: MessageStanzaStorageItem.self, forPrimaryKey: row.primary + "_stanza"))
+        let local = try DDXMLElement(xmlString: stored.stanza)
+        SCEReceivePolicy.children(of: local, named: "stanza-id", xmlns: "urn:xmpp:sid:0").forEach { $0.detach() }
+        try realmAnchor.write { stored.stanza = local.xmlString }
+        try replay("unverified", verified: false)
+        try replay("foreign", verified: true, origin: "different")
+        XCTAssertFalse(stored.stanza.contains("stanza-id"))
+        try replay("verified", verified: true)
+        XCTAssertEqual(RewriteV3.target(in: try DDXMLElement(xmlString: stored.stanza), by: owner)?.id, cursor)
+        try replay("edit", verified: true, edit: true)
+        XCTAssertEqual(row.body, "A & B")
+        XCTAssertEqual(row.references.first?.range, NSRange(location: 0, length: 5))
     }
 
     func testVerifiedMAMReplacementKeepsIdentityAndSurvivesAnOlderArchivePage() throws {
