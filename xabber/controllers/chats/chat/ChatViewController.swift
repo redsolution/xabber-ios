@@ -6181,10 +6181,10 @@ class ChatViewController: MessagesViewController {
         )
         let outgoingInsertions = insertedPrimaryIDs.intersection(
             snapshot.provisionalLocalOutgoingPrimaryIDs
-        )
+        ).subtracting(snapshot.sentCarbonPrimaryIDs)
         let introducesIncoming = !insertedPrimaryIDs.isDisjoint(
             with: snapshot.provisionalLiveIncomingPrimaryIDs
-        )
+        ) || !insertedPrimaryIDs.isDisjoint(with: snapshot.sentCarbonPrimaryIDs)
         let shouldAlignToNewest = !outgoingInsertions.isEmpty && (
             isNearBottom() || outgoingInsertions.contains { primary in
                 guard let item = snapshot.item(primary: primary) else { return false }

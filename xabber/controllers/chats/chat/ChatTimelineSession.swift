@@ -453,6 +453,7 @@ struct ChatTimelineSessionSnapshot {
     let authoritativeEmptyLiveTailAuthority:
         ChatTimelineAuthoritativeEmptyLiveTailAuthority?
     let provisionalLocalOutgoingPrimaryIDs: Set<String>
+    let sentCarbonPrimaryIDs: Set<String>
     let provisionalLiveIncomingPrimaryIDs: Set<String>
 
     var provisionalPresentationPrimaryIDs: Set<String> {
@@ -474,6 +475,7 @@ struct ChatTimelineSessionSnapshot {
         authoritativeEmptyLiveTailAuthority:
             ChatTimelineAuthoritativeEmptyLiveTailAuthority? = nil,
         provisionalLocalOutgoingPrimaryIDs: Set<String> = [],
+        sentCarbonPrimaryIDs: Set<String> = [],
         provisionalLiveIncomingPrimaryIDs: Set<String> = []
     ) {
         self.generation = generation
@@ -491,6 +493,7 @@ struct ChatTimelineSessionSnapshot {
             authoritativeEmptyLiveTailAuthority
         self.provisionalLocalOutgoingPrimaryIDs =
             provisionalLocalOutgoingPrimaryIDs
+        self.sentCarbonPrimaryIDs = sentCarbonPrimaryIDs
         self.provisionalLiveIncomingPrimaryIDs = provisionalLiveIncomingPrimaryIDs
     }
 
@@ -788,6 +791,8 @@ final class ChatTimelineSession {
     /// Typed optimistic rows live outside the verified virtual-engine state.
     /// They are presented and observed, but never become archive boundaries.
     private var provisionalPresentationPrimaryIDs = Set<String>()
+    /// Remote sends follow the reader like incoming arrivals, without forcing a scroll.
+    private var sentCarbonPrimaryIDs = Set<String>()
     private var storedAuthoritativeEmptyLiveTailAuthority:
         ChatTimelineAuthoritativeEmptyLiveTailAuthority?
 
@@ -1285,6 +1290,7 @@ final class ChatTimelineSession {
                 authoritativeEmptyLiveTailAuthority:
                     current.authoritativeEmptyLiveTailAuthority,
                 provisionalLocalOutgoingPrimaryIDs: current.provisionalLocalOutgoingPrimaryIDs,
+                sentCarbonPrimaryIDs: current.sentCarbonPrimaryIDs,
                 provisionalLiveIncomingPrimaryIDs: current.provisionalLiveIncomingPrimaryIDs
             )
         }
@@ -1405,6 +1411,11 @@ final class ChatTimelineSession {
             }
 
             let base = snapshot
+            if case .sentCarbon(let generation) = admission.source {
+                guard base.state.isResidentAtLiveTail,
+                      generation == (scope?.connectionGeneration ??
+                        storedAuthoritativeEmptyLiveTailAuthority?.connectionGeneration) else { return nil }
+            }
             if base.item(primary: item.primary) != nil {
                 return base
             }
@@ -1451,6 +1462,9 @@ final class ChatTimelineSession {
             guard bounded.contains(where: { $0.primary == item.primary }) else {
                 provisionalPresentationPrimaryIDs.remove(item.primary)
                 return nil
+            }
+            if case .sentCarbon = admission.source {
+                sentCarbonPrimaryIDs.insert(item.primary)
             }
             let presentationState = stateByReplacingResidentItems(
                 merged.verifiedItems,
@@ -2198,6 +2212,7 @@ final class ChatTimelineSession {
                     Set(boundedState.residentPrimaryKeys)
                 )
             }
+            sentCarbonPrimaryIDs.formIntersection(provisionalPresentationPrimaryIDs)
             let next = ChatTimelineSessionSnapshot(
                 generation: previous.generation &+ 1,
                 cause: snapshotCause ?? (
@@ -2219,6 +2234,7 @@ final class ChatTimelineSession {
                 provisionalLocalOutgoingPrimaryIDs: provisionalPresentationPrimaryIDs.isEmpty ? [] : Set(boundedItems.lazy.filter {
                     $0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
                 }.map(\.primary)),
+                sentCarbonPrimaryIDs: sentCarbonPrimaryIDs,
                 provisionalLiveIncomingPrimaryIDs: provisionalPresentationPrimaryIDs.isEmpty ? [] : Set(boundedItems.lazy.filter {
                     !$0.outgoing && self.provisionalPresentationPrimaryIDs.contains($0.primary)
                 }.map(\.primary))

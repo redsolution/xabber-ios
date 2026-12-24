@@ -112,6 +112,7 @@ extension MessageManager {
         let outcome: ArchivePersistenceOutcome
         var scheduledDeliveryID: String? = nil
         var logicalDuplicateProof: ArchiveLogicalDuplicateProof? = nil
+        var isSentCarbon = false
         var isLiveIncomingForTimeline = false
         var liveIncomingConnectionGeneration: UInt64?
         var resolvedPendingLocalDeletion = false
@@ -225,6 +226,11 @@ extension MessageManager {
                 localOutgoingAdmissionPublisher(.init(
                     conversation: conversation, primaryID: row.primaryID,
                     source: .scheduledDelivery(id: id)
+                ))
+            } else if row.isSentCarbon, let generation = row.liveIncomingConnectionGeneration {
+                localOutgoingAdmissionPublisher(.init(
+                    conversation: conversation, primaryID: row.primaryID,
+                    source: .sentCarbon(generation: generation)
                 ))
             }
             guard ArchiveCursor(rawValue: row.archiveCursorID) != nil, let account else { return }
@@ -1713,7 +1719,8 @@ extension MessageManager {
         _ message: XMPPMessage,
         encryption: MessageEncryptionProvenance = .plaintext,
         authenticatedSender: OMEMOAuthenticatedSender? = nil,
-        authenticatedScheduleDelivery: Bool = false
+        authenticatedScheduleDelivery: Bool = false,
+        liveIncomingConnectionGeneration: UInt64? = nil
     ) {
         guard !MUCMessagePolicy.shouldIgnore(message) else { return }
         if let messageBare = getCarbonCopyMessageContainer(message) {
@@ -1735,6 +1742,8 @@ extension MessageManager {
                                      date: receivedDate,
                                      state: .sended,
                                      queryId: getMAMQueryId(message),
+                                     liveIncomingConnectionGeneration: liveIncomingConnectionGeneration,
+                                     liveIncomingIngressKind: "sentCarbon",
                                      encryption: encryption,
                                      authenticatedSender: authenticatedSender,
                                      scheduledDeliveryID: scheduledDeliveryID))
@@ -2930,6 +2939,7 @@ extension MessageManager {
                     isDeleted: durable.isDeleted,
                     outcome: outcome,
                     scheduledDeliveryID: scheduledDeliveryID,
+                    isSentCarbon: durable.outgoing && message.liveIncomingIngressKind == "sentCarbon",
                     isLiveIncomingForTimeline: message.isLiveIncomingForTimeline && !durable.outgoing,
                     liveIncomingConnectionGeneration: message.liveIncomingConnectionGeneration
                 ),

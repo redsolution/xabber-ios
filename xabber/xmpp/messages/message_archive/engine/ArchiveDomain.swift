@@ -667,6 +667,7 @@ struct ArchiveLiveEdgeAdmission: Hashable, Codable, Sendable {
 struct ChatTimelineLocalOutgoingAdmission: Hashable, Sendable {
     enum Source: Hashable, Sendable {
         case localSend
+        case sentCarbon(generation: UInt64)
         case scheduledDelivery(id: String)
     }
 

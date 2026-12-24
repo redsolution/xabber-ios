@@ -396,6 +396,32 @@ final class XMPPMessageScheduleManagerTests: XCTestCase {
         ))
     }
 
+    func testSentCarbonFromAnotherResourcePublishesAfterSave() throws {
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        manager.unsubscribeReceiver()
+        var admissions: [ChatTimelineLocalOutgoingAdmission] = []
+        manager.localOutgoingAdmissionPublisher = { admissions.append($0) }
+        let carbon = try makeMessage("""
+        <message xmlns='jabber:client' from='\(owner!)' to='\(owner!)/ios'>
+          <sent xmlns='urn:xmpp:carbons:2'><forwarded xmlns='urn:xmpp:forward:0'>
+            <message xmlns='jabber:client' type='chat' from='\(owner!)/ipad' to='juliet@example.com' id='ipad-message'>
+              <body>From iPad</body>
+              <time xmlns='https://xabber.com/protocol/delivery' by='\(owner!)' stamp='2026-06-10T10:00:02Z'/>
+            </message>
+          </forwarded></sent>
+        </message>
+        """)
+        manager.receiveCarbon(carbon, liveIncomingConnectionGeneration: 42)
+        XCTAssertTrue(admissions.isEmpty)
+        manager.processQueue(manager.performMessageQueueSync { manager.queuedMessages }) {
+            if let batch = $0 {
+                XCTAssertEqual(manager.save(batch, silentNotifications: true).savedNew, 1)
+            }
+        }
+        XCTAssertEqual(admissions.map(\.source), [.sentCarbon(generation: 42)])
+        XCTAssertEqual(admissions.first?.conversation.jid, "juliet@example.com")
+    }
+
     func testAuthenticatedScheduledCarbonPublishesOnlyAfterTheOutgoingRowIsSaved() throws {
         let realm = try WRealm.safe()
         let manager = MessageManager(withOwner: owner, activeStream: false)

@@ -3371,7 +3371,7 @@ extension ChatViewController {
             guard !archiveLocalOutgoingAdmissionInFlightPrimaryIDs.contains(admission.primaryID) else {
                 return false
             }
-            if case .scheduledDelivery = admission.source {
+            if admission.source != .localSend {
                 return isAtLiveTail
             }
             return true
@@ -3398,7 +3398,7 @@ extension ChatViewController {
                         self.archivePendingLocalOutgoingAdmissions.removeValue(
                             forKey: admission.primaryID
                         )
-                    } else if case .scheduledDelivery = admission.source,
+                    } else if admission.source != .localSend,
                               session.snapshot.generation != attemptedGeneration,
                               session.snapshot.state.isResidentAtLiveTail {
                         self.drainPendingLocalOutgoingAdmissions()
