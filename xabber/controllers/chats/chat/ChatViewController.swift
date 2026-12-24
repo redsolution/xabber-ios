@@ -6858,10 +6858,12 @@ class ChatViewController: MessagesViewController {
         topPanelHeightConstraint.priority = .defaultHigh
         topPanelHeightConstraint.isActive = true
         floatingBubblesStackView.addArrangedSubview(pinnedMessageBubbleView)
-        let legacyHorizontalPadding: CGFloat = 24
         if let sharedAudioPlayerPanel {
             floatingBubblesStackView.addArrangedSubview(sharedAudioPlayerPanel)
-            sharedAudioPlayerPanel.widthAnchor.constraint(equalTo: floatingBubblesStackView.widthAnchor, constant: -legacyHorizontalPadding).isActive = true
+            NSLayoutConstraint.activate([
+                sharedAudioPlayerPanel.leadingAnchor.constraint(equalTo: pinnedMessageBubbleView.leadingAnchor),
+                sharedAudioPlayerPanel.trailingAnchor.constraint(equalTo: pinnedMessageBubbleView.trailingAnchor)
+            ])
             sharedAudioPlayerHeightConstraint = sharedAudioPlayerPanel.heightAnchor.constraint(equalToConstant: AudioPlayerBarView.Metrics.height)
             sharedAudioPlayerHeightConstraint?.isActive = true
         }

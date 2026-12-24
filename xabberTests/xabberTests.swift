@@ -46615,6 +46615,27 @@ final class LastChatsPinnedBannerInsetPolicyTests: XCTestCase {
 }
 
 final class ChatFloatingAudioPlayerLayoutTests: XCTestCase {
+    func testChatAudioPlayerMatchesComposerEdgesWithAndWithoutPinnedMessage() throws {
+        let chat = ChatViewController()
+        chat.view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        chat.xabberInputView = ModernXabberInputView(frame: .zero)
+        chat.setupFloatingGlassBubbles()
+        chat.floatingBubblesStackView.isHidden = false
+        let player = try XCTUnwrap(chat.sharedAudioPlayerPanel)
+        player.isHidden = false
+
+        for width: CGFloat in [320, 390, 632] {
+            chat.view.frame.size.width = width
+            for hidden in [true, false] {
+                chat.pinnedMessageBubbleView.isHidden = hidden
+                chat.view.layoutIfNeeded()
+                let frame = player.convert(player.bounds, to: chat.view)
+                XCTAssertEqual(frame.minX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+                XCTAssertEqual(width - frame.maxX, ModernXabberInputView.edgeHorizontalInset, accuracy: 0.001)
+            }
+        }
+    }
+
     func testChatAudioPlayerUsesSharedBarMetrics() {
         let view = AudioPlayerBarView(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
 
