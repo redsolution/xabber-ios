@@ -481,6 +481,7 @@ final class ChatAttachmentCaptionInputView: UIView, UITextViewDelegate {
 
         ChatAttachmentPickerComposerStyle.configureCaptionTextView(textView)
         textView.delegate = self
+        textView.keyHandler = mentionSuggestions
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.accessibilityIdentifier = "chatAttachmentPreview.captionTextView"
         textView.accessibilityLabel = ChatAttachmentLocalization.string(.captionAccessibilityLabel)

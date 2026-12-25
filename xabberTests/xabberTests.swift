@@ -35792,6 +35792,109 @@ final class FavoritesFeatureTests: XCTestCase {
 }
 
 final class ComposerMentionsTests: XCTestCase {
+    func testPlusMentionRecognizesOnlyWordStartsAndKeepsPhoneNumbersAndMailLiteral() throws {
+        for raw in ["+", "👋 +Аня", "line\n+anya", "+anna+work@example.test", "@anna+work@example.test"] {
+            let text = NSAttributedString(string: raw)
+            let query = try XCTUnwrap(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: text.length, length: 0)), raw)
+            let token = try XCTUnwrap(raw.split(whereSeparator: { $0.isWhitespace }).last)
+            XCTAssertEqual(query.query, String(token.dropFirst()))
+            XCTAssertEqual(query.replacementRange, NSRange(location: text.length - token.utf16.count, length: token.utf16.count))
+        }
+        for raw in ["+7", "+7 999", "2+2", "C++", "a+work@example.test", "(+Аня", "++", "foo+bar"] {
+            let text = NSAttributedString(string: raw)
+            XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: text.length, length: 0)), raw)
+            XCTAssertEqual(ComposerMentionSerializer.payload(from: text).groupMentionIntent, .absent)
+        }
+    }
+
+    @MainActor
+    func testFocusedMentionKeyboardWrapsEscapesAndConfirmsOnce() throws {
+        let scene = try requireHostedForegroundWindowScene()
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 240, width: 360, height: 50))
+        input.changeState(to: .normal)
+        input.mentionConversationType = .group
+        let snapshot = ComposerMentionSnapshot(owner: "me@example.test", groupJID: "room@example.test",
+            selfMemberID: "me", senderRole: .member, members: [
+                GroupMember(id: "a", nickname: "Anna"), GroupMember(id: "b", nickname: "Ben")])
+        input.mentionSnapshotProvider = { snapshot }
+        host.view.addSubview(input)
+        window.makeKeyAndVisible()
+        let field = input.textField
+        defer {
+            field.resignFirstResponder()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func command(_ key: String, _ flags: UIKeyModifierFlags = []) -> UIKeyCommand? {
+            field.keyCommands?.first { $0.input == key && $0.modifierFlags == flags && $0.wantsPriorityOverSystemBehavior }
+        }
+        func press(_ key: String, _ flags: UIKeyModifierFlags = []) throws {
+            let item = try XCTUnwrap(command(key, flags))
+            XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(item.action), to: field, from: item, for: nil))
+        }
+        input.setComposerText("@")
+        XCTAssertNil(command("\t"))
+        XCTAssertTrue(field.becomeFirstResponder())
+        let panel = input.mentionPanel
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        try press("\t", .shift)
+        XCTAssertEqual(panel.highlightedIndex, 1)
+        try press("\t")
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        try press(UIKeyCommand.inputUpArrow)
+        XCTAssertEqual(panel.highlightedIndex, 1)
+        try press(UIKeyCommand.inputDownArrow)
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        XCTAssertNil(command("\r", .shift))
+        try press(UIKeyCommand.inputEscape)
+        input.refreshMentionSuggestions()
+        input.textViewDidChangeSelection(field)
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertEqual(field.text, "@")
+        XCTAssertNil(command("\t"))
+        input.setComposerText("+missing")
+        input.textViewDidChange(force: true)
+        XCTAssertTrue(panel.items.isEmpty)
+        XCTAssertNil(command("\r"))
+        XCTAssertNil(command("\t"))
+        try press(UIKeyCommand.inputEscape)
+        input.setComposerText("+Ben")
+        input.textViewDidChange(force: true)
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .absent)
+        try press("\t")
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        try press("\r")
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertNil(command("\r"))
+        XCTAssertEqual(field.text, "Ben ")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["b"]))
+    }
+
+    @MainActor
+    func testSelectionWrapsAndFirstLoadedPageSelectsFirstMember() throws {
+        let panel = ModernXabberInputView.MentionSuggestionsPanel(frame: .zero)
+        let members = ["a","b"].map {
+            ComposerMentionCandidate(memberId: $0, nickname: $0, uri: "xmpp:room@example.test?members;id=\($0)",
+                                     node: nil, jid: nil, secondaryText: $0)
+        }
+        panel.update(items: [], isLoading: true, preservingSelection: false)
+        XCTAssertNil(panel.selectHighlightedItem())
+        panel.update(items: members, isLoading: false, preservingSelection: true)
+        XCTAssertEqual(panel.highlightedIndex, 0)
+        panel.moveSelection(offset: -1)
+        XCTAssertEqual(panel.highlightedIndex, 1)
+        panel.moveSelection(offset: 1)
+        XCTAssertEqual(panel.highlightedIndex, 0)
+    }
+
     func testMentionQueryAcceptsFullJIDAtCaretAndUsesUTF16Offsets() throws {
         for token in ["@Игорь", "@igor.boldin", "@igor.boldin@redsolution.com",
                       "@anna+tag@example.test", "@anna_@example.test", "@δοκιμή@παράδειγμα.test", "@anna@"] {

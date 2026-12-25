@@ -21,7 +21,8 @@
 import UIKit
 
 protocol InputTextViewKeyHandler: AnyObject {
-    func inputTextView(_ textView: InputTextView, shouldHandle key: UIKey) -> Bool
+    func canHandle(_ input: String, in field: InputTextView) -> Bool
+    func handle(_ input: String, shift: Bool, in field: InputTextView)
 }
 
 /**
@@ -520,11 +521,53 @@ final class InputTextView: UITextView {
         layoutManager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
     }
 
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if let key = presses.first?.key, keyHandler?.inputTextView(self, shouldHandle: key) == true {
-            return
+    // Only the active editor advertises these commands. Priority is needed for
+    // Tab (focus navigation) and the system arrow keys on a hardware keyboard.
+    override var keyCommands: [UIKeyCommand]? {
+        let inherited = super.keyCommands ?? []
+        guard let keyHandler, isFirstResponder, markedTextRange == nil else { return inherited }
+        let inputs: [(String, UIKeyModifierFlags)] = [
+            ("\t", []), ("\t", .shift), (UIKeyCommand.inputUpArrow, []),
+            (UIKeyCommand.inputDownArrow, []), ("\r", []), (UIKeyCommand.inputEscape, [])
+        ]
+        let active = inputs.compactMap { input, flags -> UIKeyCommand? in
+            guard keyHandler.canHandle(input, in: self) else { return nil }
+            let command = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(handleSuggestionCommand))
+            command.wantsPriorityOverSystemBehavior = true
+            return command
         }
+        return active + inherited
+    }
+
+    @objc private func handleSuggestionCommand(_ command: UIKeyCommand) {
+        guard let input = command.input, let keyHandler, keyHandler.canHandle(input, in: self) else { return }
+        keyHandler.handle(input, shift: command.modifierFlags.contains(.shift), in: self)
+    }
+
+    private(set) var isModifiedReturn = false
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        // Key commands may not have been refreshed since the panel appeared.
+        if let key = presses.first?.key {
+            let flags = key.modifierFlags.intersection([.command, .alternate, .control, .shift])
+            let input: String?
+            switch key.keyCode {
+            case .keyboardTab: input = "\t"
+            case .keyboardUpArrow: input = UIKeyCommand.inputUpArrow
+            case .keyboardDownArrow: input = UIKeyCommand.inputDownArrow
+            case .keyboardEscape: input = UIKeyCommand.inputEscape
+            case .keyboardReturnOrEnter, .keypadEnter:
+                isModifiedReturn = !flags.isEmpty
+                input = "\r"
+            default: input = nil
+            }
+            if let input, flags.isEmpty || (input == "\t" && flags == .shift),
+               let keyHandler, keyHandler.canHandle(input, in: self) {
+                keyHandler.handle(input, shift: flags == .shift, in: self)
+                return
+            }
+        }
+        defer { isModifiedReturn = false }
         super.pressesBegan(presses, with: event)
     }
-    
 }

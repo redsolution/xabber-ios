@@ -1621,6 +1621,7 @@ class ModernXabberInputView: UIView {
         }
 
         func update(items: [ComposerMentionCandidate], isLoading: Bool, preservingSelection: Bool) {
+            let wasLoading = state == .loading
             let previous = highlightedIndex.map { self.items[$0] }
             self.items = items
             if isLoading {
@@ -1632,7 +1633,7 @@ class ModernXabberInputView: UIView {
             }
             // A disappearing member must never silently turn Enter into @all
             // (or a revoked @all into a mention of the first participant).
-            if preservingSelection {
+            if preservingSelection && !wasLoading {
                 highlightedIndex = previous.flatMap { old in
                     items.firstIndex {
                         $0.groupPrimary == old.groupPrimary && $0.memberId == old.memberId &&
@@ -1667,7 +1668,7 @@ class ModernXabberInputView: UIView {
 
         func moveSelection(offset: Int) {
             guard !items.isEmpty else { return }
-            highlightedIndex = highlightedIndex.map { max(0, min(items.count - 1, $0 + offset)) }
+            highlightedIndex = highlightedIndex.map { ($0 + offset % items.count + items.count) % items.count }
                 ?? (offset < 0 ? items.count - 1 : 0)
             refreshSelection(animated: true)
         }
@@ -1705,6 +1706,9 @@ class ModernXabberInputView: UIView {
         private func refreshSelection(animated: Bool) {
             let indexPath = highlightedIndex.map { IndexPath(row: $0, section: 0) }
             tableView.selectRow(at: indexPath, animated: animated, scrollPosition: .none)
+            if let indexPath, tableView.window != nil {
+                tableView.scrollToRow(at: indexPath, at: .none, animated: false)
+            }
         }
 
         func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -3372,7 +3376,7 @@ class ModernXabberInputView: UIView {
     }
 
     private func updateStickerSuggestions() {
-        guard let owner = stickerOwner, let superview, state == .normal,
+        guard mentionPanel.isHidden, let owner = stickerOwner, let superview, state == .normal,
               !isSelectionPanelShowed, !textField.isHidden, textField.isFirstResponder,
               textField.markedTextRange == nil else {
             hideStickerSuggestions()
@@ -3718,7 +3722,7 @@ class ModernXabberInputView: UIView {
         self.stateButton.fillSuperview()
         self.stateButton.isHidden = true
         self.textField.delegate = self
-        self.textField.keyHandler = self
+        self.textField.keyHandler = mentionSuggestions
         self.textField.typingAttributes = self.baseComposerAttributes()
         self.addObservers()
         self.attachButton.addTarget(self, action: #selector(self.onAttachButtonTouchDown), for: .touchDown)
@@ -6092,7 +6096,7 @@ class ModernXabberInputView: UIView {
     
 }
 
-extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
+extension ModernXabberInputView: UITextViewDelegate {
     func textViewShouldBeginEditing(_ textView: UITextView) -> Bool {
         ChatComposerFirstFocusDiagnostics.shared.record(
             stage: .shouldBeginEditing
@@ -6138,7 +6142,9 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        if text == "\n", !self.mentionPanel.isHidden {
+        guard textView.markedTextRange == nil else { return true }
+        if text == "\n", textView === textField, !textField.isModifiedReturn,
+           mentionSuggestions.canHandle("\r", in: textField) {
             if self.mentionPanel.selectHighlightedItem() != nil {
                 return false
             }
@@ -6161,22 +6167,6 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
         return true
     }
 
-    func inputTextView(_ textView: InputTextView, shouldHandle key: UIKey) -> Bool {
-        guard !self.mentionPanel.isHidden else { return false }
-        switch key.keyCode {
-        case .keyboardUpArrow:
-            self.mentionPanel.moveSelection(offset: -1)
-            return true
-        case .keyboardDownArrow:
-            self.mentionPanel.moveSelection(offset: 1)
-            return true
-        case .keyboardEscape:
-            self.hideMentionSuggestions()
-            return true
-        default:
-            return false
-        }
-    }
 }
 
 extension ModernXabberInputView: UIGestureRecognizerDelegate {
@@ -6306,7 +6296,7 @@ final class ComposerMentionEntity: NSObject, NSSecureCoding {
 /// A session belongs to exactly one editor. It never writes to the editor:
 /// the owner applies the verified selection using its own styling and undo stack.
 @MainActor
-final class ComposerMentionSuggestions {
+final class ComposerMentionSuggestions: InputTextViewKeyHandler {
     let panel = ModernXabberInputView.MentionSuggestionsPanel(frame: CGRect(x: 0, y: 0, width: 220, height: 84))
     var snapshotProvider: (() -> ComposerMentionSnapshot?)?
     var onSelect: ((ComposerMentionCandidate, NSRange) -> Void)?
@@ -6314,6 +6304,28 @@ final class ComposerMentionSuggestions {
     var onMissingMembers: (() -> Void)?
     private weak var editor: UITextView?
     private var currentQuery: ComposerMentionQueryState?
+    private var dismissedText: String?
+
+    func canHandle(_ input: String, in field: InputTextView) -> Bool {
+        guard editor === field, field.isFirstResponder, !panel.isHidden, !field.isHidden,
+              let query = activeQuery(in: field), currentQuery == query else { return false }
+        if input == UIKeyCommand.inputEscape { return true }
+        if input == "\r" { return panel.highlightedIndex != nil }
+        return !panel.items.isEmpty
+    }
+
+    func handle(_ input: String, shift: Bool, in field: InputTextView) {
+        switch input {
+        case UIKeyCommand.inputEscape:
+            dismissedText = field.text
+            hide()
+        case "\r": panel.selectHighlightedItem()
+        case "\t": panel.moveSelection(offset: shift ? -1 : 1)
+        case UIKeyCommand.inputUpArrow: panel.moveSelection(offset: -1)
+        case UIKeyCommand.inputDownArrow: panel.moveSelection(offset: 1)
+        default: break
+        }
+    }
 
     init() {
         panel.isHidden = true
@@ -6321,6 +6333,8 @@ final class ComposerMentionSuggestions {
     }
 
     func update(in textView: UITextView, enabled: Bool = true) {
+        if dismissedText == textView.text, dismissedText != nil { return }
+        dismissedText = nil
         guard enabled, let query = activeQuery(in: textView) else {
             hide()
             return
@@ -6679,8 +6693,13 @@ enum ComposerMentionQueryDetector {
             index = text.index(before: index)
             let character = text[index]
             if character.isWhitespace { break }
-            guard character == "@" else { continue }
-            if index != text.startIndex {
+            if character == "+" {
+                guard index == text.startIndex || text[text.index(before: index)].isWhitespace else { continue }
+                let suffix = text[text.index(after: index)..<caret]
+                if let first = suffix.first, first.isNumber || first == "+" || first == "@" { return nil }
+            } else if character != "@" {
+                continue
+            } else if index != text.startIndex {
                 let previous = text[text.index(before: index)]
                 guard previous != "@" else { return nil }
                 let loginSuffix = "._+-".contains(previous) && text.index(before: index) != text.startIndex &&
