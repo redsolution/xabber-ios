@@ -11,6 +11,14 @@ import XMPPFramework
 import RealmSwift
 import CocoaLumberjack
 
+enum NotificationArchiveProgress: Hashable {
+    static let pageLimit = 40
+    case latest(String)
+    case older(String)
+    case complete
+    case failed
+}
+
 class XMPPNotificationsManager: AbstractXMPPManager {
     
     static let xmlns: String = "urn:xabber:xen:0"
@@ -120,6 +128,55 @@ class XMPPNotificationsManager: AbstractXMPPManager {
     private var isLatestSyncInProgress: Bool = false
     private var isBackfillInProgress: Bool = false
     private var remainingHistoricalBackfillPageBudget: Int = 0
+
+    private struct SearchWaiter {
+        let id: UUID
+        let identity: NotificationSyncIdentity
+        let callback: (NotificationArchiveProgress) -> Void
+        var pages = Set<NotificationArchiveProgress>()
+    }
+    private var searchWaiter: SearchWaiter?
+
+    /// Join the scheduler-owned sync. A pending navigation can extend the
+    /// historical page budget, but can never own a second archive request.
+    func observeSearchBackfill(id: UUID, service: String,
+                               onPage: @escaping (NotificationArchiveProgress) -> Void) -> Bool {
+        guard let identity = captureCurrentNotificationSyncIdentity(), identity.node == service,
+              let account = owningAccount(expectedIdentity: identity)
+        else { return false }
+        let active = syncStateQueue.sync {
+            searchWaiter = SearchWaiter(id: id, identity: identity, callback: onPage)
+            return isLatestSyncInProgress || isBackfillInProgress
+        }
+        if !active {
+            account.action { [weak self] _, stream in
+                guard let self, self.syncStateQueue.sync(execute: { self.searchWaiter?.id == id }) else { return }
+                self.update(stream)
+            }
+        }
+        return true
+    }
+
+    func stopSearchBackfill(id: UUID) {
+        syncStateQueue.sync {
+            if searchWaiter?.id == id { searchWaiter = nil }
+        }
+    }
+
+    private func reportSearchProgress(_ event: NotificationArchiveProgress, for identity: NotificationSyncIdentity) {
+        syncStateQueue.sync {
+            guard var waiter = searchWaiter, waiter.identity == identity else { return }
+            let callback = waiter.callback
+            switch event {
+            case .complete, .failed:
+                searchWaiter = nil
+            case .latest(let cursor), .older(let cursor):
+                let advanced = !cursor.isEmpty && waiter.pages.insert(event).inserted
+                searchWaiter = advanced && waiter.pages.count < NotificationArchiveProgress.pageLimit ? waiter : nil
+            }
+            DispatchQueue.main.async { callback(event) }
+        }
+    }
 
     private let notificationLifecycleLock = NSLock()
     private var notificationLifecycleNode: String?
@@ -304,6 +361,10 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             self.isLatestSyncInProgress = false
             self.isBackfillInProgress = false
             self.remainingHistoricalBackfillPageBudget = 0
+            if let waiter = searchWaiter {
+                searchWaiter = nil
+                DispatchQueue.main.async { waiter.callback(.failed) }
+            }
         }
     }
 
@@ -316,7 +377,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
     private final func consumeHistoricalBackfillBudget() -> Bool {
         self.syncStateQueue.sync {
             guard self.remainingHistoricalBackfillPageBudget > 0 else {
-                return false
+                return searchWaiter != nil
             }
             self.remainingHistoricalBackfillPageBudget -= 1
             return true
@@ -1356,6 +1417,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         let node = identity.node
         guard self.owningAccount(expectedIdentity: identity) != nil,
               let archiveManager = archiveManager() else {
+            reportSearchProgress(.failed, for: identity)
             endSync(.latest)
             completion()
             return
@@ -1386,6 +1448,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                         through: pageWatermark
                     ) { didPersist in
                         guard didPersist else {
+                            self.reportSearchProgress(.failed, for: identity)
                             self.endSync(.latest)
                             completion()
                             return
@@ -1406,6 +1469,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     DDLogDebug(
                         "XMPPNotificationsManager: latest archive request failed owner=\(self?.owner ?? "") node=\(node) reason=\(event.reason.rawValue)"
                     )
+                    self?.reportSearchProgress(.failed, for: identity)
                     self?.endSync(.latest)
                     completion()
                 }
@@ -1453,7 +1517,12 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             let storage = realm.object(ofType: XMPPNotificationsManagerStorageItem.self, forPrimaryKey: self.storagePrimary)
             archiveSyncCompleted = storage?.archiveSyncCompleted ?? false
             backfillCursor = storedBackfillCursor(in: realm, fallback: first)
+            let hasNewerPage = !bootstrapFromNewestPage && !state.queryExhausted && !last.isEmpty
+            let finished = !hasNewerPage && (archiveSyncCompleted || backfillCursor == nil)
+            reportSearchProgress(finished ? .complete : .latest(hasNewerPage ? last : (backfillCursor ?? "")),
+                                 for: identity)
         } catch {
+            reportSearchProgress(.failed, for: identity)
             DDLogDebug("XMPPNotificationsManager: \(#function). \(error.localizedDescription)")
             self.endSync(.latest)
             completion()
@@ -1552,12 +1621,14 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             let realm = try WRealm.safe()
             let storage = realm.object(ofType: XMPPNotificationsManagerStorageItem.self, forPrimaryKey: self.storagePrimary)
             guard storage?.archiveSyncCompleted != true else {
+                reportSearchProgress(.complete, for: identity)
                 endSync(.backfill)
                 completion()
                 return
             }
 
             guard let cursor = storedBackfillCursor(in: realm, fallback: fallbackCursor), cursor.isNotEmpty else {
+                reportSearchProgress(.complete, for: identity)
                 endSync(.backfill)
                 completion()
                 return
@@ -1570,6 +1641,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 completion: completion
             )
         } catch {
+            reportSearchProgress(.failed, for: identity)
             endSync(.backfill)
             completion()
             DDLogDebug("XMPPNotificationsManager: \(#function). \(error.localizedDescription)")
@@ -1585,6 +1657,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         let node = identity.node
         guard self.owningAccount(expectedIdentity: identity) != nil,
               let archiveManager = archiveManager() else {
+            reportSearchProgress(.failed, for: identity)
             endSync(.backfill)
             completion()
             return
@@ -1613,6 +1686,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                         through: pageWatermark
                     ) { didPersist in
                         guard didPersist else {
+                            self.reportSearchProgress(.failed, for: identity)
                             self.endSync(.backfill)
                             completion()
                             return
@@ -1630,6 +1704,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     DDLogDebug(
                         "XMPPNotificationsManager: backfill archive request failed owner=\(self?.owner ?? "") node=\(node) reason=\(event.reason.rawValue)"
                     )
+                    self?.reportSearchProgress(.failed, for: identity)
                     self?.endSync(.backfill)
                     completion()
                 }
@@ -1663,7 +1738,11 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 return
             }
             try reconcileStoredReadStateIfPossible(in: realm)
+            let cursor = storedBackfillCursor(in: realm, fallback: first)
+            reportSearchProgress(state.queryExhausted || first.isEmpty ? .complete : .older(cursor ?? ""),
+                                 for: identity)
         } catch {
+            reportSearchProgress(.failed, for: identity)
             DDLogDebug("XMPPNotificationsManager: \(#function). \(error.localizedDescription)")
             self.endSync(.backfill)
             completion()

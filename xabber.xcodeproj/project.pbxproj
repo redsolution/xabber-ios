@@ -559,6 +559,7 @@
 		4E31000A2F69000000ABC001 /* CallsListCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */; };
 		4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */; };
 		4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */; };
+		97181658FCCD4B7AA75917DC /* GlobalNotificationRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56DE1105B3704C61947EFAE2 /* GlobalNotificationRouteTests.swift */; };
 		CD95485D182B4D219BC7CF17 /* GlobalNotificationSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FB404A2DEBC4A9FA47CB769 /* GlobalNotificationSearchTests.swift */; };
 		7828CA85DB2A4515A8A20058 /* MentionNotificationForwardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01D67B1730040FF95F2C7DB /* MentionNotificationForwardTests.swift */; };
 		796ACE2372DD4863B958CB03 /* MentionNotificationMediaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 037DD47648E243A0970C5764 /* MentionNotificationMediaTests.swift */; };
@@ -1130,6 +1131,7 @@
 		66E1FD192F4479C000F1134E /* SensitiveContentFirstPaneViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E1FD182F4479A900F1134E /* SensitiveContentFirstPaneViewController.swift */; };
 		66E319102BA8550300F149B1 /* NotificationsListViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66E3190F2BA8550300F149B1 /* NotificationsListViewController.swift */; };
 		F78CB497646C4B298D8F4011 /* NotificationSelectionActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF39CFAD123D483389E91502 /* NotificationSelectionActions.swift */; };
+		698D0C43B4E84CB0A3057772 /* NotificationSearchRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19A61D7A79FC4C169BE7490D /* NotificationSearchRoute.swift */; };
 		FD13CF8CA6ED4A8E80DC2C0C /* GlobalNotificationSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE0E4F8C679A4DF5BC42181B /* GlobalNotificationSearch.swift */; };
 		940198AD833F4CFFA01C812A /* MentionForwardBlock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CBC0685BE724F178ACEEEB6 /* MentionForwardBlock.swift */; };
 		CE181108E2DB42499E45219E /* MentionCardMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = B12E1DB352F04999A190A05E /* MentionCardMedia.swift */; };
@@ -1945,6 +1947,7 @@
 		4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallsListCoordinatorTests.swift; sourceTree = "<group>"; };
 		4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsListAppearanceTests.swift; sourceTree = "<group>"; };
 		4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsListAppearanceTests.swift; sourceTree = "<group>"; };
+		56DE1105B3704C61947EFAE2 /* GlobalNotificationRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalNotificationRouteTests.swift; sourceTree = "<group>"; };
 		4FB404A2DEBC4A9FA47CB769 /* GlobalNotificationSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalNotificationSearchTests.swift; sourceTree = "<group>"; };
 		C01D67B1730040FF95F2C7DB /* MentionNotificationForwardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationForwardTests.swift; sourceTree = "<group>"; };
 		037DD47648E243A0970C5764 /* MentionNotificationMediaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationMediaTests.swift; sourceTree = "<group>"; };
@@ -2554,6 +2557,7 @@
 		66E1FD182F4479A900F1134E /* SensitiveContentFirstPaneViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SensitiveContentFirstPaneViewController.swift; sourceTree = "<group>"; };
 		66E3190F2BA8550300F149B1 /* NotificationsListViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsListViewController.swift; sourceTree = "<group>"; };
 		FF39CFAD123D483389E91502 /* NotificationSelectionActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSelectionActions.swift; sourceTree = "<group>"; };
+		19A61D7A79FC4C169BE7490D /* NotificationSearchRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationSearchRoute.swift; sourceTree = "<group>"; };
 		FE0E4F8C679A4DF5BC42181B /* GlobalNotificationSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalNotificationSearch.swift; sourceTree = "<group>"; };
 		3CBC0685BE724F178ACEEEB6 /* MentionForwardBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionForwardBlock.swift; sourceTree = "<group>"; };
 		B12E1DB352F04999A190A05E /* MentionCardMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionCardMedia.swift; sourceTree = "<group>"; };
@@ -5038,6 +5042,7 @@
 				4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */,
 				4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */,
 				4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */,
+				56DE1105B3704C61947EFAE2 /* GlobalNotificationRouteTests.swift */,
 				4FB404A2DEBC4A9FA47CB769 /* GlobalNotificationSearchTests.swift */,
 				C01D67B1730040FF95F2C7DB /* MentionNotificationForwardTests.swift */,
 				037DD47648E243A0970C5764 /* MentionNotificationMediaTests.swift */,
@@ -5641,6 +5646,7 @@
 				66DB6E042BFF27AD00AAEA94 /* NotificationsCategoriesViewController.swift */,
 				66E3190F2BA8550300F149B1 /* NotificationsListViewController.swift */,
 				FF39CFAD123D483389E91502 /* NotificationSelectionActions.swift */,
+				19A61D7A79FC4C169BE7490D /* NotificationSearchRoute.swift */,
 				FE0E4F8C679A4DF5BC42181B /* GlobalNotificationSearch.swift */,
 				3CBC0685BE724F178ACEEEB6 /* MentionForwardBlock.swift */,
 				B12E1DB352F04999A190A05E /* MentionCardMedia.swift */,
@@ -6703,6 +6709,7 @@
 				1A9ED078279FFCFB00F3543D /* InfoScreenFooterView+UICollectionViewDataSource.swift in Sources */,
 				66E319102BA8550300F149B1 /* NotificationsListViewController.swift in Sources */,
 				F78CB497646C4B298D8F4011 /* NotificationSelectionActions.swift in Sources */,
+				698D0C43B4E84CB0A3057772 /* NotificationSearchRoute.swift in Sources */,
 				FD13CF8CA6ED4A8E80DC2C0C /* GlobalNotificationSearch.swift in Sources */,
 				940198AD833F4CFFA01C812A /* MentionForwardBlock.swift in Sources */,
 				CE181108E2DB42499E45219E /* MentionCardMedia.swift in Sources */,
@@ -7689,6 +7696,7 @@
 				4E31000A2F69000000ABC001 /* CallsListCoordinatorTests.swift in Sources */,
 				4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */,
 				4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */,
+				97181658FCCD4B7AA75917DC /* GlobalNotificationRouteTests.swift in Sources */,
 				CD95485D182B4D219BC7CF17 /* GlobalNotificationSearchTests.swift in Sources */,
 				7828CA85DB2A4515A8A20058 /* MentionNotificationForwardTests.swift in Sources */,
 				796ACE2372DD4863B958CB03 /* MentionNotificationMediaTests.swift in Sources */,

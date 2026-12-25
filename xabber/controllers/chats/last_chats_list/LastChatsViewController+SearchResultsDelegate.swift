@@ -27,7 +27,20 @@ extension LastChatsViewController: SearchResultsDelegateProtocol {
     }
 
     internal func openSearchResult(_ item: SearchResultsViewController.Datasource) {
-        guard item.notification == nil, item.conversationType != .notifications else { return }
+        if let hit = item.notification {
+            guard let route = NotificationSearchRoute(hit, activeGeneration: chatSearchResultsController.activeQueryGeneration),
+                  let realm = try? WRealm.safe(), route.resolve(in: realm) != .unavailable,
+                  let delegate = leftMenuSelectRootCategoryDelegate else {
+                view.makeToast(L10n.text("notifications__search__unavailable", fallback: "Notification unavailable"))
+                return
+            }
+            dismissBottomSearchForRoute(disposition: .staysOnSource)
+            if !delegate.openSearchNotification(hit) {
+                view.makeToast(L10n.text("notifications__search__unavailable", fallback: "Notification unavailable"))
+            }
+            return
+        }
+        guard item.conversationType != .notifications else { return }
         InPlaceSearchResultRouteHelper.open(
             item,
             updater: chatSearchResultsController,

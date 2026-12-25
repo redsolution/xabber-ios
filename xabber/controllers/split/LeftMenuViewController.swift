@@ -3064,6 +3064,12 @@ extension LeftMenuViewController: LeftMenuSelectRootScreenDelegate {
         self.didSelectRootScreenBy(key: key, category: category)
     }
 
+    func openSearchNotification(_ hit: NotificationSearchHit) -> Bool {
+        guard didSelectRootScreenBy(key: "notifications"), let list = notificationsVc else { return false }
+        notificationsCategoriesVc?.selectFilter(.all, animated: false, notify: false)
+        return list.openSearchNotification(hit)
+    }
+
     private func isInstalledChatListController(
         _ controller: LastChatsViewController
     ) -> Bool {
@@ -3367,6 +3373,7 @@ extension LeftMenuViewController: LeftMenuSelectRootScreenDelegate {
 }
 
 protocol LeftMenuSelectRootScreenDelegate: AnyObject {
+    func openSearchNotification(_ hit: NotificationSearchHit) -> Bool
     @discardableResult
     func selectRootScreenAndCategory(screen key: String, category: String?) -> Bool
     @discardableResult
@@ -3381,6 +3388,8 @@ protocol LeftMenuSelectRootScreenDelegate: AnyObject {
 }
 
 extension LeftMenuSelectRootScreenDelegate {
+    func openSearchNotification(_ hit: NotificationSearchHit) -> Bool { false }
+
     func openChatlistWithChat(
         owner: String,
         jid: String,

@@ -5730,7 +5730,7 @@
           "argumentCount": 0,
           "fallback": "Read",
           "formatSignature": [],
-          "line": 2475,
+          "line": 2489,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -15965,7 +15965,7 @@
           "argumentCount": 0,
           "fallback": "Groups",
           "formatSignature": [],
-          "line": 64,
+          "line": 65,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -16367,7 +16367,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 499,
+          "line": 513,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -16381,7 +16381,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 697,
+          "line": 711,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -16395,7 +16395,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 1880,
+          "line": 1962,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -16409,7 +16409,7 @@
           "argumentCount": 0,
           "fallback": "Write your encrypted messages here",
           "formatSignature": [],
-          "line": 2058,
+          "line": 2141,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -21639,7 +21639,7 @@
           "argumentCount": 0,
           "fallback": "Contact",
           "formatSignature": [],
-          "line": 715,
+          "line": 732,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -25181,7 +25181,7 @@
           "argumentCount": 0,
           "fallback": "Call",
           "formatSignature": [],
-          "line": 1660,
+          "line": 1662,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -25253,7 +25253,7 @@
           "argumentCount": 0,
           "fallback": "Contact",
           "formatSignature": [],
-          "line": 1648,
+          "line": 1650,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -25331,7 +25331,7 @@
           "argumentCount": 0,
           "fallback": "File",
           "formatSignature": [],
-          "line": 1635,
+          "line": 1637,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -25375,7 +25375,7 @@
               "width": null
             }
           ],
-          "line": 1637,
+          "line": 1639,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -25507,7 +25507,21 @@
           "argumentCount": 0,
           "fallback": "Forwarded message",
           "formatSignature": [],
-          "line": 714,
+          "line": 113,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/MentionForwardBlock.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "show",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Forwarded message",
+          "formatSignature": [],
+          "line": 731,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -25535,7 +25549,7 @@
           "argumentCount": 0,
           "fallback": "Forwarded message",
           "formatSignature": [],
-          "line": 1652,
+          "line": 1654,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -25619,7 +25633,7 @@
           "argumentCount": 0,
           "fallback": "Image",
           "formatSignature": [],
-          "line": 1617,
+          "line": 1619,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -25665,7 +25679,7 @@
               "width": null
             }
           ],
-          "line": 1619,
+          "line": 1621,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -26136,6 +26150,28 @@
               "width": null
             }
           ],
+          "line": 114,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/MentionForwardBlock.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "show",
+          "typeSafety": "typeUnchecked"
+        },
+        {
+          "api": "legacy",
+          "argumentCount": 1,
+          "fallback": "%@ forwarded messages",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
           "line": 604,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0CCC/LastChatListSyncPreviewStore.swift",
@@ -26158,7 +26194,7 @@
               "width": null
             }
           ],
-          "line": 1654,
+          "line": 1656,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -26218,7 +26254,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 621,
+          "line": 635,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -26232,7 +26268,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 796,
+          "line": 810,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -26246,7 +26282,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 2012,
+          "line": 2095,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -26260,7 +26296,7 @@
           "argumentCount": 0,
           "fallback": "Start messaging here",
           "formatSignature": [],
-          "line": 2165,
+          "line": 2248,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -26448,7 +26484,7 @@
           "argumentCount": 0,
           "fallback": "Sticker",
           "formatSignature": [],
-          "line": 717,
+          "line": 734,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -26476,7 +26512,7 @@
           "argumentCount": 0,
           "fallback": "Sticker",
           "formatSignature": [],
-          "line": 1662,
+          "line": 1664,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -26668,7 +26704,7 @@
           "argumentCount": 0,
           "fallback": "Video",
           "formatSignature": [],
-          "line": 1629,
+          "line": 1631,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -26762,7 +26798,7 @@
               "width": null
             }
           ],
-          "line": 1631,
+          "line": 1633,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -26808,7 +26844,7 @@
           "argumentCount": 0,
           "fallback": "Voice message",
           "formatSignature": [],
-          "line": 1623,
+          "line": 1625,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -26900,7 +26936,7 @@
               "width": null
             }
           ],
-          "line": 1625,
+          "line": 1627,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -27097,7 +27133,7 @@
           "argumentCount": 0,
           "fallback": "This message was not sent to one or more untrusted devices.",
           "formatSignature": [],
-          "line": 1112,
+          "line": 1114,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -27133,7 +27169,7 @@
           "argumentCount": 0,
           "fallback": "This message was received from an untrusted device.",
           "formatSignature": [],
-          "line": 1116,
+          "line": 1118,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -28216,7 +28252,7 @@
           "argumentCount": 0,
           "fallback": "Calendar",
           "formatSignature": [],
-          "line": 1316,
+          "line": 1340,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -28230,7 +28266,7 @@
           "argumentCount": 0,
           "fallback": "Calendar",
           "formatSignature": [],
-          "line": 2538,
+          "line": 2552,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -29018,7 +29054,7 @@
           "argumentCount": 0,
           "fallback": "Several messages match this result, so none was opened.",
           "formatSignature": [],
-          "line": 1061,
+          "line": 1075,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -29054,7 +29090,7 @@
           "argumentCount": 0,
           "fallback": "The message could not be identified within the bounded search window.",
           "formatSignature": [],
-          "line": 1064,
+          "line": 1078,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -29090,7 +29126,7 @@
           "argumentCount": 0,
           "fallback": "This search result does not contain enough information to open its message.",
           "formatSignature": [],
-          "line": 1055,
+          "line": 1069,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -29126,7 +29162,7 @@
           "argumentCount": 0,
           "fallback": "The message is no longer available.",
           "formatSignature": [],
-          "line": 1058,
+          "line": 1072,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -29162,7 +29198,7 @@
           "argumentCount": 0,
           "fallback": "Search results have changed. Please select the message again.",
           "formatSignature": [],
-          "line": 1052,
+          "line": 1066,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -29198,7 +29234,7 @@
           "argumentCount": 0,
           "fallback": "Message unavailable",
           "formatSignature": [],
-          "line": 1069,
+          "line": 1083,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -33011,7 +33047,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 2646,
+          "line": 2661,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -33025,13 +33061,27 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 2689,
+          "line": 2704,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "showRemovalFailures",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Cancel",
+          "formatSignature": [],
+          "line": 2839,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "handleSearchRouteState",
           "typeSafety": "typed"
         },
         {
@@ -33617,7 +33667,7 @@
           "argumentCount": 0,
           "fallback": "Copy",
           "formatSignature": [],
-          "line": 2603,
+          "line": 2618,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -33969,7 +34019,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 2469,
+          "line": 2483,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -33983,7 +34033,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 2605,
+          "line": 2620,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -33997,7 +34047,7 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 2647,
+          "line": 2662,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -34999,13 +35049,27 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 2690,
+          "line": 2705,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "showRemovalFailures",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Retry",
+          "formatSignature": [],
+          "line": 2840,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "handleSearchRouteState",
           "typeSafety": "typed"
         },
         {
@@ -35225,7 +35289,7 @@
           "argumentCount": 0,
           "fallback": "Select",
           "formatSignature": [],
-          "line": 1321,
+          "line": 1345,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -39010,7 +39074,7 @@
           "argumentCount": 0,
           "fallback": "Contacts",
           "formatSignature": [],
-          "line": 55,
+          "line": 56,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -48901,7 +48965,7 @@
           "argumentCount": 0,
           "fallback": "Draft",
           "formatSignature": [],
-          "line": 870,
+          "line": 871,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/common_cells/ChatListTableViewCell.swift",
           "surfaces": [
@@ -48915,7 +48979,7 @@
           "argumentCount": 0,
           "fallback": "Draft",
           "formatSignature": [],
-          "line": 880,
+          "line": 881,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/common_cells/ChatListTableViewCell.swift",
           "surfaces": [
@@ -54855,7 +54919,7 @@
           "argumentCount": 0,
           "fallback": "Messages",
           "formatSignature": [],
-          "line": 73,
+          "line": 74,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -64742,7 +64806,7 @@
           "argumentCount": 0,
           "fallback": "Information",
           "formatSignature": [],
-          "line": 1263,
+          "line": 1287,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64756,7 +64820,7 @@
           "argumentCount": 0,
           "fallback": "Information",
           "formatSignature": [],
-          "line": 1468,
+          "line": 1492,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64792,7 +64856,7 @@
           "argumentCount": 0,
           "fallback": "Updates, tips, and system messages from server operators and various contacts to keep you informed about features, maintenance, and app-related news.",
           "formatSignature": [],
-          "line": 1469,
+          "line": 1493,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64842,7 +64906,7 @@
           "argumentCount": 0,
           "fallback": "Mentions",
           "formatSignature": [],
-          "line": 1253,
+          "line": 1277,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64856,7 +64920,7 @@
           "argumentCount": 0,
           "fallback": "Mentions",
           "formatSignature": [],
-          "line": 1451,
+          "line": 1475,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64892,7 +64956,7 @@
           "argumentCount": 0,
           "fallback": "Alerts when you are tagged in conversations, helping you stay aware of relevant discussions.",
           "formatSignature": [],
-          "line": 1452,
+          "line": 1476,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64942,7 +65006,7 @@
           "argumentCount": 0,
           "fallback": "Security",
           "formatSignature": [],
-          "line": 1243,
+          "line": 1267,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64956,7 +65020,7 @@
           "argumentCount": 0,
           "fallback": "Security",
           "formatSignature": [],
-          "line": 1434,
+          "line": 1458,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -64992,7 +65056,7 @@
           "argumentCount": 0,
           "fallback": "Notifications about new logins, device changes, and activity on your account.",
           "formatSignature": [],
-          "line": 1435,
+          "line": 1459,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65036,7 +65100,7 @@
               "width": null
             }
           ],
-          "line": 2685,
+          "line": 2700,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65088,7 +65152,7 @@
               "width": null
             }
           ],
-          "line": 2642,
+          "line": 2657,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65132,7 +65196,7 @@
           "argumentCount": 0,
           "fallback": "Accounts",
           "formatSignature": [],
-          "line": 1305,
+          "line": 1329,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65168,7 +65232,7 @@
           "argumentCount": 0,
           "fallback": "All",
           "formatSignature": [],
-          "line": 1233,
+          "line": 1257,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65204,7 +65268,7 @@
           "argumentCount": 0,
           "fallback": "Unread notifications filter",
           "formatSignature": [],
-          "line": 1169,
+          "line": 1193,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65248,7 +65312,7 @@
               "width": null
             }
           ],
-          "line": 608,
+          "line": 625,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65300,7 +65364,7 @@
               "width": null
             }
           ],
-          "line": 606,
+          "line": 623,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65352,7 +65416,7 @@
               "width": null
             }
           ],
-          "line": 604,
+          "line": 621,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65396,7 +65460,7 @@
           "argumentCount": 0,
           "fallback": "Show less",
           "formatSignature": [],
-          "line": 207,
+          "line": 263,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController+ItemCell.swift",
           "surfaces": [
@@ -65432,7 +65496,7 @@
           "argumentCount": 0,
           "fallback": "Show more",
           "formatSignature": [],
-          "line": 208,
+          "line": 264,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController+ItemCell.swift",
           "surfaces": [
@@ -65468,7 +65532,21 @@
           "argumentCount": 0,
           "fallback": "Message not loaded yet",
           "formatSignature": [],
-          "line": 723,
+          "line": 144,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/GlobalNotificationSearch.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "remote",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Message not loaded yet",
+          "formatSignature": [],
+          "line": 740,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65519,7 +65597,7 @@
               "width": null
             }
           ],
-          "line": 706,
+          "line": 723,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65570,7 +65648,7 @@
           "argumentCount": 0,
           "fallback": "Original mention is unavailable",
           "formatSignature": [],
-          "line": 2315,
+          "line": 2329,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65606,7 +65684,21 @@
           "argumentCount": 0,
           "fallback": "Unknown author",
           "formatSignature": [],
-          "line": 702,
+          "line": 49,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/MentionForwardBlock.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "blocks",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Unknown author",
+          "formatSignature": [],
+          "line": 719,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65642,7 +65734,7 @@
           "argumentCount": 0,
           "fallback": "Unknown group",
           "formatSignature": [],
-          "line": 672,
+          "line": 689,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65714,6 +65806,34 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
+          "line": 1577,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "updateSections",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Notifications",
+          "formatSignature": [],
+          "line": 143,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/GlobalNotificationSearch.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "remote",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Notifications",
+          "formatSignature": [],
           "line": 67,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
@@ -65742,7 +65862,7 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
-          "line": 1222,
+          "line": 1246,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65784,6 +65904,106 @@
     },
     {
       "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Couldn’t load the notification. Check your connection and try again.",
+          "formatSignature": [],
+          "line": 2837,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "handleSearchRouteState",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Couldn’t load the notification. Check your connection and try again."
+      },
+      "fallbacks": [
+        "Couldn’t load the notification. Check your connection and try again."
+      ],
+      "formatSignature": [],
+      "key": "notifications__search__retry",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Notification unavailable",
+          "formatSignature": [],
+          "line": 34,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController+SearchResultsDelegate.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "openSearchResult",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Notification unavailable",
+          "formatSignature": [],
+          "line": 39,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController+SearchResultsDelegate.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "openSearchResult",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Notification unavailable",
+          "formatSignature": [],
+          "line": 2833,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "handleSearchRouteState",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Notification unavailable"
+      },
+      "fallbacks": [
+        "Notification unavailable"
+      ],
+      "formatSignature": [],
+      "key": "notifications__search__unavailable",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
         "format"
       ],
       "callsites": [
@@ -65800,7 +66020,7 @@
               "width": null
             }
           ],
-          "line": 2601,
+          "line": 2616,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65844,7 +66064,7 @@
           "argumentCount": 0,
           "fallback": "Updates and system messages will appear here.",
           "formatSignature": [],
-          "line": 938,
+          "line": 962,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65880,7 +66100,7 @@
           "argumentCount": 0,
           "fallback": "No information notifications yet",
           "formatSignature": [],
-          "line": 937,
+          "line": 961,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65916,7 +66136,7 @@
           "argumentCount": 0,
           "fallback": "When someone mentions you in a chat, it will appear here.",
           "formatSignature": [],
-          "line": 929,
+          "line": 953,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65952,7 +66172,7 @@
           "argumentCount": 0,
           "fallback": "No mentions yet",
           "formatSignature": [],
-          "line": 928,
+          "line": 952,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65988,7 +66208,7 @@
           "argumentCount": 0,
           "fallback": "Security alerts for your account will appear here.",
           "formatSignature": [],
-          "line": 920,
+          "line": 944,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66024,7 +66244,7 @@
           "argumentCount": 0,
           "fallback": "No security notifications yet",
           "formatSignature": [],
-          "line": 919,
+          "line": 943,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66060,7 +66280,7 @@
           "argumentCount": 0,
           "fallback": "Security alerts, mentions, and updates will appear here.",
           "formatSignature": [],
-          "line": 911,
+          "line": 935,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66096,7 +66316,7 @@
           "argumentCount": 0,
           "fallback": "No notifications yet",
           "formatSignature": [],
-          "line": 910,
+          "line": 934,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66132,7 +66352,7 @@
           "argumentCount": 0,
           "fallback": "Displays all notifications",
           "formatSignature": [],
-          "line": 1236,
+          "line": 1260,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66168,7 +66388,7 @@
           "argumentCount": 0,
           "fallback": "Read all",
           "formatSignature": [],
-          "line": 1175,
+          "line": 1199,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66673,7 +66893,7 @@
           "argumentCount": 0,
           "fallback": "OK",
           "formatSignature": [],
-          "line": 66,
+          "line": 80,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/last_chats_list/LastChatsViewController+SearchResultsDelegate.swift",
           "surfaces": [
@@ -68915,7 +69135,7 @@
           "argumentCount": 0,
           "fallback": "Location",
           "formatSignature": [],
-          "line": 1368,
+          "line": 1370,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -73034,7 +73254,7 @@
           "argumentCount": 0,
           "fallback": "This media was hidden after your report.",
           "formatSignature": [],
-          "line": 1107,
+          "line": 1109,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -73070,7 +73290,7 @@
           "argumentCount": 0,
           "fallback": "This message was hidden after your report.",
           "formatSignature": [],
-          "line": 1102,
+          "line": 1104,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/messages/message/MessageStorageItem.swift",
           "surfaces": [
@@ -75128,7 +75348,7 @@
           "argumentCount": 0,
           "fallback": "Save messages here",
           "formatSignature": [],
-          "line": 641,
+          "line": 655,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -75142,7 +75362,7 @@
           "argumentCount": 0,
           "fallback": "Save messages here",
           "formatSignature": [],
-          "line": 2026,
+          "line": 2109,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -77309,7 +77529,7 @@
           "argumentCount": 0,
           "fallback": "Search",
           "formatSignature": [],
-          "line": 1079,
+          "line": 1103,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -77431,7 +77651,7 @@
           "argumentCount": 0,
           "fallback": "Search messages, contacts and groups",
           "formatSignature": [],
-          "line": 47,
+          "line": 48,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/search/SearchResultsViewController.swift",
           "surfaces": [
@@ -104615,9 +104835,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 2041,
+    "activeKeys": 2043,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3598,
+    "catalogKeys": 3600,
     "catalogOnlyKeys": 1557,
     "computedFallbacks": 12,
     "directLookups": 0,

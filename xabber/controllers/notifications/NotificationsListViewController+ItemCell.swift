@@ -324,8 +324,24 @@ extension NotificationsListViewController {
             }
         }
 
+        private var searchHighlight: UIView?
+
+        func setSearchHighlight(_ enabled: Bool) {
+            searchHighlight?.removeFromSuperview()
+            searchHighlight = nil
+            guard enabled else { return }
+            let overlay = UIView(frame: contentView.bounds)
+            overlay.isUserInteractionEnabled = false
+            overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.backgroundColor = tintColor.withAlphaComponent(0.18)
+            overlay.layer.cornerRadius = 10
+            contentView.addSubview(overlay)
+            searchHighlight = overlay
+        }
+
         override func prepareForReuse() {
             super.prepareForReuse()
+            setSearchHighlight(false)
             stopMentionDetails()
             avatarRequestKey = nil
             appliedAvatarRequestKey = nil

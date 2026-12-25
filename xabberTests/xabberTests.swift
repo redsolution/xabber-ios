@@ -16357,6 +16357,37 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertNotEqual(retryRequest.elementId, request.elementId)
     }
 
+    func testSearchSelectionJoinsPendingNotificationSyncAndExtendsOnlyItsBackfill() throws {
+        let account = makeAccount()
+        account.notifications.node = notificationsNode
+        try upsertNotificationManagerStorage(node: notificationsNode, archiveSyncCompleted: false)
+        account.notifications.update(account.xmppStream)
+        let latest = try waitForQueuedNotificationRequest(on: account)
+        let id = UUID()
+        var received: [NotificationArchiveProgress] = []
+        let finished = expectation(description: "last page persisted")
+        XCTAssertFalse(account.notifications.observeSearchBackfill(id: id, service: "wrong.example.test") { _ in
+            XCTFail("Unverified service should never receive events")
+        })
+        XCTAssertTrue(account.notifications.observeSearchBackfill(id: id, service: notificationsNode) { event in
+            received.append(event)
+            if event == .complete { finished.fulfill() }
+        })
+        defer { account.notifications.stopSearchBackfill(id: id) }
+        XCTAssertEqual(queuedNotificationRequest(on: account)?.elementId, latest.elementId)
+        try sendArchiveFin(on: account, queryId: latest.elementId, complete: false,
+                           count: 10, deliveredCount: 1, first: "500", last: "510")
+        for marker in ["400", "300", "200", "100"] {
+            let page = try waitForQueuedNotificationRequest(on: account)
+            XCTAssertEqual(page.task.purpose, .pageOlder)
+            try sendArchiveFin(on: account, queryId: page.elementId, complete: marker == "100",
+                               count: 10, deliveredCount: 1, first: marker, last: marker)
+        }
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(received, [.latest("500"), .older("400"), .older("300"), .older("200"), .complete])
+        XCTAssertNil(queuedNotificationRequest(on: account))
+    }
+
     func testDisconnectFailureOfNotificationBackfillReleasesSchedulerLane() throws {
         let account = makeAccount()
         account.notifications.node = notificationsNode

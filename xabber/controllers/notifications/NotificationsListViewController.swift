@@ -860,6 +860,14 @@ class NotificationsListViewController: SimpleBaseViewController {
     private var deletingNotifications = false
     private(set) var notificationCalendar: ChatSearchCalendarViewController?
     private var expandedMentionPrimaries = Set<String>()
+    private var searchRoute: NotificationSearchRoute?
+    private var destinationKey: NotificationSelectionKey?
+    private var awaitingRouteSnapshot = false
+    private weak var searchBackfill: XMPPNotificationsManager?
+    private var searchRouteTimeout: DispatchWorkItem?
+    private var searchHighlightTimeout: DispatchWorkItem?
+    private var listDidAppear = false
+    private(set) var highlightedNotificationKey: NotificationSelectionKey?
     
     override func setupSubviews() {
         super.setupSubviews()
@@ -1707,6 +1715,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 let isCompatible = self.compatibleSectionShape(old: previousDatasource, new: snapshot.datasource)
                 let anchor = isCompatible ? nil : self.visibleNotificationAnchor()
                 self.datasource = snapshot.datasource
+                defer { self.finishSearchRouteAfterReload() }
                 self.expandedMentionPrimaries.formIntersection(snapshot.datasource.flatMap { $0.childs.map(\.primary) })
                 self.reconcileMentionOpenClaimsAfterApplying(
                     snapshot.datasource
@@ -1874,6 +1883,8 @@ class NotificationsListViewController: SimpleBaseViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        listDidAppear = true
+        advanceSearchRoute()
     }
     
     override func viewWillDisappear(_ animated: Bool) {
@@ -1882,6 +1893,8 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        listDidAppear = false
+        cancelSearchRoute()
         notificationCalendar?.reset()
         notificationCalendar = nil
         claimedMentionOpenNotificationPrimaries.removeAll()
@@ -1899,50 +1912,20 @@ class NotificationsListViewController: SimpleBaseViewController {
             let realm = try WRealm.safe()
             let accountsObserver = realm.objects(AccountStorageItem.self).filter("enabled == true")
             let notificationObserver = realm.objects(NotificationStorageItem.self).filter("shouldShow == true")
-            self.filter
-                .asObservable()
-                .distinctUntilChanged()
-                .debounce(.milliseconds(50), scheduler: MainScheduler.asyncInstance)
-                .subscribe { _ in
-                    self.scheduleDatasourceReload()
-                } onError: { _ in
-                    
-                } onCompleted: {
-                    
-                } onDisposed: {
-                    
-                }.disposed(by: self.bag)
-            
-            self.filterAccount
-                .asObservable()
-                .distinctUntilChanged { $0 == $1 }
-                .debounce(.milliseconds(50), scheduler: MainScheduler.asyncInstance)
-                .subscribe { _ in
-                    self.scheduleDatasourceReload()
-                } onError: { _ in
-                    
-                } onCompleted: {
-                    
-                } onDisposed: {
-                    
-                }.disposed(by: self.bag)
+            Observable.combineLatest(
+                filter.distinctUntilChanged(),
+                filterAccount.distinctUntilChanged(),
+                unreadOnly.distinctUntilChanged()
+            )
+            .debounce(.milliseconds(50), scheduler: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self] filter, account, unread in
+                guard let self, self.filter.value == filter, self.filterAccount.value == account,
+                      self.unreadOnly.value == unread, !self.awaitingRouteSnapshot else { return }
+                if filter != .all || account != nil || unread { self.cancelSearchRoute() }
+                self.scheduleDatasourceReload()
+                self.updateNotificationsCompactBottomBarState()
+            }).disposed(by: bag)
 
-            self.unreadOnly
-                .asObservable()
-                .distinctUntilChanged()
-                .debounce(.milliseconds(50), scheduler: MainScheduler.asyncInstance)
-                .subscribe { _ in
-                    self.scheduleDatasourceReload()
-                    self.updateNotificationsCompactBottomBarState()
-                } onError: { _ in
-
-                } onCompleted: {
-
-                } onDisposed: {
-
-                }.disposed(by: self.bag)
-            
-            
             Observable
                 .merge([
                     Observable.collection(from: accountsObserver).map { _ in () },
@@ -2132,6 +2115,8 @@ extension NotificationsListViewController: UITableViewDelegate {
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         guard let row = cell as? NotificationItemCell else { return }
+        let key = datasource[safe: indexPath.section]?.childs[safe: indexPath.row]?.notificationKey
+        row.setSearchHighlight(key != nil && key == highlightedNotificationKey)
         row.observeMentionDetails { [weak self, weak row] changed in
             guard let self, let row, self.tableView.indexPath(for: row) != nil else { return }
             if changed { self.scheduleDatasourceReload() }
@@ -2140,6 +2125,7 @@ extension NotificationsListViewController: UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? NotificationItemCell)?.setSearchHighlight(false)
         (cell as? NotificationItemCell)?.stopMentionDetails()
     }
 
@@ -2600,6 +2586,7 @@ extension NotificationsListViewController {
 
     func beginNotificationSelection() {
         guard !isSelectingNotifications, !deletingNotifications else { return }
+        cancelSearchRoute()
         view.endEditing(true)
         notificationCalendar?.reset()
         notificationCalendar = nil
@@ -2724,5 +2711,143 @@ extension NotificationsListViewController {
             self.removeNotifications(failures.filter(visible.contains))
         })
         present(alert, animated: true)
+    }
+}
+
+extension NotificationsListViewController {
+    @discardableResult
+    func openSearchNotification(_ hit: NotificationSearchHit) -> Bool {
+        guard !deletingNotifications, let route = NotificationSearchRoute(hit, activeGeneration: hit.generation)
+        else { return false }
+        loadViewIfNeeded()
+        cancelSearchRoute()
+        view.endEditing(true)
+        notificationCalendar?.reset()
+        notificationCalendar = nil
+        if isSelectingNotifications { cancelNotificationSelection() }
+        awaitingRouteSnapshot = filter.value != .all || filterAccount.value != nil ||
+            unreadOnly.value || !notificationSearchQuery.isEmpty
+        bottomSearchHostView.setExpanded(false, animated: false)
+        bottomSearchHostView.setQuery(nil, notify: false)
+        notificationSearchQuery = ""
+        filter.accept(.all)
+        filterAccount.accept(nil)
+        unreadOnly.accept(false)
+        searchRoute = route
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self, self.searchRoute?.id == route.id else { return }
+            self.handleSearchRouteState(.retry)
+        }
+        searchRouteTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: timeout)
+        if awaitingRouteSnapshot { scheduleDatasourceReload() }
+        else { advanceSearchRoute() }
+        return true
+    }
+
+    private func searchIndexPath(_ key: NotificationSelectionKey) -> IndexPath? {
+        for (index, section) in datasource.enumerated() where section.key == "notifications" {
+            if let row = section.childs.firstIndex(where: { $0.notificationKey == key }) {
+                return IndexPath(row: row, section: index)
+            }
+        }
+        return nil
+    }
+
+    private func cancelSearchRoute() {
+        if let id = searchRoute?.id { searchBackfill?.stopSearchBackfill(id: id) }
+        searchBackfill = nil
+        searchRoute = nil
+        awaitingRouteSnapshot = false
+        destinationKey = nil
+        searchRouteTimeout?.cancel()
+        searchRouteTimeout = nil
+        clearSearchHighlight()
+    }
+
+    private func clearSearchHighlight() {
+        searchHighlightTimeout?.cancel()
+        searchHighlightTimeout = nil
+        guard highlightedNotificationKey != nil else { return }
+        highlightedNotificationKey = nil
+        for case let cell as NotificationItemCell in tableView.visibleCells { cell.setSearchHighlight(false) }
+    }
+
+    private func finishSearchRouteAfterReload() {
+        if let key = highlightedNotificationKey, searchIndexPath(key) == nil { clearSearchHighlight() }
+        guard searchRoute != nil else { return }
+        awaitingRouteSnapshot = false
+        advanceSearchRoute()
+    }
+
+    private func advanceSearchRoute(_ event: NotificationArchiveProgress? = nil) {
+        guard listDidAppear, !awaitingRouteSnapshot, var route = searchRoute else { return }
+        guard let realm = try? WRealm.safe() else { handleSearchRouteState(.retry); return }
+        let state = event.map { route.advance($0, in: realm) } ?? route.resolve(in: realm)
+        searchRoute = route
+        handleSearchRouteState(state)
+    }
+
+    private func handleSearchRouteState(_ state: NotificationSearchRoute.State) {
+        guard let route = searchRoute else { return }
+        let hit = route.hit
+        switch state {
+        case .ready(let key):
+            guard destinationKey == nil || destinationKey == key else {
+                handleSearchRouteState(.unavailable)
+                return
+            }
+            let wasWaitingForRow = destinationKey != nil
+            destinationKey = key
+            searchBackfill?.stopSearchBackfill(id: route.id)
+            searchBackfill = nil
+            guard let path = searchIndexPath(key) else {
+                // A page may be committed before the Realm list observer fires.
+                guard !wasWaitingForRow else { handleSearchRouteState(.unavailable); return }
+                awaitingRouteSnapshot = true
+                scheduleDatasourceReload()
+                return
+            }
+            tableView.layoutIfNeeded()
+            guard path.section < tableView.numberOfSections, path.row < tableView.numberOfRows(inSection: path.section)
+            else { handleSearchRouteState(.unavailable); return }
+            tableView.scrollToRow(at: path, at: .middle, animated: false)
+            tableView.layoutIfNeeded()
+            guard let cell = tableView.cellForRow(at: path) as? NotificationItemCell else { return }
+            cancelSearchRoute()
+            highlightedNotificationKey = key
+            cell.setSearchHighlight(true)
+            UIAccessibility.post(notification: .layoutChanged, argument: cell)
+            let clear = DispatchWorkItem { [weak self] in self?.clearSearchHighlight() }
+            searchHighlightTimeout = clear
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: clear)
+        case .waiting:
+            guard destinationKey == nil else { handleSearchRouteState(.unavailable); return }
+            guard searchBackfill == nil else { return }
+            guard let manager = AccountManager.shared.find(for: hit.target.owner)?.notifications,
+                  let service = hit.target.service, manager.observeSearchBackfill(id: route.id, service: service, onPage: {
+                      [weak self] progress in
+                      guard let self, self.searchRoute?.id == route.id else { return }
+                      self.advanceSearchRoute(progress)
+                  }) else {
+                handleSearchRouteState(.retry)
+                return
+            }
+            searchBackfill = manager
+        case .unavailable:
+            cancelSearchRoute()
+            view.makeToast(L10n.text("notifications__search__unavailable", fallback: "Notification unavailable"))
+        case .retry:
+            cancelSearchRoute()
+            guard listDidAppear, presentedViewController == nil else { return }
+            let alert = UIAlertController(title: nil, message: L10n.text("notifications__search__retry",
+                fallback: "Couldn’t load the notification. Check your connection and try again."), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
+            alert.addAction(UIAlertAction(title: L10n.text("common__action__retry", fallback: "Retry"),
+                                         style: .default) { [weak self] _ in
+                self?.openSearchNotification(hit)
+            })
+            present(alert, animated: true)
+        }
     }
 }
