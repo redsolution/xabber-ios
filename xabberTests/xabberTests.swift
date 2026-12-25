@@ -37962,11 +37962,13 @@ final class ChatUnreadMentionsTests: XCTestCase {
             seededMessages.append(followingMessage)
         }
         seededMessages.append(contentsOf: trailingMessages)
-        seededMessages.forEach {
-            $0.legacyBody = $0.body
-            $0.state = .deliver
-            $0.isRead = false
-            $0.unreadCounterBucket = .runtime
+        let archiveCursors = try seededMessages.enumerated().map { index, message in
+            message.mamArchiveId = "mam/\(index)"
+            message.legacyBody = message.body
+            message.state = .deliver
+            message.isRead = false
+            message.unreadCounterBucket = .runtime
+            return try XCTUnwrap(ArchiveCursor(rawValue: message.mamArchiveId))
         }
         // Mention notifications, not the linked message's ordinary read bit,
         // own badge eligibility. Keep the deleted-candidate message
@@ -37988,7 +37990,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         staleNotification.jid = "notifications.example.com"
         staleNotification.uniqueId = staleNotificationPrimary
         staleNotification.messageId = staleNotificationPrimary
-        staleNotification.stanzaId = staleArchivedId
+        staleNotification.stanzaId = "\(fixtureIdentity)-stale-xen"
         staleNotification.associatedJid = fixtureGroupchatJid
         staleNotification.shouldShow = true
         staleNotification.date = staleMessage.date
@@ -38009,7 +38011,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         followingNotification.jid = "notifications.example.com"
         followingNotification.uniqueId = followingNotificationPrimary
         followingNotification.messageId = followingNotificationPrimary
-        followingNotification.stanzaId = followingArchivedId
+        followingNotification.stanzaId = "\(fixtureIdentity)-following-xen"
         followingNotification.associatedJid = fixtureGroupchatJid
         followingNotification.shouldShow = true
         followingNotification.date = followingMessage.date
@@ -38054,7 +38056,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         unrelatedNotification.jid = "notifications.example.com"
         unrelatedNotification.uniqueId = unrelatedNotificationPrimary
         unrelatedNotification.messageId = unrelatedNotificationPrimary
-        unrelatedNotification.stanzaId = unrelatedMessage.archivedId
+        unrelatedNotification.stanzaId = "\(fixtureIdentity)-unrelated-xen"
         unrelatedNotification.associatedJid = unrelatedGroupchatJid
         unrelatedNotification.shouldShow = true
         unrelatedNotification.date = unrelatedMessage.date
@@ -38122,12 +38124,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
             ChatUnreadMentionV15VerifiedArchiveRepository(
                 conversation: archiveConversation,
                 messagePrimaryIDs: seededMessages.map(\.primary),
-                oldest: try XCTUnwrap(
-                    ArchiveCursor(rawValue: staleArchivedId)
-                ),
-                newest: try XCTUnwrap(
-                    ArchiveCursor(rawValue: latestMessage.archivedId)
-                )
+                orderedArchiveIDs: archiveCursors
             )
         let archiveAdmission =
             ChatUnreadMentionV15ArchiveAdmissionProvider()
@@ -38332,10 +38329,10 @@ final class ChatUnreadMentionsTests: XCTestCase {
                 conversationType: .group
             )
         )
-        XCTAssertEqual(verifiedScope.oldest.rawValue, staleArchivedId)
+        XCTAssertEqual(verifiedScope.oldest.rawValue, staleMessage.mamArchiveId)
         XCTAssertEqual(
             verifiedScope.newest.rawValue,
-            latestMessage.archivedId
+            latestMessage.mamArchiveId
         )
         XCTAssertTrue(verifiedScope.reachesArchiveStart)
         XCTAssertTrue(verifiedScope.reachesLiveEdge)
@@ -38411,7 +38408,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         XCTAssertEqual(
             controller.unreadMentionsState.jumpTarget?.notificationPrimary,
             staleNotificationPrimary,
-            "the durable Last Chats mention hint must select the stale resolved candidate"
+            "the deletion scenario starts with the soon-to-be-deleted message as the badge target"
         )
         XCTAssertNil(controller.pendingOpenMessageRequest)
         XCTAssertFalse(controller.isUnreadMentionNavigationInFlight)
@@ -40559,19 +40556,16 @@ private actor ChatUnreadMentionV15VerifiedArchiveRepository:
     ArchiveCoverageRepository {
     private let conversation: ArchiveConversationKey
     private let messagePrimaryIDs: [String]
-    private let oldest: ArchiveCursor
-    private let newest: ArchiveCursor
+    private let orderedArchiveIDs: [ArchiveCursor]
 
     init(
         conversation: ArchiveConversationKey,
         messagePrimaryIDs: [String],
-        oldest: ArchiveCursor,
-        newest: ArchiveCursor
+        orderedArchiveIDs: [ArchiveCursor]
     ) {
         self.conversation = conversation
         self.messagePrimaryIDs = messagePrimaryIDs
-        self.oldest = oldest
-        self.newest = newest
+        self.orderedArchiveIDs = orderedArchiveIDs
     }
 
     func verifiedAdmission(
@@ -40588,8 +40582,7 @@ private actor ChatUnreadMentionV15VerifiedArchiveRepository:
             return nil
         }
         guard let segment = ArchiveCoverageSegment(
-                oldest: oldest,
-                newest: newest,
+                orderedArchiveIDs: orderedArchiveIDs,
                 reachesArchiveStart: true,
                 reachesLiveEdge: true,
                 fingerprint: freshnessToken.fingerprint,
