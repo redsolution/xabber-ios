@@ -16449,7 +16449,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             descriptor: descriptor
         )
         let tabController = try XCTUnwrap(
-            window.rootViewController as? XabberTabBarViewController
+            (window.rootViewController as? MinimizedBotAppRootContainer)?.content as? XabberTabBarViewController
         )
         let chatsNavigationController = try XCTUnwrap(
             tabController.viewControllers?.first as? UINavigationController
