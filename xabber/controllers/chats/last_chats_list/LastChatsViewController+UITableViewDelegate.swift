@@ -125,7 +125,7 @@ extension LastChatsViewController: UITableViewDelegate {
                 bodyFingerprint: notification?.sourceBodyFingerprint,
                 sourceDate: sourceDate
             ),
-            highlight: false,
+            highlight: true,
             markReadOnVisible: true,
             source: .mentionNotification
         )

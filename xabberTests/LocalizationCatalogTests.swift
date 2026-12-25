@@ -6,7 +6,7 @@ final class LocalizationCatalogTests: XCTestCase {
 
     func testMentionActionsAndPreviewAreTranslatedInEverySupportedLanguage() throws {
         let keys = [
-            "chat_mention__all_members", "chat_mention__all_forbidden",
+            "chat_mention__found", "chat_mention__all_members", "chat_mention__all_forbidden",
             "chat_message__action_mention", "notifications__mention__title_format",
             "notifications__mention__unknown_author", "notifications__mention__unknown_group",
             "notifications__mention__not_loaded", "notifications__mention__expand", "notifications__mention__collapse"

@@ -1511,6 +1511,151 @@ final class ChatCollectionAnchorPreservationTests: XCTestCase {
         XCTAssertLessThanOrEqual(visibleMaxY, controller.xabberInputView.frame.minY + 1)
     }
 
+    private func mentionRequest(_ primary: String) -> ChatOpenMessageRequest {
+        ChatOpenMessageRequest(chatJid: jid, owner: owner, conversationType: .group,
+            anchor: ChatMessageAnchorRef(messagePrimary: primary, archivedId: primary, messageId: primary,
+                authorId: nil, bodyFingerprint: nil, sourceDate: nil),
+            highlight: true, markReadOnVisible: false, source: .mentionNotification)
+    }
+
+    @MainActor
+    func testMentionHighlightWaitsForPositionAndCellAndExpiresOnlyTheCurrentTarget() throws {
+        let chat = makeController()
+        chat.conversationType = .group
+        chat.showSkeletonObserver.accept(false)
+        chat.datasource = ["first", "second"].map { makeDatasource(primary: $0) }
+        chat.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: chat.datasource)
+        let first = MessageContentCell(frame: CGRect(x: 0, y: 0, width: 390, height: 66))
+        let second = MessageContentCell(frame: first.frame)
+        var realized = false
+        chat.transientMessageHighlightCellProviderForTests = { path in
+            guard realized else { return nil }
+            return path.section == 0 ? first : second
+        }
+        var position: ((Bool) -> Void)?
+        chat.loadedAnchorPositioningDriverForTests = { position = $0 }
+        var timers: [() -> Void] = []
+        var announcements: [String] = []
+        chat.mentionHighlightSchedulerForTests = { seconds, action in
+            XCTAssertEqual(seconds, 2)
+            timers.append(action)
+        }
+        chat.mentionHighlightReduceMotionForTests = true
+        chat.mentionHighlightAnnouncementForTests = { announcements.append($0) }
+        chat.queueOpenMessageRequest(mentionRequest("first"))
+        XCTAssertTrue(timers.isEmpty)
+        try XCTUnwrap(position)(true)
+        XCTAssertTrue(timers.isEmpty)
+        realized = true
+        chat.reconcileMentionHighlight()
+        XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: first), "first")
+        XCTAssertFalse(first.isSelected())
+        XCTAssertEqual(timers.count, 1)
+        XCTAssertEqual(announcements, [L10n.text("chat_mention__found", fallback: "Mention found")])
+        XCTAssertNil(first.contentView.subviews.last?.layer.animationKeys())
+        position = nil
+        chat.loadedAnchorPositioningDriverForTests = { position = $0 }
+        chat.queueOpenMessageRequest(mentionRequest("second"))
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: first))
+        try XCTUnwrap(position)(true)
+        XCTAssertEqual(timers.count, 2)
+        try XCTUnwrap(timers.first)()
+        XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: second), "second")
+        chat.reconcileMentionHighlight()
+        XCTAssertEqual(announcements.count, 2)
+        try XCTUnwrap(timers.last)()
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: second))
+    }
+
+    @MainActor
+    func testMentionArchiveHighlightClearsOnRemovalAndDisappearanceAndCancellationNeverReads() throws {
+        let chat = makeController()
+        chat.conversationType = .group
+        chat.showSkeletonObserver.accept(false)
+        let cell = MessageContentCell(frame: CGRect(x: 0, y: 0, width: 390, height: 66))
+        chat.transientMessageHighlightCellProviderForTests = { _ in cell }
+        let request = mentionRequest("archive")
+        func commit() {
+            chat.datasource = [makeDatasource(primary: "archive")]
+            chat.datasourceSnapshot = ChatDatasourceCoordinator.makeSnapshot(items: chat.datasource)
+            chat.pendingOpenMessageRequest = request
+            XCTAssertTrue(chat.finishCommittedInitialTargetFirstFramePositioningIfNeeded(
+                request: request, positionedPrimary: "archive"))
+            XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: cell), "archive")
+            XCTAssertFalse(cell.isSelected())
+        }
+        commit()
+        chat.datasource = []
+        chat.datasourceSnapshot = .empty
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+        commit()
+        chat.isPreparingStackedNavigationPresentation = true
+        chat.cancelStackedNavigationPresentationPreparation()
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+        chat.isStackedNavigationPresentationPreparationCancelled = false
+        commit()
+        chat.cancelActiveAnchorExecutionForLifecycle()
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+        var completed: ((Bool) -> Void)?
+        var reads = 0
+        chat.mentionReadOnVisibleSchedulingObserverForTests = { _ in reads += 1 }
+        chat.loadedAnchorPositioningDriverForTests = { completed = $0 }
+        chat.queueOpenMessageRequest(request)
+        chat.cancelActiveAnchorExecutionForLifecycle()
+        try XCTUnwrap(completed)(true)
+        XCTAssertEqual(reads, 0)
+        XCTAssertNil(ChatAnchorHighlightOverlay.representedPrimary(in: cell))
+    }
+
+    @MainActor
+    func testMentionJumpCentersBetweenHeaderAndComposerWhileKeyboardRemainsOpen() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.windows.first(where: \.isKeyWindow)
+        let chat = makeController()
+        chat.conversationType = .group
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        window.rootViewController = chat
+        window.makeKeyAndVisible()
+        // The simulator may have a hardware keyboard paired. Present a local
+        // input view through UIKit so the composer still gets a real keyboard
+        // layout guide, without changing the developer's simulator settings.
+        let keyboardView = UIInputView(frame: CGRect(x: 0, y: 0, width: window.bounds.width, height: 280),
+                                       inputViewStyle: .keyboard)
+        keyboardView.allowsSelfSizing = true
+        keyboardView.heightAnchor.constraint(equalToConstant: 280).isActive = true
+        chat.xabberInputView.textField.inputView = keyboardView
+        defer {
+            chat.xabberInputView.textField.resignFirstResponder()
+            chat.xabberInputView.textField.inputView = nil
+            chat.performTerminalChatResourceTeardownForTesting()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKey?.makeKey()
+        }
+        XCTAssertTrue(chat.xabberInputView.textField.becomeFirstResponder())
+        let keyboard = expectation(for: NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                chat.xabberInputView.textField.isFirstResponder && keyboardView.window != nil &&
+                    chat.currentChatKeyboardVisibleHeight > 100
+            }
+        }, evaluatedWith: nil)
+        await fulfillment(of: [keyboard], timeout: 4)
+        chat.showSkeletonObserver.accept(false)
+        chat.applyChatDatasource((0..<80).map { makeDatasource(primary: "keyboard-\($0)") },
+            mode: .fullReload(), animated: false, suppressDefaultBottomScroll: true, presentationOwner: .archiveEngine)
+        chat.view.layoutIfNeeded()
+        chat.queueOpenMessageRequest(mentionRequest("keyboard-40"))
+        let collection = chat.messagesCollectionView
+        let path = IndexPath(item: 0, section: 40)
+        let cell = try XCTUnwrap(collection.cellForItem(at: path) as? MessageContentCell)
+        let viewport = collection.bounds.inset(by: chat.skeletonViewportInsets)
+        XCTAssertGreaterThan(chat.skeletonViewportInsets.bottom, 100)
+        XCTAssertEqual(cell.frame.midY, viewport.midY, accuracy: 1)
+        XCTAssertTrue(chat.xabberInputView.textField.isFirstResponder)
+        XCTAssertEqual(ChatAnchorHighlightOverlay.representedPrimary(in: cell), "keyboard-40")
+    }
+
     func testComposerFrameRepairsMissingKeyboardInsetOnIPad() {
         let controller = makeController()
         controller.view.frame = CGRect(x: 0, y: 0, width: 765, height: 820)

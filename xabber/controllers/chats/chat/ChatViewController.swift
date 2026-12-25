@@ -353,9 +353,9 @@ enum ChatOpenMessageRequestSource: String {
 
     var usesTransientHighlight: Bool {
         switch self {
-        case .voicePlayer, .composerReferencePreview, .composerEditPreview, .pinnedMessage, .mediaGallery:
+        case .mentionNotification, .voicePlayer, .composerReferencePreview, .composerEditPreview, .pinnedMessage, .mediaGallery:
             return true
-        case .mentionNotification, .pushNotification, .search, .external, .initialUnreadBoundary, .savedVisiblePosition, .directOpenAtMessage:
+        case .pushNotification, .search, .external, .initialUnreadBoundary, .savedVisiblePosition, .directOpenAtMessage:
             return false
         }
     }
@@ -512,9 +512,12 @@ enum ChatOpeningAlignmentPolicy: Equatable {
         else { self = .center }
     }
 
-    func relativeY(height: CGFloat, targetHeight: CGFloat, insets: UIEdgeInsets) -> CGFloat {
+    func relativeY(height: CGFloat, targetHeight: CGFloat, insets: UIEdgeInsets,
+                   source: ChatOpenMessageRequestSource? = nil) -> CGFloat {
         switch self {
         case .top: return insets.top
+        case .center where source == .mentionNotification:
+            return (height + insets.top - insets.bottom - targetHeight) / 2
         case .center: return ChatAnchorCenteringPolicy.viewportRelativeMinY(viewportHeight: height, targetHeight: targetHeight)
         case .bottom: return height - insets.bottom - targetHeight
         }
@@ -578,7 +581,7 @@ enum ChatInitialTargetFirstFramePolicy {
             ChatViewportAnchor(
                 primary: resolvedTargetPrimary,
                 viewportRelativeMinY: ChatOpeningAlignmentPolicy(request).relativeY(
-                    height: viewportHeight, targetHeight: targetHeight, insets: insets)
+                    height: viewportHeight, targetHeight: targetHeight, insets: insets, source: request?.source)
             )
         )
     }
@@ -2726,6 +2729,7 @@ class ChatViewController: MessagesViewController {
     }
 
     private func resetMentionContext() {
+        cancelMentionHighlight()
         mentionMemberRefresh = nil
         xabberInputView?.hideMentionSuggestions()
         xabberInputView?.mentionConversationType = conversationType
@@ -2888,7 +2892,14 @@ class ChatViewController: MessagesViewController {
     /// tests. Shipping controllers do not install or compile this observer.
     internal var datasourceDidSetForTests: (([Datasource]) -> Void)?
 #endif
-    var datasourceSnapshot: ChatDatasourceSnapshot = .empty
+    var datasourceSnapshot: ChatDatasourceSnapshot = .empty {
+        didSet {
+            if let mentionHighlight, datasourceSnapshot.primaryIndex[mentionHighlight.primary] == nil {
+                cancelMentionHighlight()
+            }
+        }
+    }
+    var mentionHighlight: ChatMentionHighlight?
     var pendingScrollMetadata: ChatScrollResidentMetadata?
     var scrollResidentMetadata: ChatScrollResidentMetadata = .empty
     var scrollResidentMetadataGeneration: UInt64 = 0
@@ -3269,6 +3280,7 @@ class ChatViewController: MessagesViewController {
         self.shouldDeferPendingOpenMessageRequestUntilNavigationTransitionCompletion = false
         defer {
             self.enqueuePendingNavigationTransitionReadStateRetryIfNeeded()
+            if !cancelled { self.reconcileMentionHighlight() }
         }
         guard !cancelled else {
             self.pendingNavigationTransitionWork.removeAll()
@@ -3400,6 +3412,7 @@ class ChatViewController: MessagesViewController {
                 self.finishUnavailableArchiveTargetPreparationIfNeeded()
                 self.refreshUnreadViewportControls()
                 self.refreshVisibleUnreadTints()
+                self.reconcileMentionHighlight()
             }
             self.refreshArchiveHistoryRecoveryPresentation()
             if !isVisible {
@@ -4650,6 +4663,9 @@ class ChatViewController: MessagesViewController {
     internal var defersTransientMessageHighlightAnimationForTests = false
     internal var transientMessageHighlightAnimationCompletionForTests:
         ((Bool) -> Void)?
+    internal var mentionHighlightSchedulerForTests: ((TimeInterval, @escaping () -> Void) -> Void)?
+    internal var mentionHighlightAnnouncementForTests: ((String) -> Void)?
+    internal var mentionHighlightReduceMotionForTests: Bool?
     internal var mentionReadOnVisibleSchedulingObserverForTests:
         ((ChatOpenMessageRequest) -> Void)?
 #endif
@@ -5829,6 +5845,7 @@ class ChatViewController: MessagesViewController {
         updateInitialMessageOverlayFrame()
         updateFloatingBubblesVisibility(animated: false)
         refreshOpeningSkeletonLayout()
+        reconcileMentionHighlight()
         recordChatOpenTimingFirstMessagesVisibleIfPossible(
             reason: "viewDidLayoutSubviews",
             modeDescription: "layout"
@@ -9427,6 +9444,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        defer { reconcileMentionHighlight() }
         if datasource.contains(where: { row in
             if case .call = row.kind { return row.callRecording == nil }
             return false
@@ -9517,6 +9535,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelMentionHighlight()
         xabberInputView?.hideMentionSuggestions()
         dataStoragePreloader.cancelAll()
         self.pauseArchiveAutomaticRecovery()
@@ -9649,6 +9668,9 @@ class ChatViewController: MessagesViewController {
         self.transientMessageHighlightCellProviderForTests = nil
         self.defersTransientMessageHighlightAnimationForTests = false
         self.transientMessageHighlightAnimationCompletionForTests = nil
+        self.mentionHighlightSchedulerForTests = nil
+        self.mentionHighlightAnnouncementForTests = nil
+        self.mentionHighlightReduceMotionForTests = nil
         self.mentionReadOnVisibleSchedulingObserverForTests = nil
 #endif
 
@@ -10225,6 +10247,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
         // the successful anchor terminal and navigation release.
         self.initialTargetFirstFrameContext = nil
         self.isPreparingStackedNavigationPresentation = false
+        reconcileMentionHighlight()
         refreshUnreadViewportControls()
         let deferredPostProtectionDrain =
             self.deferUntilNavigationTransitionCompletesIfNeeded { [weak self] in
@@ -10275,6 +10298,7 @@ extension ChatViewController: StackedNavigationPresentationPreparing, AsyncStack
     }
 
     func cancelStackedNavigationPresentationPreparation() {
+        cancelMentionHighlight()
         discardOpeningSkeleton()
         self.pauseArchiveAutomaticRecovery()
         if self.archivePreparedOpenIntent != nil {

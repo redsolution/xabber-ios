@@ -1873,7 +1873,7 @@ final class ChatPerformanceLabTests: XCTestCase {
             winning.anchor.archivedId,
             controller.openScenarioArchiveId(plan.p14ExplicitMentionOrdinal)
         )
-        XCTAssertFalse(winning.highlight)
+        XCTAssertTrue(winning.highlight)
         XCTAssertTrue(winning.markReadOnVisible)
 
         let notification = try XCTUnwrap(realm.object(

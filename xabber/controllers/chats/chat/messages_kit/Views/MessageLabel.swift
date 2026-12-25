@@ -355,6 +355,41 @@ open class MessageLabel: UILabel {
 
     // MARK: - Open Methods
 
+    /// Use the same TextKit layout and spoiler visibility as drawText.
+    /// A personal mention takes precedence over a group-wide mention.
+    func visibleMentionRect(group: String, memberID: String?) -> CGRect? {
+        if !codeParts.isEmpty {
+            for part in codeParts {
+                if let rect = part.label.visibleMentionRect(group: group, memberID: memberID) {
+                    return part.label.convert(rect, to: self)
+                }
+            }
+            return nil
+        }
+        guard let text = attributedText, text.length == textStorage.length,
+              bounds.width > 0, bounds.height > 0 else { return nil }
+        var target: NSRange?
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, run, stop in
+            guard let value, let url = Self.url(from: value),
+                  case .members(let jid, let member)? = ChatLinkTarget(url.absoluteString),
+                  jid == group, !overlapsSpoiler(run),
+                  text.attribute(ChatInlineLinks.mention, at: run.location, effectiveRange: nil) != nil else { return }
+            if let member, let memberID {
+                guard member == memberID else { return }
+                target = run
+                stop.pointee = true
+            } else if target == nil {
+                target = run
+            }
+        }
+        guard let target else { return nil }
+        let inset = bounds.inset(by: textInsets)
+        textContainer.size = CGSize(width: inset.width, height: bounds.height)
+        let glyphs = layoutManager.glyphRange(forCharacterRange: target, actualCharacterRange: nil)
+        let rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+        return rect.isEmpty ? nil : rect.offsetBy(dx: inset.minX, dy: inset.minY)
+    }
+
     open override func drawText(in rect: CGRect) {
 
         guard codeParts.isEmpty else { return }

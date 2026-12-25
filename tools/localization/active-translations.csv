@@ -579,6 +579,9 @@ chat_list__preview__decrypt_failed,Failed to decrypt,Не удалось рас�
 chat_list__preview__encrypted_message,Encrypted message,Зашифрованное сообщение,Message chiffré,Mensaje cifrado,رسالة مشفّرة,加密消息
 chat_list__preview__message,Message,Сообщение,Message,Mensaje,رسالة,消息
 chat_list__preview__system_message,System message,Системное сообщение,Message système,Mensaje del sistema,رسالة نظام,系统消息
+chat_mention__all_forbidden,Only group owners and admins can mention everyone. Remove the mention to send.,"Упомянуть всех могут только владелец и администраторы группы. Удалите упоминание, чтобы отправить сообщение.",Seuls les propriétaires et administrateurs du groupe peuvent mentionner tout le monde. Retirez la mention pour envoyer le message.,Solo los propietarios y administradores del grupo pueden mencionar a todos. Quita la mención para enviar.,يمكن للمالكين والمشرفين فقط الإشارة إلى الجميع. احذف الإشارة للإرسال.,只有群主和管理员可以提及全体成员。请移除该提及后再发送。
+chat_mention__all_members,All members,Все участники,Tous les membres,Todos los miembros,جميع الأعضاء,全体成员
+chat_mention__found,Mention found,Упоминание найдено,Mention trouvée,Mención encontrada,تم العثور على الإشارة,已找到提及
 chat_message__action_mention,Mention,Упомянуть,Mentionner,Mencionar,إشارة,提及
 chat_message_attached_files,%@ attached files,%@ прикреплённых файлов,%@ fichiers joints,%@ archivos adjuntos,%@ ملفات مرفقة,已附加 %@ 个文件
 chat_message_attached_images,%@ attached images,%@ прикреплённых изображений,%@ images jointes,%@ imágenes adjuntas,%@ صور مرفقة,已附加 %@ 张图片

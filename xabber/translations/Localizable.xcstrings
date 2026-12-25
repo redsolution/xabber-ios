@@ -35242,6 +35242,48 @@
         }
       }
     },
+    "chat_mention__found": {
+      "comment": "VoiceOver announcement after positioning a group mention.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم العثور على الإشارة"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mention found"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mención encontrada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mention trouvée"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Упоминание найдено"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已找到提及"
+          }
+        }
+      }
+    },
     "chat_message__action_mention": {
       "comment": "VoiceOver action on a group message author.",
       "extractionState": "manual",

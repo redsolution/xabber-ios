@@ -239,7 +239,10 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        if scrollView === messagesCollectionView { preserveArchivePresentationDuringInteraction() }
+        if scrollView === messagesCollectionView {
+            preserveArchivePresentationDuringInteraction()
+            cancelMentionHighlight()
+        }
         self.retainedMessageAnchor = nil
         unreadViewport.followsArrivals = false
         self.scrollFramePlanner.invalidateFloatingDate()
@@ -399,6 +402,12 @@ extension ChatViewController: UICollectionViewDataSourcePrefetching {
     
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         (cell as? ChatOffscreenWorkManaging)?.resumeOnscreenWork()
+        if let current = mentionHighlight, datasourceItem(at: indexPath)?.primary == current.primary {
+            DispatchQueue.main.async { [weak self, weak current] in
+                guard let self, let current, self.mentionHighlight === current else { return }
+                self.reconcileMentionHighlight()
+            }
+        }
         if collectionView.window != nil { showUnreadTintIfNeeded(cell, at: indexPath) }
         enqueueDataStoragePreloads(for: indexPath)
 

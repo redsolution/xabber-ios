@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import xabber
 
 final class ChatAnchorTransactionTests: XCTestCase {
@@ -226,6 +227,60 @@ final class ChatAnchorTransactionTests: XCTestCase {
             ),
             .drop
         )
+    }
+
+    func testMentionCenterUsesUnobstructedViewportAndOnlyTargetsAFragmentForTallRows() {
+        XCTAssertTrue(ChatOpenMessageRequestSource.mentionNotification.usesTransientHighlight)
+        func offset(y: CGFloat, height: CGFloat, fragment: CGFloat? = nil) -> CGFloat {
+            let insets = UIEdgeInsets(top: 100, left: 0, bottom: 360, right: 0)
+            return ChatAnchorContentOffsetPolicy.mentionCenteredOffsetY(
+                targetFrame: CGRect(x: 0, y: y, width: 390, height: height),
+                fragmentMidY: fragment, viewportHeight: 800, contentHeight: 2500,
+                viewportInsets: insets, adjustedContentInsets: insets
+            )
+        }
+        // Available Y 100...440 has center 270, while the full screen centers at 400.
+        XCTAssertEqual(offset(y: 900, height: 100, fragment: 901), 680)
+        XCTAssertEqual(offset(y: 900, height: 900, fragment: 1550), 1280)
+        XCTAssertEqual(offset(y: 900, height: 900, fragment: 820), 1080)
+        XCTAssertEqual(offset(y: 0, height: 30), -100)
+        XCTAssertEqual(offset(y: 2450, height: 50), 2060)
+    }
+
+    @MainActor
+    func testMentionFragmentUsesVisibleSelfReferenceRatherThanAnotherUserOrConcealedName() throws {
+        let label = MessageLabel(frame: CGRect(x: 0, y: 0, width: 240, height: 1400))
+        let group = "room@example.test"
+        let text = NSMutableAttributedString(string: "@other\n@hidden\n" + String(repeating: "line\n", count: 32) + "@me",
+            attributes: [.font: UIFont.systemFont(ofSize: 16)])
+        for (name, id) in [("@other", "other"), ("@hidden", "self"), ("@me", "self")] {
+            let range = (text.string as NSString).range(of: name)
+            let link = try XCTUnwrap(URL(string: "xmpp:\(group)?members;id=\(id)"))
+            text.addAttributes([.link: link, ChatInlineLinks.mention: UIColor.systemBlue], range: range)
+            if name == "@hidden" { text.addAttribute(ChatSpoilers.key, value: true, range: range) }
+        }
+        label.bindMessage(text, primary: "long", reveals: nil)
+        let rect = try XCTUnwrap(label.visibleMentionRect(group: group, memberID: "self"))
+        XCTAssertGreaterThan(rect.midY, 500)
+        XCTAssertNil(label.visibleMentionRect(group: group, memberID: "absent"))
+        XCTAssertNil(label.visibleMentionRect(group: "elsewhere@example.test", memberID: "self"))
+    }
+
+    @MainActor
+    func testMentionHighlightTracksAttachmentHeightChangesUntilCellReuse() {
+        let cell = MessageContentCell(frame: CGRect(x: 0, y: 0, width: 390, height: 66))
+        var updates = 0
+        let overlay = ChatAnchorHighlightOverlay.install(on: cell, primary: "attachment") { updates += 1 }
+        cell.contentView.bounds.size.height += 240
+        overlay.setNeedsLayout()
+        overlay.layoutIfNeeded()
+        XCTAssertEqual(overlay.frame.height, cell.contentView.bounds.height)
+        XCTAssertEqual(updates, 1)
+        overlay.setNeedsLayout()
+        overlay.layoutIfNeeded()
+        XCTAssertEqual(updates, 1)
+        cell.prepareForReuse()
+        XCTAssertNil(overlay.superview)
     }
 
     @MainActor

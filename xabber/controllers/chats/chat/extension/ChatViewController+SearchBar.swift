@@ -2812,6 +2812,7 @@ extension ChatViewController {
         _ request: ChatOpenMessageRequest,
         hooks: ChatAnchorExecutionHooks? = nil
     ) {
+        cancelMentionHighlight()
         let honorsMessageAnchor = ChatOpenMessageRequestHandlingPolicy
             .shouldHonorMessageAnchorRequest(source: request.source)
 
@@ -3205,7 +3206,7 @@ extension ChatViewController {
             primary: target.primary,
             viewportRelativeMinY: ChatOpeningAlignmentPolicy(context.request).relativeY(
                 height: self.messagesCollectionView.bounds.height, targetHeight: targetHeight,
-                insets: self.skeletonViewportInsets)
+                insets: self.skeletonViewportInsets, source: context.request.source)
         )
         let commitReceipt = ChatProofScopedLocalTargetCommitReceipt()
 
@@ -3848,7 +3849,7 @@ extension ChatViewController {
                 return
             }
             if usesTransientHighlight {
-                self.applyTransientMessageHighlight(primary: target.primary)
+                self.applyTransientMessageHighlight(primary: target.primary, source: request.source)
             }
             self.scheduleMentionReadOnVisibleIfNeeded(
                 for: request,
@@ -3933,7 +3934,7 @@ extension ChatViewController {
         }
 
         if usesTransientHighlight {
-            self.applyTransientMessageHighlight(primary: positionedPrimary)
+            self.applyTransientMessageHighlight(primary: positionedPrimary, source: request.source)
         } else if request.highlight {
             self.messagesCollectionView.visibleCells
                 .compactMap { $0 as? MessageContentCell }
@@ -4100,6 +4101,7 @@ extension ChatViewController {
     }
 
     internal func cancelActiveAnchorExecutionForLifecycle() {
+        cancelMentionHighlight()
         guard let executionState = self.activeAnchorExecutionState else {
             return
         }
@@ -4383,6 +4385,9 @@ extension ChatViewController {
         completion: ((Bool) -> Void)? = nil
     ) {
         _ = preferredScrollDirection
+        cancelMentionHighlight()
+        let mentionToken = activeAnchorExecutionState?.request.source == .mentionNotification
+            ? activeAnchorExecutionState?.transactionToken : nil
         self.preventHidingDate = true
         self.messagesCollectionView.layoutIfNeeded()
         if highlight {
@@ -4411,6 +4416,7 @@ extension ChatViewController {
         }
 
         let finalize = {
+            if let mentionToken, self.activeAnchorExecutionState?.transactionToken != mentionToken { return }
             let currentItem = self.datasourceItem(at: indexPath)
             let didPosition = ChatAnchorPositionVerificationPolicy.isPositioned(
                 expectedPrimary: primary,
@@ -4447,7 +4453,7 @@ extension ChatViewController {
             return
         }
 
-        guard animated else {
+        guard animated, !(mentionToken != nil && UIAccessibility.isReduceMotionEnabled) else {
             self.messagesCollectionView.setContentOffset(
                 CGPoint(
                     x: self.messagesCollectionView.contentOffset.x,
@@ -4470,7 +4476,14 @@ extension ChatViewController {
                     animated: false
                 )
             },
-            completion: { _ in finalize() }
+            completion: { finished in
+                if !finished, let mentionToken, self.activeAnchorExecutionState?.transactionToken == mentionToken {
+                    self.preventHidingDate = false
+                    self.cancelActiveAnchorExecution(token: mentionToken, failure: .superseded, invokeFailureHook: false)
+                    return
+                }
+                finalize()
+            }
         )
     }
 
@@ -4480,7 +4493,11 @@ extension ChatViewController {
         }
 
         let collection = messagesCollectionView
-        let alignment = ChatOpeningAlignmentPolicy(activeAnchorExecutionState?.request ?? pendingOpenMessageRequest)
+        let request = activeAnchorExecutionState?.request ?? pendingOpenMessageRequest
+        let alignment = ChatOpeningAlignmentPolicy(request)
+        if request?.source == .mentionNotification {
+            return mentionOffsetY(for: attributes.frame, cell: collection.cellForItem(at: indexPath) as? TextMessageCell)
+        }
         if alignment != .top {
             return ChatAnchorContentOffsetPolicy.centeredOffsetY(targetMidY: attributes.frame.midY,
                 viewportHeight: collection.bounds.height, contentHeight: collection.contentSize.height,
@@ -5074,7 +5091,118 @@ extension ChatViewController {
         )
     }
 
-    internal func applyTransientMessageHighlight(primary: String) {
+    private func mentionOffsetY(for frame: CGRect, cell: TextMessageCell?) -> CGFloat {
+        let collection = messagesCollectionView
+        let height = collection.bounds.height
+        var fragmentMidY: CGFloat?
+        if frame.height > height - skeletonViewportInsets.vertical, let cell,
+           let rect = cell.messageLabel.visibleMentionRect(
+                group: jid, memberID: canonicalGroupProjectionState?.selfMemberID
+           ) {
+            fragmentMidY = frame.minY + cell.messageLabel.convert(rect, to: cell).midY
+        }
+        return ChatAnchorContentOffsetPolicy.mentionCenteredOffsetY(
+            targetFrame: frame, fragmentMidY: fragmentMidY, viewportHeight: height,
+            contentHeight: collection.contentSize.height, viewportInsets: skeletonViewportInsets,
+            adjustedContentInsets: collection.adjustedContentInset
+        )
+    }
+
+    internal func cancelMentionHighlight() {
+        guard let current = mentionHighlight else { return }
+        mentionHighlight = nil
+        if let cell = current.cell, let overlay = current.overlay {
+            ChatAnchorHighlightOverlay.remove(from: cell, ifCurrent: overlay)
+        }
+    }
+
+    /// Archive commits can precede viewDidAppear or cell realization. Both
+    /// loading paths converge here, without requesting a second anchor or read.
+    internal func reconcileMentionHighlight() {
+        guard let current = mentionHighlight, !current.updating,
+              let section = datasourceSnapshot.primaryIndex[current.primary],
+              datasource.indices.contains(section), datasource[section].primary == current.primary,
+              datasource[section].owner == owner, datasource[section].jid == jid,
+              !locallyRetractedMessagePrimaries.contains(current.primary) else { return }
+        let path = IndexPath(item: 0, section: section)
+        let collection = messagesCollectionView
+        let cell: MessageContentCell?
+#if DEBUG || CHAT_PERFORMANCE_LAB
+        let provider = transientMessageHighlightCellProviderForTests
+#else
+        let provider: ((IndexPath) -> MessageContentCell?)? = nil
+#endif
+        if let provider {
+            cell = provider(path)
+        } else {
+            guard collection.window != nil, !collection.isHidden, !showSkeletonObserver.value,
+                  !isPreparingStackedNavigationPresentation, !isNavigationTransitionActive,
+                  !collection.isDragging, !collection.isTracking, !collection.isDecelerating else { return }
+            cell = collection.cellForItem(at: path) as? MessageContentCell
+        }
+        guard let cell else { return }
+        if let textCell = cell as? TextMessageCell, textCell.messagePrimary != current.primary { return }
+        current.updating = true
+        defer { current.updating = false }
+        if provider == nil {
+            cell.layoutIfNeeded()
+            let offset = mentionOffsetY(for: cell.frame, cell: cell as? TextMessageCell)
+            if current.lastTargetOffsetY != offset {
+                current.lastTargetOffsetY = offset
+                if abs(collection.contentOffset.y - offset) > 0.5 {
+                    collection.setContentOffset(CGPoint(x: collection.contentOffset.x, y: offset), animated: false)
+                    retainPositionedMessageAnchor(primary: current.primary, archivedId: datasource[section].archivedId, indexPath: path)
+                }
+            }
+            guard collection.bounds.inset(by: skeletonViewportInsets).intersects(cell.frame),
+                  collection.cellForItem(at: path) === cell, mentionHighlight === current else { return }
+        }
+        if current.cell === cell, current.overlay?.superview === cell.contentView { return }
+        if let oldCell = current.cell, let oldOverlay = current.overlay {
+            ChatAnchorHighlightOverlay.remove(from: oldCell, ifCurrent: oldOverlay)
+        }
+        let overlay = ChatAnchorHighlightOverlay.install(on: cell, primary: current.primary) { [weak self, weak current] in
+            DispatchQueue.main.async {
+                guard let self, let current, self.mentionHighlight === current else { return }
+                self.reconcileMentionHighlight()
+            }
+        }
+        current.cell = cell
+        current.overlay = overlay
+        guard !current.started else { return }
+        current.started = true
+        var reduceMotion = UIAccessibility.isReduceMotionEnabled
+#if DEBUG || CHAT_PERFORMANCE_LAB
+        reduceMotion = mentionHighlightReduceMotionForTests ?? reduceMotion
+#endif
+        if !reduceMotion {
+            overlay.alpha = 0
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.allowUserInteraction]) { overlay.alpha = 1 }
+        }
+        let announcement = L10n.text("chat_mention__found", fallback: "Mention found")
+        if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .announcement, argument: announcement) }
+        let expire: () -> Void = { [weak self, weak current] in
+            guard let self, let current, self.mentionHighlight === current else { return }
+            self.cancelMentionHighlight()
+        }
+        let duration: TimeInterval = 2
+#if DEBUG || CHAT_PERFORMANCE_LAB
+        mentionHighlightAnnouncementForTests?(announcement)
+        if let schedule = mentionHighlightSchedulerForTests {
+            schedule(duration, expire)
+            return
+        }
+#endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: expire)
+    }
+
+    internal func applyTransientMessageHighlight(primary: String, source: ChatOpenMessageRequestSource? = nil) {
+        cancelMentionHighlight()
+        if source == .mentionNotification {
+            mentionHighlight = ChatMentionHighlight(primary: primary)
+            reconcileMentionHighlight()
+            return
+        }
         guard let section = self.datasourceSnapshot.primaryIndex[primary],
               section < self.datasource.count else {
             return
@@ -5381,7 +5509,7 @@ extension ChatViewController {
                     bodyFingerprint: nil,
                     sourceDate: target.date.timeIntervalSince1970 == 0 ? nil : target.date
                 ),
-                highlight: false,
+                highlight: true,
                 markReadOnVisible: needsPositionedLookup,
                 source: .mentionNotification
             ),

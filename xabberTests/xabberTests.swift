@@ -29430,7 +29430,7 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
         XCTAssertEqual(request.anchor.sourceDate, Date(timeIntervalSince1970: 1_711_283_299))
         XCTAssertEqual(request.source, .mentionNotification)
         XCTAssertTrue(request.markReadOnVisible)
-        XCTAssertFalse(request.highlight)
+        XCTAssertTrue(request.highlight)
     }
 
     func testLastChatsUnreadMentionOpenRequestFallsBackToStoredMentionIdWhenNotificationMetadataIsUnavailable() throws {
@@ -39262,7 +39262,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
             XCTAssertEqual(admitted.anchor.messagePrimary, followingMessagePrimary)
             XCTAssertEqual(admitted.anchor.archivedId, followingArchivedId)
             XCTAssertNotEqual(admitted.anchor.archivedId, fixture.staleArchivedId)
-            XCTAssertFalse(admitted.highlight)
+            XCTAssertTrue(admitted.highlight)
             XCTAssertFalse(admitted.markReadOnVisible)
             XCTAssertEqual(causalEvents, ["resolved", "feedback", "admission"])
 
@@ -39521,7 +39521,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
             XCTAssertEqual(admitted.anchor.messagePrimary, fixture.followingMessagePrimary)
             XCTAssertEqual(admitted.anchor.archivedId, fixture.followingArchivedId)
             XCTAssertNotEqual(admitted.anchor.archivedId, fixture.staleArchivedId)
-            XCTAssertFalse(admitted.highlight)
+            XCTAssertTrue(admitted.highlight)
             XCTAssertFalse(admitted.markReadOnVisible)
 
             let staleAfter = try deletedMentionBadgeNotificationState(
