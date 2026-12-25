@@ -5,6 +5,105 @@ final class ChatGroupMessageChromePolicyTests: XCTestCase {
     private let owner = "owner@example.com"
     private let groupJid = "room@example.com"
 
+    @MainActor
+    private func enableMentionEditor(_ controller: ChatViewController) {
+        controller.canonicalGroupProjectionState = ChatGroupProjectionState(
+            pinnedMessageIDs: nil, selfMemberID: "self",
+            members: [
+                GroupMember(id: "self", role: .owner, nickname: "Alex"),
+                GroupMember(id: "other", role: .member, nickname: "Alex"),
+                GroupMember(id: "namesake", role: .member, nickname: "Alex")
+            ],
+            memberCount: 3, capabilities: .derive(role: .owner, permissionSet: nil),
+            isActive: true, isDeleted: false,
+            groupPrimary: GroupStorageKey.groupPrimary(owner: owner, groupJID: groupJid)
+        )
+        controller.xabberInputView = ModernXabberInputView(frame: .zero)
+        controller.xabberInputView.mentionConversationType = .group
+        controller.xabberInputView.delegate = controller
+        controller.xabberInputView.changeState(to: .normal)
+        controller.xabberInputView.isSendButtonEnabled = true
+        controller.messagesCollectionView.messagesDataSource = controller
+        controller.messagesCollectionView.messageCellDelegate = controller
+    }
+
+    @MainActor
+    func testAuthorHitUsesCurrentMemberNotHistoricalNameAndPreservesReply() throws {
+        let chat = makeController()
+        let item = makeMessage(primary: "a1", userId: "other", nickname: "Old name")
+        var row = mappedRows(chat, messages: [item]).row("a1")
+        row.withAvatar = false
+        row.avatarUrl = nil
+        chat.datasource = [row]
+        enableMentionEditor(chat)
+        chat.attachedMessagesIds.accept(["reply-id"])
+        let input = try XCTUnwrap(chat.xabberInputView)
+        input.setComposerText("Hey there")
+        input.textField.selectedRange = NSRange(location: 4, length: 5)
+
+        let cell = TextMessageCell(frame: CGRect(x: 0, y: 0, width: 340, height: 160))
+        cell.configure(with: row, at: IndexPath(item: 0, section: 0), and: chat.messagesCollectionView)
+        cell.messageContainerView.frame = CGRect(x: 40, y: 0, width: 230, height: 100)
+        cell.containerView.frame = CGRect(x: 10, y: 8, width: 210, height: 80)
+        cell.authorView.frame = CGRect(x: 4, y: 0, width: 90, height: 24)
+        input.isSendButtonEnabled = false
+        XCTAssertNil(cell.authorView.accessibilityCustomActions)
+        XCTAssertFalse(chat.didTapGroupAuthor(try XCTUnwrap(ChatGroupAuthorMention(message: row))))
+        input.isSendButtonEnabled = true
+        XCTAssertEqual(cell.authorView.accessibilityCustomActions?.count, 1)
+        _ = cell.cellContentView(canHandle: CGPoint(x: 170, y: 65))
+        XCTAssertEqual(input.currentPayload().body, "Hey there")
+        XCTAssertTrue(cell.cellContentView(canHandle: CGPoint(x: 27, y: 14)))
+        XCTAssertEqual(input.currentPayload().body, "Hey Alex ")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["other"]))
+        XCTAssertEqual(chat.draftMessageText.value, "Hey Alex")
+        XCTAssertEqual(chat.attachedMessagesIds.value, ["reply-id"])
+        cell.prepareForReuse()
+        XCTAssertNil(cell.authorView.accessibilityCustomActions)
+    }
+
+    @MainActor
+    func testAuthorMentionRequiresActiveRowGroupMemberAndWritableEditor() throws {
+        let chat = makeController()
+        let row = mappedRows(chat, messages: [
+            makeMessage(primary: "a1", userId: "other", nickname: "Alex")
+        ]).row("a1")
+        chat.datasource = [row]
+        enableMentionEditor(chat)
+        let source = try XCTUnwrap(ChatGroupAuthorMention(message: row))
+        XCTAssertTrue(chat.canMentionGroupAuthor(source))
+        chat.xabberInputView.setComposerText("Draft")
+        chat.isInSelectionMode.accept(true)
+        XCTAssertFalse(chat.didTapGroupAuthor(source))
+        chat.isInSelectionMode.accept(false)
+        chat.xabberInputView.textField.isEditable = false
+        XCTAssertFalse(chat.didTapGroupAuthor(source))
+        chat.xabberInputView.textField.isEditable = true
+        for id in ["self", "removed", ""] {
+            var changed = row
+            changed.groupchatAuthorId = id
+            chat.datasource = [changed]
+            XCTAssertFalse(chat.didTapGroupAuthor(source))
+            if let changedSource = ChatGroupAuthorMention(message: changed) {
+                XCTAssertFalse(chat.didTapGroupAuthor(changedSource))
+            }
+        }
+        var foreign = row
+        foreign.jid = "elsewhere@example.com"
+        chat.datasource = [foreign]
+        XCTAssertFalse(chat.didTapGroupAuthor(try XCTUnwrap(ChatGroupAuthorMention(message: foreign))))
+        var outgoing = row
+        outgoing.isOutgoing = true
+        XCTAssertNil(ChatGroupAuthorMention(message: outgoing))
+        var missingAuthor = row
+        missingAuthor.withAuthor = false
+        XCTAssertNil(ChatGroupAuthorMention(message: missingAuthor))
+        chat.datasource = [row]
+        chat.canonicalGroupProjectionState?.parentJID = "parent@example.com"
+        XCTAssertFalse(chat.didTapGroupAuthor(source))
+        XCTAssertEqual(chat.xabberInputView.currentPayload().body, "Draft")
+    }
+
     func testSingleIncomingGroupMessageDrawsAuthorAvatarAndReservesAvatarSpace() throws {
         let controller = makeController()
         let message = makeMessage(primary: "a1", userId: "user-a", nickname: "Alexey")

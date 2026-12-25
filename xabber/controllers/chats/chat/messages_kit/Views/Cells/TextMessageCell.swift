@@ -420,11 +420,25 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         return marker
     }()
     
-    let authorView: MessageLabel = {
-        let view = MessageLabel()
-        
+    /// Ask for the action lazily. Rights, selection mode and the represented
+    /// account can change without reconfiguring this visible message.
+    private final class AuthorLabel: MessageLabel {
+        var mentionAction: (() -> UIAccessibilityCustomAction?)?
+        override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+            get {
+                if let action = mentionAction?() { return [action] }
+                return super.accessibilityCustomActions
+            }
+            set { super.accessibilityCustomActions = newValue }
+        }
+    }
+
+    private(set) lazy var authorView: MessageLabel = {
+        let view = AuthorLabel()
+        view.mentionAction = { [weak self] in self?.authorMentionAction() }
         return view
     }()
+    private var authorMention: ChatGroupAuthorMention?
     
     var forwardsContainer: InlineForwardsContainerView = {
         let view = InlineForwardsContainerView(frame: .zero)
@@ -997,6 +1011,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         forwardsContainer.resetState()
         resetReusableAttachmentState()
         hasInlineAttachments = false
+        authorMention = nil
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
@@ -1223,6 +1238,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             }
         }
         authorView.attributedText = message.attributedAuthor
+        authorMention = configuresInteractiveContent ? ChatGroupAuthorMention(message: message) : nil
         warningLabel.text = message.messageWarningText
         warningLabel.isHidden = message.messageWarningText == nil
         self.timeMarker.configure(
@@ -1421,7 +1437,25 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         self.delegate?.onLongTapMessage(cell: self)
     }
     
+    private func authorMentionAction() -> UIAccessibilityCustomAction? {
+        guard let source = authorMention, delegate?.canMentionGroupAuthor(source) == true else { return nil }
+        return UIAccessibilityCustomAction(name: L10n.text("chat_message__action_mention", fallback: "Mention")) {
+            [weak self] _ in
+            guard let self, self.authorMention == source else { return false }
+            return self.activateAuthorMention()
+        }
+    }
+
+    private func activateAuthorMention() -> Bool {
+        guard let source = authorMention, messagePrimary == source.messagePrimary,
+              !authorView.isHidden, let delegate, !delegate.isInSelection() else { return false }
+        return delegate.didTapGroupAuthor(source)
+    }
+
     override func cellContentView(canHandle touchPoint: CGPoint) -> Bool {
+        if authorMention != nil,
+           authorView.bounds.contains(messageContainerView.convert(touchPoint, to: authorView)),
+           activateAuthorMention() { return true }
         if !previewViews.isEmpty {
             let point = messageContainerView.convert(touchPoint, to: linkPreviewContainer)
             if let view = previewViews.first(where: { $0.frame.contains(point) }) {

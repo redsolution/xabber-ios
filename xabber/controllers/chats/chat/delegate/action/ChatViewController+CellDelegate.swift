@@ -861,6 +861,25 @@ extension ChatViewController: MessageCellDelegate {
     func didTapAvatar(in cell: MessageCollectionViewCell) {
         return
     }
+
+    private func authorMentionCandidate(_ source: ChatGroupAuthorMention) -> ComposerMentionCandidate? {
+        guard owner == source.owner, jid == source.groupJID,
+              !isInSelectionMode.value, !inSearchMode.value, !showSkeletonObserver.value,
+              !isComposerSendAdmissionInFlight, let input = xabberInputView,
+              input.isSendButtonEnabled, input.canInsertAuthorMention,
+              let row = datasource.first(where: { $0.primary == source.messagePrimary }),
+              !row.isFakeMessage, ChatGroupAuthorMention(message: row) == source else { return nil }
+        return mentionSnapshot?.candidate(memberID: source.memberID)
+    }
+
+    func canMentionGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool {
+        authorMentionCandidate(source) != nil
+    }
+
+    func didTapGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool {
+        guard let candidate = authorMentionCandidate(source) else { return false }
+        return xabberInputView.insertAuthorMention(candidate)
+    }
     
     func didTap(in cell: MessageCollectionViewCell) {
         if self.showSkeletonObserver.value {

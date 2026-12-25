@@ -35550,6 +35550,31 @@ final class FavoritesFeatureTests: XCTestCase {
 
 final class ComposerMentionsTests: XCTestCase {
 
+    func testReplacingMixedSelectionExpandsToWholeTokensWithoutKeepingSelectedPlainText() throws {
+        let text = NSMutableAttributedString(string: "Hi Alex and Lee bye", attributes: baseAttributes())
+        for (name, id) in [("Alex", "alex"), ("Lee", "lee")] {
+            let entity = ComposerMentionCandidate(
+                memberId: id, nickname: name, uri: "xmpp:trio@example.com?members;id=\(id)",
+                node: nil, jid: nil, secondaryText: id
+            ).mentionEntity
+            text.addAttributes(mentionAttributes(for: entity), range: (text.string as NSString).range(of: name))
+        }
+        for (substring, replacement, expected, remaining) in [
+            ("i Al", "X", "HX and Lee bye", GroupMessageMentionIntent.members(["lee"])),
+            ("lex and", "", "Hi  Lee bye", .members(["lee"])),
+            ("i Alex and Lee b", "👋", "H👋ye", .absent)
+        ] {
+            let mutation = try XCTUnwrap(ComposerMentionEditor.mutationForEditing(
+                attributedText: text, range: (text.string as NSString).range(of: substring),
+                replacementText: replacement, baseAttributes: baseAttributes()
+            ))
+            let payload = ComposerMentionSerializer.payload(from: mutation.attributedText)
+            XCTAssertEqual(payload.body, expected)
+            XCTAssertEqual(payload.groupMentionIntent, remaining)
+            XCTAssertEqual(mutation.selectedRange.location, (substring.hasPrefix("i") ? 1 : 3) + replacement.utf16.count)
+        }
+    }
+
     @MainActor
     func testSuggestionSelectionSurvivesDraftAndEditAndDeletesAsOneToken() throws {
         let input = ModernXabberInputView(frame: .zero)

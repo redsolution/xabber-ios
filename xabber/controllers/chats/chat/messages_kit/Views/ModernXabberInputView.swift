@@ -5060,20 +5060,51 @@ class ModernXabberInputView: UIView {
             textField.markedTextRange == nil
     }
 
-    private func insertMentionCandidate(_ candidate: ComposerMentionCandidate, replacing range: NSRange) {
-        guard state == .normal, mentionConversationType == .group,
-              let attributedText = textField.attributedText else { return }
+    @discardableResult
+    func insertAuthorMention(_ candidate: ComposerMentionCandidate) -> Bool {
+        guard !candidate.isMentionAll, !candidate.memberId.isEmpty else { return false }
+        return insertMentionCandidate(candidate, replacing: textField.selectedRange, atSelection: true)
+    }
+
+    @discardableResult
+    private func insertMentionCandidate(
+        _ candidate: ComposerMentionCandidate,
+        replacing range: NSRange,
+        atSelection: Bool = false
+    ) -> Bool {
+        guard canInsertAuthorMention, let attributedText = textField.attributedText,
+              Range(range, in: attributedText.string) != nil else { return false }
         let entity = candidate.mentionEntity
         let result = ComposerMentionEditor.insertMention(
             in: attributedText,
             replacementRange: range,
             entity: entity,
             baseAttributes: self.baseComposerAttributes(),
-            mentionAttributes: self.mentionComposerAttributes(for: entity)
+            mentionAttributes: self.mentionComposerAttributes(for: entity),
+            atSelection: atSelection
         )
-        self.applyComposerAttributedText(result.attributedText, selectedRange: result.selectedRange)
-        self.hideMentionSuggestions()
-        self.textField.becomeFirstResponder()
+        textField.becomeFirstResponder()
+        applyMentionMutation(result)
+        hideMentionSuggestions()
+        return true
+    }
+
+    private func applyMentionMutation(_ mutation: ComposerTextMutation, restoring draft: ComposerDecorationDraft? = nil) {
+        let previousDraft = decorationDraft
+        let previous = ComposerTextMutation(
+            attributedText: NSAttributedString(attributedString: textField.textStorage),
+            selectedRange: textField.selectedRange
+        )
+        textField.undoManager?.registerUndo(withTarget: self) { input in
+            input.applyMentionMutation(previous, restoring: previousDraft)
+        }
+        if let draft { decorationDraft = draft }
+        isApplyingComposerMutation = true
+        textField.textStorage.setAttributedString(mutation.attributedText)
+        textField.selectedRange = mutation.selectedRange
+        textField.typingAttributes = baseComposerAttributes()
+        isApplyingComposerMutation = false
+        textViewDidChange(force: true)
     }
     
     enum ComposerActionMode: Equatable {
@@ -6002,7 +6033,7 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
             replacementText: text,
             baseAttributes: self.baseComposerAttributes()
         ) {
-            self.applyComposerAttributedText(mutation.attributedText, selectedRange: mutation.selectedRange)
+            applyMentionMutation(mutation)
             return false
         }
 
@@ -6557,6 +6588,8 @@ enum ComposerMentionEditor {
         replacementText: String,
         baseAttributes: [NSAttributedString.Key: Any]
     ) -> ComposerTextMutation? {
+        guard range.location >= 0, range.location <= attributedText.length,
+              range.length >= 0, range.length <= attributedText.length - range.location else { return nil }
         let mentionRanges = mentionRanges(in: attributedText)
         guard !mentionRanges.isEmpty else { return nil }
 
@@ -6578,9 +6611,9 @@ enum ComposerMentionEditor {
 
         guard !affectedRanges.isEmpty else { return nil }
 
-        let replacementRange = affectedRanges.dropFirst().reduce(affectedRanges[0]) { partial, next in
-            NSUnionRange(partial, next)
-        }
+        // Extend the original selection to the token boundaries. Plain text
+        // selected before or after a token must also be replaced.
+        let replacementRange = affectedRanges.reduce(range, NSUnionRange)
         let mutable = NSMutableAttributedString(attributedString: attributedText)
         let replacement = NSAttributedString(string: replacementText, attributes: baseAttributes)
         mutable.replaceCharacters(in: replacementRange, with: replacement)
@@ -6596,15 +6629,34 @@ enum ComposerMentionEditor {
         replacementRange: NSRange,
         entity: ComposerMentionEntity,
         baseAttributes: [NSAttributedString.Key: Any],
-        mentionAttributes: [NSAttributedString.Key: Any]
+        mentionAttributes: [NSAttributedString.Key: Any],
+        atSelection: Bool = false
     ) -> ComposerTextMutation {
         let mutable = NSMutableAttributedString(attributedString: attributedText)
-        let mentionText = entity.normalizedNickname
-        let mention = NSMutableAttributedString(string: mentionText, attributes: mentionAttributes)
-        mention.addAttributes(mentionAttributes, range: NSRange(location: 0, length: mention.length))
-        mention.append(NSAttributedString(string: " ", attributes: baseAttributes))
-        mutable.replaceCharacters(in: replacementRange, with: mention)
-        let location = replacementRange.location + mention.length
+        var target = replacementRange
+        let mention = NSMutableAttributedString(string: entity.normalizedNickname, attributes: mentionAttributes)
+        var trailingSpace = true
+        var skipExistingSpace = false
+        if atSelection {
+            for token in mentionRanges(in: attributedText) where
+                NSIntersectionRange(token, replacementRange).length > 0 ||
+                (replacementRange.location > token.location && replacementRange.location < token.upperBound) {
+                target = NSUnionRange(target, token)
+            }
+            let body = attributedText.string
+            if let range = Range(target, in: body) {
+                if let before = body[..<range.lowerBound].last, !before.isWhitespace, !"([{«".contains(before) {
+                    mention.insert(NSAttributedString(string: " ", attributes: baseAttributes), at: 0)
+                }
+                if let after = body[range.upperBound...].first {
+                    trailingSpace = !after.isWhitespace && !after.isPunctuation
+                    skipExistingSpace = after == " "
+                }
+            }
+        }
+        if trailingSpace { mention.append(NSAttributedString(string: " ", attributes: baseAttributes)) }
+        mutable.replaceCharacters(in: target, with: mention)
+        let location = target.location + mention.length + (skipExistingSpace ? 1 : 0)
         return ComposerTextMutation(
             attributedText: mutable,
             selectedRange: NSRange(location: location, length: 0)

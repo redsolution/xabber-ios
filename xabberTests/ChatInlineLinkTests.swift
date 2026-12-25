@@ -4,6 +4,87 @@ import XCTest
 
 @MainActor
 final class ChatInlineLinkTests: XCTestCase {
+    func testAuthorMentionAtCaretSeparatesWordsAndKeepsExistingSpaceAndMarkup() throws {
+        let candidate = ComposerMentionCandidate(
+            memberId: "person", nickname: "Аня", uri: "xmpp:hike@example.org?members;id=person",
+            node: nil, jid: nil, secondaryText: "person"
+        )
+        for (body, position, expected) in [
+            ("Приветмир", 6, "Привет Аня мир"),
+            ("Привет мир", 6, "Привет Аня мир"),
+            ("Привет мир", 7, "Привет Аня мир"),
+            ("Привет ", 7, "Привет Аня "),
+            ("Привет!", 6, "Привет Аня!")
+        ] {
+            let input = ModernXabberInputView(frame: .zero)
+            input.changeState(to: .normal)
+            input.mentionConversationType = .group
+            let styled = NSMutableAttributedString(string: body, attributes: input.baseComposerAttributes())
+            styled.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 0, length: 6))
+            input.textField.attributedText = styled
+            input.textField.selectedRange = NSRange(location: position, length: 0)
+            XCTAssertTrue(input.insertAuthorMention(candidate))
+            XCTAssertEqual(input.currentPayload().body, expected)
+            XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["person"]))
+            let text = try XCTUnwrap(input.textField.attributedText)
+            XCTAssertEqual(ComposerMentionEditor.mentionRanges(in: text), [NSRange(location: 7, length: 3)])
+            XCTAssertEqual(text.attribute(.underlineStyle, at: 2, effectiveRange: nil) as? Int, 1)
+            XCTAssertEqual(input.textField.selectedRange.location, expected.hasSuffix("!") ? 10 : 11)
+        }
+    }
+
+    func testAuthorMentionReplacesAnEntireIntersectedTokenAndSupportsUndoAndRedo() throws {
+        let input = ModernXabberInputView(frame: CGRect(x: 0, y: 0, width: 360, height: 50))
+        input.changeState(to: .normal)
+        input.mentionConversationType = .group
+        let scene = try requireHostedForegroundWindowScene()
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        host.view.addSubview(input)
+        window.makeKeyAndVisible()
+        defer {
+            input.textField.resignFirstResponder()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func candidate(_ id: String) -> ComposerMentionCandidate {
+            ComposerMentionCandidate(
+                memberId: id, nickname: "Sam", uri: "xmpp:hike@example.org?members;id=\(id)",
+                node: nil, jid: nil, secondaryText: id
+            )
+        }
+        let markup = MessageReferenceStorageItem()
+        markup.kind = .markup
+        markup.range = NSRange(location: 0, length: 2)
+        markup.metadata = ["styles": ["bold"]]
+        input.setComposerBody("Hi ", references: [markup])
+        XCTAssertTrue(input.insertAuthorMention(candidate("original")))
+        XCTAssertTrue(input.textField.isFirstResponder)
+        let manager = try XCTUnwrap(input.textField.undoManager)
+        manager.removeAllActions()
+        input.textField.selectedRange = NSRange(location: 4, length: 1)
+        XCTAssertTrue(input.insertAuthorMention(candidate("new")))
+        XCTAssertEqual(input.currentPayload().body, "Hi Sam ")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["new"]))
+        manager.undo()
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["original"]))
+        manager.redo()
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["new"]))
+        manager.removeAllActions()
+        XCTAssertFalse(input.textView(
+            input.textField,
+            shouldChangeTextIn: NSRange(location: 0, length: input.textField.textStorage.length),
+            replacementText: ""
+        ))
+        XCTAssertEqual(input.currentPayload().body, "")
+        manager.undo()
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["new"]))
+        XCTAssertEqual(input.currentPayload().references.first { $0.kind == .markup }?.range, markup.range)
+    }
+
     private func render(_ body: String, _ refs: [ChatAttributedBodyReference] = []) -> NSAttributedString {
         ChatAttributedBodyFormatter.format(body: body, references: refs,
             attributes: [.font: UIFont.systemFont(ofSize: 17), .foregroundColor: UIColor.label], spoilerMode: .timeline)

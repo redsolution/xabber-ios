@@ -21,6 +21,24 @@
 import Foundation
 import CoreLocation
 
+/// Only the top-level author of an incoming row can be used as a mention.
+/// Forward cards have independent identities and keep their own tap action.
+struct ChatGroupAuthorMention: Equatable {
+    let messagePrimary: String
+    let owner: String
+    let groupJID: String
+    let memberID: String
+
+    init?(message: MessageType) {
+        guard message.withAuthor, !message.isOutgoing, !message.primary.isEmpty,
+              !message.groupchatAuthorId.isEmpty, message.attributedAuthor?.length ?? 0 > 0 else { return nil }
+        messagePrimary = message.primary
+        owner = message.owner
+        groupJID = message.jid
+        memberID = message.groupchatAuthorId
+    }
+}
+
 /// A protocol used by `MessageContentCell` subclasses to detect taps in the cell's subviews.
 protocol MessageCellDelegate: MessageLabelDelegate {
     func didTapBotKeyboard(_ handle: BotKeyboardInlineHandle)
@@ -30,6 +48,8 @@ protocol MessageCellDelegate: MessageLabelDelegate {
     func didTapMessage(in cell: MessageCollectionViewCell)
 
     func didTapAvatar(in cell: MessageCollectionViewCell)
+    func canMentionGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool
+    func didTapGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool
 
     func didTapCellTopLabel(in cell: MessageCollectionViewCell)
     
@@ -79,6 +99,8 @@ protocol MessageCellDelegate: MessageLabelDelegate {
 }
 
 extension MessageCellDelegate {
+    func canMentionGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool { false }
+    func didTapGroupAuthor(_ source: ChatGroupAuthorMention) -> Bool { false }
     func didTapBotKeyboard(_ handle: BotKeyboardInlineHandle) {}
     func didTapOnForwardAuthor(message messagePrimary: String, card: ForwardCardSnapshot) {}
 }

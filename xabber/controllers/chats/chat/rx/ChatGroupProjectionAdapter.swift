@@ -162,6 +162,11 @@ struct ComposerMentionSnapshot {
         }
     }
 
+    func candidate(memberID: String) -> ComposerMentionCandidate? {
+        guard let member = members.first(where: { $0.id == memberID }) else { return nil }
+        return candidate(for: member)
+    }
+
     private func candidate(for member: GroupMember) -> ComposerMentionCandidate? {
         guard !member.id.isEmpty, member.role != .some(.none), member.id != selfMemberID,
               owner.isEmpty || member.jid.map(GroupStorageKey.bareJID) != owner else { return nil }
