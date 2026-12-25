@@ -60,10 +60,9 @@ struct NotificationsListCoordinator {
 
         let counters = NotificationsSupport.unreadCounters(in: realm, owners: owners)
         let visibleCounters = NotificationsSupport.visibleCounters(in: realm, owners: owners)
-        // The category describes the visible archive in the selected account,
-        // before search and the unread toggle. Global badges stay unread-only.
-        let mentionCount = filterAccount == nil ? visibleCounters.mentions :
-            NotificationsSupport.notifications(in: realm, owners: selectedOwners, filter: .mentions).count
+        let mentionCount = NotificationsSupport.incomingUnreadMentionCount(
+            in: realm, owners: owners, filterAccount: filterAccount
+        )
         let categoriesDatasource = [
             [CategoryItem(title: L10n.text("notifications__screen__title", fallback: "Notifications"), icon: "bell.fill", key: "all", subtitle: L10n.text("notifications__overview__description", fallback: "Manage security alerts, information updates, mentions, and other notifications."), color: .tintColor, isHeader: true, isSelectable: false)],
             [CategoryItem(title: L10n.text("notifications__screen__title", fallback: "Notifications"), icon: "bell", key: "all", subtitle: "\(visibleCounters.total)", color: .tintColor, isHeader: false, isSelectable: true)],
@@ -469,6 +468,17 @@ enum NotificationsSupport {
             mentions: notifications.filter("category_ == %@", XMPPNotificationsManager.Category.mention.rawValue).count,
             info: notifications.filter("category_ == %@", XMPPNotificationsManager.Category.info.rawValue).count
         )
+    }
+
+    /// Incoming mentions are admitted only from the owner's XEN service.
+    /// Older rows may instead store a sender address. Exclude self-sent rows
+    /// without changing the general badge, the archive or other categories.
+    static func incomingUnreadMentionCount(in realm: Realm, owners: [String], filterAccount: String?) -> Int {
+        let scope = Set(owners).filter { filterAccount == nil || $0 == filterAccount }
+        return scope.reduce(0) { count, owner in
+            count + notifications(in: realm, owners: [owner], filter: .mentions, unreadOnly: true)
+                .filter("jid != %@ AND (originalSenderJid == nil OR originalSenderJid != %@)", owner, owner).count
+        }
     }
 
     static func visibleCounters(in realm: Realm, owners: [String]) -> Counters {

@@ -950,7 +950,7 @@ final class NotificationsListAppearanceTests: XCTestCase {
         XCTAssertTrue(controller.claimedMentionOpenNotificationPrimariesForTests.isEmpty)
     }
 
-    func testVisibleMentionCategoryFollowsAccountBeforeSearchAndUnreadFilters() throws {
+    func testIncomingUnreadMentionCategoryFollowsAccountBeforeSearchAndUnreadFilters() throws {
         let realm = try WRealm.safe()
         let owners = ["first@example.test", "second@example.test"]
         let controller = NotificationsListViewController()
@@ -973,9 +973,9 @@ final class NotificationsListAppearanceTests: XCTestCase {
         func count(_ account: String?) -> String? {
             state(account).categoriesDatasource.flatMap { $0 }.first { $0.key == "mentions" }?.subtitle
         }
-        XCTAssertEqual(count(owners[0]), "5")
-        XCTAssertEqual(count(owners[1]), "4")
-        XCTAssertEqual(count(nil), "9")
+        XCTAssertEqual(count(owners[0]), "2")
+        XCTAssertEqual(count(owners[1]), "1")
+        XCTAssertEqual(count(nil), "3")
         XCTAssertEqual(state(owners[0]).counters.mentions, 3)
         controller.filter.accept(.mentions)
         controller.filterAccount.accept(owners[0])
@@ -984,9 +984,26 @@ final class NotificationsListAppearanceTests: XCTestCase {
         container.loadViewIfNeeded()
         controller.updateNotificationsCompactBottomBarState()
         controller.notificationsCompactBottomBarPrimaryButton.sendActions(for: .touchUpInside)
-        XCTAssertEqual(count(nil), "9")
-        XCTAssertEqual(count(owners[0]), "5")
+        XCTAssertEqual(count(nil), "1")
+        XCTAssertEqual(count(owners[0]), "0")
         XCTAssertEqual(state(nil).counters.mentions, 1)
+        addNotification(owner: owners[0], uniqueId: "outgoing", category: .mention,
+                        isRead: false, text: "Sent", jid: owners[0])
+        addNotification(owner: owners[1], uniqueId: "mine", category: .mention,
+                        isRead: false, text: "Sent", originalSenderJid: owners[1])
+        XCTAssertEqual(count(nil), "1")
+        XCTAssertEqual(count(owners[0]), "0")
+        XCTAssertEqual(count("disabled@example.test"), "0")
+        XCTAssertEqual(state(nil).counters.mentions, 3, "The existing global badge is independent")
+        let sidebar = NotificationsCategoriesViewController()
+        sidebar.filterDelegate = controller
+        sidebar.loadViewIfNeeded()
+        func sidebarCount() -> String? {
+            sidebar.datasource.flatMap { $0 }.first { $0.key == "mentions" }?.subtitle
+        }
+        XCTAssertEqual(sidebarCount(), "0")
+        controller.shouldFilterBy(account: owners[1])
+        XCTAssertEqual(sidebarCount(), "1")
     }
 
     func testFilteredReadAllConsumesOnlySelectedAccountMentions() throws {

@@ -15230,7 +15230,7 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertNotEqual(request.chatJid, notification.jid)
     }
 
-    func testCategoryDatasourceCountsVisibleMentionsEvenWhenTheyAreRead() throws {
+    func testMentionCategoryDoesNotCountVisibleReadRows() throws {
         let realm = try WRealm.safe()
         try realm.write {
             let mention = NotificationStorageItem()
@@ -15261,7 +15261,7 @@ final class NotificationsFeatureTests: XCTestCase {
             .first(where: { $0.key == "mentions" && !$0.isHeader })
 
         XCTAssertEqual(state.counters.mentions, 0)
-        XCTAssertEqual(mentionCategory?.subtitle, "1")
+        XCTAssertEqual(mentionCategory?.subtitle, "0")
     }
 
     func testExistingMentionNotificationDoesNotDeduplicateDistinctBodiesWithSameSenderAndTimestamp() throws {
