@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import RealmSwift
 import UIKit
 import Kingfisher
 import MaterialComponents.MDCPalettes
@@ -20,6 +21,7 @@ struct MentionNotificationCard: Equatable {
     let title: String
     let body: String
     let runs: [MentionNotificationPreview.Run]
+    var source: MentionCardSource? = nil
 
     func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
         NSAttributedString(string: title, attributes: [
@@ -117,6 +119,55 @@ extension NotificationsListViewController {
         private var isExpanded = false
         private var didToggle: ((Bool) -> Void)?
         private var measuredWidth: CGFloat = 0
+        private let mediaStrip = MentionMediaStrip()
+        private var details: MentionCardDetails?
+        private var observation: NotificationToken?
+        private var expiry: DispatchWorkItem?
+        private var observationID = UUID()
+
+        func stopMentionDetails() {
+            observationID = UUID()
+            observation?.invalidate()
+            observation = nil
+            expiry?.cancel()
+            expiry = nil
+            details = nil
+            mediaStrip.show([], expanded: false)
+        }
+
+        func observeMentionDetails(resize: @escaping (Bool) -> Void) {
+            stopMentionDetails()
+            guard let source = mentionCard?.source else { return }
+            let id = observationID
+            observation = MentionCardDetails.observe(source) { [weak self] value, changed in
+                guard let self, self.observationID == id else { return }
+                self.expiry?.cancel()
+                let hadMedia = self.details?.media.isEmpty == false
+                self.details = value?.valid(for: source) == true ? value : nil
+                self.updateDetails()
+                if let expires = self.details?.expires, expires.isFinite {
+                    let expire = DispatchWorkItem { [weak self] in
+                        guard let self, self.observationID == id else { return }
+                        self.stopMentionDetails()
+                        self.messageLabel.attributedText = nil
+                        resize(true)
+                    }
+                    self.expiry = expire
+                    DispatchQueue.main.asyncAfter(deadline: .now() + max(0, expires - Date().timeIntervalSince1970), execute: expire)
+                }
+                if changed || hadMedia || self.details?.media.isEmpty == false { resize(changed) }
+            }
+        }
+
+        private func updateDetails() {
+            let items = details?.media ?? []
+            mediaStrip.show(items, expanded: isExpanded) { [weak self] in
+                guard let self, let source = self.mentionCard?.source else { return false }
+                return self.details?.valid(for: source) == true
+            }
+            measuredWidth = 0
+            updateExpansionVisibility(width: messageLabel.bounds.width)
+        }
 
         let dimmedView: UIView = {
             let view = UIView()
@@ -139,6 +190,7 @@ extension NotificationsListViewController {
                        message: NSAttributedString?, date: Date, isRead: Bool,
                        mentionCard: MentionNotificationCard? = nil, isExpanded: Bool = false,
                        didToggle: ((Bool) -> Void)? = nil) {
+            stopMentionDetails()
             self.mentionCard = mentionCard
             self.isExpanded = isExpanded
             self.didToggle = mentionCard == nil ? nil : didToggle
@@ -228,7 +280,7 @@ extension NotificationsListViewController {
             layout.addTextContainer(container)
             storage.addLayoutManager(layout)
             let visible = layout.glyphRange(for: container)
-            let overflows = NSMaxRange(visible) < layout.numberOfGlyphs
+            let overflows = NSMaxRange(visible) < layout.numberOfGlyphs || (details?.media.count ?? 0) > 3
             if overflows && mentionExpansionButton.isHidden { applyExpansion() }
             if !overflows {
                 mentionExpansionButton.isHidden = true
@@ -254,6 +306,7 @@ extension NotificationsListViewController {
             guard mentionCard != nil, !mentionExpansionButton.isHidden else { return }
             isExpanded.toggle()
             applyExpansion()
+            updateDetails()
             didToggle?(isExpanded)
         }
 
@@ -269,6 +322,7 @@ extension NotificationsListViewController {
 
         override func prepareForReuse() {
             super.prepareForReuse()
+            stopMentionDetails()
             avatarRequestKey = nil
             appliedAvatarRequestKey = nil
             mentionAvatarLoad?.cancel()
@@ -337,6 +391,8 @@ extension NotificationsListViewController {
             titleStack.addArrangedSubview(dateLabel)
             textStack.addArrangedSubview(titleStack)
             textStack.addArrangedSubview(messageLabel)
+            mediaStrip.isHidden = true
+            textStack.addArrangedSubview(mediaStrip)
             for label in [titleLabel, messageLabel, dateLabel] {
                 label.adjustsFontForContentSizeCategory = true
             }

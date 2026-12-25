@@ -677,6 +677,7 @@ extension MentionNotificationCard {
                       group.isEmpty || item.associatedJid == nil || item.associatedJid == group,
                       item.mentionLinkStatus != .missing, item.mentionLinkStatus != .invalidated,
                       (metadata?["mentionExpiresAt"] as? Double ?? .infinity) > Date().timeIntervalSince1970 else { continue }
+                let source = MentionCardSource(item, in: realm)
                 let matches: [MessageStorageItem]
                 if let id = item.sourceArchivedId, !id.isEmpty {
                     matches = byStanza[id] ?? []
@@ -687,8 +688,7 @@ extension MentionNotificationCard {
                 }
                 let preview: MentionNotificationPreview?
                 if let message = matches.first {
-                    guard matches.count == 1, !MentionNotificationPreview.unavailable(message) else { continue }
-                    if let sender = item.sourceSenderId, let actual = message.groupchatAuthorId, sender != actual { continue }
+                    guard matches.count == 1, source?.permits(message) == true else { continue }
                     preview = .local(message)
                 } else if metadata?["mentionLocalSource"] == nil {
                     preview = .stored(in: item)
@@ -725,7 +725,7 @@ extension MentionNotificationCard {
                 cards[item.primary] = Self(
                     group: group.isEmpty ? nil : group, participantID: memberID,
                     avatar: preview?.avatar ?? MentionNotificationPreview.safeAvatar(member?.avatarURL),
-                    title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? []
+                    title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? [], source: source
                 )
             }
         }
@@ -2111,6 +2111,19 @@ extension NotificationsListViewController: UITableViewDataSource {
 extension NotificationsListViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         return UITableView.automaticDimension
+    }
+
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        guard let row = cell as? NotificationItemCell else { return }
+        row.observeMentionDetails { [weak self, weak row] changed in
+            guard let self, let row, self.tableView.indexPath(for: row) != nil else { return }
+            if changed { self.scheduleDatasourceReload() }
+            self.tableView.performBatchUpdates(nil)
+        }
+    }
+
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? NotificationItemCell)?.stopMentionDetails()
     }
 
     private func synchronizeMentionNotificationRead(primary: String) {
