@@ -15230,6 +15230,60 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertNotEqual(request.chatJid, notification.jid)
     }
 
+    func testSelectionDeletionRequiresConfirmedReadAndNeverDeletesGroupContent() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let row = try insertMentionNotification()
+        let key = NotificationSelectionKey(row, in: realm)
+        let primary = row.primary
+        XCTAssertEqual(key.owner, owner)
+        XCTAssertEqual(key.service, notificationsNode)
+        XCTAssertEqual(key.externalID, row.uniqueId)
+        XCTAssertNotEqual(key.externalID, message.archivedId)
+        var calls = 0
+        XCTAssertEqual(NotificationSelectionActions.delete([key], in: realm), [key], "No connected owner")
+        XCTAssertFalse(row.isRead)
+        let rejected = NotificationSelectionActions.delete([key], in: realm) { request, target in
+            calls += 1
+            XCTAssertEqual(request, key)
+            XCTAssertEqual(target, message.primary)
+            return false
+        }
+        XCTAssertEqual(rejected, [key])
+        XCTAssertFalse(row.isRead)
+        XCTAssertFalse(row.mentionConsumed)
+        XCTAssertFalse(message.isRead)
+        let finished = NotificationSelectionActions.delete(rejected, in: realm) { request, target in
+            calls += 1
+            XCTAssertEqual(request, key)
+            XCTAssertEqual(target, message.primary)
+            XCTAssertNotNil(realm.object(ofType: NotificationStorageItem.self, forPrimaryKey: primary))
+            return true
+        }
+        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(finished.isEmpty)
+        XCTAssertNil(realm.object(ofType: NotificationStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: message.primary)?.body, "Hello @you")
+    }
+
+    func testSelectionCopyRechecksVisibilityAndRedactsPrivateAddresses() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let row = try insertMentionNotification()
+        try realm.write { row.text = "Public hidden@example.test █████" }
+        let key = NotificationSelectionKey(row, in: realm)
+        let copied = NotificationSelectionActions.copyText([key], in: realm)
+        XCTAssertTrue(copied.contains("Public"))
+        XCTAssertTrue(copied.contains("█████"))
+        XCTAssertFalse(copied.contains("hidden@example.test"))
+        XCTAssertFalse(copied.contains(groupchatAuthorJid))
+        try realm.write { row.shouldShow = false }
+        XCTAssertEqual(NotificationSelectionActions.copyText([key], in: realm), "")
+        try realm.write { realm.delete(row) }
+        XCTAssertEqual(NotificationSelectionActions.copyText([key], in: realm), "")
+    }
+
     func testMentionCategoryDoesNotCountVisibleReadRows() throws {
         let realm = try WRealm.safe()
         try realm.write {

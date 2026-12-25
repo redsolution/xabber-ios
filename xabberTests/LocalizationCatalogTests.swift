@@ -17,6 +17,11 @@ final class LocalizationCatalogTests: XCTestCase {
                 let value = try XCTUnwrap(translations[key], "\(locale)/\(key)")
                 XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            for key in ["notifications__selection_count", "notifications__delete_selection_local",
+                        "notifications__delete_selection_failed"] {
+                let pattern = try XCTUnwrap(translations[key])
+                XCTAssertTrue(String(format: pattern, "42").contains("42"), locale)
+            }
             let title = try XCTUnwrap(translations["notifications__mention__title_format"])
             let formatted = String(format: title, "Ada", "Open iOS")
             XCTAssertTrue(formatted.contains("Ada") && formatted.contains("Open iOS"), locale)

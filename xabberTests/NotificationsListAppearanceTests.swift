@@ -743,6 +743,8 @@ final class NotificationsListAppearanceTests: XCTestCase {
         XCTAssertTrue(first.title.string.contains("Book club"))
         XCTAssertEqual(first.avatarUrl, "https://example.test/a.jpg")
         XCTAssertEqual(first.message?.string, "Updated ██████")
+        let selection = try XCTUnwrap(first.notificationKey)
+        XCTAssertEqual(NotificationSelectionActions.copyText([selection], in: realm), "Updated ██████")
         try realm.write {
             source.body = "Changed secret"
             source.editDate = Date()
@@ -754,6 +756,7 @@ final class NotificationsListAppearanceTests: XCTestCase {
             XCTAssertEqual(rows.count, expectedCount, query)
         }
         try realm.write { source.isLocallyHiddenByReport = true }
+        XCTAssertEqual(NotificationSelectionActions.copyText([selection], in: realm), "")
         XCTAssertFalse(controller.buildDatasourceSnapshot(filter: .mentions, filterAccount: owner)
             .datasource.flatMap(\.childs).contains { !$0.isHeader })
     }
@@ -860,6 +863,130 @@ final class NotificationsListAppearanceTests: XCTestCase {
         expanded.prepareForReuse()
         XCTAssertTrue(expanded.mentionExpansionButton.isHidden)
         XCTAssertNil(expanded.messageLabel.attributedText)
+    }
+
+    func testRemovalConfirmationDescribesDeviceScopeAndCanBeDismissedWithoutReading() throws {
+        let realm = try WRealm.safe()
+        let owner = "viewer@example.test"
+        addEnabledAccount(owner: owner)
+        for id in ["one", "two"] {
+            addNotification(owner: owner, uniqueId: id, category: .mention, isRead: false, text: id)
+        }
+        let controller = NotificationsListViewController()
+        let container = embedInTraitContainer(UINavigationController(rootViewController: controller),
+                                             horizontalSizeClass: .compact)
+        container.loadViewIfNeeded()
+        controller.applyMentionOpenDatasourceForTests(controller.buildDatasourceSnapshot(
+            filter: .all, filterAccount: owner).datasource)
+        controller.beginNotificationSelection()
+        for row in 0..<2 {
+            controller.tableView(controller.tableView, didSelectRowAt: IndexPath(row: row, section: 0))
+        }
+        let remove = try XCTUnwrap(controller.navigationItem.rightBarButtonItems?.first {
+            $0.accessibilityIdentifier == "notifications_selection_delete"
+        })
+        XCTAssertTrue(remove.isEnabled)
+        XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(remove.action), to: remove.target, from: remove, for: nil))
+        let confirm = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(confirm.title, L10n.format("notifications__delete_selection_local",
+            fallback: "Remove selected notifications (%@) from this device only? Chat messages will stay.", arguments: ["2"]))
+        XCTAssertEqual(confirm.actions.map(\.style), [.cancel, .destructive])
+        confirm.dismiss(animated: false)
+        XCTAssertEqual(controller.selectedNotificationKeys.count, 2)
+        XCTAssertEqual(NotificationsSupport.unreadCounters(in: realm, owners: [owner]).mentions, 2)
+    }
+
+    func testMultiSelectionSurvivesOnlyVisibleIdentitiesAndNeverReadsOrOpens() throws {
+        let realm = try WRealm.safe()
+        let owners = ["first@example.test", "second@example.test"]
+        let controller = NotificationsListViewController()
+        controller.loadViewIfNeeded()
+        for (i, owner) in owners.enumerated() {
+            addEnabledAccount(owner: owner)
+            addNotification(owner: owner, uniqueId: "shared", category: .mention, isRead: false,
+                            text: "Visible \(i)", dateOffset: Double(i))
+        }
+        let table = controller.tableView
+        func apply(_ owner: String? = nil) {
+            controller.applyMentionOpenDatasourceForTests(controller.buildDatasourceSnapshot(
+                filter: .all, filterAccount: owner).datasource)
+        }
+        func tap(_ row: Int) throws {
+            let path = IndexPath(row: row, section: 0)
+            XCTAssertEqual(controller.tableView(table, willSelectRowAt: path), path)
+            controller.tableView(table, didSelectRowAt: path)
+        }
+        apply()
+        controller.beginNotificationSelection()
+        XCTAssertTrue(controller.selectedNotificationKeys.isEmpty)
+        try tap(1)
+        try tap(0)
+        let selected = controller.selectedNotificationKeys
+        XCTAssertEqual(selected.count, 2)
+        XCTAssertEqual(controller.orderedNotificationSelection.map(\.owner), Array(owners.reversed()))
+        XCTAssertEqual(NotificationSelectionActions.copyText(controller.orderedNotificationSelection, in: realm),
+                       "Visible 1\nVisible 0")
+        XCTAssertTrue(controller.claimedMentionOpenNotificationPrimariesForTests.isEmpty)
+        XCTAssertEqual(NotificationsSupport.unreadCounters(in: realm, owners: owners).mentions, 2)
+        XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 0, section: 0)))
+        addNotification(owner: owners[0], uniqueId: "new", category: .info, isRead: false, text: "New", dateOffset: 3)
+        apply()
+        XCTAssertEqual(controller.selectedNotificationKeys, selected)
+        try tap(0)
+        XCTAssertEqual(controller.selectedNotificationKeys.count, 3)
+        XCTAssertEqual(NotificationsSupport.unreadCounters(in: realm, owners: owners).total, 3)
+        try tap(0)
+        apply(owners[0])
+        XCTAssertEqual(controller.orderedNotificationSelection.map(\.owner), [owners[0]])
+        apply()
+        XCTAssertEqual(controller.selectedNotificationKeys.count, 1)
+        controller.cancelNotificationSelection()
+        XCTAssertTrue(controller.selectedNotificationKeys.isEmpty)
+        XCTAssertFalse(controller.isSelectingNotifications)
+        XCTAssertEqual(realm.objects(NotificationStorageItem.self).count, 3)
+    }
+
+    func testBulkDeleteRetriesOnlyOfflineOwnerAndIgnoresRemoteRemovalAndChangedService() throws {
+        let realm = try WRealm.safe()
+        let owners = ["a@example.test","b@example.test","c@example.test"]
+        for owner in owners {
+            addEnabledAccount(owner: owner)
+            addNotification(owner: owner, uniqueId: "same", category: .mention, isRead: false, text: "Visible")
+            let service = XMPPNotificationsManagerStorageItem()
+            service.owner = owner
+            service.primary = XMPPNotificationsManagerStorageItem.genPrimary(owner: owner)
+            service.node = "notifications.example.test"
+            try realm.write { realm.add(service) }
+        }
+        let rows = realm.objects(NotificationStorageItem.self).sorted(byKeyPath: "owner")
+        let keys = rows.map { NotificationSelectionKey($0, in: realm) }
+        let requests = Array(keys)
+        XCTAssertEqual(Set(requests).count, 3)
+        try realm.write { realm.delete(rows[2]) }
+        var seen: [String] = []
+        let failed = NotificationSelectionActions.delete(requests, in: realm) { key, source in
+            seen.append(key.owner)
+            XCTAssertNil(source)
+            XCTAssertEqual(key.service, "notifications.example.test")
+            return key.owner != owners[1]
+        }
+        XCTAssertEqual(seen, Array(owners.prefix(2)))
+        XCTAssertEqual(failed, [requests[1]])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertFalse(rows[0].isRead)
+        let service = try XCTUnwrap(realm.object(ofType: XMPPNotificationsManagerStorageItem.self,
+            forPrimaryKey: XMPPNotificationsManagerStorageItem.genPrimary(owner: owners[1])))
+        try realm.write { service.node = "other.example.test" }
+        _ = NotificationSelectionActions.delete(failed, in: realm) { _, _ in XCTFail("Stale service"); return true }
+        XCTAssertEqual(rows.count, 1)
+        try realm.write { service.node = "notifications.example.test" }
+        let remaining = NotificationSelectionActions.delete(failed, in: realm) { key, _ in
+            seen.append(key.owner)
+            return true
+        }
+        XCTAssertTrue(remaining.isEmpty)
+        XCTAssertEqual(seen, [owners[0], owners[1], owners[1]])
+        XCTAssertTrue(rows.isEmpty)
     }
 
     func testCalendarPageKeepsVisibleNotificationAtSamePosition() throws {
