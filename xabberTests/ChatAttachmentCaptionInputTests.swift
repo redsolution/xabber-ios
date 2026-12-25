@@ -99,7 +99,7 @@ final class ChatAttachmentCaptionInputTests: XCTestCase {
             ComposerMentionSnapshot(owner: "owner@example.com", groupJID: "room@example.com",
                 selfMemberID: "self", senderRole: .member,
                 members: [GroupMember(id: "self", role: .member, nickname: "Аня"),
-                          GroupMember(id: "a", role: .member, nickname: "Аня")])
+                          GroupMember(id: "a", jid: "anna@example.test", role: .member, nickname: "Аня")])
         }
         window.makeKeyAndVisible()
         defer {
@@ -125,6 +125,15 @@ final class ChatAttachmentCaptionInputTests: XCTestCase {
         XCTAssertEqual(field.text, "👋 Аня ")
         XCTAssertEqual(field.captionState.payload(for: groupContext)?.groupMentionIntent, .members(["a"]))
         XCTAssertTrue(panel.isHidden)
+        field.textView.text = "@anna@example.test"
+        field.textView.selectedRange = NSRange(location: field.textView.text.utf16.count, length: 0)
+        field.textViewDidChange(field.textView)
+        XCTAssertEqual(panel.items.map(\.memberId), ["a"])
+        XCTAssertEqual(field.captionState.payload(for: groupContext)?.groupMentionIntent, .absent)
+        field.textView.setMarkedText("a", selectedRange: NSRange(location: 1, length: 0))
+        field.refreshMentionSuggestions()
+        XCTAssertTrue(panel.isHidden)
+        field.textView.unmarkText()
         query()
         field.textView.resignFirstResponder()
         XCTAssertTrue(panel.isHidden)

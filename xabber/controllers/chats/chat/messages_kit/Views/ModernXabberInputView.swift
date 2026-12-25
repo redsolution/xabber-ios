@@ -6515,60 +6515,48 @@ enum ComposerBotCommandEditor {
 
 enum ComposerMentionQueryDetector {
     static func activeQuery(in attributedText: NSAttributedString, selectedRange: NSRange) -> ComposerMentionQueryState? {
-        guard selectedRange.length == 0 else { return nil }
-        let text = attributedText.string as NSString
-        guard selectedRange.location <= text.length else { return nil }
-        let location = selectedRange.location
-        let mentionRanges = ComposerMentionEditor.mentionRanges(in: attributedText)
-        if mentionRanges.contains(where: { NSLocationInRange(location, $0) && location > $0.location && location < $0.upperBound }) {
-            return nil
-        }
+        let text = attributedText.string
+        guard selectedRange.length == 0, selectedRange.location >= 0,
+              selectedRange.location <= attributedText.length,
+              let caret = Range(selectedRange, in: text)?.lowerBound else { return nil }
 
-        var scanLocation = location
-        while scanLocation > 0 {
-            let previousIndex = scanLocation - 1
-            let character = text.character(at: previousIndex)
-            if character == 64 { // "@"
-                let needsBoundaryCheck = previousIndex > 0
-                if needsBoundaryCheck {
-                    let boundaryCharacter = text.character(at: previousIndex - 1)
-                    if !Self.isBoundaryCharacter(boundaryCharacter) {
-                        return nil
-                    }
+        // Scan only the word to the left of the caret. The @ between a login
+        // and a domain is part of the query, never a new trigger.
+        var index = caret
+        var sawDomain = false
+        while index > text.startIndex {
+            index = text.index(before: index)
+            let character = text[index]
+            if character.isWhitespace { break }
+            guard character == "@" else { continue }
+            if index != text.startIndex {
+                let previous = text[text.index(before: index)]
+                guard previous != "@" else { return nil }
+                let loginSuffix = "._+-".contains(previous) && text.index(before: index) != text.startIndex &&
+                    !text[text.index(index, offsetBy: -2)].isWhitespace
+                if loginSuffix || (!previous.isWhitespace && !previous.isPunctuation && !previous.isSymbol) {
+                    guard !sawDomain else { return nil }
+                    sawDomain = true
+                    continue
                 }
-                let triggerRange = NSRange(location: previousIndex, length: 1)
-                let replacementRange = NSRange(location: previousIndex, length: location - previousIndex)
-                if mentionRanges.contains(where: { NSIntersectionRange($0, replacementRange).length > 0 }) {
-                    return nil
-                }
-                let query = text.substring(with: NSRange(location: previousIndex + 1, length: location - previousIndex - 1))
-                if query.contains(where: { $0.isWhitespace || $0.isNewline }) {
-                    return nil
-                }
-                return ComposerMentionQueryState(triggerRange: triggerRange, replacementRange: replacementRange, query: query)
             }
-            if Self.isTerminatingCharacter(character) {
-                return nil
+
+            let replacement = NSRange(index..<caret, in: text)
+            var overlapsMention = false
+            attributedText.enumerateAttribute(.composerMention, in: replacement) { value, _, stop in
+                if value is ComposerMentionEntity {
+                    overlapsMention = true
+                    stop.pointee = true
+                }
             }
-            scanLocation -= 1
+            guard !overlapsMention else { return nil }
+            return ComposerMentionQueryState(
+                triggerRange: NSRange(location: replacement.location, length: 1),
+                replacementRange: replacement,
+                query: String(text[text.index(after: index)..<caret])
+            )
         }
         return nil
-    }
-
-    private static func isBoundaryCharacter(_ character: unichar) -> Bool {
-        guard let scalar = UnicodeScalar(character) else {
-            return false
-        }
-        return CharacterSet.whitespacesAndNewlines.contains(scalar)
-            || CharacterSet.punctuationCharacters.contains(scalar)
-            || CharacterSet.symbols.contains(scalar)
-    }
-
-    private static func isTerminatingCharacter(_ character: unichar) -> Bool {
-        guard let scalar = UnicodeScalar(character) else {
-            return true
-        }
-        return CharacterSet.whitespacesAndNewlines.contains(scalar)
     }
 }
 
@@ -6653,6 +6641,11 @@ enum ComposerMentionEditor {
                     skipExistingSpace = after == " "
                 }
             }
+        }
+        if !atSelection, let range = Range(target, in: attributedText.string),
+           let after = attributedText.string[range.upperBound...].first {
+            trailingSpace = !after.isWhitespace && !after.isPunctuation
+            skipExistingSpace = after == " "
         }
         if trailingSpace { mention.append(NSAttributedString(string: " ", attributes: baseAttributes)) }
         mutable.replaceCharacters(in: target, with: mention)

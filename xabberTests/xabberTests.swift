@@ -35792,6 +35792,58 @@ final class FavoritesFeatureTests: XCTestCase {
 }
 
 final class ComposerMentionsTests: XCTestCase {
+    func testMentionQueryAcceptsFullJIDAtCaretAndUsesUTF16Offsets() throws {
+        for token in ["@Игорь", "@igor.boldin", "@igor.boldin@redsolution.com",
+                      "@anna+tag@example.test", "@anna_@example.test", "@δοκιμή@παράδειγμα.test", "@anna@"] {
+            let prefix = "👩🏽‍💻 ("
+            let text = NSAttributedString(string: prefix + token + ") after")
+            let query = try XCTUnwrap(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: (prefix + token).utf16.count, length: 0)), token)
+            XCTAssertEqual(query.query, String(token.dropFirst()))
+            XCTAssertEqual(query.triggerRange, NSRange(location: prefix.utf16.count, length: 1))
+            XCTAssertEqual(query.replacementRange, NSRange(location: prefix.utf16.count, length: token.utf16.count))
+        }
+    }
+
+    func testMentionQueryRejectsEmailTerminatorsSelectionAndExistingToken() {
+        for input in ["mail me@redso", "name@example.test", "@anna@example.test ", "@an\nna", "@anna@b@c"] {
+            let text = NSAttributedString(string: input)
+            XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text,
+                selectedRange: NSRange(location: text.length, length: 0)), input)
+        }
+        let text = NSMutableAttributedString(string: "@anna@example.test")
+        XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: NSRange(location: 2, length: 4)))
+        text.addAttribute(.composerMention, value: ComposerMentionCandidate.mentionAll(groupJID: "room@example.test").mentionEntity,
+                          range: NSRange(location: 0, length: 5))
+        XCTAssertNil(ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: NSRange(location: text.length, length: 0)))
+    }
+
+    @MainActor
+    func testPastedJIDIsPlainUntilSelectionAndReplacementPreservesRightToken() throws {
+        let input = ModernXabberInputView(frame: .zero)
+        input.changeState(to: .normal)
+        input.mentionConversationType = .group
+        let group = "room@example.test"
+        let snapshot = ComposerMentionSnapshot(owner: "me@example.test", groupJID: group, selfMemberID: "me",
+            senderRole: .member, members: [
+                GroupMember(id: "a", jid: "anna@example.test", nickname: "Аня"),
+                GroupMember(id: "b", nickname: "Ben")
+            ])
+        input.mentionSnapshotProvider = { snapshot }
+        let raw = "👋 @anna@example.test"
+        input.setComposerText(raw)
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .absent)
+        let text = NSMutableAttributedString(string: raw + " ")
+        text.append(NSAttributedString(string: "Ben", attributes: [
+            .composerMention: try XCTUnwrap(snapshot.candidate(memberID: "b")).mentionEntity]))
+        input.textField.attributedText = text
+        input.textField.selectedRange = NSRange(location: raw.utf16.count, length: 0)
+        input.textViewDidChange(force: true)
+        XCTAssertEqual(input.mentionPanel.selectHighlightedItem()?.memberId, "a")
+        XCTAssertEqual(input.currentPayload().body, "👋 Аня Ben")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["a", "b"]))
+    }
+
 
     func testReplacingMixedSelectionExpandsToWholeTokensWithoutKeepingSelectedPlainText() throws {
         let text = NSMutableAttributedString(string: "Hi Alex and Lee bye", attributes: baseAttributes())
