@@ -684,6 +684,33 @@ final class NotificationsListAppearanceTests: XCTestCase {
         XCTAssertTrue(controller.notificationsCompactBottomBarPrimaryButton.isHidden)
     }
 
+    func testFilteredReadAllConsumesOnlySelectedAccountMentions() throws {
+        let owner = "mentions-\(UUID().uuidString)@example.test"
+        let second = "other-\(UUID().uuidString)@example.test"
+        for account in [owner, second] {
+            addEnabledAccount(owner: account)
+            addNotification(owner: account, uniqueId: "mention", category: .mention, isRead: false, text: "Mention")
+            addNotification(owner: account, uniqueId: "info", category: .info, isRead: false, text: "Info")
+        }
+        let controller = NotificationsListViewController()
+        controller.filter.accept(.mentions)
+        controller.filterAccount.accept(owner)
+        let container = embedInTraitContainer(UINavigationController(rootViewController: controller),
+                                             horizontalSizeClass: .compact)
+        container.loadViewIfNeeded()
+        controller.updateNotificationsCompactBottomBarState()
+        controller.notificationsCompactBottomBarPrimaryButton.sendActions(for: .touchUpInside)
+
+        let realm = try WRealm.safe()
+        let rows = NotificationsSupport.notifications(in: realm, owners: [owner, second])
+        XCTAssertEqual(rows.count, 4)
+        for row in rows {
+            let targeted = row.owner == owner && row.category == .mention
+            XCTAssertEqual(row.isRead, targeted)
+            XCTAssertEqual(row.metadata?["mentionConsumed"] as? Bool == true, targeted)
+        }
+    }
+
     func testReadAllHidesBothActionsAfterMatchingRowsAreMarkedRead() {
         let owner = "notifications-read-all-hide-\(UUID().uuidString)@example.com"
         addEnabledAccount(owner: owner)

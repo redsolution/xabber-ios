@@ -1093,7 +1093,8 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     let resolvedIsRead = XMPPNotificationsManagerStorageItem.notificationUnreadBoundaryReadState(
                         stanzaId: pending.stanzaId,
                         storage: storage
-                    ) ?? (pending.date.timeIntervalSince1970 <= lastReadDate)
+                    ) ?? (pending.category != .mention && storage?.unreadAfterId?.isNotEmpty != true
+                          && pending.date.timeIntervalSince1970 <= lastReadDate)
 
                     let notificationPrimary = NotificationStorageItem.genPrimary(
                         owner: self.owner,
@@ -1114,7 +1115,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                             guard existing.isMentionNotification,
                                   existing.mentionLinkStatus != .missing,
                                   existing.mentionLinkStatus != .invalidated else { continue }
-                            instance.isRead = instance.isRead || resolvedIsRead
+                            instance.mergeNotificationReadState(resolvedIsRead)
                         } else {
                             instance.isRead = instance.isRead || resolvedIsRead
                         }
@@ -1126,6 +1127,9 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                         created.primary = notificationPrimary
                         created.category = pending.category
                         created.isRead = resolvedIsRead
+                        if pending.category == .mention && resolvedIsRead {
+                            created.applyMentionBoundary(true)
+                        }
                         realm.add(created)
                         instance = created
                     }
@@ -1641,7 +1645,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
 
                 realm.objects(NotificationStorageItem.self)
                     .filter("owner == %@ AND isRead == false", self.owner)
-                    .forEach { $0.isRead = true }
+                    .forEach { $0.markExplicitlyRead() }
                 let storage: XMPPNotificationsManagerStorageItem
                 if let existing = realm.object(
                     ofType: XMPPNotificationsManagerStorageItem.self,
@@ -1707,6 +1711,14 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         conversation.addAttribute(withName: "jid", stringValue: marker.node)
         response.addChild(conversation)
         stream.send(response)
+    }
+
+    /// The UI has already consumed exactly its selected rows. Re-running
+    /// readAll here would also consume rows accepted after the user's tap.
+    func acknowledgeReadSelection(_ stream: XMPPStream, messageID: String, node: String) {
+        guard messageID.isNotEmpty, isNotificationPersistenceActive(),
+              captureCurrentNotificationSyncIdentity()?.node == node else { return }
+        sendReadAllMarker(ReadAllMarker(node: node, messageId: messageID), stream: stream)
     }
 
     public func readAll(_ stream: XMPPStream) {

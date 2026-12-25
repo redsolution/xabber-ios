@@ -55,32 +55,86 @@ extension XMPPNotificationsManagerStorageItem {
         in realm: Realm
     ) {
         let notifications = realm.objects(NotificationStorageItem.self).filter("owner == %@", owner)
-
-        if storage.unread == 0 {
-            notifications.forEach { $0.isRead = true }
-            MentionNotificationSync.refreshLastChatMentionIds(owner: owner, in: realm)
-            return
+        let boundary = storage.unreadAfterId.flatMap { id in
+            id.isEmpty ? nil : notifications.filter("stanzaId == %@", id).first?.date
         }
-
-        guard let unreadAfterId = storage.unreadAfterId,
-              unreadAfterId.isNotEmpty else {
-            return
-        }
-        guard let notificationDate = realm.objects(NotificationStorageItem.self).filter("owner == %@ AND stanzaId == %@", owner, unreadAfterId).first?.date else {
-            return
-        }
-        notifications.forEach { notification in
-            if let readState = notificationUnreadBoundaryReadState(stanzaId: notification.stanzaId, storage: storage) {
-                notification.isRead = readState
-            } else {
-                notification.isRead = notification.date.compare(notificationDate) == .orderedAscending
+        guard storage.unread == 0 || boundary != nil else { return }
+        var proofs: [String: MentionGroupReadBoundary] = [:]
+        for row in notifications {
+            let atBoundary = notificationUnreadBoundaryReadState(stanzaId: row.stanzaId, storage: storage)
+            let read = storage.unread == 0 || (atBoundary ?? (boundary.map { row.date < $0 } ?? false))
+            guard row.isMentionNotification else {
+                row.isRead = read
+                continue
             }
+            if row.mentionConsumed || row.mentionLinkStatus == .missing || row.mentionLinkStatus == .invalidated {
+                row.isRead = true
+                continue
+            }
+            // A prior read of unknown origin may have been an explicit action
+            // on an older client. Never undo it based on a later snapshot.
+            guard !row.isRead || row.mentionReadByBoundary else { continue }
+            if boundary == row.date, atBoundary == nil, storage.unread > 0 { continue }
+            var inferred = read
+            if read, let group = MentionNotificationSync.groupchatJidForLastChatMentionState(from: row) {
+                if proofs[group] == nil {
+                    proofs[group] = MentionGroupReadBoundary(owner: owner, group: group, in: realm)
+                }
+                if let proof = proofs[group], proof.isAvailable,
+                   let message = MentionNotificationSync.matchingMessage(for: row, in: realm),
+                   proof.precedes(message) {
+                    inferred = false
+                }
+            }
+            row.applyMentionBoundary(inferred)
         }
-
         MentionNotificationSync.refreshLastChatMentionIds(owner: owner, in: realm)
     }
 }
 
+/// Read positions live in two independent archives. Only the same verified
+/// group segment can establish order between the boundary and the target.
+private struct MentionGroupReadBoundary {
+    private let orderedPositions: [(ArchiveCoverageSegment, Int)]
+    var isAvailable: Bool { !orderedPositions.isEmpty }
+
+    init(owner: String, group: String, in realm: Realm) {
+        let chatKey = LastChatsStorageItem.genPrimary(jid: group, owner: owner, conversationType: .group)
+        let coverageKey = ConversationArchiveCoverageStorageItem.genPrimary(
+            owner: owner, jid: group, conversationType: .group)
+        guard let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: chatKey),
+              chat.syncUnreadCount > 0, let id = chat.syncUnreadAfterId, !id.isEmpty,
+              let coverage = realm.object(ofType: ConversationArchiveCoverageStorageItem.self,
+                                          forPrimaryKey: coverageKey) else {
+            orderedPositions = []
+            return
+        }
+        // Some group snapshots point to stanza-id. Resolve it through the
+        // group row before consulting MAM, without ordering opaque strings.
+        let rows = realm.objects(MessageStorageItem.self).filter(
+            "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND archivedId == %@",
+            owner, group, ClientSynchronizationManager.ConversationType.group.rawValue, id)
+        let rawID = rows.first?.mamArchiveId ?? id
+        guard rows.count <= 1, let cursor = ArchiveCursor(rawValue: rawID) else {
+            orderedPositions = []
+            return
+        }
+        orderedPositions = coverage.segments.compactMap { segment in
+            guard segment.isVerified, let position = segment.index(of: cursor) else { return nil }
+            return (segment, position)
+        }
+    }
+
+    func precedes(_ message: MessageStorageItem) -> Bool {
+        guard !message.isDeleted, !message.outgoing, let cursor = ArchiveCursor(rawValue: message.mamArchiveId) else {
+            return false
+        }
+        return orderedPositions.contains { segment, position in
+            guard let target = segment.index(of: cursor) else { return false }
+            return target > position
+        }
+    }
+}
 
 class NotificationStorageItem: Object {
     enum MentionLinkStatus: String {
@@ -277,6 +331,39 @@ class NotificationStorageItem: Object {
         }
         set {
             setMetadataValue(newValue?.timeIntervalSince1970, forKey: MetadataKeys.linkedAt)
+        }
+    }
+
+    // Metadata keeps legacy rows readable without guessing why they were read.
+    var mentionConsumed: Bool { metadata?["mentionConsumed"] as? Bool == true }
+    var mentionReadByBoundary: Bool { metadata?["mentionReadByBoundary"] as? Bool == true }
+
+    func markExplicitlyRead() {
+        if isMentionNotification {
+            var values = metadata ?? [:]
+            values["mentionConsumed"] = true
+            values.removeValue(forKey: "mentionReadByBoundary")
+            metadata = values
+        }
+        isRead = true
+    }
+
+    func applyMentionBoundary(_ read: Bool) {
+        guard !mentionConsumed else {
+            isRead = true
+            return
+        }
+        if mentionReadByBoundary != read {
+            setMetadataValue(read ? true : nil, forKey: "mentionReadByBoundary")
+        }
+        isRead = read
+    }
+
+    func mergeNotificationReadState(_ read: Bool) {
+        if mentionConsumed {
+            isRead = true
+        } else if read && !isRead {
+            applyMentionBoundary(true)
         }
     }
 
@@ -780,7 +867,15 @@ enum MentionNotificationSync {
         notification.linkedAt = notification.linkedAt ?? Date()
         notification.mentionLinkStatus = .resolved
 
-        let linkedMessagePrimaryToMarkRead = notification.isRead && !message.isRead && !message.outgoing
+        // A group page can arrive after the notification archive. Re-evaluate only
+        // inferred reads, and never turn a notification cursor into a group read.
+        if notification.mentionReadByBoundary, !notification.mentionConsumed,
+           MentionGroupReadBoundary(owner: notification.owner, group: message.opponent, in: realm)
+            .precedes(message) {
+            notification.applyMentionBoundary(false)
+        }
+        let linkedMessagePrimaryToMarkRead = notification.isRead && !notification.mentionReadByBoundary
+            && !message.isRead && !message.outgoing
             ? message.primary
             : nil
 

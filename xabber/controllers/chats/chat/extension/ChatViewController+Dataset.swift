@@ -8635,7 +8635,7 @@ extension ChatViewController {
                         guard self.readVisiblePresentationCoordinator
                             .performFirstPersistentMutationIfPermitted(
                                 for: flush,
-                                { firstNotification.isRead = true }
+                                { firstNotification.markExplicitlyRead() }
                             ) else {
                             throw ChatVisibleMentionReadMutationError
                                 .permitRevokedBeforeFirstPersistentMutation
@@ -8656,7 +8656,7 @@ extension ChatViewController {
                         }
 
                         currentNotificationsToMarkRead.dropFirst().forEach { notification in
-                            notification.isRead = true
+                            notification.markExplicitlyRead()
                             let result = MentionNotificationSync.reconcile(
                                 notification: notification,
                                 in: realm

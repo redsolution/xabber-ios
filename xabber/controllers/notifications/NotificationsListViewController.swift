@@ -1201,15 +1201,24 @@ class NotificationsListViewController: SimpleBaseViewController {
             ).map(\.primary)
             var messagePrimariesByOwner: [String: Set<String>] = [:]
             var affectedChatsByOwner: [String: Set<String>] = [:]
-            var affectedOwners = Set<String>()
+            let includesAllCategories = self.filter.value == .all
+            var markers: [String: (id: String, node: String)] = [:]
             try realm.write {
                 targetPrimaries.forEach { primary in
                     guard let item = realm.object(ofType: NotificationStorageItem.self, forPrimaryKey: primary),
                           item.isRead == false else {
                         return
                     }
-                    item.isRead = true
-                    affectedOwners.insert(item.owner)
+                    item.markExplicitlyRead()
+                    if includesAllCategories, markers[item.owner] == nil {
+                        // A mention row's jid is the group. Markers always go
+                        // to the account's discovered notification service.
+                        let key = XMPPNotificationsManagerStorageItem.genPrimary(owner: item.owner)
+                        if let node = realm.object(ofType: XMPPNotificationsManagerStorageItem.self,
+                                                   forPrimaryKey: key)?.node {
+                            markers[item.owner] = (item.messageId, node)
+                        }
+                    }
                     guard item.category == .mention else {
                         return
                     }
@@ -1221,6 +1230,10 @@ class NotificationsListViewController: SimpleBaseViewController {
                         messagePrimariesByOwner[item.owner, default: []].insert(messagePrimary)
                     }
                 }
+                markers = markers.filter { owner, _ in
+                    realm.objects(NotificationStorageItem.self)
+                        .filter("owner == %@ AND isRead == false", owner).isEmpty
+                }
                 affectedChatsByOwner.forEach { owner, chats in
                     MentionNotificationSync.refreshLastChatMentionIds(owner: owner, groupchatJids: chats, in: realm)
                 }
@@ -1230,13 +1243,11 @@ class NotificationsListViewController: SimpleBaseViewController {
                     AccountManager.shared.find(for: owner)?.messages.readMessage($0, last: false)
                 }
             }
-            AccountManager.shared.users
-                .filter { affectedOwners.contains($0.jid) }
-                .forEach { user in
-                if user.xmppStream.isAuthenticated {
-                    user.action { user, stream in
-                        user.notifications.readAll(stream)
-                    }
+            for (owner, marker) in markers {
+                guard let account = AccountManager.shared.find(for: owner),
+                      account.xmppStream.isAuthenticated else { continue }
+                account.action { user, stream in
+                    user.notifications.acknowledgeReadSelection(stream, messageID: marker.id, node: marker.node)
                 }
             }
         } catch {
@@ -1894,7 +1905,7 @@ extension NotificationsListViewController: UITableViewDelegate {
                 if let sourceChatJid = MentionNotificationSync.groupchatJidForLastChatMentionState(from: instance) {
                     affectedChatsByOwner[instance.owner, default: []].insert(sourceChatJid)
                 }
-                instance.isRead = true
+                instance.markExplicitlyRead()
                 let result = MentionNotificationSync.reconcile(notification: instance, in: realm)
                 if let messagePrimary = result.linkedMessagePrimaryToMarkRead {
                     messagePrimariesByOwner[instance.owner, default: []].insert(messagePrimary)
