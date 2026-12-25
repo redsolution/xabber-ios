@@ -4,6 +4,24 @@ import XCTest
 final class LocalizationCatalogTests: XCTestCase {
     private let supportedLocales = Set(SupportedLanguage.allCases.map(\.rawValue))
 
+    func testMentionActionsAndPreviewAreTranslatedInEverySupportedLanguage() throws {
+        let keys = [
+            "chat_message__action_mention", "notifications__mention__title_format",
+            "notifications__mention__unknown_author", "notifications__mention__unknown_group",
+            "notifications__mention__not_loaded", "notifications__mention__expand", "notifications__mention__collapse"
+        ]
+        for locale in supportedLocales {
+            let translations = try strings(locale: locale)
+            for key in keys {
+                let value = try XCTUnwrap(translations[key], "\(locale)/\(key)")
+                XCTAssertFalse(value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            let title = try XCTUnwrap(translations["notifications__mention__title_format"])
+            let formatted = String(format: title, "Ada", "Open iOS")
+            XCTAssertTrue(formatted.contains("Ada") && formatted.contains("Open iOS"), locale)
+        }
+    }
+
     func testCompiledAppAndExtensionContainOnlySupportedLocalizations() throws {
         let extensionBundle = try pushExtensionBundle()
 

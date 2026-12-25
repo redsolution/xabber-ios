@@ -579,6 +579,7 @@ chat_list__preview__decrypt_failed,Failed to decrypt,Не удалось рас�
 chat_list__preview__encrypted_message,Encrypted message,Зашифрованное сообщение,Message chiffré,Mensaje cifrado,رسالة مشفّرة,加密消息
 chat_list__preview__message,Message,Сообщение,Message,Mensaje,رسالة,消息
 chat_list__preview__system_message,System message,Системное сообщение,Message système,Mensaje del sistema,رسالة نظام,系统消息
+chat_message__action_mention,Mention,Упомянуть,Mentionner,Mencionar,إشارة,提及
 chat_message_attached_files,%@ attached files,%@ прикреплённых файлов,%@ fichiers joints,%@ archivos adjuntos,%@ ملفات مرفقة,已附加 %@ 个文件
 chat_message_attached_images,%@ attached images,%@ прикреплённых изображений,%@ images jointes,%@ imágenes adjuntas,%@ صور مرفقة,已附加 %@ 张图片
 chat_message_call,Call,Вызов,Appeler,Llamar,اتصال,呼叫
@@ -3863,7 +3864,13 @@ notifications__filter__unread_accessibility_label,Unread notifications filter,Ф
 notifications__item__information_from_format,Information from %@,Информация от %@,Informations de %@,Información de %@,معلومات من %@,来自 %@ 的信息
 notifications__item__mentioned_you_format,%@ mentioned you,%@ упоминает вас,%@ vous a mentionné,%@ te mencionó,أشار إليك %@,%@ 提到了你
 notifications__item__new_login_format,New login to server %@,Новый вход на сервер %@,Nouvelle connexion au serveur %@,Nuevo inicio de sesión en el servidor %@,تسجيل دخول جديد إلى الخادم %@,新登录到服务器 %@
+notifications__mention__collapse,Show less,Свернуть,Afficher moins,Ver menos,عرض أقل,收起
+notifications__mention__expand,Show more,Развернуть,Afficher plus,Ver más,عرض المزيد,展开
+notifications__mention__not_loaded,Message not loaded yet,Сообщение ещё не загружено,Message pas encore chargé,Mensaje aún sin cargar,لم تُحمّل الرسالة بعد,消息尚未加载
+notifications__mention__title_format,%1$@ mentioned you in %2$@,%1$@ упоминает вас в группе «%2$@»,%1$@ vous a mentionné dans %2$@,%1$@ te mencionó en %2$@,أشار إليك %1$@ في %2$@,%1$@ 在 %2$@ 中提到了你
 notifications__mention__unavailable_toast,Original mention is unavailable,Исходное упоминание недоступно,La mention d’origine est indisponible,La mención original no está disponible,الإشارة الأصلية غير متاحة,原始提及不可用
+notifications__mention__unknown_author,Unknown author,Неизвестный автор,Auteur inconnu,Autor desconocido,كاتب غير معروف,未知作者
+notifications__mention__unknown_group,Unknown group,Неизвестная группа,Groupe inconnu,Grupo desconocido,مجموعة غير معروفة,未知群组
 notifications__overview__description,"Manage security alerts, information updates, mentions, and other notifications.","Управляйте оповещениями безопасности, информационными обновлениями, упоминаниями и другими уведомлениями.","Gérez les alertes de sécurité, les informations, les mentions et les autres notifications.","Gestiona alertas de seguridad, novedades informativas, menciones y otras notificaciones.",أدِر تنبيهات الأمان والتحديثات المعلوماتية والإشارات والإشعارات الأخرى.,管理安全提醒、信息更新、提及和其他通知。
 notifications__screen__title,Notifications,Уведомления,Notifications,Notificaciones,الإشعارات,通知
 notifications_empty_info_subtitle,Updates and system messages will appear here.,Здесь появятся обновления и системные сообщения.,Les mises à jour et les messages système apparaîtront ici.,Las actualizaciones y los mensajes del sistema aparecerán aquí.,ستظهر التحديثات ورسائل النظام هنا.,更新和系统消息将显示在这里。

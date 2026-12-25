@@ -522,7 +522,10 @@ final class NotificationsListAppearanceTests: XCTestCase {
 
         container.loadViewIfNeeded()
 
-        XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.accessibilityIdentifier, "notifications_back_to_chats_button")
+        XCTAssertEqual(
+            controller.navigationItem.leftBarButtonItem?.accessibilityIdentifier,
+            UIDevice.current.userInterfaceIdiom == .pad ? nil : "notifications_back_to_chats_button"
+        )
         XCTAssertEqual(
             controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier) ?? [],
             UIDevice.current.userInterfaceIdiom == .phone ? ["notifications_filter_menu_button"] : []
@@ -684,6 +687,181 @@ final class NotificationsListAppearanceTests: XCTestCase {
         XCTAssertTrue(controller.notificationsCompactBottomBarPrimaryButton.isHidden)
     }
 
+    func testMentionCardUsesScopedOriginalAndMasksSpoilersAfterAnEdit() throws {
+        let realm = try WRealm.safe()
+        let group = "room@example.test"
+        let owner = "viewer@example.test"
+        addEnabledAccount(owner: owner)
+        addNotification(owner: owner, uniqueId: "xen", category: .mention, isRead: false,
+                        text: "Stale original", jid: group, associatedJid: group)
+        let item = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let source = MessageStorageItem()
+        source.primary = "correct"
+        source.owner = owner
+        source.opponent = group
+        source.conversationType = .group
+        source.archivedId = "shared-id"
+        source.displayAs = .text
+        source.body = "Updated secret"
+        let author = MessageReferenceStorageItem()
+        author.primary = "author-ref"
+        author.kind = .groupchat
+        author.metadata = ["id": "member", "nickname": "Ana", "avatar_uri": "https://example.test/a.jpg"]
+        let concealed = MessageReferenceStorageItem()
+        concealed.primary = "spoiler-ref"
+        concealed.kind = .markup
+        concealed.metadata = ["structure": ["spoiler": "1"]]
+        concealed.begin = 8
+        concealed.end = 14
+        source.references.append(objectsIn: [author, concealed])
+        let foreign = MessageStorageItem()
+        foreign.primary = "foreign"
+        foreign.owner = "other@example.test"
+        foreign.opponent = group
+        foreign.conversationType = .group
+        foreign.archivedId = source.archivedId
+        foreign.body = "Private other account"
+        let snapshot = GroupSnapshotStorageItem()
+        snapshot.primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: group)
+        snapshot.owner = owner
+        snapshot.groupJID = group
+        snapshot.name = "Book club"
+        try realm.write {
+            item.sourceChatJid = group
+            item.sourceArchivedId = source.archivedId
+            item.sourceSenderId = "member"
+            realm.add([foreign, source])
+            realm.add(snapshot)
+        }
+        let controller = NotificationsListViewController()
+        func card() throws -> NotificationsListViewController.DatasourceChild {
+            try XCTUnwrap(controller.buildDatasourceSnapshot(filter: .mentions, filterAccount: owner)
+                .datasource.flatMap(\.childs).first { !$0.isHeader })
+        }
+        let first = try card()
+        XCTAssertTrue(first.title.string.contains("Ana"))
+        XCTAssertTrue(first.title.string.contains("Book club"))
+        XCTAssertEqual(first.avatarUrl, "https://example.test/a.jpg")
+        XCTAssertEqual(first.message?.string, "Updated ██████")
+        try realm.write {
+            source.body = "Changed secret"
+            source.editDate = Date()
+        }
+        XCTAssertEqual(try card().message?.string, "Changed ██████")
+        for (query, expectedCount) in [("Changed", 1), ("Book club", 1), ("secret", 0), ("Stale", 0)] {
+            let rows = controller.buildDatasourceSnapshot(filter: .mentions, filterAccount: owner, searchQuery: query)
+                .datasource.flatMap(\.childs)
+            XCTAssertEqual(rows.count, expectedCount, query)
+        }
+        try realm.write { source.isLocallyHiddenByReport = true }
+        XCTAssertFalse(controller.buildDatasourceSnapshot(filter: .mentions, filterAccount: owner)
+            .datasource.flatMap(\.childs).contains { !$0.isHeader })
+    }
+
+    func testMentionCardRejectsForeignSnapshotAndUnsafeAvatarEvenWhenFallbackRepeatsIt() throws {
+        let realm = try WRealm.safe()
+        let owner = "viewer@example.test"
+        let group = "room@example.test"
+        addEnabledAccount(owner: owner)
+        addNotification(owner: owner, uniqueId: "copy", category: .mention, isRead: false,
+                        text: "Foreign text", jid: group, associatedJid: group)
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let controller = NotificationsListViewController()
+        for (sourceOwner, sourceGroup) in [("other@example.test", group), (owner, "elsewhere@example.test")] {
+            let foreign = MentionNotificationPreview(
+                owner: sourceOwner, group: sourceGroup, author: "Private", authorID: "author",
+                avatar: "https://example.test/a.jpg", body: "Foreign text", runs: [], attachments: [],
+                hasForward: false, hasContact: false, hasLocation: false, hasSticker: false
+            )
+            try realm.write {
+                row.sourceChatJid = group
+                row.sourceArchivedId = "source"
+                row.sourceSenderId = "author"
+                row.metadata?["mentionPreview"] = foreign.dictionary
+            }
+            let item = try XCTUnwrap(controller.buildDatasourceSnapshot(filter: .mentions, filterAccount: owner)
+                .datasource.flatMap(\.childs).first { !$0.isHeader })
+            XCTAssertFalse(item.title.string.contains("Private"))
+            XCTAssertNil(item.avatarUrl)
+            XCTAssertEqual(item.message?.string,
+                           L10n.text("notifications__mention__not_loaded", fallback: "Message not loaded yet"))
+        }
+        for url in ["file:///tmp/image", "http://example.test/a", "https://username:secret@example.test/a"] {
+            XCTAssertNil(MentionNotificationPreview.safeAvatar(url))
+        }
+    }
+
+    func testMentionCardResizesInBothThemesAndProvidesAnAccessibleExpansionAction() throws {
+        let card = MentionNotificationCard(group: "room@example.test", participantID: "a", avatar: nil,
+            title: "Ana mentioned you", body: "1\n2\n3\n4\n5", runs: [])
+        func pointSize(_ size: UIContentSizeCategory, _ style: UIUserInterfaceStyle) throws -> CGFloat {
+            let traits = UITraitCollection(traitsFrom: [UITraitCollection(preferredContentSizeCategory: size),
+                                                       UITraitCollection(userInterfaceStyle: style)])
+            let text = card.formattedBody(for: traits)
+            let color = try XCTUnwrap(text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            XCTAssertEqual(color.resolvedColor(with: traits), UIColor.secondaryLabel.resolvedColor(with: traits))
+            let font = try XCTUnwrap(text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+            return font.pointSize
+        }
+        XCTAssertGreaterThan(try pointSize(.accessibilityExtraLarge, .dark), try pointSize(.large, .light))
+        for width: CGFloat in [360, 768] {
+            let cell = NotificationsListViewController.NotificationItemCell(style: .default, reuseIdentifier: nil)
+            cell.frame = CGRect(x: 0, y: 0, width: width, height: 350)
+            cell.configure(jid: "room@example.test", owner: "owner@example.test", avatarUrl: nil,
+                           icon: "at", title: card.formattedTitle(), message: card.formattedBody(),
+                           date: Date(), isRead: false, mentionCard: card)
+            cell.layoutIfNeeded()
+            XCTAssertFalse(cell.mentionExpansionButton.isHidden)
+            XCTAssertEqual(cell.accessibilityCustomActions?.count, 1)
+            cell.prepareForReuse()
+            XCTAssertNil(cell.accessibilityCustomActions)
+        }
+    }
+
+    func testMentionCardExpansionIsIndependentOfReadingRoutingAndCellReuse() throws {
+        let owner = "viewer@example.test"
+        let group = "room@example.test"
+        let realm = try WRealm.safe()
+        addEnabledAccount(owner: owner)
+        for i in [1, 2] {
+            addNotification(owner: owner, uniqueId: "\(i)", category: .mention, isRead: false,
+                            text: String(repeating: "line\n", count: 10), jid: group, associatedJid: group)
+        }
+        try realm.write {
+            for item in realm.objects(NotificationStorageItem.self) {
+                item.sourceChatJid = group
+                item.sourceArchivedId = item.uniqueId
+            }
+        }
+        let controller = NotificationsListViewController()
+        controller.datasource = controller.buildDatasourceSnapshot(filter: .all, filterAccount: owner).datasource
+        let section = try XCTUnwrap(controller.datasource.firstIndex { $0.key == "notifications" })
+        func cell(_ row: Int) throws -> NotificationsListViewController.NotificationItemCell {
+            let path = IndexPath(row: row, section: section)
+            let cell = try XCTUnwrap(controller.tableView(controller.tableView, cellForRowAt: path)
+                as? NotificationsListViewController.NotificationItemCell)
+            cell.frame = CGRect(x: 0, y: 0, width: 360, height: 240)
+            cell.setNeedsLayout()
+            cell.layoutIfNeeded()
+            return cell
+        }
+        let first = try cell(0)
+        XCTAssertEqual(first.messageLabel.numberOfLines, 4)
+        XCTAssertFalse(first.mentionExpansionButton.isHidden)
+        XCTAssertTrue(first.messageLabel.adjustsFontForContentSizeCategory)
+        first.mentionExpansionButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(try cell(0).messageLabel.numberOfLines, 0)
+        XCTAssertEqual(try cell(1).messageLabel.numberOfLines, 4)
+        XCTAssertEqual(realm.objects(NotificationStorageItem.self).filter("isRead == false").count, 2)
+        XCTAssertTrue(controller.claimedMentionOpenNotificationPrimariesForTests.isEmpty)
+        let expanded = try cell(0)
+        expanded.mentionExpansionButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(try cell(0).messageLabel.numberOfLines, 4)
+        expanded.prepareForReuse()
+        XCTAssertTrue(expanded.mentionExpansionButton.isHidden)
+        XCTAssertNil(expanded.messageLabel.attributedText)
+    }
+
     func testFilteredReadAllConsumesOnlySelectedAccountMentions() throws {
         let owner = "mentions-\(UUID().uuidString)@example.test"
         let second = "other-\(UUID().uuidString)@example.test"
@@ -779,7 +957,12 @@ final class NotificationsListAppearanceTests: XCTestCase {
             controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier),
             originalIdentifiers
         )
-        XCTAssertTrue(originalIdentifiers?.contains("notifications_filter_menu_button") == true)
+        // On iPad the split sidebar already provides the categories. The
+        // account filter menu appears only when there are multiple accounts.
+        XCTAssertEqual(
+            originalIdentifiers?.contains("notifications_filter_menu_button"),
+            UIDevice.current.userInterfaceIdiom != .pad
+        )
         XCTAssertTrue(originalIdentifiers?.contains("notifications_mark_all_read_button") == true)
         XCTAssertTrue(controller.isNotificationsCompactBottomBarHidden)
     }

@@ -15196,6 +15196,7 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.category, .mention)
         XCTAssertEqual(rows.first?.message?.string, "@you")
+        XCTAssertTrue(rows.first?.title.string.contains("Careful Sea Slug 23") == true)
     }
 
     func testMentionOpenRequestUsesOriginalMessageAnchorMetadataInsteadOfOuterNotificationIdentity() throws {
@@ -16889,7 +16890,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             archivedId: "100",
             groupchatJid: groupchatJid,
             date: Date(timeIntervalSince1970: 10),
-            isDeleted: true
+            isDeleted: false
         )
         let nextMessage = makeMessage(
             primary: "rapid-next-message",
@@ -16933,6 +16934,11 @@ final class MentionOpenRoutingTests: XCTestCase {
             primary: deletedNotification.primary,
             in: controller
         )
+        // The user taps an already rendered row while a newer snapshot is pending.
+        try realm.write { deletedMessage.markDeleted() }
+        let fresh = controller.buildDatasourceSnapshot(filter: .all, filterAccount: owner)
+        XCTAssertFalse(fresh.datasource.flatMap(\.childs).contains { $0.primary == deletedNotification.primary })
+        XCTAssertTrue(fresh.datasource.flatMap(\.childs).contains { $0.primary == nextNotification.primary })
         var attempts: [NotificationsMentionOpenAttemptDiagnostics] = []
         var duplicateDrops: [String] = []
         var realmEntries: [NotificationsMentionOpenRealmEntryDiagnostics] = []
@@ -17275,7 +17281,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             archivedId: "500",
             groupchatJid: groupchatJid,
             date: Date(timeIntervalSince1970: 50),
-            isDeleted: true
+            isDeleted: false
         )
         let deletedNotification = makeNotification(
             primary: "terminal-rapid-notification",
@@ -17326,6 +17332,7 @@ final class MentionOpenRoutingTests: XCTestCase {
             primary: deletedNotification.primary,
             in: controller
         )
+        try realm.write { deletedMessage.markDeleted() }
         var attempts: [NotificationsMentionOpenAttemptDiagnostics] = []
         var duplicateDrops: [String] = []
         controller.mentionOpenAttemptObserverForTests = {

@@ -8,7 +8,44 @@
 
 import Foundation
 import UIKit
+import Kingfisher
 import MaterialComponents.MDCPalettes
+
+/// Value-only projection. Neither a live Realm object nor a link to concealed
+/// text is handed to the reusable view.
+struct MentionNotificationCard: Equatable {
+    let group: String?
+    let participantID: String?
+    let avatar: String?
+    let title: String
+    let body: String
+    let runs: [MentionNotificationPreview.Run]
+
+    func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
+        NSAttributedString(string: title, attributes: [
+            .font: UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits),
+            .foregroundColor: UIColor.label
+        ])
+    }
+
+    func formattedBody(for traits: UITraitCollection? = nil) -> NSAttributedString {
+        ChatAttributedBodyFormatter.format(
+            body: body,
+            references: runs.map { run in
+                run.mention
+                    ? .mention(begin: run.begin, end: run.end, destination: nil, color: .systemBlue)
+                    : .markup(begin: run.begin, end: run.end, styles: run.styles,
+                              structure: run.quote ? ["quote": "1"] : [:])
+            },
+            attributes: [
+                .font: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits),
+                .foregroundColor: UIColor.secondaryLabel
+            ],
+            detectsPlainURLs: false,
+            spoilerMode: .preview
+        )
+    }
+}
 
 extension NotificationsListViewController {
     class NotificationItemCell: UITableViewCell {
@@ -75,6 +112,12 @@ extension NotificationsListViewController {
             return label
         }()
 
+        let mentionExpansionButton = UIButton(type: .system)
+        private var mentionCard: MentionNotificationCard?
+        private var isExpanded = false
+        private var didToggle: ((Bool) -> Void)?
+        private var measuredWidth: CGFloat = 0
+
         let dimmedView: UIView = {
             let view = UIView()
             view.backgroundColor = MDCPalette.grey.tint50
@@ -86,27 +129,43 @@ extension NotificationsListViewController {
 
         private var avatarRequestKey: String?
         private var appliedAvatarRequestKey: String?
-        private var defaultAvatarImage: UIImage?
+        private var mentionAvatarLoad: AvatarHTTPImageLoad?
 
         private func makeAvatarRequestKey(owner: String, jid: String, avatarUrl: String?, size: CGFloat) -> String {
             [owner, jid, avatarUrl ?? "", String(Int(size))].joined(separator: "|")
         }
 
-        public func configure(jid: String, owner: String, avatarUrl: String?, icon: String, title: NSAttributedString, message: NSAttributedString?, date: Date, isRead: Bool) {
-            titleLabel.attributedText = title
-            messageLabel.attributedText = message
+        func configure(jid: String, owner: String, avatarUrl: String?, icon: String, title: NSAttributedString,
+                       message: NSAttributedString?, date: Date, isRead: Bool,
+                       mentionCard: MentionNotificationCard? = nil, isExpanded: Bool = false,
+                       didToggle: ((Bool) -> Void)? = nil) {
+            self.mentionCard = mentionCard
+            self.isExpanded = isExpanded
+            self.didToggle = mentionCard == nil ? nil : didToggle
+            measuredWidth = 0
+            let largeText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+            titleStack.axis = largeText ? .vertical : .horizontal
+            titleStack.alignment = largeText ? .leading : .firstBaseline
+            titleLabel.attributedText = mentionCard?.formattedTitle(for: traitCollection) ?? title
+            messageLabel.attributedText = mentionCard?.formattedBody(for: traitCollection) ?? message
             messageLabel.isHidden = message == nil
             dateLabel.text = Self.dateFormatter.string(from: date)
+            applyExpansion()
+            updateExpansionVisibility(width: contentView.bounds.width - 100)
 
-            dimmedView.backgroundColor = AccountColorManager.shared.palette(for: owner).tint50
+            let palette = AccountColorManager.shared.palette(for: owner)
+            dimmedView.backgroundColor = palette.tint50 | palette.tint900
             updateReadState(isRead, animated: false)
             badgeIndicator.setCustomStatus(color: AccountColorManager.shared.palette(for: owner).tint700, iconName: icon)
             badgeIndicator.layer.cornerRadius = Self.badgeSize / 2
             badgeIndicator.layer.masksToBounds = true
 
-            let requestKey = makeAvatarRequestKey(owner: owner, jid: jid, avatarUrl: avatarUrl, size: 56)
-            let defaultAvatar = UIImageView.getDefaultAvatar(for: jid, owner: owner, size: 56)
-            defaultAvatarImage = defaultAvatar
+            let participant = mentionCard?.participantID
+            let requestKey = makeAvatarRequestKey(owner: owner, jid: mentionCard?.group ?? jid, avatarUrl: avatarUrl, size: 56)
+                + "|" + (participant ?? "")
+            let defaultAvatar = UIImageView.getDefaultAvatar(for: participant ?? jid, owner: owner, size: 56)
+            mentionAvatarLoad?.cancel()
+            mentionAvatarLoad = nil
 
             if appliedAvatarRequestKey == requestKey, let currentImage = avatarView.image {
                 avatarRequestKey = requestKey
@@ -114,14 +173,88 @@ extension NotificationsListViewController {
             } else {
                 avatarRequestKey = requestKey
                 avatarView.image = defaultAvatar
-                DefaultAvatarManager.shared.getAvatar(url: avatarUrl, jid: jid, owner: owner, size: 56) { [weak self] image in
-                    guard let self, self.avatarRequestKey == requestKey else {
-                        return
-                    }
+                let applyImage: (UIImage?) -> Void = { [weak self] image in
+                    guard let self, self.avatarRequestKey == requestKey, let image else { return }
                     self.appliedAvatarRequestKey = requestKey
-                    self.avatarView.image = image ?? self.defaultAvatarImage ?? defaultAvatar
+                    self.avatarView.image = image
+                }
+                if mentionCard?.group != nil {
+                    if participant != nil, let value = MentionNotificationPreview.safeAvatar(avatarUrl),
+                       let url = URL(string: value) {
+                        // Keep a forwarded avatar out of roster and push caches.
+                        // AvatarHTTPImageLoad routes cache misses through Privacy Proxy.
+                        mentionAvatarLoad = AvatarHTTPImageLoad(
+                            url: url, cacheKey: "mention-avatar:" + requestKey, owner: owner,
+                            options: [
+                                .processor(DownsamplingImageProcessor(size: CGSize(width: 56, height: 56))),
+                                .scaleFactor(UIScreen.main.scale), .onlyLoadFirstFrame, .cacheMemoryOnly
+                            ], completion: applyImage
+                        )
+                    }
+                } else {
+                    DefaultAvatarManager.shared.getAvatar(url: avatarUrl, jid: jid, owner: owner,
+                                                          size: 56, callback: applyImage)
                 }
             }
+        }
+
+        private func applyExpansion() {
+            messageLabel.numberOfLines = mentionCard != nil && !isExpanded ? 4 : 0
+            mentionExpansionButton.isHidden = mentionCard == nil
+            accessibilityCustomActions = nil
+            guard mentionCard != nil else { return }
+            let text = isExpanded
+                ? L10n.text("notifications__mention__collapse", fallback: "Show less")
+                : L10n.text("notifications__mention__expand", fallback: "Show more")
+            mentionExpansionButton.setTitle(text, for: .normal)
+            accessibilityCustomActions = [UIAccessibilityCustomAction(name: text) { [weak self] _ in
+                guard let self, !self.mentionExpansionButton.isHidden else { return false }
+                self.toggleMentionExpansion()
+                return true
+            }]
+        }
+
+        private func updateExpansionVisibility(width: CGFloat) {
+            guard mentionCard != nil, width > 0, width != measuredWidth,
+                  let text = messageLabel.attributedText else { return }
+            measuredWidth = width
+            // Count actual typeset lines, including mixed font runs, instead
+            // of estimating from a fixed character count or one font height.
+            let storage = NSTextStorage(attributedString: text)
+            let layout = NSLayoutManager()
+            let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            container.maximumNumberOfLines = 4
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+            let visible = layout.glyphRange(for: container)
+            let overflows = NSMaxRange(visible) < layout.numberOfGlyphs
+            if overflows && mentionExpansionButton.isHidden { applyExpansion() }
+            if !overflows {
+                mentionExpansionButton.isHidden = true
+                accessibilityCustomActions = nil
+            }
+        }
+
+        override func systemLayoutSizeFitting(_ targetSize: CGSize,
+                                             withHorizontalFittingPriority horizontalFittingPriority: UILayoutPriority,
+                                             verticalFittingPriority: UILayoutPriority) -> CGSize {
+            let margins = contentView.directionalLayoutMargins
+            updateExpansionVisibility(width: targetSize.width - margins.leading - margins.trailing - 56 - 12)
+            return super.systemLayoutSizeFitting(targetSize, withHorizontalFittingPriority: horizontalFittingPriority,
+                                                 verticalFittingPriority: verticalFittingPriority)
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            updateExpansionVisibility(width: messageLabel.bounds.width)
+        }
+
+        @objc private func toggleMentionExpansion() {
+            guard mentionCard != nil, !mentionExpansionButton.isHidden else { return }
+            isExpanded.toggle()
+            applyExpansion()
+            didToggle?(isExpanded)
         }
 
         internal final func setMask() {
@@ -138,7 +271,16 @@ extension NotificationsListViewController {
             super.prepareForReuse()
             avatarRequestKey = nil
             appliedAvatarRequestKey = nil
-            defaultAvatarImage = nil
+            mentionAvatarLoad?.cancel()
+            mentionAvatarLoad = nil
+            accessibilityCustomActions = nil
+            mentionCard = nil
+            didToggle = nil
+            isExpanded = false
+            measuredWidth = 0
+            mentionExpansionButton.isHidden = true
+            mentionExpansionButton.setTitle(nil, for: .normal)
+            messageLabel.numberOfLines = 0
             titleLabel.attributedText = nil
             messageLabel.attributedText = nil
             messageLabel.isHidden = false
@@ -195,6 +337,21 @@ extension NotificationsListViewController {
             titleStack.addArrangedSubview(dateLabel)
             textStack.addArrangedSubview(titleStack)
             textStack.addArrangedSubview(messageLabel)
+            for label in [titleLabel, messageLabel, dateLabel] {
+                label.adjustsFontForContentSizeCategory = true
+            }
+            dateLabel.font = .preferredFont(forTextStyle: .caption1)
+            mentionExpansionButton.accessibilityIdentifier = "notifications.mention.expand"
+            mentionExpansionButton.contentHorizontalAlignment = .leading
+            mentionExpansionButton.titleLabel?.font = .preferredFont(forTextStyle: .callout)
+            mentionExpansionButton.titleLabel?.adjustsFontForContentSizeCategory = true
+            mentionExpansionButton.titleLabel?.numberOfLines = 0
+            mentionExpansionButton.addTarget(self, action: #selector(toggleMentionExpansion), for: .touchUpInside)
+            mentionExpansionButton.isHidden = true
+            textStack.addArrangedSubview(mentionExpansionButton)
+            let tapHeight = mentionExpansionButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            tapHeight.priority = .defaultHigh
+            tapHeight.isActive = true
 
             separatorInset = UIEdgeInsets(top: 0, bottom: 0, left: 92, right: 16)
 

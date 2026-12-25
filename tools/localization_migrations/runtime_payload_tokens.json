@@ -2,6 +2,12 @@
   "migrations": [],
   "exclusions": [
     {
+      "path": "xabber/xmpp/messages/messages_manager/MessageManager+CommonReceiver.swift",
+      "sink": "persistMessage",
+      "value": "sentCarbon",
+      "reason": "Internal ingress discriminator for a sent XMPP carbon during message persistence."
+    },
+    {
       "path": "xabber-push-extension/NotificationService.swift",
       "sink": "body",
       "value": "body",

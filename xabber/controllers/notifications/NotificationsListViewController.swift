@@ -51,15 +51,12 @@ struct NotificationsListCoordinator {
             unreadOnly: unreadOnly
         ).toArray()
         let rosterMap = NotificationsSupport.rosterMap(in: realm, for: allNotifications)
-        let notifications = allNotifications.filter {
-            NotificationsSupport.notification($0, rosterMap: rosterMap, matchesSearchQuery: searchQuery)
-        }
         let hasSearchQuery = NotificationsSupport.hasSearchQuery(searchQuery)
         var sections: [NotificationsListViewController.Datasource] = []
         if !hasSearchQuery, let header = headerBuilder(filter) {
             sections.append(header)
         }
-        sections.append(contentsOf: listMapper(notifications, rosterMap))
+        sections.append(contentsOf: listMapper(allNotifications, rosterMap))
 
         let counters = NotificationsSupport.unreadCounters(in: realm, owners: owners)
         let visibleCounters = NotificationsSupport.visibleCounters(in: realm, owners: owners)
@@ -499,7 +496,8 @@ enum NotificationsSupport {
     static func notification(
         _ item: NotificationStorageItem,
         rosterMap: [String: RosterStorageItem],
-        matchesSearchQuery query: String?
+        matchesSearchQuery query: String?,
+        mentionCard: MentionNotificationCard? = nil
     ) -> Bool {
         let normalizedQuery = normalizedSearchQuery(query)
         guard normalizedQuery.isNotEmpty else {
@@ -519,8 +517,8 @@ enum NotificationsSupport {
         }
 
         let values: [String?] = [
-            titleText(for: item, rosterMap: rosterMap),
-            messageText(for: item),
+            mentionCard?.title ?? titleText(for: item, rosterMap: rosterMap),
+            mentionCard?.body ?? messageText(for: item),
             item.jid,
             displayJid(for: item),
             item.owner,
@@ -539,7 +537,7 @@ enum NotificationsSupport {
 
     static func rosterMap(in realm: Realm, for items: [NotificationStorageItem]) -> [String: RosterStorageItem] {
         let owners = Array(Set(items.map(\.owner)))
-        let jids = Array(Set(items.compactMap { $0.originalSenderJid ?? $0.associatedJid ?? $0.jid }))
+        let jids = Array(Set(items.map { $0.sourceChatJid ?? $0.originalSenderJid ?? $0.associatedJid ?? $0.jid }))
 
         guard owners.isNotEmpty, jids.isNotEmpty else {
             return [:]
@@ -623,6 +621,104 @@ enum NotificationsSupport {
 
 }
 
+private extension MentionNotificationCard {
+    struct Scope: Hashable {
+        let owner: String
+        let group: String
+    }
+
+    /// Fetch originals and group members in batches on the datasource queue.
+    /// A stanza ID never falls through to a weaker, potentially reused origin ID.
+    static func resolve(_ items: [NotificationStorageItem], in realm: Realm,
+                        rosterMap: [String: RosterStorageItem]) -> [String: Self] {
+        let scoped = Dictionary(grouping: items.filter(\.isMentionNotification)) {
+            Scope(owner: $0.owner, group: $0.sourceChatJid ?? "")
+        }
+        var cards: [String: Self] = [:]
+        for (scope, rows) in scoped {
+            let owner = scope.owner
+            let group = scope.group
+            let stanzaIDs = rows.compactMap(\.sourceArchivedId).filter(\.isNotEmpty)
+            let originIDs = rows.compactMap(\.sourceMessageId).filter(\.isNotEmpty)
+            let messages = realm.objects(MessageStorageItem.self).filter(
+                "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND (archivedId IN %@ OR messageId IN %@)",
+                owner, group, ClientSynchronizationManager.ConversationType.group.rawValue, stanzaIDs, originIDs
+            )
+            let byStanza = Dictionary(grouping: messages, by: \.archivedId)
+            let byOrigin = Dictionary(grouping: messages, by: \.messageId)
+            let memberIDs = rows.compactMap(\.sourceSenderId) + messages.compactMap(\.groupchatAuthorId)
+            let members = Dictionary(grouping: realm.objects(GroupMemberStorageItem.self).filter(
+                "owner == %@ AND groupJID == %@ AND memberID IN %@", owner, group, memberIDs
+            ), by: \.memberID)
+            let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self,
+                forPrimaryKey: GroupStorageKey.groupPrimary(owner: owner, groupJID: group))
+            let roster = rosterMap[NotificationsSupport.rosterKey(owner: owner, jid: group)]
+            let groupName = MentionNotificationPreview.safeFallback(snapshot?.name)
+                ?? MentionNotificationPreview.safeFallback(roster?.displayName)
+                ?? (group.isEmpty ? L10n.text("notifications__mention__unknown_group", fallback: "Unknown group") : group)
+
+            for item in rows {
+                let metadata = item.metadata
+                guard (item.sourceConversationType ?? .group) == .group,
+                      group.isEmpty || item.associatedJid == nil || item.associatedJid == group,
+                      item.mentionLinkStatus != .missing, item.mentionLinkStatus != .invalidated,
+                      (metadata?["mentionExpiresAt"] as? Double ?? .infinity) > Date().timeIntervalSince1970 else { continue }
+                let matches: [MessageStorageItem]
+                if let id = item.sourceArchivedId, !id.isEmpty {
+                    matches = byStanza[id] ?? []
+                } else if let id = item.sourceMessageId, !id.isEmpty {
+                    matches = byOrigin[id] ?? []
+                } else {
+                    matches = []
+                }
+                let preview: MentionNotificationPreview?
+                if let message = matches.first {
+                    guard matches.count == 1, !MentionNotificationPreview.unavailable(message) else { continue }
+                    if let sender = item.sourceSenderId, let actual = message.groupchatAuthorId, sender != actual { continue }
+                    preview = .local(message)
+                } else if metadata?["mentionLocalSource"] == nil {
+                    preview = .stored(in: item)
+                } else {
+                    preview = nil
+                }
+                let memberID = preview?.authorID ?? item.sourceSenderId
+                let member = memberID.flatMap { members[$0]?.first }
+                let author = MentionNotificationPreview.safeFallback(preview?.author)
+                    ?? MentionNotificationPreview.safeFallback(member?.nickname)
+                    ?? L10n.text("notifications__mention__unknown_author", fallback: "Unknown author")
+                let legacy = group.isEmpty && item.originalSenderJid?.isNotEmpty == true
+                let title = legacy
+                    ? NotificationsSupport.titleText(for: item, rosterMap: rosterMap)
+                    : L10n.format("notifications__mention__title_format", fallback: "%1$@ mentioned you in %2$@",
+                                  arguments: [author, groupName])
+                var parts: [String] = []
+                if let preview {
+                    if preview.body.isNotEmpty { parts.append(preview.body) }
+                    if let attachments = LastChatAttachmentPreviewFormatter.text(for: preview.attachments) {
+                        parts.append(attachments)
+                    }
+                    if preview.hasForward { parts.append(L10n.text("chat_message_forwarded_message", fallback: "Forwarded message")) }
+                    if preview.hasContact { parts.append(L10n.text("chat_attachment_source_contact", fallback: "Contact")) }
+                    if preview.hasLocation { parts.append(MessageStorageItem.locationDisplayText) }
+                    if preview.hasSticker { parts.append(L10n.text("chat_message_sticker", fallback: "Sticker")) }
+                } else if metadata?["mentionPreview"] == nil, metadata?["mentionLocalSource"] == nil,
+                          let fallback = MentionNotificationPreview.safeFallback(item.text ?? item.fallbackText) {
+                    parts.append(fallback)
+                }
+                if parts.isEmpty {
+                    parts.append(L10n.text("notifications__mention__not_loaded", fallback: "Message not loaded yet"))
+                }
+                cards[item.primary] = Self(
+                    group: group.isEmpty ? nil : group, participantID: memberID,
+                    avatar: preview?.avatar ?? MentionNotificationPreview.safeAvatar(member?.avatarURL),
+                    title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? []
+                )
+            }
+        }
+        return cards
+    }
+}
+
 class NotificationsListViewController: SimpleBaseViewController {
 
     internal static func mentionOpenRequest(for notification: NotificationStorageItem) -> ChatOpenMessageRequest? {
@@ -700,6 +796,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         var badgeIcon: String
         var isRead: Bool
         var isHeader: Bool
+        var mentionCard: MentionNotificationCard?
         
         init(primary: String, category: XMPPNotificationsManager.Category, owner: String, jid: String, title: NSAttributedString, message: NSAttributedString? = nil, key: String? = nil, date: Date, avatarUrl: String? = nil, badgeIcon: String, isRead: Bool, isHeader: Bool) {
             self.primary = primary
@@ -718,6 +815,7 @@ class NotificationsListViewController: SimpleBaseViewController {
     }
     
     var datasource: [Datasource] = []
+    private var expandedMentionPrimaries = Set<String>()
     
     override func setupSubviews() {
         super.setupSubviews()
@@ -1337,19 +1435,20 @@ class NotificationsListViewController: SimpleBaseViewController {
         }
     }
 
-    private func notificationItemToDatasourceChild(_ item: NotificationStorageItem, rosterMap: [String: RosterStorageItem]) -> DatasourceChild? {
+    private func notificationItemToDatasourceChild(_ item: NotificationStorageItem, rosterMap: [String: RosterStorageItem],
+                                                   card: MentionNotificationCard?) -> DatasourceChild? {
         guard item.category != .contact else {
             return nil
         }
 
-        let title = NSAttributedString(
+        let title = card?.formattedTitle() ?? NSAttributedString(
             string: NotificationsSupport.titleText(for: item, rosterMap: rosterMap),
             attributes: [
                 .font: UIFont.systemFont(ofSize: 16, weight: .semibold),
                 .foregroundColor: UIColor.label
             ]
         )
-        let message = NotificationsSupport.messageText(for: item).map {
+        let message = card?.formattedBody() ?? NotificationsSupport.messageText(for: item).map {
             NSAttributedString(
                 string: $0,
                 attributes: [
@@ -1359,7 +1458,7 @@ class NotificationsListViewController: SimpleBaseViewController {
             )
         }
 
-        return DatasourceChild(
+        let child = DatasourceChild(
             primary: item.primary,
             category: item.category,
             owner: item.owner,
@@ -1368,20 +1467,28 @@ class NotificationsListViewController: SimpleBaseViewController {
             message: message,
             key: item.jid,
             date: item.date,
-            avatarUrl: NotificationsSupport.avatarUrl(for: item, rosterMap: rosterMap),
+            avatarUrl: card?.group == nil ? NotificationsSupport.avatarUrl(for: item, rosterMap: rosterMap) : card?.avatar,
             badgeIcon: NotificationsSupport.badgeIcon(for: item.category),
             isRead: item.isRead,
             isHeader: false
         )
+        child.mentionCard = card
+        return child
     }
 
-    private func mapResultByDate(_ items: [NotificationStorageItem], rosterMap: [String: RosterStorageItem]) -> [Datasource] {
+    private func mapResultByDate(_ items: [NotificationStorageItem], rosterMap: [String: RosterStorageItem],
+                                 in realm: Realm, searchQuery: String?) -> [Datasource] {
         var currentDate: String? = nil
         var out: [Datasource] = []
+        let cards = MentionNotificationCard.resolve(items, in: realm, rosterMap: rosterMap)
 
         items.forEach { item in
+            let card = cards[item.primary]
+            guard !item.isMentionNotification || card != nil,
+                  NotificationsSupport.notification(item, rosterMap: rosterMap,
+                    matchesSearchQuery: searchQuery, mentionCard: card) else { return }
             let newDate = NotificationsSupport.sectionTitle(for: item.date)
-            guard let child = notificationItemToDatasourceChild(item, rosterMap: rosterMap) else {
+            guard let child = notificationItemToDatasourceChild(item, rosterMap: rosterMap, card: card) else {
                 return
             }
 
@@ -1419,7 +1526,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 unreadOnly: unreadOnly,
                 searchQuery: searchQuery,
                 headerBuilder: self.headerSection(for:),
-                listMapper: self.mapResultByDate(_:rosterMap:)
+                listMapper: { self.mapResultByDate($0, rosterMap: $1, in: realm, searchQuery: searchQuery) }
             ).listDatasource
             return DatasourceSnapshot(datasource: datasource, hasResolvedSnapshot: filterAccount != nil || owners.isNotEmpty)
         } catch {
@@ -1435,6 +1542,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         old.jid != new.jid ||
         old.title.string != new.title.string ||
         old.message?.string != new.message?.string ||
+        old.mentionCard != new.mentionCard ||
         old.key != new.key ||
         old.date != new.date ||
         old.avatarUrl != new.avatarUrl ||
@@ -1508,6 +1616,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 let previousDatasource = self.datasource
                 let isCompatible = self.compatibleSectionShape(old: previousDatasource, new: snapshot.datasource)
                 self.datasource = snapshot.datasource
+                self.expandedMentionPrimaries.formIntersection(snapshot.datasource.flatMap { $0.childs.map(\.primary) })
                 self.reconcileMentionOpenClaimsAfterApplying(
                     snapshot.datasource
                 )
@@ -1656,6 +1765,9 @@ class NotificationsListViewController: SimpleBaseViewController {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
 
+        if isViewLoaded, previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            tableView.reloadData()
+        }
         guard previousTraitCollection?.horizontalSizeClass != effectiveHorizontalSizeClass else {
             return
         }
@@ -1890,7 +2002,16 @@ extension NotificationsListViewController: UITableViewDataSource {
                     title: item.title,
                     message: item.message,
                     date: item.date,
-                    isRead: item.isRead
+                    isRead: item.isRead,
+                    mentionCard: item.mentionCard,
+                    isExpanded: expandedMentionPrimaries.contains(item.primary),
+                    didToggle: { [weak self, weak cell, primary = item.primary] expanded in
+                        guard let self else { return }
+                        if expanded { self.expandedMentionPrimaries.insert(primary) }
+                        else { self.expandedMentionPrimaries.remove(primary) }
+                        guard let cell, self.tableView.indexPath(for: cell) != nil else { return }
+                        self.tableView.performBatchUpdates(nil)
+                    }
                 )
                 
 //                let view = UIView()
