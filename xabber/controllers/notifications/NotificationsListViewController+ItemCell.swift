@@ -120,6 +120,7 @@ extension NotificationsListViewController {
         private var didToggle: ((Bool) -> Void)?
         private var measuredWidth: CGFloat = 0
         private let mediaStrip = MentionMediaStrip()
+        private let forwardStack = MentionForwardStack()
         private var details: MentionCardDetails?
         private var observation: NotificationToken?
         private var expiry: DispatchWorkItem?
@@ -133,6 +134,7 @@ extension NotificationsListViewController {
             expiry = nil
             details = nil
             mediaStrip.show([], expanded: false)
+            forwardStack.show([], expanded: false) { false }
         }
 
         func observeMentionDetails(resize: @escaping (Bool) -> Void) {
@@ -142,7 +144,7 @@ extension NotificationsListViewController {
             observation = MentionCardDetails.observe(source) { [weak self] value, changed in
                 guard let self, self.observationID == id else { return }
                 self.expiry?.cancel()
-                let hadMedia = self.details?.media.isEmpty == false
+                let hadMedia = !self.mediaStrip.isHidden || !self.forwardStack.isHidden
                 self.details = value?.valid(for: source) == true ? value : nil
                 self.updateDetails()
                 if let expires = self.details?.expires, expires.isFinite {
@@ -155,16 +157,18 @@ extension NotificationsListViewController {
                     self.expiry = expire
                     DispatchQueue.main.asyncAfter(deadline: .now() + max(0, expires - Date().timeIntervalSince1970), execute: expire)
                 }
-                if changed || hadMedia || self.details?.media.isEmpty == false { resize(changed) }
+                if changed || hadMedia || !self.mediaStrip.isHidden || !self.forwardStack.isHidden { resize(changed) }
             }
         }
 
         private func updateDetails() {
             let items = details?.media ?? []
-            mediaStrip.show(items, expanded: isExpanded) { [weak self] in
+            let valid: () -> Bool = { [weak self] in
                 guard let self, let source = self.mentionCard?.source else { return false }
                 return self.details?.valid(for: source) == true
             }
+            mediaStrip.show(items, expanded: isExpanded, valid: valid)
+            forwardStack.show(details?.forwards ?? [], expanded: isExpanded, valid: valid)
             measuredWidth = 0
             updateExpansionVisibility(width: messageLabel.bounds.width)
         }
@@ -280,7 +284,7 @@ extension NotificationsListViewController {
             layout.addTextContainer(container)
             storage.addLayoutManager(layout)
             let visible = layout.glyphRange(for: container)
-            let overflows = NSMaxRange(visible) < layout.numberOfGlyphs || (details?.media.count ?? 0) > 3
+            let overflows = NSMaxRange(visible) < layout.numberOfGlyphs || (details?.media.count ?? 0) > 3 || !forwardStack.isHidden
             if overflows && mentionExpansionButton.isHidden { applyExpansion() }
             if !overflows {
                 mentionExpansionButton.isHidden = true
@@ -393,6 +397,8 @@ extension NotificationsListViewController {
             textStack.addArrangedSubview(messageLabel)
             mediaStrip.isHidden = true
             textStack.addArrangedSubview(mediaStrip)
+            forwardStack.isHidden = true
+            textStack.addArrangedSubview(forwardStack)
             for label in [titleLabel, messageLabel, dateLabel] {
                 label.adjustsFontForContentSizeCategory = true
             }

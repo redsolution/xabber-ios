@@ -61,9 +61,13 @@ struct MentionCardMedia: Equatable {
 
     static func items(in message: MessageStorageItem) -> [Self] {
         guard !MentionNotificationPreview.unavailable(message) else { return [] }
-        return message.references.compactMap { ref in
+        return items(message.references.toArray(), owner: message.owner, message: message.primary)
+    }
+
+    static func items(_ refs: [MessageReferenceStorageItem], owner: String, message: String) -> [Self] {
+        return refs.compactMap { ref in
             guard ref.kind == .media, !ref.isLocallyHiddenByReport, !ref.isSensitive,
-                  ref.owner.isEmpty || ref.owner == message.owner else { return nil }
+                  ref.owner.isEmpty || ref.owner == owner else { return nil }
             let kind = LastChatAttachmentPreviewFormatter.kind(referenceKindRaw: ref.kind.rawValue,
                 mimeType: ref.mimeType, mediaType: ref.metadata?["media-type"] as? String)
             guard kind == .photo || kind == .video else { return nil }
@@ -83,7 +87,7 @@ struct MentionCardMedia: Equatable {
                 guard ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false,
                       url.user == nil, url.password == nil else { return nil }
             }
-            return Self(owner: message.owner, message: message.primary, reference: ref.primary,
+            return Self(owner: owner, message: message, reference: ref.primary,
                         url: url, video: kind == .video)
         }
     }
@@ -167,6 +171,7 @@ struct MentionCardDetails {
     let editDate: Date?
     let expires: Double
     let media: [MentionCardMedia]
+    let forwards: [MentionForwardBlock]
 
     init(message: MessageStorageItem, source: MentionCardSource) {
         primary = message.primary
@@ -174,6 +179,7 @@ struct MentionCardDetails {
         let ttl = message.effectiveAutoDeleteExpiresAt
         expires = min(source.expires ?? .infinity, ttl > 0 ? ttl : .infinity)
         media = MentionCardMedia.items(in: message)
+        forwards = MentionForwardBlock.blocks(in: message)
     }
 
     private static let queue = DispatchQueue(label: "xabber.mentions.visible", qos: .userInitiated)
