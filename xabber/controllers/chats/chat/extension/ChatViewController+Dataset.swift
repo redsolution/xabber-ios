@@ -8271,7 +8271,7 @@ extension ChatViewController {
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionRebuildObserverForTests?()
 #endif
-        guard self.conversationType == .group,
+        guard self.canReadGroupMentions,
               let timelineSession = self.timelineSession else {
             self.unreadMentionItems = []
             self.lastAppliedUnreadMentionPresentationMetadata = nil
@@ -8321,7 +8321,7 @@ extension ChatViewController {
     internal func installUnreadMentionPresentationMetadataIfNeeded(
         _ metadata: ChatTimelineUnreadMetadata
     ) -> ChatUnreadMentionPresentationMetadata? {
-        guard self.conversationType == .group else { return nil }
+        guard self.canReadGroupMentions else { return nil }
         let decision =
             ChatUnreadMentionPresentationReconciliationPolicy.decision(
                 lastApplied:
@@ -8396,7 +8396,7 @@ extension ChatViewController {
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionNavigatorRefreshObserverForTests?()
 #endif
-        guard !self.showSkeletonObserver.value else {
+        guard self.canReadGroupMentions, !self.showSkeletonObserver.value else {
             self.unreadMentionsState = .empty
             self.currentUnreadMentionNotificationPrimary = nil
             self.scheduleVisibleUnreadMentionReconciliation(notificationPrimaries: [])

@@ -1173,6 +1173,7 @@ struct GroupRepositoryProjection: Equatable, Sendable {
     let state: GroupViewState
     let selfMemberID: String?
     let capabilities: GroupCapabilities
+    var groupPrimary: String? = nil
 }
 
 /// Immutable list row exposed to UI and orchestration layers. Realm identity
@@ -1353,7 +1354,8 @@ extension GroupRepository {
             capabilities: GroupCapabilities.derive(
                 role: selfMember?.role,
                 permissionSet: personalPermissions
-            )
+            ),
+            groupPrimary: context.groupPrimary
         )
     }
 

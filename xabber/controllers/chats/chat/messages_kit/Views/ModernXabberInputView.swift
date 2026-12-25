@@ -1589,6 +1589,7 @@ class ModernXabberInputView: UIView {
         }
 
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            guard items.indices.contains(indexPath.row) else { return }
             highlightedIndex = indexPath.row
             onSelect?(items[indexPath.row])
         }
@@ -2918,6 +2919,7 @@ class ModernXabberInputView: UIView {
     }
 
     var mentionConversationType: ClientSynchronizationManager.ConversationType = .regular
+    var mentionCanCompose: (() -> Bool)?
     var mentionCandidatesProvider: ((String) -> [ComposerMentionCandidate])? = nil
     var mentionAllCandidateProvider: ((String) -> ComposerMentionCandidate?)? = nil
     var mentionMembersCountProvider: (() -> Int)? = nil
@@ -4656,7 +4658,7 @@ class ModernXabberInputView: UIView {
     }
 
     func refreshMentionSuggestions() {
-        guard self.currentMentionQuery != nil else { return }
+        guard currentMentionQuery != nil || textField.isFirstResponder else { return }
         self.isMentionUsersReloadInFlight = false
         self.updateMentionSuggestions()
     }
@@ -4764,7 +4766,7 @@ class ModernXabberInputView: UIView {
         self.mentionPanel.frame = self.convert(localFrame, to: superview)
     }
 
-    private func hideMentionSuggestions() {
+    func hideMentionSuggestions() {
         self.currentMentionQuery = nil
         self.isMentionUsersReloadInFlight = false
         self.mentionPanel.isHidden = true
@@ -5028,24 +5030,13 @@ class ModernXabberInputView: UIView {
         textField.becomeFirstResponder()
     }
 
-    private func updateMentionSuggestions() {
-        guard self.state == .normal,
-              self.mentionConversationType == .group,
-              self.textField.markedTextRange == nil,
-              let attributedText = self.textField.attributedText else {
-            self.hideMentionSuggestions()
-            return
-        }
+    private var activeMentionQuery: ComposerMentionQueryState? {
+        guard state == .normal, mentionConversationType == .group, textField.isEditable,
+              textField.markedTextRange == nil, let text = textField.attributedText else { return nil }
+        return ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: textField.selectedRange)
+    }
 
-        guard let query = ComposerMentionQueryDetector.activeQuery(
-            in: attributedText,
-            selectedRange: self.textField.selectedRange
-        ) else {
-            self.hideMentionSuggestions()
-            return
-        }
-
-        self.currentMentionQuery = query
+    private func mentionSuggestions(for query: ComposerMentionQueryState) -> [ComposerMentionCandidate] {
         let memberCandidates = self.mentionCandidatesProvider?(query.query) ?? []
         var candidates = memberCandidates
         if ComposerMentionAllPolicy.canPresent(senderRole: self.groupMentionSenderRole),
@@ -5053,7 +5044,22 @@ class ModernXabberInputView: UIView {
            mentionAll.isMentionAll {
             candidates.insert(mentionAll, at: 0)
         }
-        let membersCount = self.mentionMembersCountProvider?() ?? memberCandidates.count
+        return candidates
+    }
+
+    private func updateMentionSuggestions() {
+        guard let query = activeMentionQuery else {
+            hideMentionSuggestions()
+            return
+        }
+        guard mentionCanCompose?() != false else {
+            hideMentionSuggestions()
+            if mentionMembersCountProvider?() == 0 { mentionUsersReloadHandler?() }
+            return
+        }
+        currentMentionQuery = query
+        let candidates = mentionSuggestions(for: query)
+        let membersCount = self.mentionMembersCountProvider?() ?? candidates.count
         let shouldReload = membersCount == 0 && !self.isMentionUsersReloadInFlight
         if shouldReload {
             self.isMentionUsersReloadInFlight = true
@@ -5064,20 +5070,12 @@ class ModernXabberInputView: UIView {
         self.layoutMentionPanel()
     }
 
-    private func resolvedMentionQuery(in attributedText: NSAttributedString) -> ComposerMentionQueryState? {
-        if let currentMentionQuery {
-            return currentMentionQuery
-        }
-
-        return ComposerMentionQueryDetector.activeQuery(
-            in: attributedText,
-            selectedRange: self.textField.selectedRange
-        )
-    }
-
     private func insertMentionCandidate(_ candidate: ComposerMentionCandidate) {
-        guard let attributedText = self.textField.attributedText,
-              let mentionQuery = self.resolvedMentionQuery(in: attributedText) else {
+        guard !mentionPanel.isHidden, mentionCanCompose?() != false,
+              let attributedText = textField.attributedText,
+              let mentionQuery = activeMentionQuery, mentionQuery == currentMentionQuery,
+              mentionSuggestions(for: mentionQuery).contains(candidate) else {
+            hideMentionSuggestions()
             return
         }
         let entity = candidate.mentionEntity
@@ -6173,6 +6171,8 @@ struct ComposerMentionCandidate: Equatable {
     let jid: String?
     let secondaryText: String
     let isMentionAll: Bool
+    /// Ephemeral UI scope. Never serialize the owner's identity into an outgoing reference.
+    var groupPrimary: String?
 
     init(
         memberId: String,

@@ -6,6 +6,194 @@ final class GroupRepositoryProjectionTests: XCTestCase {
     private let owner = "romeo@example.com/ios"
     private let group = "Stage@Example.com/Group"
 
+    func testMentionProjectionChangesWhenOnlyGroupPrivacyOrParentChanges() throws {
+        let repository = GroupRepository(realm: try makeRealm())
+        func state(_ privacy: GroupPrivacy, parent: String? = nil) throws -> ChatGroupProjectionState {
+            try repository.applySnapshot(
+                GroupSnapshot(jid: group, privacy: privacy, parentJID: parent),
+                owner: owner, groupJID: group
+            )
+            return ChatGroupProjectionAdapter.map(try repository.projection(owner: owner, groupJID: group))
+        }
+
+        let open = try state(.publicGroup)
+        let incognito = try state(.incognito)
+        let privateChat = try state(.incognito, parent: "parent@example.com")
+        XCTAssertNotEqual(open, incognito)
+        XCTAssertNotEqual(incognito, privateChat)
+        XCTAssertEqual(open.members, privateChat.members)
+    }
+
+    func testMentionBadgeChecksParentForCurrentOwnerWithoutClearingUnreadIdentity() throws {
+        let realm = try Realm(configuration: Realm.Configuration(inMemoryIdentifier: UUID().uuidString))
+        let repository = GroupRepository(realm: realm)
+        func insert(_ account: String) throws -> LastChatsStorageItem {
+            let item = LastChatsStorageItem()
+            item.jid = "stage@example.com"
+            item.owner = account
+            item.conversationType = .group
+            item.primary = LastChatsStorageItem.genPrimary(jid: item.jid, owner: account, conversationType: .group)
+            item.mentionId = "pending"
+            try realm.write { realm.add(item) }
+            return item
+        }
+
+        let first = try insert("first@example.com")
+        let second = try insert("second@example.com")
+        XCTAssertTrue(first.hasUnreadMention)
+        try repository.applySnapshot(
+            GroupSnapshot(jid: first.jid, privacy: .incognito, parentJID: "parent@example.com"),
+            owner: first.owner, groupJID: first.jid
+        )
+        XCTAssertFalse(first.hasUnreadMention)
+        XCTAssertEqual(first.mentionId, "pending")
+        XCTAssertTrue(second.hasUnreadMention)
+        let hidden = Set(LastChatsStorageItem.peerToPeerGroups(
+            in: realm, owners: [first.owner, second.owner]
+        ).map(\.primary))
+        XCTAssertFalse(first.hasUnreadMention(peerToPeerGroups: hidden))
+        XCTAssertTrue(second.hasUnreadMention(peerToPeerGroups: hidden))
+        try repository.applySnapshot(
+            GroupSnapshot(jid: second.jid, privacy: .incognito),
+            owner: second.owner, groupJID: second.jid
+        )
+        XCTAssertTrue(second.hasUnreadMention)
+    }
+
+    @MainActor
+    func testMentionAllCandidateRequiresCurrentWritableGroupAndPrivilegedSelf() throws {
+        let repository = GroupRepository(realm: try makeRealm())
+        let chat = ChatViewController()
+        chat.owner = owner
+        chat.jid = group
+        chat.conversationType = .group
+        XCTAssertTrue(chat.canReadGroupMentions)
+        XCTAssertFalse(chat.canComposeGroupMentions)
+        XCTAssertNil(chat.mentionAllCandidate(for: "all"))
+        try repository.setSelfMembership(.both, memberID: "me", owner: owner, groupJID: group)
+        try repository.applySnapshot(GroupSnapshot(jid: group), owner: owner, groupJID: group)
+        try repository.replaceMembers(
+            [GroupMember(id: "me", role: .owner, nickname: "Me")], owner: owner, groupJID: group
+        )
+        chat.canonicalGroupProjectionState = ChatGroupProjectionAdapter.map(
+            try repository.projection(owner: owner, groupJID: group)
+        )
+        XCTAssertNotNil(chat.mentionAllCandidate(for: "all"))
+
+        try repository.applySnapshot(
+            GroupSnapshot(jid: group, parentJID: "parent@example.com"), owner: owner, groupJID: group
+        )
+        chat.canonicalGroupProjectionState = ChatGroupProjectionAdapter.map(
+            try repository.projection(owner: owner, groupJID: group)
+        )
+        XCTAssertNil(chat.mentionAllCandidate(for: "all"))
+        XCTAssertFalse(chat.canReadGroupMentions)
+        XCTAssertFalse(chat.canComposeGroupMentions)
+        XCTAssertTrue(chat.mentionCandidates(for: "").isEmpty)
+    }
+
+    @MainActor
+    func testMentionsUseTheCurrentOwnerRoleWithoutRosterSubscriptionAndStopAfterRemoval() throws {
+        let repository = GroupRepository(realm: try makeRealm())
+        let chat = ChatViewController()
+        chat.owner = owner
+        chat.jid = group
+        chat.conversationType = .group
+        func refreshProjection() throws {
+            chat.canonicalGroupProjectionState = ChatGroupProjectionAdapter.map(
+                try repository.projection(owner: owner, groupJID: group)
+            )
+        }
+        try repository.admitCreatedOwner(
+            GroupSnapshot(jid: group),
+            creator: GroupMember(id: "me", jid: owner, role: .owner),
+            owner: owner, groupJID: group
+        )
+        try refreshProjection()
+        XCTAssertTrue(chat.canComposeGroupMentions)
+        XCTAssertNotNil(chat.mentionAllCandidate(for: "all"))
+
+        try repository.applySnapshot(
+            GroupSnapshot(jid: group, settings: GroupSettings(state: .inactive)),
+            owner: owner, groupJID: group
+        )
+        try refreshProjection()
+        XCTAssertFalse(chat.canComposeGroupMentions)
+        XCTAssertTrue(chat.canReadGroupMentions)
+
+        try repository.applySnapshot(GroupSnapshot(jid: group), owner: owner, groupJID: group)
+        try repository.replaceMembers(
+            [GroupMember(id: "me", jid: owner, role: .some(.none))], owner: owner, groupJID: group
+        )
+        try refreshProjection()
+        XCTAssertFalse(chat.canComposeGroupMentions)
+        XCTAssertNil(chat.mentionAllCandidate(for: "all"))
+
+        try repository.setSelfMembership(.none, memberID: nil, owner: owner, groupJID: group)
+        try refreshProjection()
+        XCTAssertEqual(chat.canonicalGroupProjectionState?.isDeleted, true)
+        XCTAssertFalse(chat.canComposeGroupMentions)
+        XCTAssertTrue(chat.canReadGroupMentions)
+    }
+
+    @MainActor
+    func testMentionCandidatesAreScopedToTheActiveGroupOwnerAndCurrentPermissions() throws {
+        let repository = GroupRepository(realm: try makeRealm())
+        let chat = ChatViewController()
+        chat.owner = "first@example.com"
+        chat.jid = "stage@example.com"
+        chat.conversationType = .group
+        let initialOwner = chat.owner
+        let initialGroup = chat.jid
+        func apply(_ role: GroupMemberRole) throws {
+            try repository.replaceMembers(
+                [GroupMember(id: "me", role: role), GroupMember(id: "alex", role: .member, nickname: "Alex")],
+                owner: initialOwner, groupJID: initialGroup
+            )
+            chat.canonicalGroupProjectionState = ChatGroupProjectionAdapter.map(
+                try repository.projection(owner: initialOwner, groupJID: initialGroup)
+            )
+        }
+        try repository.setSelfMembership(.both, memberID: "me", owner: initialOwner, groupJID: initialGroup)
+        try repository.applySnapshot(
+            GroupSnapshot(jid: initialGroup, privacy: .incognito), owner: initialOwner, groupJID: initialGroup
+        )
+        try apply(.member)
+        XCTAssertTrue(chat.canReadGroupMentions)
+        XCTAssertFalse(chat.canComposeGroupMentions)
+        XCTAssertTrue(chat.mentionCandidates(for: "Alex").isEmpty)
+        XCTAssertNil(chat.mentionAllCandidate(for: "all"))
+
+        try repository.replacePermissionSet(
+            GroupPermissionSet(
+                scope: .direct, target: "me",
+                permissions: [GroupPermission(name: "send-messages", level: "member", status: true)]
+            ),
+            owner: initialOwner, groupJID: initialGroup
+        )
+        try apply(.member)
+        XCTAssertTrue(chat.canComposeGroupMentions)
+        XCTAssertEqual(chat.mentionCandidates(for: "Alex").map(\.memberId), ["alex"])
+        XCTAssertNil(chat.mentionAllCandidate(for: "all"))
+
+        try apply(.admin)
+        XCTAssertEqual(chat.mentionCandidates(for: "Alex").map(\.memberId), ["alex"])
+        XCTAssertNotNil(chat.mentionAllCandidate(for: "all"))
+        chat.owner = "second@example.com"
+        XCTAssertTrue(chat.mentionCandidates(for: "Alex").isEmpty)
+        XCTAssertNil(chat.mentionAllCandidate(for: "all"))
+        chat.owner = initialOwner
+        chat.jid = "other@example.com"
+        XCTAssertTrue(chat.mentionCandidates(for: "Alex").isEmpty)
+        chat.jid = initialGroup
+        chat.conversationType = .regular
+        XCTAssertFalse(chat.canReadGroupMentions)
+        XCTAssertTrue(chat.mentionCandidates(for: "Alex").isEmpty)
+        chat.conversationType = .omemo
+        XCTAssertFalse(chat.canReadGroupMentions)
+        XCTAssertTrue(chat.mentionCandidates(for: "Alex").isEmpty)
+    }
+
     func testViewStateIsAnImmutableProjectionOfCanonicalRealmRows() throws {
         let realm = try makeRealm()
         let repository = GroupRepository(realm: realm)

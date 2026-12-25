@@ -61,8 +61,8 @@ extension LastChatsViewController: UITableViewDelegate {
                     conversationType: conversationType
                 )
               ),
-              let mentionId = chat.mentionId,
-              mentionId.isNotEmpty else {
+              chat.hasUnreadMention,
+              let mentionId = chat.mentionId else {
             return nil
         }
 

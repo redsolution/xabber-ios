@@ -507,10 +507,12 @@ extension ChatViewController {
                 repository: repository,
                 owner: owner,
                 groupJID: jid
-            ) { [weak self] state in
-                guard let self else { return }
-                let applyState = { [weak self] in
-                    guard let self else { return }
+            ) { [weak self, weak observer] state in
+                let applyState = { [weak self, weak observer] in
+                    guard let self, let observer, self.groupProjectionObserver === observer,
+                          self.conversationType == .group,
+                          state.groupPrimary == GroupStorageKey.groupPrimary(owner: self.owner, groupJID: self.jid)
+                    else { return }
                     let previousState = self.canonicalGroupProjectionState
                     self.canonicalGroupProjectionState = state
                     if previousState?.selfMemberID != state.selfMemberID, self.isViewLoaded {
@@ -518,9 +520,13 @@ extension ChatViewController {
                             .forEach { $0.messageLabel.refreshMentionColors() }
                     }
                     self.applyCanonicalGroupNavbarStatus(state)
-                    self.xabberInputView.groupMentionSenderRole = state.selfMember?.role
+                    if self.canComposeGroupMentions {
+                        self.xabberInputView.groupMentionSenderRole = state.selfMember?.role
+                    } else {
+                        self.xabberInputView.groupMentionSenderRole = nil
+                    }
                     self.xabberInputView.groupMentionAllCapabilityGranted = false
-                    if previousState?.members != state.members {
+                    if previousState != state {
                         self.hasRequestedMentionUsersRefresh = false
                         self.xabberInputView.refreshMentionSuggestions()
                     }

@@ -2651,6 +2651,7 @@ class ChatViewController: MessagesViewController {
     override var owner: String {
         didSet {
             guard owner != oldValue else { return }
+            resetMentionContext()
             if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
@@ -2663,6 +2664,7 @@ class ChatViewController: MessagesViewController {
     override var jid: String {
         didSet {
             guard jid != oldValue else { return }
+            resetMentionContext()
             if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
@@ -2674,6 +2676,7 @@ class ChatViewController: MessagesViewController {
     var conversationType: ClientSynchronizationManager.ConversationType = ClientSynchronizationManager.ConversationType(rawValue: CommonConfigManager.shared.config.locked_conversation_type) ?? .regular {
         didSet {
             guard conversationType != oldValue else { return }
+            resetMentionContext()
             if showSkeletonObserver.value { dismissOpeningSkeleton() }
             removeInlineStickerPanel()
             cancelMediaOpening()
@@ -2685,6 +2688,14 @@ class ChatViewController: MessagesViewController {
 
     private var stickerSelectionOwner: String? {
         [.regular, .group, .saved, .omemo].contains(conversationType) ? owner : nil
+    }
+
+    private func resetMentionContext() {
+        hasRequestedMentionUsersRefresh = false
+        xabberInputView?.hideMentionSuggestions()
+        xabberInputView?.mentionConversationType = conversationType
+        xabberInputView?.groupMentionSenderRole = nil
+        xabberInputView?.groupMentionAllCapabilityGranted = false
     }
 
     var timelineInteractionState = ChatTimelineInteractionState()
@@ -7388,6 +7399,9 @@ class ChatViewController: MessagesViewController {
             self?.onSearchPanelOpenCalendar()
         }
         self.xabberInputView.searchPanel.onCancelCallback = nil
+        self.xabberInputView.mentionCanCompose = { [weak self] in
+            self?.canComposeGroupMentions ?? false
+        }
         self.xabberInputView.mentionCandidatesProvider = { [weak self] query in
             self?.mentionCandidates(for: query) ?? []
         }
@@ -7419,6 +7433,8 @@ class ChatViewController: MessagesViewController {
         self.xabberInputView.searchPanel.onChangeViewStateCallback = nil
         self.xabberInputView.searchPanel.onCalendarCallback = nil
         self.xabberInputView.searchPanel.onCancelCallback = nil
+        self.xabberInputView.hideMentionSuggestions()
+        self.xabberInputView.mentionCanCompose = nil
         self.xabberInputView.mentionCandidatesProvider = nil
         self.xabberInputView.mentionAllCandidateProvider = nil
         self.xabberInputView.mentionMembersCountProvider = nil
@@ -7428,106 +7444,85 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func mentionAllCandidate(for query: String) -> ComposerMentionCandidate? {
-        guard conversationType == .group else { return nil }
+        guard canComposeGroupMentions, let state = mentionGroupState,
+              ComposerMentionAllPolicy.canPresent(senderRole: state.selfMember?.role) else { return nil }
         let normalizedQuery = normalizeMentionSearchValue(query)
         guard "all".hasPrefix(normalizedQuery) else { return nil }
-        return ComposerMentionCandidate.mentionAll(groupJID: self.jid)
+        var candidate = ComposerMentionCandidate.mentionAll(groupJID: self.jid)
+        candidate.groupPrimary = state.groupPrimary
+        return candidate
     }
 
     internal func mentionCandidates(for query: String) -> [ComposerMentionCandidate] {
-        guard self.conversationType == .group else { return [] }
-        do {
-            let items = try self.canonicalMentionMembers()
+        guard canComposeGroupMentions, let state = mentionGroupState else { return [] }
+        let normalizedQuery = normalizeMentionSearchValue(query)
+        let group = GroupStorageKey.bareJID(jid)
+        var seenMemberIds: Set<String> = []
 
-            let normalizedQuery = self.normalizeMentionSearchValue(query)
-            let filtered = items.filter { item in
-                guard item.id.isNotEmpty else { return false }
-                if normalizedQuery.isEmpty { return true }
-                let nickname = self.normalizeMentionSearchValue(item.nickname ?? "")
-                let jid = self.normalizeMentionSearchValue(item.jid ?? "")
-                let username = self.normalizeMentionSearchValue(
-                    item.jid?.split(separator: "@").first.map(String.init) ?? ""
-                )
-                return nickname.contains(normalizedQuery) || jid.contains(normalizedQuery) || username.contains(normalizedQuery)
+        return state.members.compactMap { item -> ComposerMentionCandidate? in
+            guard item.id.isNotEmpty, item.role != .some(.none),
+                  seenMemberIds.insert(item.id).inserted else { return nil }
+            let memberJID = state.privacy == .incognito ? "" : (item.jid ?? "")
+            let storedNickname = item.nickname ?? ""
+            let nickname = storedNickname.isEmpty
+                ? (memberJID.split(separator: "@").first.map(String.init) ?? item.id)
+                : storedNickname
+            guard normalizedQuery.isEmpty ||
+                    normalizeMentionSearchValue(nickname).contains(normalizedQuery) ||
+                    normalizeMentionSearchValue(memberJID).contains(normalizedQuery) else { return nil }
+            var candidate = ComposerMentionCandidate(
+                memberId: item.id,
+                nickname: nickname,
+                uri: "xmpp:\(group)?members;id=\(item.id)",
+                node: nil,
+                jid: memberJID.isEmpty ? nil : memberJID,
+                secondaryText: memberJID.isEmpty ? item.id : memberJID
+            )
+            candidate.groupPrimary = state.groupPrimary
+            return candidate
+        }
+        .sorted { lhs, rhs in
+            let lhsPrefix = self.normalizeMentionSearchValue(lhs.nickname).hasPrefix(normalizedQuery)
+            let rhsPrefix = self.normalizeMentionSearchValue(rhs.nickname).hasPrefix(normalizedQuery)
+            if lhsPrefix != rhsPrefix {
+                return lhsPrefix && !rhsPrefix
             }
-
-            var seenMemberIds: Set<String> = []
-
-            return filtered
-                .map { item in
-                    let jid = item.jid ?? ""
-                    let storedNickname = item.nickname ?? ""
-                    let nickname = storedNickname.isEmpty
-                        ? (jid.split(separator: "@").first.map(String.init) ?? item.id)
-                        : storedNickname
-                    guard nickname.isNotEmpty || jid.isNotEmpty else {
-                        return nil
-                    }
-                    guard seenMemberIds.insert(item.id).inserted else {
-                        return nil
-                    }
-                    let uri = "xmpp:\(self.jid)?members;id=\(item.id)"
-                    return ComposerMentionCandidate(
-                        memberId: item.id,
-                        nickname: nickname,
-                        uri: uri,
-                        node: nil,
-                        jid: jid.isEmpty ? nil : jid,
-                        secondaryText: jid.isEmpty ? item.id : jid
-                    )
-                }
-                .compactMap { $0 }
-                .sorted(by: { lhs, rhs in
-                    let lhsPrefix = self.normalizeMentionSearchValue(lhs.nickname).hasPrefix(normalizedQuery)
-                    let rhsPrefix = self.normalizeMentionSearchValue(rhs.nickname).hasPrefix(normalizedQuery)
-                    if lhsPrefix != rhsPrefix {
-                        return lhsPrefix && !rhsPrefix
-                    }
-                    return lhs.nickname.localizedCaseInsensitiveCompare(rhs.nickname) == .orderedAscending
-                })
-        } catch {
-            DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
-            return []
+            return lhs.nickname.localizedCaseInsensitiveCompare(rhs.nickname) == .orderedAscending
         }
     }
 
     internal func currentMentionMembersCount() -> Int {
-        guard self.conversationType == .group else { return 0 }
-        do {
-            return try self.canonicalMentionMembers().count
-        } catch {
-            DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
-            return 0
-        }
-    }
-
-    internal func canonicalMentionMembers() throws -> [GroupMember] {
-        try GroupRepository(realm: WRealm.safe())
-            .projection(owner: owner, groupJID: jid)
-            .state
-            .members
+        mentionGroupState?.members.count ?? 0
     }
 
     internal func requestMentionUsersIfNeeded() {
-        guard conversationType == .group,
+        guard canReadGroupMentions, let state = mentionGroupState, state.isActive,
+              state.members.isEmpty,
               !hasRequestedMentionUsersRefresh,
               let account = AccountManager.shared.find(for: owner) else {
             return
         }
         hasRequestedMentionUsersRefresh = true
+        let requestedOwner = owner
+        let requestedGroup = jid
         Task { [weak self, weak account] in
-            guard let self, let account else { return }
+            guard let account else { return }
             do {
                 let members = try await account.groupchatService.refreshMembers(
-                    groupJID: self.jid
+                    groupJID: requestedGroup
                 )
+                guard let self, self.canReadGroupMentions,
+                      let current = self.mentionGroupState, current.groupPrimary == state.groupPrimary,
+                      current.isActive, current.members.isEmpty else { return }
                 try GroupRepository(realm: WRealm.safe()).replaceMembers(
                     members,
-                    owner: self.owner,
-                    groupJID: self.jid
+                    owner: requestedOwner,
+                    groupJID: requestedGroup
                 )
             } catch {
-                self.hasRequestedMentionUsersRefresh = false
+                if self?.mentionGroupState?.groupPrimary == state.groupPrimary {
+                    self?.hasRequestedMentionUsersRefresh = false
+                }
                 DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
             }
         }

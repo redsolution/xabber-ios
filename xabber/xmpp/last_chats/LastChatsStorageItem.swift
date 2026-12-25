@@ -182,7 +182,31 @@ class LastChatsStorageItem: Object {
     }
 
     var hasUnreadMention: Bool {
-        self.conversationType == .group && (self.mentionId?.isNotEmpty ?? false)
+        hasUnreadMention(peerToPeerGroups: nil)
+    }
+
+    static func peerToPeerGroups(in realm: Realm, owners: [String]) -> Results<GroupSnapshotStorageItem> {
+        realm.objects(GroupSnapshotStorageItem.self).filter(
+            "owner IN %@ AND parentJID != nil AND parentJID != ''",
+            owners.map(GroupStorageKey.bareJID)
+        )
+    }
+
+    /// Recents supplies the whole set once per batch. A standalone row only
+    /// needs a primary key lookup when there is a pending group mention.
+    func hasUnreadMention(peerToPeerGroups: Set<String>?) -> Bool {
+        guard conversationType == .group, mentionId?.isNotEmpty == true else { return false }
+        let primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: jid)
+        let hasParent: Bool
+        if let peerToPeerGroups {
+            hasParent = peerToPeerGroups.contains(primary)
+        } else if let realm, realm.schema[GroupSnapshotStorageItem.className()] != nil {
+            hasParent = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: primary)?
+                .parentJID?.isEmpty == false
+        } else {
+            hasParent = false
+        }
+        return GroupMentionAvailability.canRead(conversationType: conversationType, hasParent: hasParent)
     }
     
     override static func indexedProperties() -> [String] {

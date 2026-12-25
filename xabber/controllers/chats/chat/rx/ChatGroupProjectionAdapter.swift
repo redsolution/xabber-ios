@@ -13,6 +13,9 @@ struct ChatGroupProjectionState: Equatable, Sendable {
     let capabilities: GroupCapabilities
     let isActive: Bool
     let isDeleted: Bool
+    var groupPrimary: String? = nil
+    var parentJID: String? = nil
+    var privacy: GroupPrivacy? = nil
 
     var lastPinnedMessageID: String? {
         pinnedMessageIDs?.first
@@ -50,7 +53,10 @@ enum ChatGroupProjectionAdapter {
             ),
             capabilities: projection.capabilities,
             isActive: projection.state.isActive,
-            isDeleted: projection.state.isDeleted
+            isDeleted: projection.state.isDeleted,
+            groupPrimary: projection.groupPrimary,
+            parentJID: projection.state.snapshot.parentJID,
+            privacy: projection.state.snapshot.privacy
         )
     }
 
@@ -62,6 +68,30 @@ enum ChatGroupProjectionAdapter {
         guard baseEnabled else { return false }
         guard isGroupConversation else { return true }
         return state?.isComposerActive == true
+    }
+}
+
+extension ChatViewController {
+    var mentionGroupState: ChatGroupProjectionState? {
+        guard conversationType == .group,
+              let state = canonicalGroupProjectionState,
+              state.groupPrimary == GroupStorageKey.groupPrimary(owner: owner, groupJID: jid)
+        else { return nil }
+        return state
+    }
+
+    var canReadGroupMentions: Bool {
+        GroupMentionAvailability.canRead(
+            conversationType: conversationType,
+            hasParent: mentionGroupState?.parentJID?.isEmpty == false
+        )
+    }
+
+    var canComposeGroupMentions: Bool {
+        guard let state = mentionGroupState, canReadGroupMentions else { return false }
+        // A newly created group can already have an authorized owner without
+        // a roster subscription. The repository derives rights from their role.
+        return state.isComposerActive && !state.isDeleted && state.selfMemberID != nil
     }
 }
 

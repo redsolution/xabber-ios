@@ -200,6 +200,7 @@ enum LastChatsFirstDatasetApplyOwnershipPolicy {
 enum LastChatsProjectionInvalidation: Hashable {
     case roster
     case resource
+    case mentionAvailability
     case vCard(String)
 }
 
@@ -3394,6 +3395,16 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
 
             let enabledOwners = Array(enabledAccounts.value)
             Observable
+                .collection(from: LastChatsStorageItem.peerToPeerGroups(in: realm, owners: enabledOwners))
+                .map { snapshots in Set(snapshots.map(\.primary)) }
+                .distinctUntilChanged()
+                .skip(1)
+                .subscribe(onNext: { [weak self] _ in
+                    self?.scheduleProjectionRefresh(.mentionAvailability)
+                })
+                .disposed(by: datasetBag)
+
+            Observable
                 .collection(from: realm.objects(AccountStorageItem.self).filter("jid IN %@", enabledOwners))
                 .map { accounts in
                     Dictionary(uniqueKeysWithValues: accounts.map { ($0.jid, $0.colorKey) })
@@ -4135,12 +4146,13 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
     }
 
     private static func rowFingerprint(chat: LastChatsStorageItem, message: MessageStorageItem?,
+        hasUnreadMention: Bool,
         projection: LastChatListSyncPreviewProjection?, resource: ResourceStorageItem?,
         devices: [SignalDeviceStorageItem], requiresVerification: Bool, context: String) -> Int {
         var h = Hasher()
         h.combine(context); h.combine(chat.primary); h.combine(chat.lastMessageId)
         h.combine(chat.messageDate); h.combine(chat.isSynced); h.combine(chat.isMuted)
-        h.combine(chat.unread); h.combine(chat.hasUnreadMention); h.combine(chat.draftMessage); h.combine(chat.draftFormatting)
+        h.combine(chat.unread); h.combine(hasUnreadMention); h.combine(chat.draftMessage); h.combine(chat.draftFormatting)
         h.combine(chat.isPinned); h.combine(chat.pinnedPosition); h.combine(chat.hasErrorInChat)
         h.combine(chat.updateTS); h.combine(chat.isFreshNotEmptyEncryptedChat)
         h.combine(chat.conversationType_); h.combine(requiresVerification)
@@ -4673,6 +4685,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
             let realmIdentity = realmConfiguration.inMemoryIdentifier ?? realmConfiguration.fileURL?.absoluteString ?? ""
             let rowContext = [String(describing: LocalizationRuntime.shared.context),
                 String(interfaceStyle.rawValue), String(enabledAccountCount), realmIdentity].joined(separator: "|")
+            let peerToPeerGroups: Set<String> = collectionItems.contains { $0.mentionId?.isNotEmpty == true }
+                ? Set(LastChatsStorageItem.peerToPeerGroups(in: realm, owners: collectionOwners).map(\.primary))
+                : []
             out.append(contentsOf: collectionItems.compactMap {
                 item in
                 let blankMessageText: String = "Start messaging here".localizeString(id: "chat_message_start_messaging", arguments: [])
@@ -4704,7 +4719,9 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     miniAppPrimaryKeys.contains([item.jid, item.owner].prp()) &&
                     !blockedPrimaryKeys.contains([item.jid, item.owner].prp())
                 let botMiniAppColorKey = hasBotMiniApp ? (accountColorKeys[item.owner] ?? "") : ""
+                let hasUnreadMention = item.hasUnreadMention(peerToPeerGroups: peerToPeerGroups)
                 let fingerprint = Self.rowFingerprint(chat: item, message: presentationLastMessage,
+                    hasUnreadMention: hasUnreadMention,
                     projection: synchronizedPreview, resource: primaryResource,
                     devices: signalDeviceStateByKey[self.datasourceKey(jid: item.jid, owner: item.owner)] ?? [],
                     requiresVerification: verificationRequiredKeys.contains(self.datasourceKey(jid: item.jid, owner: item.owner)),
@@ -4930,7 +4947,7 @@ class LastChatsViewController: BaseViewController, LeftMenuFirstPresentationQuie
                     botMiniAppColorKey: botMiniAppColorKey,
                     unread: presentationLastMessage?.outgoing ?? false ? 0 : item.unread,
                     unreadString: nil,
-                    hasUnreadMention: item.hasUnreadMention,
+                    hasUnreadMention: hasUnreadMention,
                     color: AccountManager.shared.users.count <= 1 ? .clear : AccountColorManager.shared.primaryColor(for: item.owner),
                     isDraft: isDraft,
                     hasAttachment: isAttachment,

@@ -1,5 +1,15 @@
 import Foundation
 
+enum GroupMentionAvailability {
+    /// Keep known unread mentions visible while group metadata is unavailable.
+    static func canRead(
+        conversationType: ClientSynchronizationManager.ConversationType,
+        hasParent: Bool
+    ) -> Bool {
+        conversationType == .group && !hasParent
+    }
+}
+
 enum CanonicalGroupSelfIdentity {
     private static let createdOwnerPrefix = "local-created-owner:"
 
