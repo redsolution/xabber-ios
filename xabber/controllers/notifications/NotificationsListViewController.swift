@@ -604,8 +604,9 @@ enum NotificationsSupport {
 class NotificationsListViewController: SimpleBaseViewController {
 
     internal static func mentionOpenRequest(for notification: NotificationStorageItem) -> ChatOpenMessageRequest? {
-        let chatJid = notification.sourceChatJid ?? notification.associatedJid ?? notification.jid
-        guard chatJid.isNotEmpty else {
+        guard notification.isMentionNotification, (notification.sourceConversationType ?? .group) == .group,
+              let chatJid = notification.sourceChatJid, chatJid.isNotEmpty,
+              notification.sourceArchivedId?.isNotEmpty == true || notification.sourceMessageId?.isNotEmpty == true else {
             return nil
         }
 
@@ -619,7 +620,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 messageId: notification.sourceMessageId,
                 authorId: notification.sourceSenderId,
                 bodyFingerprint: notification.sourceBodyFingerprint,
-                sourceDate: notification.sourceMessageDate ?? notification.date
+                sourceDate: notification.sourceMessageDate
             ),
             highlight: true,
             markReadOnVisible: true,

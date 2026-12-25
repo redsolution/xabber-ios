@@ -612,7 +612,8 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             return .device
         }
 
-        if notification.element(forName: "mention") != nil {
+        if notification.element(forName: "mention", xmlns: "https://xabber.com/protocol/markup") != nil ||
+            notification.element(forName: "mention", xmlns: Self.xmlns) != nil {
             return .mention
         }
 
@@ -626,7 +627,8 @@ class XMPPNotificationsManager: AbstractXMPPManager {
     static func parsePayload(
         from message: XMPPMessage,
         owner: String,
-        notificationNamespace: String = XMPPNotificationsManager.xmlns
+        notificationNamespace: String = XMPPNotificationsManager.xmlns,
+        notificationService: String? = nil
     ) -> ParsedPayload? {
         var bareMessage: XMPPMessage = message
         if isArchivedMessage(message) {
@@ -653,7 +655,11 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             .element(forName: "message")
             ?? notification.element(forName: "forwarded")?.element(forName: "message")
 
-        if let forwardedMessage,
+        guard let category = Self.normalizedCategory(from: notification, forwardedMessage: forwardedMessage) else {
+            return nil
+        }
+
+        if category != .mention, let forwardedMessage,
            let originalSender,
            let forwardedFrom = XMPPJID(string: forwardedMessage.attributeStringValue(forName: "from", withDefaultValue: ""))?.bare,
            forwardedFrom != originalSender,
@@ -671,10 +677,6 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             ?? XMPPJID(string: bareMessage.from?.bare ?? "")?.bare
 
         guard let jid = targetJid, jid.isNotEmpty else {
-            return nil
-        }
-
-        guard let category = Self.normalizedCategory(from: notification, forwardedMessage: forwardedMessage) else {
             return nil
         }
 
@@ -703,25 +705,32 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 date: date
             )
         case .mention:
-            let mentionText = notification
-                .element(forName: "mention")?
-                .stringValue?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Only the account's discovered service can assert the original
+            // sender of a mention. A copied notification from a peer cannot.
+            let service = notificationService ?? (try? WRealm.safe().object(
+                ofType: XMPPNotificationsManagerStorageItem.self,
+                forPrimaryKey: XMPPNotificationsManagerStorageItem.genPrimary(owner: owner)
+            )?.node)
+            guard let service, service.isNotEmpty,
+                  bareMessage.from?.full == service, bareMessage.from?.resource == nil,
+                  bareMessage.to?.bare == owner, bareMessage.type == "chat",
+                  message.to?.bare == owner,
+                  message.from?.full == owner || message.from?.full == service else { return nil }
+            let metadata = MentionNotificationSync.mentionMetadata(
+                from: notification, envelope: bareMessage, owner: owner
+            )
+            let sourceChat = metadata?["sourceChatJid"] as? String
+            let hasTrustedCopy = sourceChat != nil && forwardedMessage != nil
             return ParsedPayload(
-                jid: jid,
-                originalSenderJid: originalSender,
+                jid: sourceChat ?? jid,
+                originalSenderJid: sourceChat,
                 category: .mention,
                 notificationType: notificationType,
                 fallbackText: fallbackText,
-                forwardedMessage: forwardedMessage,
-                text: forwardedBody ?? mentionText ?? fallbackText,
-                metadata: MentionNotificationSync.mentionMetadata(
-                    from: forwardedMessage,
-                    owner: owner,
-                    originalSenderJid: originalSender,
-                    fallbackDate: date
-                ),
-                displayNick: displayNick,
+                forwardedMessage: hasTrustedCopy ? forwardedMessage : nil,
+                text: hasTrustedCopy ? forwardedBody ?? fallbackText : fallbackText,
+                metadata: metadata,
+                displayNick: hasTrustedCopy ? displayNick : nil,
                 shouldShow: notificationType != "system",
                 date: date
             )
@@ -1086,59 +1095,29 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                         storage: storage
                     ) ?? (pending.date.timeIntervalSince1970 <= lastReadDate)
 
-                    if let existingMention = pending.category == .mention
-                        ? MentionNotificationSync.existingMentionNotification(
-                            owner: self.owner,
-                            metadata: pending.metadata,
-                            in: realm
-                        )
-                        : nil {
-                        existingMention.associatedJid = pending.metadata?["sourceChatJid"] as? String
-                            ?? pending.originalSenderJid
-                        existingMention.displayedNick = pending.displayNick ?? existingMention.displayedNick
-                        existingMention.messageId = pending.messageId.isNotEmpty
-                            ? pending.messageId
-                            : existingMention.messageId
-                        existingMention.stanzaId = pending.stanzaId.isNotEmpty
-                            ? pending.stanzaId
-                            : existingMention.stanzaId
-                        existingMention.notificationType = pending.notificationType
-                        existingMention.originalSenderJid = pending.originalSenderJid
-                        existingMention.fallbackText = pending.fallbackText
-                        existingMention.text = pending.text
-                        existingMention.metadata = pending.metadata ?? existingMention.metadata
-                        existingMention.date = pending.date
-                        existingMention.shouldShow = existingMention.shouldShow || pending.shouldShow
-                        existingMention.isRead = existingMention.isRead || resolvedIsRead
-                        if existingMention.isRead {
-                            lastReadDate = max(lastReadDate, pending.date.timeIntervalSince1970)
-                        }
-                        let reconcileResult = MentionNotificationSync.reconcile(
-                            notification: existingMention,
-                            in: realm
-                        )
-                        if let messagePrimary = reconcileResult.linkedMessagePrimaryToMarkRead {
-                            messagePrimariesToMarkRead.insert(messagePrimary)
-                        }
-                        if let sourceChatJid = MentionNotificationSync.groupchatJidForLastChatMentionState(
-                            from: existingMention
-                        ) {
-                            affectedGroupchatJids.insert(sourceChatJid)
-                        }
-                        continue
-                    }
-
                     let notificationPrimary = NotificationStorageItem.genPrimary(
                         owner: self.owner,
                         jid: pending.jid,
                         uniqueId: pending.uniqueMessageId
                     )
+                    let linked = pending.category == .mention
+                        ? MentionNotificationSync.existingMentionNotification(
+                            owner: self.owner, metadata: pending.metadata, in: realm
+                        ) : nil
                     let instance: NotificationStorageItem
-                    if let existing = realm.object(
+                    if let existing = linked ?? realm.object(
                         ofType: NotificationStorageItem.self,
                         forPrimaryKey: notificationPrimary
                     ) {
                         instance = existing
+                        if pending.category == .mention {
+                            guard existing.isMentionNotification,
+                                  existing.mentionLinkStatus != .missing,
+                                  existing.mentionLinkStatus != .invalidated else { continue }
+                            instance.isRead = instance.isRead || resolvedIsRead
+                        } else {
+                            instance.isRead = instance.isRead || resolvedIsRead
+                        }
                     } else {
                         let created = NotificationStorageItem()
                         created.owner = self.owner
@@ -1160,11 +1139,21 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     instance.notificationType = pending.notificationType ?? instance.notificationType
                     instance.originalSenderJid = pending.originalSenderJid ?? instance.originalSenderJid
                     instance.fallbackText = pending.fallbackText ?? instance.fallbackText
-                    instance.text = pending.text ?? instance.text
-                    instance.metadata = pending.metadata ?? instance.metadata
+                    if pending.category == .mention {
+                        // URI-only deliveries must not erase a forwarded copy or
+                        // replace the original recipient with a later membership.
+                        if instance.text == nil || pending.metadata?["sourceBodyFingerprint"] != nil {
+                            instance.text = pending.text ?? instance.text
+                        }
+                        if let incoming = pending.metadata {
+                            instance.metadata = (instance.metadata ?? [:]).merging(incoming) { current, _ in current }
+                        }
+                    } else {
+                        instance.text = pending.text ?? instance.text
+                        instance.metadata = pending.metadata ?? instance.metadata
+                    }
                     instance.date = pending.date
                     instance.shouldShow = instance.shouldShow || pending.shouldShow
-                    instance.isRead = instance.isRead || resolvedIsRead
                     if instance.isRead {
                         lastReadDate = max(lastReadDate, pending.date.timeIntervalSince1970)
                     }
@@ -1225,7 +1214,9 @@ class XMPPNotificationsManager: AbstractXMPPManager {
     }
 
     public func read(withMessage message: XMPPMessage) -> Bool {
-        guard let parsed = Self.parsePayload(from: message, owner: self.owner, notificationNamespace: self.getPrimaryNamespace()) else {
+        guard let parsed = Self.parsePayload(from: message, owner: self.owner,
+                                            notificationNamespace: self.getPrimaryNamespace(),
+                                            notificationService: node) else {
             return false
         }
 

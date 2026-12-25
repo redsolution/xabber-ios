@@ -306,106 +306,123 @@ enum MentionNotificationSync {
         matchingMessagePrimary: String,
         in realm: Realm
     ) -> Set<String> {
-        guard matchingMessagePrimary.isNotEmpty else {
-            return []
-        }
+        guard matchingMessagePrimary.isNotEmpty,
+              let message = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: matchingMessagePrimary),
+              message.owner == owner, message.opponent == groupchatJid, message.conversationType == .group,
+              !message.isDeleted, !message.outgoing else { return [] }
 
-        return Set(
-            realm.objects(NotificationStorageItem.self)
-                .filter(
-                    "owner == %@ AND category_ == %@ AND isRead == false",
-                    owner,
-                    XMPPNotificationsManager.Category.mention.rawValue
-                )
-                .toArray()
-                .filter {
-                    ($0.sourceConversationType ?? .group) == .group
-                        && $0.sourceChatJid == groupchatJid
-                        && $0.mentionLinkStatus != .invalidated
-                        && $0.mentionLinkStatus != .missing
-                        && MentionNotificationSync.matchingMessage(for: $0, in: realm)?.primary == matchingMessagePrimary
-                }
-                .map(\.primary)
-        )
+        // Resolve the visible row once. An unread page can contain hundreds of
+        // notifications, including several wrappers for the same source.
+        let group = ClientSynchronizationManager.ConversationType.group.rawValue
+        let messages = realm.objects(MessageStorageItem.self)
+            .filter("owner == %@ AND opponent == %@ AND conversationType_ == %@", owner, groupchatJid, group)
+        let stanzaID = message.archivedId
+        let originID = message.messageId
+        let uniqueStanza = stanzaID.isNotEmpty && messages.filter("archivedId == %@", stanzaID).count == 1
+        let uniqueOrigin = originID.isNotEmpty && messages.filter("messageId == %@", originID).count == 1
+        guard uniqueStanza || uniqueOrigin else { return [] }
+
+        let author = message.groupchatAuthorId
+        let unread = realm.objects(NotificationStorageItem.self)
+            .filter("owner == %@ AND category_ == %@ AND isRead == false AND (associatedJid == %@ OR associatedJid == nil)",
+                    owner, XMPPNotificationsManager.Category.mention.rawValue, groupchatJid)
+        var matches: Set<String> = []
+        for notification in unread {
+            guard let metadata = notification.metadata,
+                  metadata["sourceChatJid"] as? String == groupchatJid,
+                  (metadata["sourceConversationType_"] as? String ?? group) == group else { continue }
+            let status = metadata["linkStatus_"] as? String
+            guard status != NotificationStorageItem.MentionLinkStatus.missing.rawValue,
+                  status != NotificationStorageItem.MentionLinkStatus.invalidated.rawValue else { continue }
+            if let id = metadata["sourceArchivedId"] as? String, id.isNotEmpty {
+                guard uniqueStanza, id == stanzaID else { continue }
+            } else {
+                guard uniqueOrigin, metadata["sourceMessageId"] as? String == originID else { continue }
+                if let sender = metadata["sourceSenderId"] as? String, let author, sender != author { continue }
+            }
+            matches.insert(notification.primary)
+        }
+        return matches
+    }
+
+    // The XEN pointer identifies a stanza in the group. It is neither the
+    // notification's own ID nor a MAM result cursor.
+    private static func mentionPointer(_ element: DDXMLElement, group: String) -> String? {
+        guard element.uri == "https://xabber.com/protocol/markup",
+              !(element.children ?? []).contains(where: { $0 is DDXMLElement }),
+              let uri = element.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              uri.hasPrefix("xmpp:") else { return nil }
+        let components = String(uri.dropFirst(5)).components(separatedBy: "?id=")
+        guard components.count == 2,
+              let jid = XMPPJID(string: components[0]), jid.full == group,
+              components[1].isNotEmpty, components[1].utf8.count <= 1024,
+              !components[1].contains(where: { $0.isWhitespace || "?;&#".contains($0) }),
+              components[1].rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return components[1]
     }
 
     static func mentionMetadata(
-        from forwardedElement: DDXMLElement?,
-        owner: String,
-        originalSenderJid: String?,
-        fallbackDate: Date
+        from notification: DDXMLElement,
+        envelope: XMPPMessage,
+        owner: String
     ) -> [String: Any]? {
-        guard let forwardedElement else {
-            return [
-                "linkStatus_": NotificationStorageItem.MentionLinkStatus.pending.rawValue,
-                "sourceMessageDate": fallbackDate.timeIntervalSince1970
-            ]
-        }
+        let addressNS = "http://jabber.org/protocol/address"
+        let senders = SCEReceivePolicy.children(of: envelope, named: "addresses", xmlns: addressNS)
+            .flatMap { SCEReceivePolicy.children(of: $0, named: "address", xmlns: addressNS) }
+            .filter { $0.attributeStringValue(forName: "type") == "ofrom" }
+        guard senders.count == 1, let raw = senders[0].attributeStringValue(forName: "jid"),
+              let group = XMPPJID(string: raw), group.user != nil, group.resource == nil else { return nil }
+        let children = (notification.children ?? []).compactMap { $0 as? DDXMLElement }
+        let pointers = children.filter { $0.localName == "mention" }
+        let copies = children.filter { $0.localName == "forwarded" }
+        guard pointers.count <= 1, copies.count <= 1 else { return nil }
 
-        let forwardedMessage = XMPPMessage(from: forwardedElement)
-        let fallbackChatJid = XMPPJID(
-            string: forwardedElement.attributeStringValue(forName: "from", withDefaultValue: "")
-        )?.bare
-        let references = parseReferences(
-            forwardedMessage,
-            primary: "notification-mention",
-            jid: fallbackChatJid ?? originalSenderJid ?? "",
-            owner: owner
-        )
-        let sourceChatJid = references
-            .compactMap { $0.metadata?["groupchatJid"] as? String }
-            .first(where: { $0.isNotEmpty }) ?? fallbackChatJid
-        let conversationType: ClientSynchronizationManager.ConversationType = sourceChatJid?.isNotEmpty == true ? .group : .regular
-        let sourceSenderId = references
-            .first(where: { $0.kind == .groupchat })?
-            .metadata?["id"] as? String
-        let sourceArchivedId = getStanzaId(forwardedMessage, owner: owner)
-        let sourceMessageId = getOriginOrMessageId(forwardedMessage)
-        let sourceMessageDate = forwardedMessage
-            .element(forName: "time", xmlns: "https://xabber.com/protocol/delivery")?
-            .attributeStringValue(forName: "stamp")?
-            .xmppDate
-            ?? forwardedMessage
-                .element(forName: "delay", xmlns: "urn:xmpp:delay")?
-                .attributeStringValue(forName: "stamp")?
-                .xmppDate
-            ?? fallbackDate
-
-        var mentionTargetUserId: String?
-        if let sourceChatJid,
-           sourceChatJid.isNotEmpty,
-           let realm = try? WRealm.safe(),
-           let currentMemberId = currentGroupMemberId(owner: owner, groupchatJid: sourceChatJid, in: realm),
-           currentMemberId.isNotEmpty {
-            mentionTargetUserId = currentMemberId
+        var sourceID: String?
+        if let pointer = pointers.first {
+            // Legacy XEN carried a human-readable label in its own namespace.
+            // That label never supplies identity, even when it resembles a URI.
+            if pointer.uri != XMPPNotificationsManager.xmlns {
+                guard let id = mentionPointer(pointer, group: group.bare) else { return nil }
+                sourceID = id
+            }
         }
 
         var metadata: [String: Any] = [
-            "sourceConversationType_": conversationType.rawValue,
-            "sourceMessageDate": sourceMessageDate.timeIntervalSince1970,
+            "sourceConversationType_": ClientSynchronizationManager.ConversationType.group.rawValue,
+            "sourceChatJid": group.bare,
             "linkStatus_": NotificationStorageItem.MentionLinkStatus.pending.rawValue
         ]
-
-        if let sourceChatJid, sourceChatJid.isNotEmpty {
-            metadata["sourceChatJid"] = sourceChatJid
+        if let copy = copies.first {
+            let messages = SCEReceivePolicy.children(of: copy, named: "message", xmlns: SCEReceivePolicy.client)
+            guard copy.uri == "urn:xmpp:forward:0", messages.count == 1 else { return nil }
+            let forwarded = XMPPMessage(from: messages[0])
+            guard forwarded.from?.bare == group.bare,
+                  forwarded.to == nil || forwarded.to?.bare == owner else { return nil }
+            let stanzaIDs = SCEReceivePolicy.children(of: forwarded, named: "stanza-id", xmlns: "urn:xmpp:sid:0")
+            if !stanzaIDs.isEmpty {
+                guard let target = RewriteV3.target(in: forwarded, by: group.bare),
+                      sourceID == nil || sourceID == target.id else { return nil }
+                sourceID = target.id
+            }
+            let origin = getOriginOrMessageId(forwarded)
+            if origin.isNotEmpty { metadata["sourceMessageId"] = origin }
+            if let author = groupchatUserElement(from: forwarded)?.attributeStringValue(forName: "id") {
+                metadata["sourceSenderId"] = author
+            }
+            let date = forwarded.element(forName: "time", xmlns: "https://xabber.com/protocol/delivery")?
+                .attributeStringValue(forName: "stamp")?.xmppDate
+                ?? forwarded.element(forName: "delay", xmlns: "urn:xmpp:delay")?
+                    .attributeStringValue(forName: "stamp")?.xmppDate
+            metadata["sourceMessageDate"] = date?.timeIntervalSince1970
+            metadata["sourceBodyFingerprint"] = normalizedBodyFingerprint(forwarded.body)
         }
-        if sourceArchivedId.isNotEmpty {
-            metadata["sourceArchivedId"] = sourceArchivedId
+        guard sourceID != nil || metadata["sourceMessageId"] != nil else { return nil }
+        metadata["sourceArchivedId"] = sourceID
+        if let realm = try? WRealm.safe(),
+           let memberID = currentGroupMemberId(owner: owner, groupchatJid: group.bare, in: realm),
+           memberID.isNotEmpty {
+            metadata["mentionTargetUserId"] = memberID
         }
-        if sourceMessageId.isNotEmpty {
-            metadata["sourceMessageId"] = sourceMessageId
-        }
-        if let sourceSenderId, sourceSenderId.isNotEmpty {
-            metadata["sourceSenderId"] = sourceSenderId
-        }
-        if let mentionTargetUserId, mentionTargetUserId.isNotEmpty {
-            metadata["mentionTargetUserId"] = mentionTargetUserId
-        }
-        if let sourceBodyFingerprint = normalizedBodyFingerprint(forwardedMessage.body),
-           sourceBodyFingerprint.isNotEmpty {
-            metadata["sourceBodyFingerprint"] = sourceBodyFingerprint
-        }
-
         return metadata
     }
 
@@ -414,61 +431,30 @@ enum MentionNotificationSync {
         metadata: [String: Any]?,
         in realm: Realm
     ) -> NotificationStorageItem? {
-        guard let metadata else {
-            return nil
-        }
-
+        guard let metadata, let group = metadata["sourceChatJid"] as? String, group.isNotEmpty else { return nil }
+        let stanzaID = metadata["sourceArchivedId"] as? String
+        let originID = metadata["sourceMessageId"] as? String
+        let senderID = metadata["sourceSenderId"] as? String
         let notifications = realm.objects(NotificationStorageItem.self)
-            .filter("owner == %@ AND category_ == %@", owner, XMPPNotificationsManager.Category.mention.rawValue)
-            .toArray()
-
-        if let sourceChatJid = metadata["sourceChatJid"] as? String,
-           let sourceArchivedId = metadata["sourceArchivedId"] as? String,
-           sourceChatJid.isNotEmpty,
-           sourceArchivedId.isNotEmpty,
-           let notification = notifications.first(where: {
-               $0.sourceChatJid == sourceChatJid && $0.sourceArchivedId == sourceArchivedId
-           }) {
-            return notification
-        }
-
-        if let sourceChatJid = metadata["sourceChatJid"] as? String,
-           let sourceMessageId = metadata["sourceMessageId"] as? String,
-           sourceChatJid.isNotEmpty,
-           sourceMessageId.isNotEmpty,
-           let notification = notifications.first(where: {
-               $0.sourceChatJid == sourceChatJid && $0.sourceMessageId == sourceMessageId
-           }) {
-            return notification
-        }
-
-        let sourceMessageDate = (metadata["sourceMessageDate"] as? NSNumber)?.doubleValue
-            ?? metadata["sourceMessageDate"] as? Double
-        let sourceBodyFingerprint = metadata["sourceBodyFingerprint"] as? String
-
-        if let sourceChatJid = metadata["sourceChatJid"] as? String,
-           let sourceSenderId = metadata["sourceSenderId"] as? String,
-           let sourceMessageDate {
-            let datedMatches = notifications.filter {
-                $0.sourceChatJid == sourceChatJid
-                && $0.sourceSenderId == sourceSenderId
-                && $0.sourceMessageDate?.timeIntervalSince1970 == sourceMessageDate
+            .filter("owner == %@ AND category_ == %@ AND (associatedJid == %@ OR associatedJid == nil)",
+                    owner, XMPPNotificationsManager.Category.mention.rawValue, group)
+        var fallback: NotificationStorageItem?
+        var ambiguous = false
+        for row in notifications {
+            guard row.sourceChatJid == group, (row.sourceConversationType ?? .group) == .group else { continue }
+            if let stanzaID, stanzaID.isNotEmpty, let existing = row.sourceArchivedId, existing.isNotEmpty {
+                if existing == stanzaID { return row }
+                continue
             }
-
-            if let sourceBodyFingerprint, sourceBodyFingerprint.isNotEmpty {
-                let fingerprintMatches = datedMatches.filter { $0.sourceBodyFingerprint == sourceBodyFingerprint }
-                if fingerprintMatches.count == 1 {
-                    return fingerprintMatches.first
-                }
-                return nil
-            }
-
-            if datedMatches.count == 1 {
-                return datedMatches.first
+            // An origin ID belongs to an author. Names, bodies and timestamps
+            // cannot prove that two different group messages are the same.
+            if let originID, originID.isNotEmpty, row.sourceMessageId == originID,
+               let senderID, senderID.isNotEmpty, row.sourceSenderId == senderID {
+                if fallback != nil { ambiguous = true }
+                fallback = row
             }
         }
-
-        return nil
+        return ambiguous ? nil : fallback
     }
 
     static func matchingMessage(
@@ -477,7 +463,7 @@ enum MentionNotificationSync {
         conversationType: ClientSynchronizationManager.ConversationType,
         sourceArchivedId: String?,
         sourceMessageId: String?,
-        sourceMessageDate: Date,
+        sourceMessageDate: Date?,
         sourceSenderId: String?,
         sourceBodyFingerprint: String?,
         in realm: Realm
@@ -493,12 +479,7 @@ enum MentionNotificationSync {
                     sourceArchivedId
                 )
                 .toArray()
-            if matches.count == 1 {
-                return matches.first
-            }
-            if matches.count > 1 {
-                return nil
-            }
+            return matches.count == 1 ? matches.first : nil
         }
 
         if let sourceMessageId,
@@ -512,17 +493,16 @@ enum MentionNotificationSync {
                     sourceMessageId
                 )
                 .toArray()
-            if matches.count == 1 {
-                return matches.first
-            }
-            if matches.count > 1 {
-                return nil
-            }
+            guard matches.count == 1, let match = matches.first else { return nil }
+            if let sourceSenderId, let author = match.groupchatAuthorId, sourceSenderId != author { return nil }
+            return match
         }
 
+        guard let sourceMessageDate, let sourceSenderId, sourceSenderId.isNotEmpty,
+              let sourceBodyFingerprint, sourceBodyFingerprint.isNotEmpty else { return nil }
         let candidates = realm.objects(MessageStorageItem.self)
             .filter(
-                "owner == %@ AND opponent == %@ AND conversationType_ == %@",
+                "owner == %@ AND opponent == %@ AND conversationType_ == %@ AND archivedId == '' AND messageId == ''",
                 owner,
                 sourceChatJid,
                 conversationType.rawValue
@@ -533,20 +513,8 @@ enum MentionNotificationSync {
             abs(candidate.date.timeIntervalSince1970 - sourceMessageDate.timeIntervalSince1970) < 1
         }
 
-        let filteredBySender = filteredByDate.filter { candidate in
-            guard let sourceSenderId,
-                  sourceSenderId.isNotEmpty else {
-                return true
-            }
-            return candidate.groupchatAuthorId == sourceSenderId
-        }
-
-        let filteredByFingerprint = filteredBySender.filter { candidate in
-            guard let sourceBodyFingerprint,
-                  sourceBodyFingerprint.isNotEmpty else {
-                return true
-            }
-            return normalizedBodyFingerprint(candidate.body) == sourceBodyFingerprint
+        let filteredByFingerprint = filteredByDate.filter { candidate in
+            candidate.groupchatAuthorId == sourceSenderId && normalizedBodyFingerprint(candidate.body) == sourceBodyFingerprint
         }
 
         return filteredByFingerprint.count == 1 ? filteredByFingerprint.first : nil
@@ -563,7 +531,8 @@ enum MentionNotificationSync {
         }
 
         let conversationType = notification.sourceConversationType ?? .group
-        guard let sourceMessageDate = notification.sourceMessageDate else {
+        guard conversationType == .group,
+              notification.sourceArchivedId?.isNotEmpty == true || notification.sourceMessageId?.isNotEmpty == true else {
             return nil
         }
 
@@ -573,7 +542,7 @@ enum MentionNotificationSync {
             conversationType: conversationType,
             sourceArchivedId: notification.sourceArchivedId,
             sourceMessageId: notification.sourceMessageId,
-            sourceMessageDate: sourceMessageDate,
+            sourceMessageDate: notification.sourceMessageDate,
             sourceSenderId: notification.sourceSenderId,
             sourceBodyFingerprint: notification.sourceBodyFingerprint,
             in: realm

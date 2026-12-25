@@ -13595,6 +13595,7 @@ final class NotificationsFeatureTests: XCTestCase {
     }
 
     private func insertGroupchatContext() throws {
+        try upsertNotificationManagerStorage(node: notificationsNode)
         let realm = try WRealm.safe()
         let chat = LastChatsStorageItem()
         chat.owner = owner
@@ -14499,6 +14500,7 @@ final class NotificationsFeatureTests: XCTestCase {
     }
 
     func testParsePayloadForMentionBackfillsTargetUserFromCanonicalSelfMembership() throws {
+        try upsertNotificationManagerStorage(node: notificationsNode)
         try insertCanonicalSelfMembership()
         let message = try makeMentionNotificationMessage(wrapperId: "notif-mention-from-groupcard")
 
@@ -14548,6 +14550,160 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(payload?.category, .info)
         XCTAssertEqual(payload?.jid, "info@xmppdev01.xabber.com")
         XCTAssertEqual(payload?.text, "Server maintenance tonight")
+    }
+
+    private func mentionPointer(
+        _ content: String,
+        wrapperId: String = "outer-notification",
+        archived: Bool = false,
+        service: String? = nil
+    ) throws -> XMPPMessage {
+        let notification = """
+        <message xmlns='jabber:client' from='\(service ?? notificationsNode)' to='\(owner)' type='chat' id='\(wrapperId)'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='xen-\(wrapperId)'/>
+          <notification xmlns='urn:xabber:xen:0' category='mention'>\(content)</notification>
+          <addresses xmlns='http://jabber.org/protocol/address'><address type='ofrom' jid='\(groupchatJid)'/></addresses>
+          <body>xmpp:\(groupchatJid)?id=not-an-anchor</body>
+          <time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='2026-03-24T11:00:00Z'/>
+        </message>
+        """
+        guard archived else { return try makeMessage(xml: notification) }
+        return try makeMessage(xml: """
+        <message from='\(owner)' to='\(owner)/ios'>
+          <result xmlns='urn:xmpp:mam:2' id='mam-cursor' queryid='mentions'>
+            <forwarded xmlns='urn:xmpp:forward:0'>\(notification)</forwarded>
+          </result>
+        </message>
+        """)
+    }
+
+    private var validMentionPointer: String {
+        "<mention xmlns='https://xabber.com/protocol/markup'>xmpp:\(groupchatJid)?id=archived-1</mention>"
+    }
+
+    func testMentionPointerOnlyUsesGroupStanzaIDAndTrustedServiceLiveAndArchived() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        for archived in [false, true] {
+            let wire = try mentionPointer(validMentionPointer, archived: archived)
+            XCTAssertTrue(manager.read(withMessage: wire))
+            let forged = try mentionPointer(validMentionPointer, archived: archived, service: "peer@example.test")
+            XCTAssertFalse(manager.read(withMessage: forged))
+        }
+        waitForNotificationPersistence(manager)
+        let all = try WRealm.safe().objects(NotificationStorageItem.self)
+        XCTAssertEqual(all.count, 1)
+        let item = try XCTUnwrap(all.first)
+        XCTAssertEqual(item.stanzaId, "xen-outer-notification")
+        XCTAssertEqual(item.sourceChatJid, groupchatJid)
+        XCTAssertEqual(item.sourceArchivedId, "archived-1")
+        XCTAssertNil(item.sourceMessageId)
+        XCTAssertNil(item.sourceMessageDate)
+        XCTAssertEqual(item.mentionTargetUserId, currentMemberId)
+        XCTAssertEqual(item.mentionLinkStatus, .pending)
+        XCTAssertEqual(NotificationsListViewController.mentionOpenRequest(for: item)?.anchor.archivedId, "archived-1")
+    }
+
+    func testMentionInvalidAndConflictingPointersRemainDisplayOnly() throws {
+        try insertGroupchatContext()
+        let forwarded = """
+        <forwarded xmlns='urn:xmpp:forward:0'><message xmlns='jabber:client' from='\(groupchatJid)' id='inner'>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='different'/>
+        </message></forwarded>
+        """
+        let agreeing = forwarded.replacingOccurrences(of: "different", with: "archived-1")
+        for archived in [false, true] {
+            let wire = try mentionPointer(validMentionPointer + agreeing, archived: archived)
+            let payload = try XCTUnwrap(XMPPNotificationsManager.parsePayload(from: wire, owner: owner))
+            XCTAssertEqual(payload.metadata?["sourceArchivedId"] as? String, "archived-1")
+            XCTAssertEqual(payload.metadata?["sourceMessageId"] as? String, "inner")
+        }
+        for content in [
+            "", validMentionPointer + forwarded, validMentionPointer + validMentionPointer,
+            validMentionPointer + agreeing.replacingOccurrences(of: groupchatJid, with: "elsewhere@example.test"),
+            validMentionPointer + agreeing.replacingOccurrences(of: "by='\(groupchatJid)'", with: "by='\(owner)'"),
+            validMentionPointer.replacingOccurrences(of: groupchatJid, with: "elsewhere@example.test"),
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: "a;id=b"),
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: "a&amp;id=b"),
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: ""),
+            validMentionPointer.replacingOccurrences(of: "https://xabber.com/protocol/markup", with: "urn:wrong")
+        ] {
+            let wire = try mentionPointer(content)
+            let payload = try XCTUnwrap(XMPPNotificationsManager.parsePayload(from: wire, owner: owner))
+            XCTAssertEqual(payload.category, .mention)
+            XCTAssertTrue(payload.shouldShow)
+            XCTAssertNil(payload.metadata?["sourceArchivedId"], content)
+            XCTAssertNil(payload.metadata?["sourceMessageId"], content)
+            let displayOnly = NotificationStorageItem()
+            displayOnly.category = .mention
+            displayOnly.owner = owner
+            displayOnly.associatedJid = groupchatJid
+            displayOnly.metadata = payload.metadata
+            XCTAssertNil(NotificationsListViewController.mentionOpenRequest(for: displayOnly), content)
+        }
+    }
+
+    func testMentionPointerAndForwardedReplayPreserveRichestMetadataInEitherOrder() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let simple = try mentionPointer(validMentionPointer, archived: true)
+        let detailed = try makeMentionNotificationMessage(wrapperId: "full")
+        let realm = try WRealm.safe()
+        for order in [[simple, detailed], [detailed, simple]] {
+            XCTAssertTrue(manager.read(withMessage: order[0]))
+            waitForNotificationPersistence(manager)
+            let rows = realm.objects(NotificationStorageItem.self)
+            let first = try XCTUnwrap(rows.first)
+            try realm.write { first.isRead = true }
+            XCTAssertTrue(manager.read(withMessage: order[1]))
+            waitForNotificationPersistence(manager)
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertEqual(first.sourceArchivedId, "archived-1")
+            XCTAssertEqual(first.sourceMessageId, "origin-1")
+            XCTAssertEqual(first.sourceSenderId, "author-1")
+            XCTAssertEqual(first.text, "Hello @you")
+            XCTAssertTrue(first.isRead)
+            try realm.write { realm.delete(rows) }
+        }
+    }
+
+    func testMentionDistinctStableIDsNeverMatchIdenticalTextTimeOrOrigin() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        _ = try insertMentionMessage()
+        let existing = try insertMentionNotification()
+        var metadata = try XCTUnwrap(existing.metadata)
+        metadata["sourceArchivedId"] = "elsewhere"
+        XCTAssertNil(MentionNotificationSync.existingMentionNotification(owner: owner, metadata: metadata, in: realm))
+        let missing = try insertMentionNotification(primary: "second", uniqueId: "second", sourceArchivedId: "elsewhere")
+        XCTAssertNil(MentionNotificationSync.matchingMessage(for: missing, in: realm))
+        try realm.write { missing.sourceMessageId = nil }
+        XCTAssertNil(MentionNotificationSync.matchingMessage(for: missing, in: realm))
+    }
+
+    func testMentionVisibleSourceMatchesOnlyUnambiguousIDsWithoutCurrentMembership() throws {
+        let realm = try WRealm.safe()
+        let source = try insertMentionMessage()
+        let exact = try insertMentionNotification()
+        let byOrigin = try insertMentionNotification(primary: "byOrigin", sourceArchivedId: "")
+        _ = try insertMentionNotification(primary: "different", sourceArchivedId: "different")
+        let otherAuthor = try insertMentionNotification(primary: "otherAuthor", sourceArchivedId: "")
+        try realm.write {
+            byOrigin.associatedJid = nil
+            otherAuthor.sourceSenderId = "other"
+        }
+        func matches() -> Set<String> {
+            MentionNotificationSync.unreadMentionNotificationPrimaries(
+                owner: owner, groupchatJid: groupchatJid, matchingMessagePrimary: source.primary, in: realm
+            )
+        }
+        XCTAssertEqual(matches(), [exact.primary, byOrigin.primary])
+        let collision = try insertMentionMessage(primary: "collision", archivedId: "another")
+        XCTAssertEqual(matches(), [exact.primary])
+        try realm.write { collision.archivedId = source.archivedId }
+        XCTAssertTrue(matches().isEmpty)
+        try realm.write { collision.opponent = "other@example.test" }
+        XCTAssertEqual(matches(), [exact.primary, byOrigin.primary])
     }
 
     func testReadDeduplicatesMentionNotificationsBySourceMessage() throws {
