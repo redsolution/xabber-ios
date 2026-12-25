@@ -549,6 +549,16 @@ final class ChatSearchCalendarViewController: UIViewController {
         removeFromParent()
     }
 
+    func updateNotificationDates(_ dates: [Date], resetCalendar: Bool = false) {
+        guard model.isNotificationCalendar else { return }
+        if resetCalendar {
+            model = .notifications(calendar: .current, locale: .current, now: Date(), dates: dates)
+        } else {
+            model.updateNotificationDates(dates)
+        }
+        renderModel(animated: false)
+    }
+
     private func wireCalendarCallbacks() {
         calendarView.onClose = { [weak self] in
             self?.onCancel?()
@@ -564,6 +574,10 @@ final class ChatSearchCalendarViewController: UIViewController {
         }
         calendarView.onSelectDay = { [weak self] id in
             guard let self, model.selectDay(id: id) else { return }
+            if model.isNotificationCalendar {
+                onComplete?(model.selectedDate)
+                return
+            }
             renderModel(animated: false)
         }
         calendarView.onToggleMonthYearPicker = { [weak self] in

@@ -109,6 +109,24 @@ struct ChatSearchCalendarModel: Equatable {
     private let calendar: Calendar
     private let locale: Locale
     private let today: Date
+    private var notificationDays: Set<Date>?
+    var isNotificationCalendar: Bool { notificationDays != nil }
+
+    private struct DayClock: ChatSearchCalendarClock { let now: Date }
+
+    static func notifications(calendar: Calendar, locale: Locale, now: Date, dates: [Date]) -> Self {
+        let start = startOfMonth(containing: now, calendar: calendar)
+        let previous = calendar.date(byAdding: .month, value: -1, to: start) ?? start
+        var model = Self(calendar: calendar, locale: locale, clock: DayClock(now: calendar.startOfDay(for: now)),
+                         minimumDate: previous, maximumDate: now)
+        model.updateNotificationDates(dates)
+        return model
+    }
+
+    mutating func updateNotificationDates(_ dates: [Date]) {
+        notificationDays = Set(dates.map { calendar.startOfDay(for: $0) })
+    }
+
     private(set) var selectedDate: Date
     private var visibleMonthStart: Date
     private var isMonthYearPickerPresented = false
@@ -310,7 +328,7 @@ struct ChatSearchCalendarModel: Equatable {
                 isInVisibleMonth: true,
                 isEnabled: isEnabled,
                 isInteractive: isEnabled,
-                isSelected: date.map {
+                isSelected: (notificationDays == nil || isEnabled) && date.map {
                     calendar.isDate($0, inSameDayAs: selectedDate)
                 } == true,
                 isToday: date.map {
@@ -434,7 +452,8 @@ struct ChatSearchCalendarModel: Equatable {
     }
 
     private func isSelectable(_ date: Date) -> Bool {
-        date >= minimumDate && date <= maximumDate
+        date >= minimumDate && date <= maximumDate &&
+            (notificationDays?.contains(calendar.startOfDay(for: date)) ?? true)
     }
 
     private static func startOfMonth(

@@ -10,6 +10,43 @@ import XCTest
 @testable import xabber
 
 final class ChatSearchCalendarModelTests: XCTestCase {
+    func testNotificationCalendarRestrictsDecemberJanuaryToOccupiedDaysAndReplacesPage() throws {
+        let local = calendar(timeZone: utc)
+        let now = makeDate(2026, 1, 4, 9, 0, timeZone: utc)
+        let december = makeDate(2025, 12, 31, 23, 59, timeZone: utc)
+        let january = makeDate(2026, 1, 2, 1, 5, timeZone: utc)
+        let future = makeDate(2026, 1, 5, 10, 0, timeZone: utc)
+        var model = ChatSearchCalendarModel.notifications(calendar: local, locale: .current,
+            now: now, dates: [january, december, future])
+        func enabled() -> [Int] { model.snapshot.daySlots.filter(\.isInteractive).compactMap(\.dayNumber) }
+        XCTAssertEqual(enabled(), [2])
+        XCTAssertFalse(model.snapshot.isDoneEnabled)
+        XCTAssertFalse(model.navigateMonth(.next))
+        XCTAssertTrue(model.navigateMonth(.previous))
+        XCTAssertFalse(model.navigateMonth(.previous))
+        XCTAssertEqual(enabled(), [31])
+        let target = try XCTUnwrap(model.snapshot.daySlots.first { $0.dayNumber == 31 })
+        XCTAssertTrue(model.selectDay(id: target.id))
+        XCTAssertTrue(local.isDate(model.selectedDate, inSameDayAs: december))
+        model.updateNotificationDates([january, makeDate(2025, 12, 3, 0, 0, timeZone: utc)])
+        XCTAssertEqual(enabled(), [3])
+        XCTAssertFalse(model.snapshot.isDoneEnabled)
+        XCTAssertFalse(model.selectDay(id: target.id))
+    }
+
+    func testNotificationCalendarMapsBothSidesOfDSTAndChangesTimeZone() throws {
+        let pacific = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let now = makeDate(2026, 3, 11, 12, 0, timeZone: utc)
+        let dates = [makeDate(2026, 3, 8, 0, 5, timeZone: pacific),
+                     makeDate(2026, 3, 8, 23, 55, timeZone: pacific)]
+        func days(_ zone: TimeZone) -> [Int] {
+            ChatSearchCalendarModel.notifications(calendar: calendar(timeZone: zone), locale: .current,
+                now: now, dates: dates).snapshot.daySlots.filter(\.isInteractive).compactMap(\.dayNumber)
+        }
+        XCTAssertEqual(days(pacific), [8])
+        XCTAssertEqual(days(utc), [8, 9])
+    }
+
     func testInitialSnapshotUsesInjectedNowAndDateJumpSemantics() throws {
         let now = makeDate(2026, 7, 13, 10, 51, timeZone: yekaterinburg)
         let model = makeModel(now: now)

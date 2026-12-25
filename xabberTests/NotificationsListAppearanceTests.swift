@@ -501,7 +501,7 @@ final class NotificationsListAppearanceTests: XCTestCase {
         let navigation = UINavigationController(rootViewController: controller)
         let container = embedInTraitContainer(navigation, horizontalSizeClass: .compact)
         container.loadViewIfNeeded()
-        XCTAssertTrue(controller.navigationItem.rightBarButtonItems?.isEmpty ?? true)
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItems?.first?.accessibilityIdentifier, "notifications_actions_menu_button")
     }
 
     func testNotificationsCategoryIntroCardUsesSystemBackground() {
@@ -528,7 +528,7 @@ final class NotificationsListAppearanceTests: XCTestCase {
         )
         XCTAssertEqual(
             controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier) ?? [],
-            UIDevice.current.userInterfaceIdiom == .phone ? ["notifications_filter_menu_button"] : []
+            UIDevice.current.userInterfaceIdiom == .phone ? ["notifications_filter_menu_button"] : ["notifications_actions_menu_button"]
         )
         XCTAssertFalse(controller.isNotificationsCompactBottomBarHidden)
         XCTAssertEqual(controller.notificationsCompactBottomBarFilterButton.accessibilityIdentifier, "notifications_unread_filter_button")
@@ -860,6 +860,94 @@ final class NotificationsListAppearanceTests: XCTestCase {
         expanded.prepareForReuse()
         XCTAssertTrue(expanded.mentionExpansionButton.isHidden)
         XCTAssertNil(expanded.messageLabel.attributedText)
+    }
+
+    func testCalendarPageKeepsVisibleNotificationAtSamePosition() throws {
+        let realm = try WRealm.safe()
+        let owner = "local@example.test"
+        addEnabledAccount(owner: owner)
+        for i in 0..<45 {
+            addNotification(owner: owner, uniqueId: "id-\(i)", isRead: false, text: "Text", dateOffset: Double(i))
+        }
+        let controller = NotificationsListViewController()
+        let container = embedInTraitContainer(UINavigationController(rootViewController: controller),
+                                             horizontalSizeClass: .compact)
+        container.loadViewIfNeeded()
+        let table = controller.tableView
+        func apply() {
+            controller.applyMentionOpenDatasourceForTests(controller.buildDatasourceSnapshot(
+                filter: .all, filterAccount: owner).datasource)
+            table.layoutIfNeeded()
+        }
+        apply()
+        let path = IndexPath(row: 20, section: 0)
+        table.scrollToRow(at: path, at: .top, animated: false)
+        table.layoutIfNeeded()
+        let id = controller.datasource[0].childs[20].primary
+        let y = table.rectForRow(at: path).minY - table.contentOffset.y
+        addNotification(owner: owner, uniqueId: "front", isRead: false, text: "New", dateOffset: 55)
+        addNotification(owner: owner, uniqueId: "page", isRead: false, text: "Old", dateOffset: -100000)
+        apply()
+        let next = try XCTUnwrap(controller.datasource[0].childs.firstIndex { $0.primary == id })
+        XCTAssertEqual(table.rectForRow(at: IndexPath(row: next, section: 0)).minY - table.contentOffset.y,
+                       y, accuracy: 2)
+        XCTAssertEqual(realm.objects(NotificationStorageItem.self).count, 47)
+    }
+
+    func testCalendarTargetsFirstFilteredRowAndHandlesAppendedPageWithoutOpeningOrReading() throws {
+        let realm = try WRealm.safe()
+        let owner = "owner@example.test"
+        let second = "other@example.test"
+        let day = Calendar.current.startOfDay(for: Date())
+        let old = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: day))
+        let epoch: TimeInterval = 1_711_283_200
+        for account in [owner, second] {
+            addEnabledAccount(owner: account)
+            addNotification(owner: account, uniqueId: "older", category: .mention, isRead: false,
+                            text: "Alpha", dateOffset: old.timeIntervalSince1970 - epoch + 10)
+            addNotification(owner: account, uniqueId: "newer", category: .mention, isRead: false,
+                            text: "Alpha", dateOffset: old.timeIntervalSince1970 - epoch + 60)
+            addNotification(owner: account, uniqueId: "other", category: .mention, isRead: false,
+                            text: "Beta", dateOffset: day.timeIntervalSince1970 - epoch)
+            addNotification(owner: account, uniqueId: "read", category: .mention, isRead: true,
+                            text: "Alpha", dateOffset: day.timeIntervalSince1970 - epoch)
+            addNotification(owner: account, uniqueId: "info", isRead: false, text: "Alpha",
+                            dateOffset: day.timeIntervalSince1970 - epoch)
+        }
+        let controller = NotificationsListViewController()
+        controller.loadViewIfNeeded()
+        controller.filter.accept(.mentions)
+        controller.filterAccount.accept(owner)
+        controller.unreadOnly.accept(true)
+        func refresh() {
+            controller.applyMentionOpenDatasourceForTests(controller.buildDatasourceSnapshot(
+                filter: .mentions, filterAccount: owner, unreadOnly: true, searchQuery: "Alpha").datasource)
+        }
+        refresh()
+        let unread = realm.objects(NotificationStorageItem.self).filter("isRead == false")
+        let before = unread.count
+        controller.showNotificationCalendar(animated: false)
+        let calendar = try XCTUnwrap(controller.notificationCalendar)
+        XCTAssertEqual(calendar.calendarView.titleLabel.text, L10n.text("chat_search_calendar", fallback: "Calendar"))
+        controller.updateNotificationsCompactBottomBarState()
+        XCTAssertIdentical(controller.view.subviews.last, calendar.view)
+        XCTAssertNil(controller.notificationIndexPath(for: day))
+        let path = try XCTUnwrap(controller.notificationIndexPath(for: old))
+        XCTAssertEqual(controller.datasource[path.section].childs[path.row].primary,
+                       NotificationStorageItem.genPrimary(owner: owner, jid: "server@example.com", uniqueId: "newer"))
+        XCTAssertNil(calendar.calendarView.renderedSnapshot?.daySlots.first { $0.isToday && $0.isEnabled })
+        addNotification(owner: owner, uniqueId: "page", category: .mention, isRead: false, text: "Alpha",
+                        dateOffset: day.timeIntervalSince1970 - epoch)
+        refresh()
+        XCTAssertIdentical(controller.notificationCalendar, calendar)
+        let today = try XCTUnwrap(calendar.calendarView.renderedSnapshot?.daySlots.first { $0.isToday && $0.isEnabled })
+        calendar.calendarView.onSelectDay?(today.id)
+        XCTAssertNil(controller.notificationCalendar)
+        XCTAssertEqual(controller.filter.value, .mentions)
+        XCTAssertEqual(controller.filterAccount.value, owner)
+        XCTAssertTrue(controller.unreadOnly.value)
+        XCTAssertEqual(unread.count, before + 1)
+        XCTAssertTrue(controller.claimedMentionOpenNotificationPrimariesForTests.isEmpty)
     }
 
     func testVisibleMentionCategoryFollowsAccountBeforeSearchAndUnreadFilters() throws {

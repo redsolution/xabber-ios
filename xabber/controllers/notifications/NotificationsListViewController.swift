@@ -818,7 +818,12 @@ class NotificationsListViewController: SimpleBaseViewController {
         }
     }
     
-    var datasource: [Datasource] = []
+    var datasource: [Datasource] = [] {
+        didSet {
+            notificationCalendar?.updateNotificationDates(notificationDates)
+        }
+    }
+    private(set) var notificationCalendar: ChatSearchCalendarViewController?
     private var expandedMentionPrimaries = Set<String>()
     
     override func setupSubviews() {
@@ -951,8 +956,9 @@ class NotificationsListViewController: SimpleBaseViewController {
         _ datasource: [Datasource]
     ) {
         dispatchPrecondition(condition: .onQueue(.main))
+        let anchor = visibleNotificationAnchor()
         self.datasource = datasource
-        tableView.reloadData()
+        reloadNotifications(preserving: anchor)
         reconcileMentionOpenClaimsAfterApplying(datasource)
     }
 #endif
@@ -1121,6 +1127,11 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     internal final func updateNotificationsCompactBottomBarState() {
         guard isViewLoaded else { return }
+        defer {
+            if let overlay = notificationCalendar?.viewIfLoaded, overlay.superview === view {
+                view.bringSubviewToFront(overlay)
+            }
+        }
 
         if shouldUseNotificationsCompactBottomBar {
             configureNotificationsBottomSearchIfNeeded()
@@ -1278,6 +1289,13 @@ class NotificationsListViewController: SimpleBaseViewController {
             DDLogDebug("NotificationsListViewController: \(#function). \(error.localizedDescription)")
         }
         
+        if childs.isEmpty { button.accessibilityIdentifier = "notifications_actions_menu_button" }
+        let calendar = UIAction(title: L10n.text("chat_search_calendar", fallback: "Calendar"),
+                                image: UIImage(systemName: "calendar")) { [weak self] _ in
+            self?.showNotificationCalendar()
+        }
+        calendar.accessibilityIdentifier = "notifications_calendar"
+        childs.append(UIMenu(options: .displayInline, children: [calendar]))
         filterMenu = UIMenu(children: childs)
         
         button.menu = filterMenu
@@ -1285,18 +1303,10 @@ class NotificationsListViewController: SimpleBaseViewController {
         let readAllNotificationsButton = UIBarButtonItem(image: imageLiteral("checkmark"), style: .plain, target: self, action: #selector(onReadAllNotifications))
         readAllNotificationsButton.accessibilityIdentifier = "notifications_mark_all_read_button"
         updateNotificationsCompactBottomBarState()
-        if shouldUseNotificationsCompactBottomBar {
-            self.navigationItem.setRightBarButtonItems(
-                UIDevice.current.userInterfaceIdiom == .phone ? [button] : [],
-                animated: animated
-            )
-            return
-        }
-        if childs.isEmpty {
-            self.navigationItem.setRightBarButtonItems([readAllNotificationsButton], animated: animated)
-        } else {
-            self.navigationItem.setRightBarButtonItems([button, readAllNotificationsButton], animated: animated)
-        }
+        navigationItem.setRightBarButtonItems(
+            shouldUseNotificationsCompactBottomBar ? [button] : [button, readAllNotificationsButton],
+            animated: animated
+        )
     }
         
     @objc
@@ -1598,6 +1608,31 @@ class NotificationsListViewController: SimpleBaseViewController {
         configureBars(animated: false)
     }
 
+    private func visibleNotificationAnchor() -> (String, CGFloat)? {
+        guard !tableView.isDragging, !tableView.isDecelerating,
+              tableView.contentOffset.y > -tableView.adjustedContentInset.top + 1,
+              let path = tableView.indexPathsForVisibleRows?.sorted().first(where: {
+                  datasource.indices.contains($0.section) && datasource[$0.section].key == "notifications" &&
+                    datasource[$0.section].childs.indices.contains($0.row)
+              }) else { return nil }
+        return (datasource[path.section].childs[path.row].primary, tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
+    }
+
+    private func reloadNotifications(preserving anchor: (String, CGFloat)?) {
+        tableView.reloadData()
+        guard let (primary, offset) = anchor else { return }
+        for (index, section) in datasource.enumerated() where section.key == "notifications" {
+            guard let row = section.childs.firstIndex(where: { $0.primary == primary }) else { continue }
+            let path = IndexPath(row: row, section: index)
+            tableView.scrollToRow(at: path, at: .top, animated: false)
+            tableView.layoutIfNeeded()
+            let top = -tableView.adjustedContentInset.top
+            let bottom = tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
+            tableView.contentOffset.y = max(top, min(tableView.rectForRow(at: path).minY - offset, bottom))
+            return
+        }
+    }
+
     private func scheduleDatasourceReload() {
         datasourceGeneration += 1
         let generation = datasourceGeneration
@@ -1619,6 +1654,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 }
                 let previousDatasource = self.datasource
                 let isCompatible = self.compatibleSectionShape(old: previousDatasource, new: snapshot.datasource)
+                let anchor = isCompatible ? nil : self.visibleNotificationAnchor()
                 self.datasource = snapshot.datasource
                 self.expandedMentionPrimaries.formIntersection(snapshot.datasource.flatMap { $0.childs.map(\.primary) })
                 self.reconcileMentionOpenClaimsAfterApplying(
@@ -1640,7 +1676,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 self.updateBarsIfNeeded(filter: filter, filterAccount: filterAccount, unreadOnly: unreadOnly)
                 self.updateNotificationsCompactBottomBarState()
                 guard isCompatible else {
-                    self.tableView.reloadData()
+                    self.reloadNotifications(preserving: anchor)
                     return
                 }
 
@@ -1695,6 +1731,10 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(notificationDayChanged),
+            name: UIApplication.significantTimeChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(notificationDayChanged),
+            name: .NSSystemTimeZoneDidChange, object: nil)
         self.tabBarController?.tabBar.isHidden = false
         self.tabBarController?.tabBar.layoutIfNeeded()
         NavigationLargeTitlePolicy.apply(to: self)
@@ -1791,6 +1831,8 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        notificationCalendar?.reset()
+        notificationCalendar = nil
         claimedMentionOpenNotificationPrimaries.removeAll()
 #if DEBUG || CHAT_PERFORMANCE_LAB
         mentionOpenAttemptObserverForTests = nil
@@ -2430,6 +2472,61 @@ extension NotificationsListViewController {
             return UISwipeActionsConfiguration(actions: [deleteAction])
         } else {
             return UISwipeActionsConfiguration(actions: [deleteAction, readAction])
+        }
+    }
+}
+
+extension NotificationsListViewController {
+    // Sections are already filtered and ordered. Use the actual timestamps,
+    // never the localized section title or a fixed 24-hour duration.
+    private var notificationDates: [Date] {
+        datasource.filter { $0.key == "notifications" }.flatMap { $0.childs.map(\.date) }
+    }
+
+    func notificationIndexPath(for date: Date, calendar: Calendar = .current) -> IndexPath? {
+        for (index, section) in datasource.enumerated() where section.key == "notifications" {
+            if let row = section.childs.firstIndex(where: { !$0.isHeader && calendar.isDate($0.date, inSameDayAs: date) }) {
+                return IndexPath(row: row, section: index)
+            }
+        }
+        return nil
+    }
+
+    @objc private func notificationDayChanged() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            notificationCalendar?.updateNotificationDates(notificationDates, resetCalendar: true)
+            scheduleDatasourceReload()
+        }
+    }
+
+    func showNotificationCalendar(animated: Bool = true) {
+        guard notificationCalendar == nil else { return }
+        view.endEditing(true)
+        let controller = ChatSearchCalendarViewController(
+            model: .notifications(calendar: .current, locale: .current, now: Date(), dates: notificationDates),
+            animationSpec: .production
+        )
+        notificationCalendar = controller
+        controller.calendarView.titleLabel.text = L10n.text("chat_search_calendar", fallback: "Calendar")
+        controller.onCancel = { [weak self] in self?.dismissNotificationCalendar(animated: animated) }
+        controller.onComplete = { [weak self] day in self?.dismissNotificationCalendar(animated: animated, day: day) }
+        controller.install(in: self, containerView: view)
+        controller.present(generation: 0, animated: animated, focusReturnView: tableView) { [weak self, weak controller] _ in
+            self?.notificationCalendar === controller
+        }
+    }
+
+    private func dismissNotificationCalendar(animated: Bool, day: Date? = nil) {
+        guard let controller = notificationCalendar else { return }
+        controller.dismiss(generation: 0, animated: animated, isGenerationCurrent: { [weak self, weak controller] _ in
+            self?.notificationCalendar === controller
+        }) { [weak self, weak controller] in
+            guard let self, self.notificationCalendar === controller else { return }
+            self.notificationCalendar = nil
+            guard let day, let path = self.notificationIndexPath(for: day) else { return }
+            self.tableView.scrollToRow(at: path, at: .top, animated: false)
+            UIAccessibility.post(notification: .layoutChanged, argument: self.tableView.cellForRow(at: path))
         }
     }
 }
