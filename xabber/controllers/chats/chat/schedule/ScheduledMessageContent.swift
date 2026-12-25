@@ -1,6 +1,17 @@
 import Foundation
 import XMPPFramework
 
+/// Only a validated, current-level group caption can replace addressing.
+/// A nil edit leaves an existing packet's decorations to the text mapper.
+struct ScheduledMentionEdit {
+    let payload: ComposerMessagePayload
+
+    init?(caption: ChatAttachmentCaptionState, context: ChatAttachmentFlowContext) {
+        guard context.conversationType == .group, let payload = caption.payload(for: context) else { return nil }
+        self.payload = payload
+    }
+}
+
 /// A projection of a scheduled packet onto the existing native message presentation.
 struct ScheduledMessageContent {
     private typealias Coordinates = MessageBodyCoordinates
@@ -14,6 +25,7 @@ struct ScheduledMessageContent {
     let body: String
     let references: [MessageReferenceStorageItem]
     let attachments: [Attachment]
+    let mentionIntent: GroupMessageMentionIntent
 
     var previewBody: String { ChatSpoilers.preview(body, references: references) }
 
@@ -46,7 +58,8 @@ struct ScheduledMessageContent {
             reference.begin = max(0, reference.begin - projection.leadingUTF16)
             reference.end = max(0, reference.end - projection.leadingUTF16)
         }
-        return Self(body: projection.body, references: references, attachments: attachments)
+        return Self(body: projection.body, references: references, attachments: attachments,
+                    mentionIntent: GroupMessageMentionsCodec.decode(from: source.message))
     }
 
     static func makeMessage(
@@ -83,6 +96,11 @@ struct ScheduledMessageContent {
         )
         message.setXmlns(SCEReceivePolicy.client)
         guard (try? MessageManager.validatePreparedContentSize(message)) != nil else { return nil }
+        if additionalChildren.contains(where: { getReferenceType($0) == "forward" }) {
+            // Reparse the serialized carrier just as the live forwarding path
+            // does, so inherited namespaces match those seen by the receiver.
+            return try? ForwardStanzaCompatibility.message(xml: message.xmlString)
+        }
         return message
     }
 
@@ -125,7 +143,8 @@ struct ScheduledMessageContent {
         body: String,
         retainedAttachmentIDs: [Int]?,
         addedAttachmentXML: [String],
-        conversationType: ClientSynchronizationManager.ConversationType = .regular
+        conversationType: ClientSynchronizationManager.ConversationType = .regular,
+        mentions: ScheduledMentionEdit? = nil
     ) -> XMPPMessage? {
         guard let source = Source(message), !references(in: message).contains(where: isSticker) else { return nil }
         let projection = Projection(source)
@@ -148,6 +167,8 @@ struct ScheduledMessageContent {
         let projectedText = EditableText(old: projection.body, new: newBody)
         let result = source.message
         let originalMentionTargets = markupMentionTargets(in: result)
+        let groupNS = "https://xabber.com/protocol/groups"
+        let priorMentions = SCEReceivePolicy.children(of: result, named: "mentions", xmlns: groupNS)
         var raw = ""
         var outputRanges: [(reference: DDXMLElement, range: Range<Int>)] = []
         let oldReferences = references(in: result)
@@ -165,7 +186,7 @@ struct ScheduledMessageContent {
 
         guard !raw.isEmpty || !attachments.isEmpty else { return nil }
         for (index, reference) in oldReferences.enumerated() {
-            if mediaIDs.contains(index) {
+            if mediaIDs.contains(index) || (mentions != nil && isGroupMemberDecoration(reference)) {
                 reference.detach()
                 continue
             }
@@ -178,6 +199,29 @@ struct ScheduledMessageContent {
                 continue
             }
             outputRanges.append((reference, (displayStart + mapped.lowerBound)..<(displayStart + mapped.upperBound)))
+        }
+        if let formatted = mentions?.payload {
+            guard conversationType == .group, formatted.body == body else { return nil }
+            priorMentions.forEach { $0.detach() }
+            let caption = Coordinates(newBody)
+            let draft = MessageStorageItem()
+            draft.references.append(objectsIn: formatted.references)
+            for reference in draft.createReferences() {
+                guard let range = caption.range(of: reference, as: .native), !range.isEmpty else { return nil }
+                outputRanges.append((reference, (displayStart + range.lowerBound)..<(displayStart + range.upperBound)))
+                result.addChild(reference)
+            }
+            if formatted.groupMentionIntent != .absent {
+                guard let container = GroupMessageMentionsCodec.encode(
+                    formatted.groupMentionIntent, capabilityGranted: formatted.groupMentionAllCapabilityGranted,
+                    senderRole: formatted.groupMentionSenderRole
+                ) else { return nil }
+                result.addChild(container)
+            }
+        } else if newBody != projection.body, GroupMessageMentionsCodec.decode(from: result) == .all {
+            // Legacy string edits have no token identity. An altered caption
+            // must not retain an invisible request to notify the whole room.
+            priorMentions.forEach { $0.detach() }
         }
         for file in attachments {
             guard let copy = file.reference.copy() as? DDXMLElement else { return nil }
@@ -195,7 +239,7 @@ struct ScheduledMessageContent {
         } else {
             result.addBody(raw)
         }
-        removeStaleGroupMentionTargets(originalMentionTargets, from: result)
+        if mentions == nil { removeStaleGroupMentionTargets(originalMentionTargets, from: result) }
         guard (try? MessageManager.validatePreparedContentSize(result)) != nil else { return nil }
         return result
     }
@@ -204,6 +248,15 @@ struct ScheduledMessageContent {
         guard case .members = GroupMessageMentionsCodec.decode(from: message) else { return [] }
         let references = parseReferences(message, primary: "", jid: message.to?.bare ?? "", owner: message.from?.bare ?? "")
         return Set(GroupMessageMentionsCodec.memberIDs(from: references))
+    }
+
+    private static func isGroupMemberDecoration(_ reference: DDXMLElement) -> Bool {
+        guard getReferenceType(reference) == "mention" else { return false }
+        let markup = "https://xabber.com/protocol/markup"
+        let uri = reference.element(forName: "link", xmlns: markup)?.stringValue
+            ?? reference.element(forName: "mention", xmlns: markup)?.stringValue
+        guard let uri else { return false }
+        return GroupMessageMentionsCodec.canonicalMentionMemberID(from: uri) != nil
     }
 
     private static func removeStaleGroupMentionTargets(_ original: Set<String>, from message: XMPPMessage) {

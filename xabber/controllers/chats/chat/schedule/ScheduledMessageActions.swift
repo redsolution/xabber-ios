@@ -5,7 +5,8 @@ import XMPPFramework
 enum ScheduledMessageAction: Codable, Equatable {
     case delete
     case edit(String)
-    case editContent(body: String, retainedAttachmentIDs: [Int], addedAttachmentXML: [String])
+    case editContent(body: String, retainedAttachmentIDs: [Int], addedAttachmentXML: [String],
+                     caption: ChatAttachmentCaptionState? = nil)
     case reschedule(Date)
     case sendNow
 }
@@ -286,10 +287,17 @@ enum ScheduledMessageActionPayload {
                 message, body: text, retainedAttachmentIDs: nil, addedAttachmentXML: [],
                 conversationType: item.conversationType
             )
-        case .editContent(let text, let retainedIDs, let addedXML):
+        case .editContent(let text, let retainedIDs, let addedXML, let caption):
+            var mentions: ScheduledMentionEdit?
+            if let caption {
+                let context = ChatAttachmentFlowContext(owner: item.owner, jid: item.conversation,
+                    conversationType: item.conversationType, forwardedMessageIds: [])
+                guard let validated = ScheduledMentionEdit(caption: caption, context: context) else { return nil }
+                mentions = validated
+            }
             return ScheduledMessageContent.edited(
                 message, body: text, retainedAttachmentIDs: retainedIDs, addedAttachmentXML: addedXML,
-                conversationType: item.conversationType
+                conversationType: item.conversationType, mentions: mentions
             )
         case .reschedule:
             guard !originalBody.isEmpty || children.contains(where: { !isPlainTextChild($0) }) else { return nil }

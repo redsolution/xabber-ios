@@ -147,6 +147,35 @@ struct ScheduledMessageAttachmentPresentation: Equatable {
     }
 }
 
+extension ScheduledMessageContent {
+    func editableCaption(context: ChatAttachmentFlowContext, senderRole: GroupMemberRole?) -> ChatAttachmentCaptionState {
+        let text = NSMutableAttributedString(string: body)
+        let group = GroupStorageKey.bareJID(context.jid)
+        for reference in references where reference.kind == .mention {
+            guard let id = GroupMessageMentionsCodec.memberID(from: reference),
+                  let uri = reference.metadata?["uri"] as? String ?? reference.url,
+                  uri.hasPrefix("xmpp:\(group)?"),
+                  reference.begin >= 0, reference.end > reference.begin, reference.end <= text.length else { continue }
+            let entity = ComposerMentionEntity(memberId: id, nickname: (body as NSString).substring(with: reference.range),
+                uri: "xmpp:\(group)?members;id=\(id)", node: nil, jid: nil)
+            text.addAttribute(.composerMention, value: entity, range: reference.range)
+        }
+        // The native serializer intentionally omits the decoration for @all.
+        // Plain text alone can never create this token.
+        if mentionIntent == .all,
+           let expression = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_@])@?all(?![\p{L}\p{N}_])"#) {
+            let matches = expression.matches(in: body, range: NSRange(location: 0, length: text.length))
+            if matches.count == 1, let range = matches.first?.range,
+               text.attribute(.composerMention, at: range.location, effectiveRange: nil) == nil {
+                text.addAttribute(.composerMention, value: ComposerMentionCandidate.mentionAll(groupJID: group).mentionEntity,
+                                  range: range)
+            }
+        }
+        return ChatAttachmentCaptionState(attributedText: text,
+            groupPrimary: GroupStorageKey.groupPrimary(owner: context.owner, groupJID: group), senderRole: senderRole)
+    }
+}
+
 struct ScheduledMessageEditDraft {
     struct Attachment: Identifiable, Equatable {
         enum ID: Hashable {
@@ -163,6 +192,8 @@ struct ScheduledMessageEditDraft {
     private let originalIDs: [Attachment.ID]
     private let allowsProtected: Bool
     var body: String
+    private var originalCaption: ChatAttachmentCaptionState?
+    private(set) var caption: ChatAttachmentCaptionState?
     private(set) var attachments: [Attachment]
 
     init(content: ScheduledMessageContent, allowsProtected: Bool = false) {
@@ -177,8 +208,19 @@ struct ScheduledMessageEditDraft {
         originalIDs = attachments.map(\.id)
     }
 
+    mutating func prepareCaption(_ state: ChatAttachmentCaptionState) {
+        guard caption == nil else { return }
+        originalCaption = state
+        caption = state
+    }
+
+    mutating func applyCaption(_ state: ChatAttachmentCaptionState) {
+        body = state.rawText
+        caption = state
+    }
+
     var canSave: Bool {
-        let changed = body != originalBody || attachments.map(\.id) != originalIDs
+        let changed = body != originalBody || attachments.map(\.id) != originalIDs || caption != originalCaption
         return changed && (!body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
@@ -189,7 +231,8 @@ struct ScheduledMessageEditDraft {
                 if case .retained(let id) = $0.id { return id }
                 return nil
             },
-            addedAttachmentXML: attachments.compactMap(\.xml)
+            addedAttachmentXML: attachments.compactMap(\.xml),
+            caption: caption == originalCaption ? nil : caption
         )
     }
 
@@ -320,6 +363,9 @@ final class ScheduledAttachmentPreviewCoordinator: NSObject, QLPreviewController
 @MainActor
 final class ScheduledMessageEditViewController: UIViewController, UITextViewDelegate, @preconcurrency ChatAttachmentFlowCoordinatorDelegate {
     private let input = UITextView()
+    private let captionInput = ChatAttachmentCaptionInputView()
+    private let groupObserver = ChatGroupProjectionObserver()
+    private var mentionSnapshot: ComposerMentionSnapshot?
     private let attachmentList = UIStackView()
     private let statusLabel = UILabel()
     private let addButton = UIButton(type: .system)
@@ -369,7 +415,8 @@ final class ScheduledMessageEditViewController: UIViewController, UITextViewDele
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
-        let stack = UIStackView(arrangedSubviews: [input, attachmentList, addButton, statusLabel])
+        let editor: UIView = item.conversationType == .group ? captionInput : input
+        let stack = UIStackView(arrangedSubviews: [editor, attachmentList, addButton, statusLabel])
         stack.axis = .vertical
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -385,21 +432,26 @@ final class ScheduledMessageEditViewController: UIViewController, UITextViewDele
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -8),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            input.heightAnchor.constraint(greaterThanOrEqualToConstant: 100),
             addButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
 
-        input.font = .preferredFont(forTextStyle: .body)
-        input.adjustsFontForContentSizeCategory = true
-        input.isScrollEnabled = false
-        if draft.body == display.body {
-            input.attributedText = display.attributedBody(font: .preferredFont(forTextStyle: .body), color: .label, mentionColor: view.tintColor)
+        if item.conversationType == .group {
+            configureGroupCaption()
         } else {
-            input.text = draft.body
+            input.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+            input.font = .preferredFont(forTextStyle: .body)
+            input.adjustsFontForContentSizeCategory = true
+            input.isScrollEnabled = false
+            if draft.body == display.body {
+                input.attributedText = display.attributedBody(font: .preferredFont(forTextStyle: .body), color: .label, mentionColor: view.tintColor)
+            } else {
+                input.text = draft.body
+            }
+            input.delegate = self
         }
-        input.accessibilityLabel = L10n.text("scheduled_message_edit_body", fallback: "Message text")
-        input.accessibilityIdentifier = "chat.schedule.edit.body"
-        input.delegate = self
+        let textView: UITextView = item.conversationType == .group ? captionInput.textView : input
+        textView.accessibilityLabel = L10n.text("scheduled_message_edit_body", fallback: "Message text")
+        textView.accessibilityIdentifier = "chat.schedule.edit.body"
 
         attachmentList.axis = .vertical
         attachmentList.spacing = 3
@@ -423,6 +475,34 @@ final class ScheduledMessageEditViewController: UIViewController, UITextViewDele
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         preview.cancel()
+    }
+
+    private func configureGroupCaption() {
+        let context = ChatAttachmentFlowContext(owner: item.owner, jid: item.conversation,
+            conversationType: .group, forwardedMessageIds: [])
+        captionInput.mentionSnapshotProvider = { [weak self] in self?.mentionSnapshot }
+        captionInput.installMentionSuggestions(in: view, belowInput: true)
+        if let realm = try? WRealm.safe() {
+            try? groupObserver.observe(repository: GroupRepository(realm: realm), owner: item.owner,
+                                       groupJID: item.conversation) { [weak self] state in
+                guard let self else { return }
+                self.mentionSnapshot = nil
+                if state.isComposerActive, !state.isDeleted, state.parentJID?.isEmpty != false,
+                   let member = state.selfMember, let role = member.role, role != .none {
+                    self.mentionSnapshot = ComposerMentionSnapshot(owner: context.owner, groupJID: context.jid,
+                        selfMemberID: member.id, senderRole: role, members: state.members, privacy: state.privacy)
+                }
+                self.captionInput.refreshMentionSuggestions()
+            }
+        }
+        if let content = ScheduledMessageContent.read(item), draft.caption == nil {
+            draft.prepareCaption(content.editableCaption(context: context, senderRole: mentionSnapshot?.senderRole))
+        }
+        captionInput.apply(draft.caption ?? ChatAttachmentCaptionState(rawText: draft.body))
+        captionInput.onStateChanged = { [weak self] state in
+            self?.draft.applyCaption(state)
+            self?.refreshControls()
+        }
     }
 
     func textViewDidChange(_ textView: UITextView) {
@@ -521,6 +601,7 @@ final class ScheduledMessageEditViewController: UIViewController, UITextViewDele
         navigationItem.leftBarButtonItem?.isEnabled = !saving
         navigationItem.rightBarButtonItem?.isEnabled = draft.canSave && !saving && attachmentPicker == nil
         input.isEditable = !saving
+        captionInput.textView.isEditable = !saving
         attachmentList.isUserInteractionEnabled = !saving
         addButton.isEnabled = !saving && attachmentPicker == nil
     }

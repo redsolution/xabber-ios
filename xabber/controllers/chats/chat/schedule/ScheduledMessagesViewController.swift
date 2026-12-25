@@ -519,7 +519,7 @@ final class ScheduledMessagesViewController: SimpleBaseViewController {
         let display = ScheduledMessageDisplayContent(item: recovery.item)
         let body: String
         switch recovery.action {
-        case .edit(let text), .editContent(let text, _, _): body = text
+        case .edit(let text), .editContent(let text, _, _, _): body = text
         default: body = display.body
         }
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines)

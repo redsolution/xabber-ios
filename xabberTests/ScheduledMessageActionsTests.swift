@@ -173,6 +173,89 @@ final class ScheduledMessageActionsTests: XCTestCase {
         XCTAssertEqual(service.scheduledDate, item.deliverAt)
     }
 
+    func testSameNameScheduledMentionEditChangesOnlyRecipientsAndPreservesWireDialect() throws {
+        let context = ChatAttachmentFlowContext(owner: "alice@example.test", jid: "room@example.test",
+            conversationType: .group, forwardedMessageIds: [])
+        let group = GroupStorageKey.groupPrimary(owner: context.owner, groupJID: context.jid)
+        for web in [false, true] {
+            let start = web ? 9 : 8
+            let message = try XMPPMessage(xmlString: """
+                <message xmlns='jabber:client' type='chat' to='room@example.test' \(web ? "" : "id='original'")>
+                  <body>😀 &amp; @Anna</body>
+                  <mentions xmlns='https://xabber.com/protocol/groups'><user id='old'/></mentions>
+                  <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='\(start)' end='\(start + 5)'>
+                    <mention xmlns='https://xabber.com/protocol/markup'>xmpp:room@example.test?members;id=old</mention>
+                  </reference>
+                </message>
+                """)
+            let text = NSMutableAttributedString(string: "😀 & @Anna")
+            text.addAttribute(.composerMention, value: ComposerMentionEntity(memberId: "new", nickname: "@Anna",
+                uri: "xmpp:\(context.jid)?members;id=new", node: nil, jid: nil), range: NSRange(location: 5, length: 5))
+            let caption = ChatAttachmentCaptionState(attributedText: text, groupPrimary: group, senderRole: .member)
+            let content = try XCTUnwrap(ScheduledMessageContent.read(messageXML: message.xmlString,
+                owner: context.owner, conversation: context.jid))
+            var draft = ScheduledMessageEditDraft(content: content)
+            draft.prepareCaption(content.editableCaption(context: context, senderRole: .member))
+            XCTAssertFalse(draft.canSave)
+            draft.applyCaption(caption)
+            XCTAssertTrue(draft.canSave)
+            let journal = try JSONEncoder().encode(draft.action)
+            XCTAssertEqual(try JSONDecoder().decode(ScheduledMessageAction.self, from: journal), draft.action)
+            let edit = try XCTUnwrap(ScheduledMentionEdit(caption: caption, context: context))
+            let updated = try XCTUnwrap(ScheduledMessageContent.edited(message, body: text.string,
+                retainedAttachmentIDs: nil, addedAttachmentXML: [], conversationType: .group, mentions: edit))
+            XCTAssertEqual(GroupMessageMentionsCodec.decode(from: updated), .members(["new"]))
+            let mentions = updated.elements(forName: "reference").filter { getReferenceType($0) == "mention" }
+            XCTAssertEqual(mentions.count, 1)
+            XCTAssertEqual(mentions.first?.attributeIntegerValue(forName: "begin"), start)
+            XCTAssertFalse(updated.xmlString.contains("id=old"))
+            let removed = try XCTUnwrap(ScheduledMentionEdit(caption: .init(rawText: "Hello"), context: context))
+            let plain = try XCTUnwrap(ScheduledMessageContent.edited(updated, body: "Hello",
+                retainedAttachmentIDs: nil, addedAttachmentXML: [], conversationType: .group, mentions: removed))
+            XCTAssertEqual(GroupMessageMentionsCodec.decode(from: plain), .absent)
+            XCTAssertFalse(plain.xmlString.contains("<mention"))
+        }
+    }
+
+    func testScheduledEveryoneSurvivesOnlyAnExplicitUntouchedToken() throws {
+        let context = ChatAttachmentFlowContext(owner: "alice@example.test", jid: "room@example.test",
+            conversationType: .group, forwardedMessageIds: [])
+        let message = try XMPPMessage(xmlString: """
+          <message xmlns='jabber:client' type='chat' to='room@example.test' id='original'>
+            <body>Hello @all</body><mentions xmlns='https://xabber.com/protocol/groups'/>
+          </message>
+          """)
+        let content = try XCTUnwrap(ScheduledMessageContent.read(messageXML: message.xmlString,
+            owner: context.owner, conversation: context.jid))
+        let original = content.editableCaption(context: context, senderRole: .admin)
+        XCTAssertEqual(original.payload(for: context)?.groupMentionIntent, .all)
+        XCTAssertNil(content.editableCaption(context: context, senderRole: .member).payload(for: context))
+        let plain = try XCTUnwrap(ScheduledMentionEdit(caption: .init(rawText: content.body), context: context))
+        let typed = try XCTUnwrap(ScheduledMessageContent.edited(message, body: content.body,
+            retainedAttachmentIDs: nil, addedAttachmentXML: [], conversationType: .group, mentions: plain))
+        XCTAssertEqual(GroupMessageMentionsCodec.decode(from: typed), .absent)
+        XCTAssertEqual(GroupMessageMentionsCodec.decode(from: message), .all)
+    }
+
+    func testNativeEveryoneInsertionRoundTripsThroughScheduledEditorWithoutPromotingTypedText() throws {
+        let context = ChatAttachmentFlowContext(owner: "alice@example.test", jid: "room@example.test",
+            conversationType: .group, forwardedMessageIds: [])
+        let entity = ComposerMentionCandidate.mentionAll(groupJID: context.jid).mentionEntity
+        let insertion = ComposerMentionEditor.insertMention(in: NSAttributedString(string: "Hello @"),
+            replacementRange: NSRange(location: 6, length: 1), entity: entity, baseAttributes: [:],
+            mentionAttributes: [.composerMention: entity])
+        let body = insertion.attributedText.string
+        for explicit in [false, true] {
+            let children = explicit ? [DDXMLElement(name: "mentions", xmlns: "https://xabber.com/protocol/groups")] : []
+            let message = try XCTUnwrap(ScheduledMessageContent.makeMessage(owner: context.owner, conversation: context.jid,
+                conversationType: .group, body: body, references: [], additionalChildren: children))
+            let content = try XCTUnwrap(ScheduledMessageContent.read(messageXML: message.xmlString,
+                owner: context.owner, conversation: context.jid))
+            let restored = content.editableCaption(context: context, senderRole: .admin)
+            XCTAssertEqual(restored.payload(for: context)?.groupMentionIntent, explicit ? .all : .absent)
+        }
+    }
+
     func testRemovingAnEditedGroupMentionAlsoRemovesItsNotificationTarget() throws {
         let message = try XMPPMessage(xmlString: """
             <message xmlns='jabber:client' type='chat' to='room@example.test' id='original'>
