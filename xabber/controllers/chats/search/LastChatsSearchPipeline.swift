@@ -4,6 +4,7 @@ import RealmSwift
 enum LastChatsSearchProviderID: Hashable, Sendable {
     case localDirectory
     case localMessages
+    case localNotifications
     case encryptedMessages
     case remoteArchive(owner: String)
 }
@@ -154,6 +155,8 @@ private extension LastChatsSearchProviderID {
         switch self {
         case .localDirectory:
             return "local-directory"
+        case .localNotifications:
+            return "local-notifications"
         case .localMessages:
             return "local-messages"
         case .encryptedMessages:
@@ -317,6 +320,7 @@ struct LastChatsSearchItem: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case conversation
         case roster
+        case notification
         case message
     }
 
@@ -328,6 +332,7 @@ struct LastChatsSearchItem: Equatable, Sendable {
     let storagePrimary: String
     let date: Date
     let revision: UInt64
+    var notification: NotificationSearchHit? = nil
     var archiveMessage: ArchiveSearchMessage? = nil
     let localCursorPosition: LastChatsSearchLocalCursorPosition?
     let provenance: LastChatsSearchResultProvenance?
@@ -594,6 +599,24 @@ struct LastChatsSearchPipeline {
         return true
     }
 
+    /// Drop old XEN projections (including merged remote copies) without
+    /// restarting the account archive or discarding ordinary chat results.
+    mutating func refreshNotifications(keepingRemote: (NotificationSearchHit.Target) -> Bool) -> LastChatsSearchPageRequest? {
+        guard !isCancelled, let query, let state = providerStates[.localNotifications] else { return nil }
+        for page in state.pages { removePage(page) }
+        for id in orderedIDs where itemsByID[id]?.notification != nil {
+            if let target = itemsByID[id]?.notification?.target, case .archived = target, keepingRemote(target) { continue }
+            for page in itemOwners.removeValue(forKey: id) ?? [] { pageItemIDs[page]?.remove(id) }
+            itemsByID.removeValue(forKey: id)
+            removeOrderedID(id)
+        }
+        let request = LastChatsSearchPageRequest(generation: generation, provider: .localNotifications,
+            query: query, cursor: nil, ordinal: (state.inflight?.ordinal ?? state.lastAccepted?.ordinal ?? 0) + 1,
+            limit: configuration.pageSize)
+        providerStates[.localNotifications] = ProviderState(inflight: request)
+        return request
+    }
+
     mutating func cancel() {
         if query != nil || !providerStates.isEmpty || !isCancelled {
             generation &+= 1
@@ -707,6 +730,7 @@ enum LastChatsSearchProviderPlan {
         var providers: [LastChatsSearchProviderID] = [
             .localDirectory,
             .localMessages,
+            .localNotifications,
             .encryptedMessages
         ]
         var seen = Set<String>()
@@ -849,6 +873,8 @@ struct LastChatsSearchLocalPageLoader: @unchecked Sendable {
         do {
             let realm = try WRealm.safe()
             switch request.provider {
+            case .localNotifications:
+                return GlobalNotificationSearch.local(request, owners: enabledOwners, in: realm)
             case .localDirectory:
                 return directoryPage(request, realm: realm)
             case .localMessages:
@@ -875,6 +901,7 @@ struct LastChatsSearchLocalPageLoader: @unchecked Sendable {
         if phase == .conversations {
             let conversations = realm
                 .objects(LastChatsStorageItem.self)
+                .filter("conversationType_ != %@", ClientSynchronizationManager.ConversationType.notifications.rawValue)
                 .filter(
                     "owner IN %@ AND (jid CONTAINS[cd] %@ OR rosterItem.customUsername CONTAINS[cd] %@ OR rosterItem.username CONTAINS[cd] %@)",
                     enabledOwners,
@@ -964,6 +991,7 @@ struct LastChatsSearchLocalPageLoader: @unchecked Sendable {
             : "NOT (conversationType_ IN %@)"
         var messages = realm
             .objects(MessageStorageItem.self)
+            .filter("conversationType_ != %@", ClientSynchronizationManager.ConversationType.notifications.rawValue)
             .filter(
                 "owner IN %@ AND isDeleted == false AND messageType != %@ AND body CONTAINS[cd] %@ AND \(conversationPredicate)",
                 enabledOwners,

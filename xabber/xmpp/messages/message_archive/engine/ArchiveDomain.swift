@@ -897,7 +897,18 @@ struct ArchiveSearchMessage: Hashable, Sendable {
     /// Archive which assigned the outer result UID. A room archive and the
     /// user's archive may store the same event under different identifiers.
     var sourceArchiveJID: String? = nil
+    var notification: ArchiveNotificationIdentity? = nil
 
+}
+
+/// Only verified XEN wrappers carry this identity. The outer MAM cursor is
+/// scoped to the user's archive and cannot identify a notification in Realm.
+struct ArchiveNotificationIdentity: Hashable, Sendable {
+    let stanzaID: String
+    let messageID: String
+    let category: String
+    var visibleText: String? = nil
+    var expires: Double? = nil
 }
 
 struct ArchiveSearchPage: Hashable, Sendable {

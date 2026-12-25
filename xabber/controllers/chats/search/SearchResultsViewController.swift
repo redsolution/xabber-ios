@@ -36,6 +36,7 @@ class SearchResultsViewController: SimpleBaseViewController {
             case contacts
             case groups
             case messages
+            case notifications
         }
         
         let header: String
@@ -91,7 +92,7 @@ class SearchResultsViewController: SimpleBaseViewController {
         
         var diffId: String {
             get {
-                return searchProvenance?.stableID ?? [jid, owner, conversationType.rawValue].prp()
+                return notification?.target.stableID ?? searchProvenance?.stableID ?? [jid, owner, conversationType.rawValue].prp()
             }
         }
 
@@ -125,10 +126,22 @@ class SearchResultsViewController: SimpleBaseViewController {
         let messageArchiveId: String?
         var searchProvenance: LastChatsSearchResultProvenance? = nil
         
+        var notification: NotificationSearchHit? = nil
+
+        static func notificationRow(_ hit: NotificationSearchHit) -> Self {
+            Self(jid: hit.target.service ?? "", owner: hit.target.owner, username: hit.title,
+                attributedUsername: nil, message: hit.body, date: hit.date, state: nil, isMute: false,
+                isSynced: true, status: .offline, entity: nil, conversationType: .notifications,
+                unread: 0, unreadString: nil, hasUnreadMention: false, color: .clear, isDraft: false,
+                hasAttachment: false, userNickname: hit.target.owner, isSystemMessage: false, isPinned: false,
+                subRequest: false, isEncrypted: false, avatarUrl: nil, hasErrorInChat: false,
+                updateTS: 0, isVerificationActionRequired: false, messageArchiveId: nil, notification: hit)
+        }
+
         static func archiveHit(_ item: LastChatsSearchItem) -> Self? {
             guard let hit = item.archiveMessage, let provenance = item.provenance,
                   let type = ClientSynchronizationManager.ConversationType(rawValue: hit.conversationTypeRaw),
-                  hit.conversationJID.isNotEmpty else { return nil }
+                  type != .notifications, hit.notification == nil, hit.conversationJID.isNotEmpty else { return nil }
             let room = type == .group || type == .channel
             let recent = (try? WRealm.safe())?.object(ofType: LastChatsStorageItem.self,
                 forPrimaryKey: LastChatsStorageItem.genPrimary(jid: hit.conversationJID, owner: hit.owner, conversationType: type))
@@ -171,6 +184,7 @@ class SearchResultsViewController: SimpleBaseViewController {
                     && a.updateTS == b.updateTS
                     && a.messageArchiveId == b.messageArchiveId
                     && a.searchProvenance == b.searchProvenance
+                    && a.notification == b.notification
         }
     }
     
@@ -1308,6 +1322,9 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
     internal var chatsDatasource: [Datasource] = []
     internal var groupsDatasource: [Datasource] = []
     internal var messagesDatasource: [Datasource] = []
+    private(set) var notificationsDatasource: [Datasource] = []
+    private(set) var notificationsOnly = false
+    private var searchTokens = [NotificationToken]()
     internal var isLoadingDone: Bool = true
     internal var sections: [Section] = []
     internal weak var currentVc: ChatViewController?
@@ -1385,6 +1402,7 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
         chatsDatasource = []
         groupsDatasource = []
         messagesDatasource = []
+        notificationsDatasource = []
         sections = []
         isLoadingDone = true
         onSnapshotChanged?()
@@ -1394,6 +1412,7 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
         chats: [Datasource] = [],
         groups: [Datasource] = [],
         messages: [Datasource] = [],
+        notifications: [Datasource] = [],
         isLoadingDone: Bool = true
     ) {
         cancelActiveSearch(clearPresentation: true)
@@ -1401,6 +1420,7 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
         chatsDatasource = chats
         groupsDatasource = groups
         messagesDatasource = messages
+        notificationsDatasource = notifications
         self.isLoadingDone = isLoadingDone
         updateSections()
         onSnapshotChanged?()
@@ -1417,6 +1437,8 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             return chatsDatasource.count
         case .groups:
             return groupsDatasource.count
+        case .notifications:
+            return notificationsDatasource.count
         case .messages:
             return messagesDatasource.count
         }
@@ -1440,6 +1462,9 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
                 return nil
             }
             return groupsDatasource[indexPath.row]
+        case .notifications:
+            guard notificationsDatasource.indices.contains(indexPath.row) else { return nil }
+            return notificationsDatasource[indexPath.row]
         case .messages:
             guard messagesDatasource.indices.contains(indexPath.row) else {
                 return nil
@@ -1482,6 +1507,15 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             hasErrorInChat: item.hasErrorInChat,
             verAction: item.isVerificationActionRequired
         )
+        if let hit = item.notification {
+            let symbol: String
+            switch hit.category {
+            case .mention: symbol = "at"
+            case .device: symbol = "checkmark.shield"
+            default: symbol = "info.circle"
+            }
+            cell.avatarView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))
+        }
         cell.setMask()
 
         let isSelected = isCurrentSearchResult(item)
@@ -1537,6 +1571,18 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             hasGroups: groupsDatasource.isNotEmpty,
             hasMessages: messagesDatasource.isNotEmpty
         )
+        if notificationsDatasource.isEmpty { notificationsOnly = false }
+        if notificationsOnly { sections.removeAll() }
+        if !notificationsDatasource.isEmpty {
+            sections.append(Section(header: L10n.text("notifications__screen__title", fallback: "Notifications"),
+                                    footer: "", kind: .notifications))
+        }
+    }
+
+    func toggleNotificationResults() {
+        notificationsOnly.toggle()
+        updateSections()
+        onSnapshotChanged?()
     }
 
     private static func isGroupSearchResult(_ item: Datasource) -> Bool {
@@ -1550,6 +1596,9 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
     }
 
     private func cancelActiveSearch(clearPresentation: Bool) {
+        searchTokens.forEach { $0.invalidate() }
+        searchTokens.removeAll()
+        notificationsOnly = false
         pipeline.cancel()
         localPageCancellations.values.forEach { $0.cancel() }
         localPageCancellations.removeAll(keepingCapacity: false)
@@ -1584,21 +1633,46 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
 
         cancelActiveSearch(clearPresentation: true)
         activeInputQuery = normalized
+        observeNotificationSearch(normalized)
         usesInjectedSnapshot = false
         let requests = pipeline.begin(
             query: normalized,
-            providers: LastChatsSearchProviderPlan.make(enabledOwners: enabledAccounts)
+            providers: normalized.count < 2 ? [.localDirectory] : LastChatsSearchProviderPlan.make(enabledOwners: enabledAccounts)
         )
         isLoadingDone = requests.isEmpty
         applyPipelineSnapshot()
         requests.forEach(startPage)
     }
 
+    private func observeNotificationSearch(_ query: String) {
+        guard query.count >= 2, let realm = try? WRealm.safe() else { return }
+        let accounts = realm.objects(AccountStorageItem.self).filter("enabled == true")
+        #if DEBUG || CHAT_PERFORMANCE_LAB
+        if GlobalSearchMockFixture.isEnabled { return }
+        #endif
+        enabledAccounts = Array(accounts.map(\.jid))
+        searchTokens.append(accounts.observe(keyPaths: ["enabled", "jid"]) { [weak self] change in
+            guard case .update(let rows, _, _, _) = change, let self, self.activeInputQuery == query,
+                  Set(rows.map(\.jid)) != Set(self.enabledAccounts) else { return }
+            self.updateDatasource(query)
+        })
+        let rows = NotificationsSupport.notifications(in: realm, owners: enabledAccounts)
+        searchTokens.append(rows.observe { [weak self] change in
+            guard case .update = change, let self, self.activeInputQuery == query,
+                  let realm = try? WRealm.safe(),
+                  let request = self.pipeline.refreshNotifications(keepingRemote: { target in
+                      if case .absent = GlobalNotificationSearch.match(target, in: realm) { return true }
+                      return false
+                  }) else { return }
+            self.startLocalPage(request)
+        })
+    }
+
     private func startPage(_ request: LastChatsSearchPageRequest) {
         switch request.provider {
         case .remoteArchive:
             startRemotePage(request)
-        case .localDirectory, .localMessages, .encryptedMessages:
+        case .localDirectory, .localMessages, .encryptedMessages, .localNotifications:
             startLocalPage(request)
         }
     }
@@ -1642,11 +1716,15 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
 
     internal func loadNextSearchPageIfNeeded(at indexPath: IndexPath) {
         guard sections.indices.contains(indexPath.section),
-              sections[indexPath.section].kind == .messages,
-              indexPath.row >= max(0, messagesDatasource.count - 12) else {
-            return
-        }
+              [.notifications, .messages].contains(sections[indexPath.section].kind),
+              indexPath.row >= max(0, numberOfRows(in: indexPath.section) - 12) else { return }
+        let notificationSection = sections[indexPath.section].kind == .notifications
         LastChatsSearchProviderPlan.make(enabledOwners: enabledAccounts).forEach { provider in
+            switch provider {
+            case .localNotifications: guard notificationSection else { return }
+            case .remoteArchive: break
+            default: guard !notificationSection else { return }
+            }
             guard let request = pipeline.requestNextPage(for: provider) else { return }
             startPage(request)
         }
@@ -1806,25 +1884,29 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
               }) else {
             return
         }
-        let items = page.messages.prefix(request.limit).map {
-            LastChatsSearchLocalPageLoader.messageProjection(
-                $0,
-                request: request
-            )
+        let executor = LastChatsSearchBackgroundPageExecutor { request in
+            let realm = try? WRealm.safe()
+            let items = page.messages.prefix(request.limit).compactMap { hit -> LastChatsSearchItem? in
+                if hit.conversationTypeRaw == XMPPNotificationsManager.xmlns || hit.notification != nil {
+                    guard let realm else { return nil }
+                    return GlobalNotificationSearch.remote(hit, request: request, in: realm)
+                }
+                return LastChatsSearchLocalPageLoader.messageProjection(hit, request: request)
+            }
+            return LastChatsSearchProviderPage(request: request, items: items,
+                nextCursor: page.continuationCursor.map(LastChatsSearchCursor.init(opaque:)))
         }
-        receive(
-            .page(
-                LastChatsSearchProviderPage(
-                    request: request,
-                    items: items,
-                    nextCursor: page.continuationCursor.map(
-                        LastChatsSearchCursor.init(opaque:)
-                    )
-                )
-            )
-        )
-        if page.isComplete {
-            receive(.finished(request))
+        localPageCancellations[provider]?.cancel()
+        localPageCancellations[provider] = executor.load(request: request) { [weak self] projected in
+            guard let self, self.remoteArchiveEngineRequests[provider] == request else { return }
+            self.localPageCancellations[provider] = nil
+            self.receive(.page(projected))
+            if page.isComplete {
+                self.receive(.finished(request))
+            } else if projected.items.isEmpty, projected.nextCursor != request.cursor,
+                      let next = self.pipeline.requestNextPage(for: provider) {
+                self.startPage(next)
+            }
         }
     }
 
@@ -1974,6 +2056,7 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             chatsDatasource = []
             groupsDatasource = []
             let snapshot = pipeline.snapshot
+            notificationsDatasource = []
             guard snapshot.query?.isNotEmpty == true else {
                 messagesDatasource = []
                 isLoadingDone = true
@@ -2191,6 +2274,10 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             })
             chatsDatasource.append(contentsOf: rosterResults.filter { !Self.isGroupSearchResult($0) })
             groupsDatasource.append(contentsOf: rosterResults.filter { Self.isGroupSearchResult($0) })
+            notificationsDatasource = snapshot.items.compactMap { projection in
+                guard let hit = projection.notification, enabledAccounts.contains(hit.target.owner) else { return nil }
+                return Datasource.notificationRow(hit)
+            }
             messagesDatasource = try snapshot.items.compactMap { projection in
                 guard projection.kind == .message else { return nil }
                 if projection.archiveMessage != nil { return Datasource.archiveHit(projection) }

@@ -454,12 +454,13 @@ class ChatListTableViewCell: UITableViewCell {
         messageLabel.font = AppearanceTypography.currentFont(textStyle: .subheadline)
         dateLabel.font = AppearanceTypography.currentFont(textStyle: .subheadline)
 
-        if conversationType == .saved {
+        if conversationType == .saved || conversationType == .notifications {
             self.avatarRequestKey = nil
             self.appliedAvatarRequestKey = nil
             self.avatarIdentityKey = nil
             self.defaultAvatarImage = nil
-            self.avatarView.image = imageLiteral(XMPPFavoritesManagerStorageItem.imageName, dimension: 32)
+            self.avatarView.image = conversationType == .notifications
+                ? UIImage(systemName: "bell") : imageLiteral(XMPPFavoritesManagerStorageItem.imageName, dimension: 32)
             self.avatarView.contentMode = .center
             self.avatarView.tintColor = AccountColorManager.shared.palette(for: owner).tint900
             self.avatarView.backgroundColor = AccountColorManager.shared.palette(for: owner).tint100

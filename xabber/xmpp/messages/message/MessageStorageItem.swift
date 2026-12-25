@@ -1021,6 +1021,7 @@ class MessageStorageItem: Object {
     override static func ignoredProperties() -> [String] {
         return [
             "originalStanza",
+            "archiveNotification",
             "incomingEncryption",
             "incomingReplayFingerprint",
             "forceUnreadState",
@@ -1039,6 +1040,7 @@ class MessageStorageItem: Object {
         ]
     }
     
+    var archiveNotification: ArchiveNotificationIdentity?
     var originalStanza: XMPPMessage? = nil
     var incomingEncryption: MessageEncryptionProvenance = .plaintext
     /// A query-local identity selection failure; never persisted as authority.

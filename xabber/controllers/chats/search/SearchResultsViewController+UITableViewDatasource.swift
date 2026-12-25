@@ -51,6 +51,7 @@ extension SearchResultsViewController: UITableViewDataSource {
         case .groups:
             guard groupsDatasource.indices.contains(indexPath.row) else { return nil }
             return groupsDatasource[indexPath.row]
+        case .notifications: return nil
         case .messages:
             guard messagesDatasource.indices.contains(indexPath.row) else { return nil }
             return messagesDatasource[indexPath.row]
@@ -118,6 +119,7 @@ extension SearchResultsViewController: UITableViewDataSource {
             return chatsDatasource.count
         case .groups:
             return groupsDatasource.count
+        case .notifications: return 0
         case .messages:
             return messagesDatasource.count
         }

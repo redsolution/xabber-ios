@@ -27,6 +27,7 @@ extension LastChatsViewController: SearchResultsDelegateProtocol {
     }
 
     internal func openSearchResult(_ item: SearchResultsViewController.Datasource) {
+        guard item.notification == nil, item.conversationType != .notifications else { return }
         InPlaceSearchResultRouteHelper.open(
             item,
             updater: chatSearchResultsController,

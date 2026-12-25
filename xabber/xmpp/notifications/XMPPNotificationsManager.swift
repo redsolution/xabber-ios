@@ -1298,6 +1298,22 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         }
     }
 
+    static func searchIdentity(in envelope: XMPPMessage, bare: XMPPMessage,
+                               owner: String, service: String?) -> ArchiveNotificationIdentity? {
+        guard let service, !service.isEmpty, bare.from?.full == service, bare.to?.bare == owner,
+              envelope.from?.full == owner, envelope.to?.bare == owner,
+              let parsed = parsePayload(from: envelope, owner: owner, notificationService: service),
+              parsed.shouldShow, parsed.category != .contact,
+              parsed.category != .mention || parsed.metadata?["sourceChatJid"] as? String != nil else { return nil }
+        let stanza = getStanzaId(bare, owner: owner)
+        let origin = getOriginOrMessageId(bare)
+        guard !stanza.isEmpty || !origin.isEmpty else { return nil }
+        return ArchiveNotificationIdentity(stanzaID: stanza, messageID: origin,
+            category: parsed.category.rawValue,
+            visibleText: parsed.category == .mention ? parsed.text : nil,
+            expires: parsed.metadata?["mentionExpiresAt"] as? Double)
+    }
+
     public func read(withMessage message: XMPPMessage) -> Bool {
         guard let parsed = Self.parsePayload(from: message, owner: self.owner,
                                             notificationNamespace: self.getPrimaryNamespace(),

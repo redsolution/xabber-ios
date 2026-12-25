@@ -3732,6 +3732,19 @@ class MessageArchiveManager: AbstractXMPPManager {
                mamResultID.isNotEmpty {
                 instance.mamArchiveId = mamResultID
             }
+            if messageBare.element(forName: "notification", xmlns: XMPPNotificationsManager.xmlns) != nil
+                || instance.conversationType == .notifications {
+                guard let realm = try? WRealm.safe(),
+                      let service = realm.object(ofType: XMPPNotificationsManagerStorageItem.self,
+                        forPrimaryKey: XMPPNotificationsManagerStorageItem.genPrimary(owner: owner))?.node,
+                      let identity = XMPPNotificationsManager.searchIdentity(
+                        in: message, bare: messageBare, owner: owner, service: service
+                      ) else { return true }
+                instance.conversationType = .notifications
+                instance.opponent = service
+                instance.archiveNotification = identity
+                instance.body = ""
+            }
             instance.updatePrimary()
             if afterburnInterval > 0 {
                 instance.applyAutoDeleteTTL(afterburnInterval, startsAt: item.date)

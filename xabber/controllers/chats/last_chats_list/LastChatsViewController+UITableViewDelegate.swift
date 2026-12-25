@@ -39,7 +39,7 @@ extension LastChatsViewController: UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, canFocusRowAt indexPath: IndexPath) -> Bool {
-        false
+        isShowingSearchResults && chatSearchResultsController.item(at: indexPath) != nil
     }
 
     func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {

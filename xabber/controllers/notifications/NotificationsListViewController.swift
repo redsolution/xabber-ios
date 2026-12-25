@@ -507,11 +507,28 @@ enum NotificationsSupport {
         normalizedSearchQuery(query).isNotEmpty
     }
 
+    static func maskAddresses(_ text: String) -> String {
+        text.replacingOccurrences(of: #"[^\s@]+@[^\s@]+"#, with: "…", options: .regularExpression)
+    }
+
+    static func searchFields(for row: NotificationStorageItem, rosterMap: [String: RosterStorageItem],
+                             card: MentionNotificationCard?, in realm: Realm) -> (title: String, body: String) {
+        guard let card else {
+            return (titleText(for: row, rosterMap: rosterMap), messageText(for: row) ?? "")
+        }
+        let isPublic = card.group.flatMap {
+            realm.object(ofType: GroupSnapshotStorageItem.self,
+                forPrimaryKey: GroupStorageKey.groupPrimary(owner: row.owner, groupJID: $0))?.privacyRaw
+        } == GroupPrivacy.publicGroup.rawValue
+        return isPublic ? (card.title, card.body) : (maskAddresses(card.title), maskAddresses(card.body))
+    }
+
     static func notification(
         _ item: NotificationStorageItem,
         rosterMap: [String: RosterStorageItem],
         matchesSearchQuery query: String?,
-        mentionCard: MentionNotificationCard? = nil
+        mentionCard: MentionNotificationCard? = nil,
+        in realm: Realm
     ) -> Bool {
         let normalizedQuery = normalizedSearchQuery(query)
         guard normalizedQuery.isNotEmpty else {
@@ -530,9 +547,9 @@ enum NotificationsSupport {
             categoryText = "contact subscription"
         }
 
+        let fields = searchFields(for: item, rosterMap: rosterMap, card: mentionCard, in: realm)
         let values: [String?] = [
-            mentionCard?.title ?? titleText(for: item, rosterMap: rosterMap),
-            mentionCard?.body ?? messageText(for: item),
+            fields.title, fields.body,
             item.jid,
             displayJid(for: item),
             item.owner,
@@ -1532,7 +1549,7 @@ class NotificationsListViewController: SimpleBaseViewController {
             let card = cards[item.primary]
             guard !item.isMentionNotification || card != nil,
                   NotificationsSupport.notification(item, rosterMap: rosterMap,
-                    matchesSearchQuery: searchQuery, mentionCard: card) else { return }
+                    matchesSearchQuery: searchQuery, mentionCard: card, in: realm) else { return }
             let newDate = NotificationsSupport.sectionTitle(for: item.date)
             guard let child = notificationItemToDatasourceChild(item, rosterMap: rosterMap, card: card) else {
                 return

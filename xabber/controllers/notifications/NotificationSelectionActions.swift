@@ -4,7 +4,7 @@ import UIKit
 
 /// A notification primary also disambiguates reused wrapper IDs. The row JID
 /// can be a group or a sender and must never be treated as the XEN service.
-struct NotificationSelectionKey: Hashable {
+struct NotificationSelectionKey: Hashable, Sendable {
     let owner: String
     let service: String?
     let externalID: String
@@ -34,7 +34,6 @@ struct NotificationSelectionKey: Hashable {
 }
 
 enum NotificationSelectionActions {
-    private static let addressPattern = #"[^\s@]+@[^\s@]+"#
     typealias ReadConfirmation = (NotificationSelectionKey, String?) -> Bool
 
     /// Regenerate the same masked preview used in the feed at copy time.
@@ -53,7 +52,7 @@ enum NotificationSelectionActions {
             if let group = card.group, let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self,
                 forPrimaryKey: GroupStorageKey.groupPrimary(owner: item.owner, groupJID: group)),
                snapshot.privacyRaw == GroupPrivacy.publicGroup.rawValue { return text }
-            return text.replacingOccurrences(of: addressPattern, with: "…", options: .regularExpression)
+            return NotificationsSupport.maskAddresses(text)
         }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 

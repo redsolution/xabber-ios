@@ -205,6 +205,23 @@ extension LastChatsViewController: UITableViewDataSource {
         return chatSearchResultsController.titleForHeader(in: section)
     }
     
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        let updater = chatSearchResultsController
+        guard isShowingSearchResults, updater.sections.indices.contains(section),
+              updater.sections[section].kind == .notifications else { return nil }
+        let button = UIButton(type: .system)
+        button.contentHorizontalAlignment = .leading
+        button.accessibilityIdentifier = "search.notifications.section"
+        var config = UIButton.Configuration.plain()
+        config.title = updater.titleForHeader(in: section)
+        config.image = UIImage(systemName: updater.notificationsOnly ? "chevron.backward" : "chevron.forward")
+        config.imagePlacement = updater.notificationsOnly ? .leading : .trailing
+        config.imagePadding = 6
+        button.configuration = config
+        button.addAction(UIAction { [weak updater] _ in updater?.toggleNotificationResults() }, for: .touchUpInside)
+        return button
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
 //        if showArchivedSection.value && !(tableView.indexPathsForVisibleRows?.contains(IndexPath(row: 0, section: 0)) ?? false) {
 //            showArchivedSection.accept(false)
@@ -218,6 +235,9 @@ extension LastChatsViewController: UITableViewDataSource {
     }
     
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        if isShowingSearchResults {
+            chatSearchResultsController.loadNextSearchPageIfNeeded(at: indexPath)
+        }
         updatePinnedBannerGeometry(using: cell)
         updateTableInsetsForPinnedBanners()
         guard !datasourceShowsSkeleton, !isShowingSearchResults,

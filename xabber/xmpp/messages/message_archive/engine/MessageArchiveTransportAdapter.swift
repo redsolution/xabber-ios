@@ -1456,7 +1456,7 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             owner: item.owner,
             conversationJID: item.opponent,
             conversationTypeRaw: item.conversationType.rawValue,
-            body: item.previewBody,
+            body: item.conversationType == .notifications ? "" : item.previewBody,
             date: item.date,
             outgoing: item.outgoing,
             deliveryStateRaw: item.state.rawValue,
@@ -1465,6 +1465,7 @@ private final class ArchiveSearchTransportTransaction: @unchecked Sendable {
             groupAuthorAvatarURL: item.groupchatAuthorAvatarURL
         )
         message.sourceArchiveJID = request.scope.archiveJID
+        message.notification = item.archiveNotification
         lock.lock()
         guard !didStartTerminal, !didFinish else {
             lock.unlock()
