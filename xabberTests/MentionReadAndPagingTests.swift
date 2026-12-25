@@ -60,6 +60,18 @@ final class MentionReadAndPagingTests: XCTestCase {
         XCTAssertTrue(prior.isRead)
     }
 
+    func testOlderNotificationSnapshotAloneCannotUndoAggregateRead() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: owner))
+        let marker = notification(0)
+        let target = notification(1)
+        try realm.write { realm.add([marker, target]) }
+        try sync(realm, after: nil, unread: 0)
+        XCTAssertTrue(target.mentionReadByBoundary)
+        try sync(realm, after: marker.stanzaId, unread: 1)
+        XCTAssertTrue(target.isRead)
+        XCTAssertTrue(target.mentionReadByBoundary)
+    }
+
     func testVerifiedGroupOrderProtectsUnreadTargetFromAggregateNotificationBoundary() throws {
         try checkGroupBoundary(loadHistoryAfterSync: false)
     }

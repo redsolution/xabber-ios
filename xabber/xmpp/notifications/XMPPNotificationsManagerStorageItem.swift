@@ -74,9 +74,10 @@ extension XMPPNotificationsManagerStorageItem {
             // A prior read of unknown origin may have been an explicit action
             // on an older client. Never undo it based on a later snapshot.
             guard !row.isRead || row.mentionReadByBoundary else { continue }
-            if boundary == row.date, atBoundary == nil, storage.unread > 0 { continue }
-            var inferred = read
-            if read, let group = MentionNotificationSync.groupchatJidForLastChatMentionState(from: row) {
+            // An older XEN snapshot can arrive after a newer one. A timestamp
+            // in that snapshot cannot undo a prior read without group evidence.
+            var inferred = read || row.mentionReadByBoundary
+            if inferred, let group = MentionNotificationSync.groupchatJidForLastChatMentionState(from: row) {
                 if proofs[group] == nil {
                     proofs[group] = MentionGroupReadBoundary(owner: owner, group: group, in: realm)
                 }
