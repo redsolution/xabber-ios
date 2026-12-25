@@ -61,6 +61,14 @@ final class MentionReadAndPagingTests: XCTestCase {
     }
 
     func testVerifiedGroupOrderProtectsUnreadTargetFromAggregateNotificationBoundary() throws {
+        try checkGroupBoundary(loadHistoryAfterSync: false)
+    }
+
+    func testLateHistoryCanProveUnreadPositionWithoutPersonalMarkup() throws {
+        try checkGroupBoundary(loadHistoryAfterSync: true)
+    }
+
+    private func checkGroupBoundary(loadHistoryAfterSync: Bool) throws {
         let realm = try Realm(configuration: .init(inMemoryIdentifier: owner))
         let chat = LastChatsStorageItem()
         chat.primary = LastChatsStorageItem.genPrimary(jid: group, owner: owner, conversationType: .group)
@@ -89,11 +97,25 @@ final class MentionReadAndPagingTests: XCTestCase {
             isVerified: true, orderedArchiveIDs: ids))]
         try realm.write {
             realm.add(chat)
-            realm.add(message)
-            realm.add(coverage)
+            if !loadHistoryAfterSync {
+                realm.add(message)
+                realm.add(coverage)
+            }
             realm.add([older, target])
         }
         try sync(realm, after: nil, unread: 0)
+        if loadHistoryAfterSync {
+            XCTAssertTrue(target.mentionReadByBoundary)
+            try realm.write {
+                realm.add(message)
+                realm.add(coverage)
+                let read = MentionNotificationSync.reconcileMentionNotifications(
+                    for: owner, chats: [group], in: realm)
+                XCTAssertTrue(read.isEmpty)
+            }
+            XCTAssertEqual(target.mentionLinkStatus, .pending)
+            XCTAssertFalse(target.mentionReadByBoundary)
+        }
         XCTAssertTrue(older.isRead)
         XCTAssertFalse(target.isRead)
         XCTAssertEqual(chat.mentionId, "a-after")

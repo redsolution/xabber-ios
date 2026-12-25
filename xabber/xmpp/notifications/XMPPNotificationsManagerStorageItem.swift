@@ -837,6 +837,14 @@ enum MentionNotificationSync {
             return noRead
         }
 
+        // A later group page can prove position even if the server stripped
+        // the recipient markup. Only reconsider reads inferred from XEN.
+        if notification.mentionReadByBoundary, !notification.mentionConsumed,
+           MentionGroupReadBoundary(owner: notification.owner, group: message.opponent, in: realm)
+            .precedes(message) {
+            notification.applyMentionBoundary(false)
+        }
+
         if notification.mentionTargetUserId == nil,
            let currentMemberId = currentGroupMemberId(owner: message.owner, groupchatJid: message.opponent, in: realm) {
             notification.mentionTargetUserId = currentMemberId
@@ -881,13 +889,6 @@ enum MentionNotificationSync {
         notification.linkedAt = notification.linkedAt ?? Date()
         notification.mentionLinkStatus = .resolved
 
-        // A group page can arrive after the notification archive. Re-evaluate only
-        // inferred reads, and never turn a notification cursor into a group read.
-        if notification.mentionReadByBoundary, !notification.mentionConsumed,
-           MentionGroupReadBoundary(owner: notification.owner, group: message.opponent, in: realm)
-            .precedes(message) {
-            notification.applyMentionBoundary(false)
-        }
         let linkedMessagePrimaryToMarkRead = notification.isRead && !notification.mentionReadByBoundary
             && !message.isRead && !message.outgoing
             ? message.primary
