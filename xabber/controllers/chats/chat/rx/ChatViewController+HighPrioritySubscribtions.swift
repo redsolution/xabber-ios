@@ -531,9 +531,9 @@ extension ChatViewController {
                     else { return }
                     let previousState = self.canonicalGroupProjectionState
                     self.canonicalGroupProjectionState = state
-                    if previousState?.selfMemberID != state.selfMemberID, self.isViewLoaded {
-                        self.messagesCollectionView.visibleCells.compactMap { $0 as? TextMessageCell }
-                            .forEach { $0.messageLabel.refreshMentionColors() }
+                    if previousState?.selfMemberID != state.selfMemberID ||
+                        previousState?.privacy != state.privacy || previousState?.members != state.members {
+                        self.refreshGroupMentionColors()
                     }
                     self.applyCanonicalGroupNavbarStatus(state)
                     if self.canComposeGroupMentions {

@@ -4,6 +4,94 @@ import MaterialComponents.MDCPalettes
 
 @MainActor
 final class ChatContactAvatarBindingTests: XCTestCase {
+    func testMentionSuggestionCancelsOldAvatarAndNeverExposesIncognitoAddress() throws {
+        let members = [
+            GroupMember(id: "a", jid: "secret-a@example.com", role: .member, nickname: "Alex",
+                        badge: "Guide", avatar: GroupAvatar(url: "https://cdn.example.com/a.png")),
+            GroupMember(id: "b", jid: "secret-b@example.com", role: .member, nickname: "Alex",
+                        badge: "Contact secret-a@example.com",
+                        avatar: GroupAvatar(url: "https://cdn.example.com/b.png"))
+        ]
+        let snapshot = ComposerMentionSnapshot(
+            owner: "owner@example.com/phone", groupJID: "room@example.com", selfMemberID: "self",
+            senderRole: .member, members: members, privacy: .incognito
+        )
+        let first = try XCTUnwrap(snapshot.candidate(memberID: "a"))
+        let second = try XCTUnwrap(snapshot.candidate(memberID: "b"))
+        let pipeline = G14FakeAvatarServing()
+        let cell = ModernXabberInputView.MentionSuggestionsPanel.SuggestionCell(style: .default, reuseIdentifier: nil)
+        cell.avatarPipeline = pipeline
+        cell.configure(with: first)
+        let oldLabel = try XCTUnwrap(cell.accessibilityLabel)
+        XCTAssertTrue(oldLabel.contains("Guide"))
+        XCTAssertFalse(oldLabel.contains("secret"))
+        XCTAssertFalse(cell.badgeLabel.isHidden)
+        XCTAssertEqual(cell.secondaryLabel.text, "a")
+        let request = try XCTUnwrap(pipeline.requests.first)
+        XCTAssertEqual(request.owner, "owner@example.com")
+        XCTAssertEqual(request.thumbnailRequest?.owner, "owner@example.com")
+        XCTAssertEqual(request.thumbnailRequest?.allowsImageConsent, false)
+        XCTAssertEqual(request.remoteURL?.absoluteString, "https://cdn.example.com/a.png")
+        XCTAssertFalse(request.entityIdentity.contains("secret"))
+        XCTAssertFalse(request.colorKey.contains("secret"))
+
+        cell.configure(with: second)
+        XCTAssertEqual(pipeline.subscriptions.first?.cancelCount, 1)
+        XCTAssertEqual(pipeline.requests.count, 2)
+        guard pipeline.requests.count == 2 else { return }
+        XCTAssertTrue(cell.badgeLabel.isHidden)
+        XCTAssertNotEqual(cell.accessibilityLabel, oldLabel)
+        XCTAssertFalse(cell.accessibilityLabel?.contains("secret") == true)
+        XCTAssertEqual(cell.secondaryLabel.text, "b")
+        let old = testImage(color: .red)
+        let fresh = testImage(color: .green)
+        pipeline.complete(at: 0, image: old)
+        XCTAssertFalse(cell.avatarView.image === old)
+        pipeline.complete(at: 1, image: fresh)
+        XCTAssertTrue(cell.avatarView.image === fresh)
+        pipeline.complete(at: 0, image: old)
+        XCTAssertTrue(cell.avatarView.image === fresh)
+        cell.configure(with: first)
+        XCTAssertEqual(pipeline.requests.count, 3)
+        guard pipeline.requests.count == 3 else { return }
+        cell.prepareForReuse()
+        XCTAssertEqual(pipeline.subscriptions.last?.cancelCount, 1)
+        pipeline.complete(at: 2, image: old)
+        XCTAssertNil(cell.avatarView.image)
+        XCTAssertNil(cell.accessibilityLabel)
+    }
+
+    func testMentionSuggestionHasReadableBadgeAndInitialsWhenAvatarUnavailable() throws {
+        let snapshot = ComposerMentionSnapshot(
+            owner: "owner@example.com", groupJID: "room@example.com", selfMemberID: "self", senderRole: .member,
+            members: [GroupMember(id: "m", jid: "alex@example.com", nickname: "Alex Doe", badge: "Host",
+                                  avatar: GroupAvatar(url: "file:///unexpected"))], privacy: .publicGroup
+        )
+        let cell = ModernXabberInputView.MentionSuggestionsPanel.SuggestionCell(style: .default, reuseIdentifier: nil)
+        let pipeline = G14FakeAvatarServing()
+        cell.avatarPipeline = pipeline
+        cell.configure(with: try XCTUnwrap(snapshot.candidate(memberID: "m")))
+        XCTAssertEqual(cell.avatarView.initials, "AD")
+        XCTAssertNotNil(cell.avatarView.image)
+        XCTAssertNil(pipeline.requests.first?.remoteURL)
+        XCTAssertEqual(cell.secondaryLabel.text, "alex@example.com")
+        XCTAssertTrue(cell.nicknameLabel.adjustsFontForContentSizeCategory)
+        XCTAssertTrue(cell.secondaryLabel.adjustsFontForContentSizeCategory)
+        XCTAssertTrue(cell.badgeLabel.adjustsFontForContentSizeCategory)
+        typealias Row = ModernXabberInputView.MentionSuggestionsPanel.SuggestionCell
+        let standard = UITraitCollection(preferredContentSizeCategory: .large)
+        let accessible = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraLarge)
+        XCTAssertGreaterThan(Row.rowHeight(for: accessible), Row.rowHeight(for: standard))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            XCTAssertTrue(ChatSearchContrastPolicy.passesBodyText(
+                foreground: cell.badgeLabel.textColor,
+                background: try XCTUnwrap(cell.badgeLabel.backgroundColor),
+                compatibleWith: traits
+            ))
+        }
+    }
+
     func testAvatarRequestUsesOneRemoteThumbnailIdentityForVisibleAndPrefetch() throws {
         let url = try XCTUnwrap(URL(string: "https://cdn.example.com/avatar.png"))
         let request = avatarRequest(url: url)

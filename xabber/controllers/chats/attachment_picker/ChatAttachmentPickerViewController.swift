@@ -633,6 +633,8 @@ final class ChatAttachmentPickerViewController: UIViewController {
     }
 
     func refreshMentionSuggestions() {
+        selectionComposerBarView.captionInputView.refreshMentionColors()
+        previewViewController?.captionInputView.refreshMentionColors()
         selectionComposerBarView.captionInputView.refreshMentionSuggestions()
         previewViewController?.captionInputView.refreshMentionSuggestions()
     }

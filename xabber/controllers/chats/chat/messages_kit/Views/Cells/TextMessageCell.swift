@@ -439,6 +439,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         return view
     }()
     private var authorMention: ChatGroupAuthorMention?
+    private var originalAuthor: NSAttributedString?
     
     var forwardsContainer: InlineForwardsContainerView = {
         let view = InlineForwardsContainerView(frame: .zero)
@@ -1012,6 +1013,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         resetReusableAttachmentState()
         hasInlineAttachments = false
         authorMention = nil
+        originalAuthor = nil
         authorView.text = nil
         warningLabel.text = nil
         warningLabel.isHidden = true
@@ -1237,8 +1239,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                     break
             }
         }
-        authorView.attributedText = message.attributedAuthor
         authorMention = configuresInteractiveContent ? ChatGroupAuthorMention(message: message) : nil
+        originalAuthor = message.attributedAuthor
+        authorView.attributedText = styledAuthor(originalAuthor)
         warningLabel.text = message.messageWarningText
         warningLabel.isHidden = message.messageWarningText == nil
         self.timeMarker.configure(
@@ -1437,6 +1440,18 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         self.delegate?.onLongTapMessage(cell: self)
     }
     
+    private func styledAuthor(_ original: NSAttributedString?) -> NSAttributedString? {
+        guard let original, let source = authorMention, let chat = delegate as? ChatViewController,
+              chat.conversationType == .group, chat.owner == source.owner, chat.jid == source.groupJID
+        else { return original }
+        return chat.groupAuthorText(original, memberID: source.memberID)
+    }
+
+    func refreshAuthorColor() {
+        guard authorMention != nil else { return }
+        authorView.attributedText = styledAuthor(originalAuthor)
+    }
+
     private func authorMentionAction() -> UIAccessibilityCustomAction? {
         guard let source = authorMention, delegate?.canMentionGroupAuthor(source) == true else { return nil }
         return UIAccessibilityCustomAction(name: L10n.text("chat_message__action_mention", fallback: "Mention")) {

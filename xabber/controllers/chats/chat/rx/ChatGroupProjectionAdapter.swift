@@ -182,6 +182,13 @@ struct ComposerMentionSnapshot {
             node: nil, jid: jid.isEmpty ? nil : jid, secondaryText: jid.isEmpty ? member.id : jid
         )
         candidate.groupPrimary = groupPrimary
+        candidate.avatarOwner = owner
+        candidate.avatarURL = member.avatar?.url.flatMap(URL.init(string:))
+        candidate.badge = GroupMentionAppearance.visibleLabel(member.badge, privacy: privacy)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        candidate.memberColorKey = GroupMentionAppearance.key(
+            groupJID: groupJID, memberID: member.id, jid: member.jid, privacy: privacy
+        )
         return candidate
     }
 

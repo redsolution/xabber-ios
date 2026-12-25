@@ -4,6 +4,92 @@ import XCTest
 
 @MainActor
 final class ChatInlineLinkTests: XCTestCase {
+    func testMemberColorsMatchInPickerComposerAuthorAndInlineLinkWithoutUsingHiddenJID() throws {
+        let chat = groupChat()
+        let member = GroupMember(id: "m", jid: "Alex@example.org/desktop", role: .member, nickname: "Alex")
+        let input = ModernXabberInputView(frame: .zero)
+        input.delegate = chat
+        let target = ChatLinkTarget.members(chat.jid, member.id)
+        for privacy in [GroupPrivacy.publicGroup, .incognito] {
+            chat.canonicalGroupProjectionState = ChatGroupProjectionState(
+                pinnedMessageIDs: nil, selfMemberID: "me", members: [
+                    GroupMember(id: "me", role: .owner, nickname: "Me"), member
+                ], memberCount: 2, capabilities: .derive(role: .owner, permissionSet: nil),
+                isActive: true, isDeleted: false,
+                groupPrimary: GroupStorageKey.groupPrimary(owner: chat.owner, groupJID: chat.jid), privacy: privacy
+            )
+            let candidate = try XCTUnwrap(chat.mentionSnapshot?.candidate(memberID: "m"))
+            let key = try XCTUnwrap(candidate.memberColorKey)
+            if privacy == .incognito {
+                XCTAssertFalse(key.contains("alex"))
+                XCTAssertNotEqual(key, GroupMentionAppearance.key(
+                    groupJID: "other@example.org", memberID: "m", jid: member.jid, privacy: .incognito))
+            } else {
+                XCTAssertEqual(key, "alex@example.org")
+            }
+            let panelCell = ModernXabberInputView.MentionSuggestionsPanel.SuggestionCell(style: .default, reuseIdentifier: nil)
+            panelCell.configure(with: candidate)
+            let link = target.mentionColors(in: chat)
+            let token = input.mentionComposerAttributes(for: candidate.mentionEntity)
+            let author = chat.groupAuthorText(NSAttributedString(string: "Old name"), memberID: member.id)
+            let fallback = chat.groupAuthorText(NSAttributedString(string: "alex@example.org"), memberID: member.id)
+            XCTAssertEqual(fallback.string, privacy == .incognito ? "Alex" : "alex@example.org")
+            XCTAssertEqual(author.string, "Old name")
+            let authorColor = try XCTUnwrap(author.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let traits = UITraitCollection(userInterfaceStyle: style)
+                let color = link.text.resolvedColor(with: traits)
+                XCTAssertEqual(panelCell.nicknameLabel.textColor.resolvedColor(with: traits), color)
+                XCTAssertEqual((token[.foregroundColor] as? UIColor)?.resolvedColor(with: traits), color)
+                XCTAssertEqual(authorColor.resolvedColor(with: traits), color)
+                XCTAssertTrue(ChatSearchContrastPolicy.passesBodyText(
+                    foreground: link.text, background: link.fill, compatibleWith: traits))
+            }
+        }
+    }
+
+    func testMentionPaletteIsReadableForEveryUsernameHashAndKeepsPersonalHighlight() {
+        let chat = groupChat()
+        let own = ChatLinkTarget.members(chat.jid, "self-1").mentionColors(in: chat)
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            for index in 0..<72 {
+                let colors = GroupMentionAppearance.colors(key: "participant-\(index)")
+                XCTAssertTrue(ChatSearchContrastPolicy.passesBodyText(
+                    foreground: colors.text, background: colors.fill, compatibleWith: traits))
+                XCTAssertTrue(ChatSearchContrastPolicy.passesBodyText(
+                    foreground: colors.text, background: .systemBackground, compatibleWith: traits))
+                XCTAssertNotEqual(own.fill.resolvedColor(with: traits), colors.fill.resolvedColor(with: traits))
+            }
+        }
+    }
+
+    func testRecoloringCaptionWhenPrivacyChangesPreservesSelectionAndMentionID() throws {
+        let members = [GroupMember(id: "m", jid: "alex@example.org", nickname: "Alex")]
+        func snapshot(_ privacy: GroupPrivacy) -> ComposerMentionSnapshot {
+            ComposerMentionSnapshot(owner: "me@example.org", groupJID: "hike@example.org",
+                                    selfMemberID: "me", senderRole: .member, members: members, privacy: privacy)
+        }
+        let open = snapshot(.publicGroup)
+        let incognito = snapshot(.incognito)
+        let member = try XCTUnwrap(open.candidate(memberID: "m"))
+        let text = NSAttributedString(string: "Alex", attributes: [.composerMention: member.mentionEntity])
+        let state = ChatAttachmentCaptionState(attributedText: text, groupPrimary: open.groupPrimary, senderRole: .member)
+        let caption = ChatAttachmentCaptionInputView()
+        caption.mentionSnapshotProvider = { open }
+        caption.apply(state)
+        caption.textView.selectedRange = NSRange(location: 4, length: 0)
+        caption.mentionSnapshotProvider = { incognito }
+        let expected = try XCTUnwrap(incognito.candidate(memberID: "m")?.memberColorKey)
+        let traits = UITraitCollection(userInterfaceStyle: .light)
+        let color = try XCTUnwrap(caption.textView.textStorage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        XCTAssertEqual(color.resolvedColor(with: traits), GroupMentionAppearance.colors(key: expected).text.resolvedColor(with: traits))
+        XCTAssertEqual(caption.textView.selectedRange, NSRange(location: 4, length: 0))
+        XCTAssertEqual(caption.captionState, state)
+        XCTAssertEqual(ComposerMentionSerializer.payload(from: caption.textView.textStorage).groupMentionIntent, .members(["m"]))
+        XCTAssertEqual(GroupMentionAppearance.key(groupJID: "hike@example.org", memberID: "m", jid: nil, privacy: .publicGroup), "m")
+    }
+
     func testAuthorMentionAtCaretSeparatesWordsAndKeepsExistingSpaceAndMarkup() throws {
         let candidate = ComposerMentionCandidate(
             memberId: "person", nickname: "Аня", uri: "xmpp:hike@example.org?members;id=person",

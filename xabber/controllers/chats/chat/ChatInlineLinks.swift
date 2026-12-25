@@ -180,6 +180,83 @@ enum ChatInlineLinks {
     }
 }
 
+enum GroupMentionAppearance {
+    typealias Colors = (text: UIColor, fill: UIColor)
+
+    static func visibleLabel(_ text: String?, privacy: GroupPrivacy?) -> String? {
+        ComposerMentionSnapshot.safeName(text, privacy: privacy)
+    }
+
+    static func key(groupJID: String, memberID: String, jid: String?, privacy: GroupPrivacy?) -> String {
+        if privacy == .incognito {
+            return GroupStorageKey.bareJID(groupJID) + "|" + memberID
+        }
+        let address = jid.map(GroupStorageKey.bareJID) ?? ""
+        return address.isEmpty ? memberID : address
+    }
+
+    @MainActor
+    static func colors(key: String, personal: Bool = false, owner: String? = nil) -> Colors {
+        let palette: MDCPalette
+        if personal {
+            palette = AccountColorManager.shared.accounts.first { $0.jid == owner }?.color.palette ?? .blue
+        } else {
+            palette = ChatViewController.getUsernamePalette(for: key)
+        }
+        let lightFill: UIColor = personal ? palette.tint100 : palette.tint50
+        let darkFill = tone(palette.tint900, factor: personal ? 0.42 : 0.28)
+        let lightText = readable(palette.tint900, on: lightFill, dark: false)
+        let darkText = readable(palette.tint200, on: darkFill, dark: true)
+        return (
+            UIColor { $0.userInterfaceStyle == .dark ? darkText : lightText },
+            UIColor { $0.userInterfaceStyle == .dark ? darkFill : lightFill }
+        )
+    }
+
+    // Some yellow and orange palette shades need extra contrast at text size.
+    private static func readable(_ base: UIColor, on fill: UIColor, dark: Bool) -> UIColor {
+        let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+        for factor: CGFloat in [1, 0.8, 0.6, 0.4] {
+            let color = tone(base, factor: factor, white: dark)
+            if ChatSearchContrastPolicy.passesBodyText(foreground: color, background: fill, compatibleWith: traits) {
+                return color
+            }
+        }
+        return dark ? .white : .black
+    }
+
+    private static func tone(_ color: UIColor, factor: CGFloat, white: Bool = false) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return color }
+        let offset: CGFloat = white ? 1 - factor : 0
+        return UIColor(red: offset + r * factor, green: offset + g * factor, blue: offset + b * factor, alpha: 1)
+    }
+
+    @MainActor
+    static func colors(for entity: ComposerMentionEntity, chat: ChatViewController? = nil,
+                       snapshot: ComposerMentionSnapshot? = nil) -> Colors {
+        guard !entity.isMentionAll else { return (.label, .systemGray4) }
+        if let target = ChatLinkTarget(entity.uri), let chat { return target.mentionColors(in: chat) }
+        if let current = snapshot?.candidate(memberID: entity.memberId), current.uri == entity.uri,
+           let key = current.memberColorKey { return colors(key: key) }
+        return colors(key: entity.memberColorKey ?? entity.jid.map(GroupStorageKey.bareJID) ?? entity.memberId)
+    }
+
+    @MainActor
+    static func refreshTokens(in editor: UITextView, chat: ChatViewController? = nil,
+                              snapshot: ComposerMentionSnapshot? = nil) {
+        let storage = editor.textStorage
+        guard storage.length > 0, editor.markedTextRange == nil else { return }
+        storage.beginEditing()
+        defer { storage.endEditing() }
+        storage.enumerateAttribute(.composerMention, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let entity = value as? ComposerMentionEntity else { return }
+            let style = colors(for: entity, chat: chat, snapshot: snapshot)
+            storage.addAttributes([.foregroundColor: style.text, .backgroundColor: style.fill], range: range)
+        }
+    }
+}
+
 extension ChatLinkTarget {
     @MainActor
     func isOwnProfile(in chat: ChatViewController) -> Bool {
@@ -187,7 +264,9 @@ extension ChatLinkTarget {
         case .chat(let jid, _): return jid == chat.owner
         case .profile(let jid): return jid == nil || jid == chat.owner
         case .members(let group, let id):
-            return id != nil && group == chat.jid && chat.canonicalGroupProjectionState?.selfMemberID == id
+            guard let id, GroupStorageKey.bareJID(group) == GroupStorageKey.bareJID(chat.jid),
+                  let state = chat.canonicalGroupProjectionState, state.selfMemberID == id else { return false }
+            return state.groupPrimary == nil || state.groupPrimary == GroupStorageKey.groupPrimary(owner: chat.owner, groupJID: group)
         default: return false
         }
     }
@@ -196,27 +275,47 @@ extension ChatLinkTarget {
     func mentionColors(in chat: ChatViewController?) -> (text: UIColor, fill: UIColor) {
         let identity: String?
         switch self {
-        case .members(_, let id): identity = id
+        case .members(let group, let id):
+            guard let id else { return (.label, .systemGray4) }
+            let sameGroup = chat.map { GroupStorageKey.bareJID($0.jid) == GroupStorageKey.bareJID(group) } == true
+            let state = sameGroup ? chat?.mentionGroupState : nil
+            identity = GroupMentionAppearance.key(
+                groupJID: group, memberID: id, jid: state?.members.first { $0.id == id }?.jid,
+                privacy: state == nil ? .incognito : state?.privacy
+            )
         case .chat(let jid, _): identity = jid
         case .profile(let jid): identity = jid
         default: identity = nil
         }
         guard let identity else { return (.label, .systemGray4) }
         let personal = chat.map { isOwnProfile(in: $0) } ?? false
-        let own = AccountColorManager.shared.accounts.first { $0.jid == chat?.owner }?.color.palette
-        let palette = personal ? (own ?? .blue) : ChatViewController.getUsernamePalette(for: identity)
-        let text = UIColor { traits in
-            traits.userInterfaceStyle == .dark ? palette.tint200 : palette.tint900
-        }
-        let fill = UIColor { traits in
-            if traits.userInterfaceStyle == .dark { return palette.tint900.withAlphaComponent(0.7) }
-            return personal ? palette.tint100 : palette.tint50
-        }
-        return (text, fill)
+        return GroupMentionAppearance.colors(key: identity, personal: personal, owner: chat?.owner)
     }
 }
 
 extension ChatViewController {
+    func groupAuthorText(_ text: NSAttributedString, memberID: String) -> NSAttributedString {
+        let styled = NSMutableAttributedString(attributedString: text)
+        if let state = mentionGroupState, GroupMentionAppearance.visibleLabel(text.string, privacy: state.privacy) == nil {
+            let nickname = state.members.first { $0.id == memberID }?.nickname
+            let safe = GroupMentionAppearance.visibleLabel(nickname, privacy: state.privacy) ?? ""
+            styled.replaceCharacters(in: NSRange(location: 0, length: styled.length),
+                                     with: safe.isEmpty ? memberID : safe)
+        }
+        let color = ChatLinkTarget.members(jid, memberID).mentionColors(in: self).text
+        styled.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: styled.length))
+        return styled
+    }
+
+    func refreshGroupMentionColors() {
+        guard isViewLoaded else { return }
+        for case let cell as TextMessageCell in messagesCollectionView.visibleCells {
+            cell.refreshAuthorColor()
+            cell.messageLabel.refreshMentionColors()
+        }
+        if let input = xabberInputView { GroupMentionAppearance.refreshTokens(in: input.textField, chat: self) }
+    }
+
     func openInlineLink(_ route: ChatLinkTarget) {
         guard !owner.isEmpty, !isInSelectionMode.value, presentedViewController == nil else { return }
         if let controller = inlineProfileController(for: route) {

@@ -1349,25 +1349,51 @@ class ModernXabberInputView: UIView {
 
             static let reuseIdentifier = "MentionSuggestionCell"
 
-            private let avatarView: AvatarView = {
+            var avatarPipeline: ChatAvatarServing = ChatAvatarPipeline.shared
+            private var avatarSubscription: ChatAvatarSubscription?
+            private var representedMember: String?
+            private var deliveryToken: UUID?
+
+            let avatarView: AvatarView = {
                 let view = AvatarView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
                 view.backgroundColor = .systemGray5
                 return view
             }()
 
-            private let nicknameLabel: UILabel = {
+            let nicknameLabel: UILabel = {
                 let label = UILabel()
-                label.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+                label.font = UIFont.preferredFont(forTextStyle: .headline)
+                label.adjustsFontForContentSizeCategory = true
                 label.textColor = .label
                 return label
             }()
 
-            private let secondaryLabel: UILabel = {
+            let secondaryLabel: UILabel = {
                 let label = UILabel()
-                label.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+                label.font = UIFont.preferredFont(forTextStyle: .caption1)
+                label.adjustsFontForContentSizeCategory = true
+                label.lineBreakMode = .byTruncatingMiddle
                 label.textColor = .secondaryLabel
                 return label
             }()
+
+            let badgeLabel: UILabel = {
+                let label = UILabel()
+                label.font = UIFont.preferredFont(forTextStyle: .caption1)
+                label.adjustsFontForContentSizeCategory = true
+                label.textAlignment = .center
+                label.layer.cornerRadius = 6
+                label.clipsToBounds = true
+                label.isHidden = true
+                label.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+                return label
+            }()
+
+            static func rowHeight(for traits: UITraitCollection) -> CGFloat {
+                let name = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+                let detail = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+                return max(52, ceil(name.lineHeight + detail.lineHeight + 18))
+            }
 
             private let labelsStack: UIStackView = {
                 let stack = UIStackView()
@@ -1382,7 +1408,12 @@ class ModernXabberInputView: UIView {
                 selectionStyle = .default
                 backgroundColor = .clear
                 contentView.backgroundColor = .clear
-                labelsStack.addArrangedSubview(nicknameLabel)
+                isAccessibilityElement = true
+                accessibilityTraits.insert(.button)
+                let heading = UIStackView(arrangedSubviews: [nicknameLabel, badgeLabel])
+                heading.spacing = 6
+                heading.alignment = .center
+                labelsStack.addArrangedSubview(heading)
                 labelsStack.addArrangedSubview(secondaryLabel)
                 avatarView.translatesAutoresizingMaskIntoConstraints = false
                 labelsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1393,6 +1424,7 @@ class ModernXabberInputView: UIView {
                     avatarView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
                     avatarView.widthAnchor.constraint(equalToConstant: 32),
                     avatarView.heightAnchor.constraint(equalToConstant: 32),
+                    badgeLabel.widthAnchor.constraint(lessThanOrEqualTo: heading.widthAnchor, multiplier: 0.4),
                     labelsStack.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 12),
                     labelsStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
                     labelsStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
@@ -1405,9 +1437,74 @@ class ModernXabberInputView: UIView {
             }
 
             func configure(with item: ComposerMentionCandidate) {
+                cancelAvatar()
+                let colors = item.memberColorKey.map { GroupMentionAppearance.colors(key: $0) }
                 nicknameLabel.text = item.nickname
-                secondaryLabel.text = item.secondaryText
+                nicknameLabel.textColor = colors?.text ?? .label
+                let detail = item.jid.map(GroupStorageKey.bareJID) ?? item.secondaryText
+                secondaryLabel.text = detail
+                let badge = item.badge?.isEmpty == false ? item.badge : nil
+                badgeLabel.text = badge.map { "  " + $0 + "  " }
+                badgeLabel.isHidden = badge == nil
+                badgeLabel.textColor = colors?.text ?? .label
+                badgeLabel.backgroundColor = colors?.fill ?? .systemGray5
+                accessibilityLabel = [item.nickname, badge, detail]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+                avatarView.initials = nil
+                avatarView.backgroundColor = colors?.fill ?? .systemGray5
+                avatarView.placeholderTextColor = colors?.text ?? .label
+                if item.isMentionAll {
+                    avatarView.image = UIImage(systemName: "person.2.fill")
+                    return
+                }
                 avatarView.initials = item.avatarInitials
+                guard let group = item.groupPrimary, let owner = item.avatarOwner,
+                      let url = item.avatarURL, let scheme = url.scheme?.lowercased(),
+                      ["http", "https"].contains(scheme), url.host?.isEmpty == false,
+                      url.user == nil, url.password == nil else { return }
+                let identity = group + "|" + item.memberId
+                let token = UUID()
+                representedMember = identity
+                deliveryToken = token
+                let request = ChatAvatarRequest(
+                    entityIdentity: identity, remoteURL: url, displayName: item.nickname,
+                    colorKey: item.memberColorKey ?? item.memberId,
+                    displaySize: ChatCollectionPrefetchSize(width: 32, height: 32),
+                    scale: Double(window?.screen.scale ?? UIScreen.main.scale),
+                    traitStyle: ChatThumbnailTraitStyle(traitCollection.userInterfaceStyle), owner: owner
+                )
+                let consumer = ChatAvatarConsumer(
+                    identity: ChatCollectionPrefetchIdentity(
+                        kind: .avatar, messagePrimary: group, referencePrimary: item.memberId
+                    ),
+                    role: .visible(token)
+                )
+                let subscription = avatarPipeline.acquire(request, consumer: consumer) { [weak self] result in
+                    guard let self, self.deliveryToken == token, self.representedMember == identity else { return }
+                    self.avatarSubscription = nil
+                    self.deliveryToken = nil
+                    if case .success(let delivery) = result { self.avatarView.image = delivery.image }
+                }
+                if deliveryToken == token { avatarSubscription = subscription } else { subscription.cancel() }
+            }
+
+            func cancelAvatar() {
+                deliveryToken = nil
+                representedMember = nil
+                avatarSubscription?.cancel()
+                avatarSubscription = nil
+            }
+
+            override func prepareForReuse() {
+                super.prepareForReuse()
+                cancelAvatar()
+                avatarView.initials = nil
+                avatarView.image = nil
+                nicknameLabel.text = nil
+                secondaryLabel.text = nil
+                badgeLabel.text = nil
+                badgeLabel.isHidden = true
+                accessibilityLabel = nil
             }
         }
 
@@ -1502,8 +1599,20 @@ class ModernXabberInputView: UIView {
 
             tableView.dataSource = self
             tableView.delegate = self
-            tableView.rowHeight = 52
+            tableView.rowHeight = SuggestionCell.rowHeight(for: traitCollection)
             tableView.register(SuggestionCell.self, forCellReuseIdentifier: SuggestionCell.reuseIdentifier)
+        }
+
+        override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+            super.traitCollectionDidChange(previousTraitCollection)
+            guard previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
+            else { return }
+            tableView.rowHeight = SuggestionCell.rowHeight(for: traitCollection)
+            tableView.reloadData()
+        }
+
+        func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+            (cell as? SuggestionCell)?.cancelAvatar()
         }
 
         override func layoutSubviews() {
@@ -1537,6 +1646,7 @@ class ModernXabberInputView: UIView {
         }
 
         func dismiss() {
+            for case let cell as SuggestionCell in tableView.visibleCells { cell.cancelAvatar() }
             items = []
             highlightedIndex = nil
             activityIndicator.stopAnimating()
@@ -2477,6 +2587,8 @@ class ModernXabberInputView: UIView {
     let textField: InputTextView = {
         let field = InputTextView(frame: .zero)
         field.accessibilityIdentifier = "chat.composer.text_field"
+        // Preserve the per-member attributed colors instead of UIKit's link tint.
+        field.linkTextAttributes = [:]
         field.isFirstFocusDiagnosticsEnabled = true
         
         field.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -4624,9 +4736,11 @@ class ModernXabberInputView: UIView {
 
     func mentionComposerAttributes(for entity: ComposerMentionEntity) -> [NSAttributedString.Key: Any] {
         var attributes = self.baseComposerAttributes()
-        attributes[.font] = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        attributes[.foregroundColor] = self.accountPalette.tint700
-        attributes[.backgroundColor] = self.accountPalette.tint100.withAlphaComponent(0.75)
+        let colors = GroupMentionAppearance.colors(for: entity, chat: delegate as? ChatViewController,
+                                                   snapshot: delegate == nil ? mentionSnapshotProvider?() : nil)
+        attributes[.font] = UIFont.systemFont(ofSize: textField.font?.pointSize ?? 14, weight: .semibold)
+        attributes[.foregroundColor] = colors.text
+        attributes[.backgroundColor] = colors.fill
         attributes[.composerMention] = entity
         attributes[.link] = entity.uri
         return attributes
@@ -6137,6 +6251,8 @@ final class ComposerMentionEntity: NSObject, NSSecureCoding {
     let node: String?
     let jid: String?
     let isMentionAll: Bool
+    /// Presentation metadata only. Resolve it again from the current group after restoring a draft.
+    var memberColorKey: String?
 
     init(
         memberId: String,
@@ -6255,6 +6371,10 @@ struct ComposerMentionCandidate: Equatable {
     let isMentionAll: Bool
     /// Ephemeral UI scope. Never serialize the owner's identity into an outgoing reference.
     var groupPrimary: String?
+    var avatarOwner: String?
+    var avatarURL: URL?
+    var badge: String?
+    var memberColorKey: String?
 
     init(
         memberId: String,
@@ -6300,7 +6420,7 @@ struct ComposerMentionCandidate: Equatable {
     }
 
     var mentionEntity: ComposerMentionEntity {
-        ComposerMentionEntity(
+        let entity = ComposerMentionEntity(
             memberId: memberId,
             nickname: nickname,
             uri: uri,
@@ -6308,6 +6428,8 @@ struct ComposerMentionCandidate: Equatable {
             jid: jid,
             isMentionAll: isMentionAll
         )
+        entity.memberColorKey = memberColorKey
+        return entity
     }
 }
 

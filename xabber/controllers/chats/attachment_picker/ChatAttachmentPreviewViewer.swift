@@ -299,6 +299,7 @@ final class ChatAttachmentCaptionInputView: UIView, UITextViewDelegate {
     var mentionSnapshotProvider: (() -> ComposerMentionSnapshot?)? {
         didSet {
             mentionSuggestions.snapshotProvider = mentionSnapshotProvider
+            refreshMentionColors()
             refreshMentionSuggestions()
         }
     }
@@ -375,8 +376,9 @@ final class ChatAttachmentCaptionInputView: UIView, UITextViewDelegate {
     private func mentionAttributes(_ entity: ComposerMentionEntity) -> [NSAttributedString.Key: Any] {
         var attributes = baseAttributes
         attributes[.composerMention] = entity
-        attributes[.foregroundColor] = tintColor
-        attributes[.backgroundColor] = tintColor.withAlphaComponent(0.12)
+        let colors = GroupMentionAppearance.colors(for: entity, snapshot: mentionSnapshotProvider?())
+        attributes[.foregroundColor] = colors.text
+        attributes[.backgroundColor] = colors.fill
         return attributes
     }
 
@@ -409,6 +411,11 @@ final class ChatAttachmentCaptionInputView: UIView, UITextViewDelegate {
             ])
         }
         panelHeight?.constant = panel.preferredHeight(maxHeight: 260)
+    }
+
+    func refreshMentionColors() {
+        guard textView.textStorage.length > 0 else { return }
+        GroupMentionAppearance.refreshTokens(in: textView, snapshot: mentionSnapshotProvider?())
     }
 
     func refreshMentionSuggestions() {
