@@ -2978,7 +2978,10 @@ class ChatViewController: MessagesViewController {
 
 // Pin message bar
     internal var groupProjectionObserver: ChatGroupProjectionObserver? = nil
-    internal var canonicalGroupProjectionState: ChatGroupProjectionState? = nil
+    internal var cachedMentionSnapshot: ComposerMentionSnapshot?
+    internal var canonicalGroupProjectionState: ChatGroupProjectionState? {
+        didSet { cachedMentionSnapshot = nil }
+    }
     internal var canonicalGroupChatPresenceState: GroupChatPresenceState? = nil
     internal var pinnedMessageId: BehaviorRelay<String?> = BehaviorRelay(value: nil)
     internal var canUnpinMessage: BehaviorRelay<Bool> = BehaviorRelay(value: false)

@@ -143,6 +143,7 @@
 		AA150001AA150001AA150001 /* GroupPermissionsUICutoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA150002AA150002AA150002 /* GroupPermissionsUICutoverTests.swift */; };
 		AA150003AA150003AA150003 /* GroupAccountLegacyRoutingHardCutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA150004AA150004AA150004 /* GroupAccountLegacyRoutingHardCutTests.swift */; };
 		AA160001AA160001AA160001 /* GroupChatCanonicalMembersUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA160002AA160002AA160002 /* GroupChatCanonicalMembersUITests.swift */; };
+		A183EAE8D14F41B9AAF1BF57 /* MentionSearchRankingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0212141E810845B8BD9011D2 /* MentionSearchRankingTests.swift */; };
 		AA170001AA170001AA170001 /* GroupOutgoingInvitesUICutoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA170002AA170002AA170002 /* GroupOutgoingInvitesUICutoverTests.swift */; };
 		AA180001AA180001AA180001 /* CanonicalGroupInviteUICutoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA180002AA180002AA180002 /* CanonicalGroupInviteUICutoverTests.swift */; };
 		AA190001AA190001AA190001 /* GroupLegacyStorageHardCutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA190002AA190002AA190002 /* GroupLegacyStorageHardCutTests.swift */; };
@@ -1175,6 +1176,7 @@
 		66F7511D23E2ADDE00A26CE9 /* ChatViewController+HighPrioritySubscribtions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F7511C23E2ADDE00A26CE9 /* ChatViewController+HighPrioritySubscribtions.swift */; };
 		66F7511F23E2AE0D00A26CE9 /* ChatViewController+LowPrioritySubscribtions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F7511E23E2AE0D00A26CE9 /* ChatViewController+LowPrioritySubscribtions.swift */; };
 		AA1A0001AA1A0001AA1A0001 /* ChatGroupProjectionAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1A0002AA1A0002AA1A0002 /* ChatGroupProjectionAdapter.swift */; };
+		CD5AED4F48C54C9CB22181BF /* MentionSearchIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = C84DBB0989E0423C89E6008F /* MentionSearchIndex.swift */; };
 		AA200001AA200001AA200001 /* GroupchatSettingsCanonicalCutoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA200002AA200002AA200002 /* GroupchatSettingsCanonicalCutoverTests.swift */; };
 		66F7EAB02AE696FA00F915AD /* UIImage+Avatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F7EAAF2AE696FA00F915AD /* UIImage+Avatar.swift */; };
 		66F85B1423DECFC200899797 /* ChatViewController+AudioMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F85B1323DECFC200899797 /* ChatViewController+AudioMessages.swift */; };
@@ -1555,6 +1557,7 @@
 		AA150002AA150002AA150002 /* GroupPermissionsUICutoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupPermissionsUICutoverTests.swift; sourceTree = "<group>"; };
 		AA150004AA150004AA150004 /* GroupAccountLegacyRoutingHardCutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupAccountLegacyRoutingHardCutTests.swift; sourceTree = "<group>"; };
 		AA160002AA160002AA160002 /* GroupChatCanonicalMembersUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupChatCanonicalMembersUITests.swift; sourceTree = "<group>"; };
+		0212141E810845B8BD9011D2 /* MentionSearchRankingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionSearchRankingTests.swift; sourceTree = "<group>"; };
 		AA170002AA170002AA170002 /* GroupOutgoingInvitesUICutoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupOutgoingInvitesUICutoverTests.swift; sourceTree = "<group>"; };
 		AA180002AA180002AA180002 /* CanonicalGroupInviteUICutoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanonicalGroupInviteUICutoverTests.swift; sourceTree = "<group>"; };
 		AA190002AA190002AA190002 /* GroupLegacyStorageHardCutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupLegacyStorageHardCutTests.swift; sourceTree = "<group>"; };
@@ -2588,6 +2591,7 @@
 		66F7511C23E2ADDE00A26CE9 /* ChatViewController+HighPrioritySubscribtions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatViewController+HighPrioritySubscribtions.swift"; sourceTree = "<group>"; };
 		66F7511E23E2AE0D00A26CE9 /* ChatViewController+LowPrioritySubscribtions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatViewController+LowPrioritySubscribtions.swift"; sourceTree = "<group>"; };
 		AA1A0002AA1A0002AA1A0002 /* ChatGroupProjectionAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatGroupProjectionAdapter.swift; sourceTree = "<group>"; };
+		C84DBB0989E0423C89E6008F /* MentionSearchIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionSearchIndex.swift; sourceTree = "<group>"; };
 		AA200002AA200002AA200002 /* GroupchatSettingsCanonicalCutoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupchatSettingsCanonicalCutoverTests.swift; sourceTree = "<group>"; };
 		66F7EAAF2AE696FA00F915AD /* UIImage+Avatar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UIImage+Avatar.swift"; sourceTree = "<group>"; };
 		66F85B1323DECFC200899797 /* ChatViewController+AudioMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatViewController+AudioMessages.swift"; sourceTree = "<group>"; };
@@ -5183,6 +5187,7 @@
 				AA150002AA150002AA150002 /* GroupPermissionsUICutoverTests.swift */,
 				AA150004AA150004AA150004 /* GroupAccountLegacyRoutingHardCutTests.swift */,
 				AA160002AA160002AA160002 /* GroupChatCanonicalMembersUITests.swift */,
+				0212141E810845B8BD9011D2 /* MentionSearchRankingTests.swift */,
 				AA170002AA170002AA170002 /* GroupOutgoingInvitesUICutoverTests.swift */,
 				AA180002AA180002AA180002 /* CanonicalGroupInviteUICutoverTests.swift */,
 				AA190002AA190002AA190002 /* GroupLegacyStorageHardCutTests.swift */,
@@ -5967,6 +5972,7 @@
 			isa = PBXGroup;
 			children = (
 				AA1A0002AA1A0002AA1A0002 /* ChatGroupProjectionAdapter.swift */,
+				C84DBB0989E0423C89E6008F /* MentionSearchIndex.swift */,
 				66F7511C23E2ADDE00A26CE9 /* ChatViewController+HighPrioritySubscribtions.swift */,
 				66F7511E23E2AE0D00A26CE9 /* ChatViewController+LowPrioritySubscribtions.swift */,
 			);
@@ -6816,6 +6822,7 @@
 				660AE357238564CF00E7FC00 /* CreateNewGroupViewController.swift in Sources */,
 				66F7511D23E2ADDE00A26CE9 /* ChatViewController+HighPrioritySubscribtions.swift in Sources */,
 				AA1A0001AA1A0001AA1A0001 /* ChatGroupProjectionAdapter.swift in Sources */,
+				CD5AED4F48C54C9CB22181BF /* MentionSearchIndex.swift in Sources */,
 				66E7EE9626C69AE400D33895 /* TableHeaderWithAvatarCell.swift in Sources */,
 				66F9F35123E9A6860035061B /* ChatViewController+MessagesPanel.swift in Sources */,
 				66999CBA27DA0F9F0046CED3 /* DeviceInfoTableCell.swift in Sources */,
@@ -7811,6 +7818,7 @@
 				AA150001AA150001AA150001 /* GroupPermissionsUICutoverTests.swift in Sources */,
 				AA150003AA150003AA150003 /* GroupAccountLegacyRoutingHardCutTests.swift in Sources */,
 				AA160001AA160001AA160001 /* GroupChatCanonicalMembersUITests.swift in Sources */,
+				A183EAE8D14F41B9AAF1BF57 /* MentionSearchRankingTests.swift in Sources */,
 				AA170001AA170001AA170001 /* GroupOutgoingInvitesUICutoverTests.swift in Sources */,
 				AA180001AA180001AA180001 /* CanonicalGroupInviteUICutoverTests.swift in Sources */,
 				AA190001AA190001AA190001 /* GroupLegacyStorageHardCutTests.swift in Sources */,

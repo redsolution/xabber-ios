@@ -95,12 +95,17 @@ extension ChatViewController {
     }
 
     var mentionSnapshot: ComposerMentionSnapshot? {
-        guard canComposeGroupMentions, let state = mentionGroupState, let selfMember = state.selfMember,
-              let role = selfMember.role, role != .none else { return nil }
-        return ComposerMentionSnapshot(
+        guard canComposeGroupMentions, let state = mentionGroupState else { return nil }
+        if let cachedMentionSnapshot, cachedMentionSnapshot.groupPrimary == state.groupPrimary {
+            return cachedMentionSnapshot
+        }
+        guard let selfMember = state.selfMember, let role = selfMember.role, role != .none else { return nil }
+        let snapshot = ComposerMentionSnapshot(
             owner: owner, groupJID: jid, selfMemberID: selfMember.id, senderRole: role,
             members: state.members, privacy: state.privacy
         )
+        cachedMentionSnapshot = snapshot
+        return snapshot
     }
 }
 
@@ -114,6 +119,7 @@ struct ComposerMentionSnapshot {
     private let selfMemberID: String
     private let members: [GroupMember]
     private let privacy: GroupPrivacy?
+    private var searchIndex = MentionSearchIndex([])
 
     init(
         owner: String, groupJID: String, selfMemberID: String, senderRole: GroupMemberRole?,
@@ -126,6 +132,11 @@ struct ComposerMentionSnapshot {
         self.senderRole = senderRole
         self.members = members
         self.privacy = privacy
+        var seen = Set<String>()
+        searchIndex = MentionSearchIndex(members.compactMap { member in
+            guard let candidate = candidate(for: member), seen.insert(member.id).inserted else { return nil }
+            return candidate
+        })
     }
 
     var memberCount: Int { members.count }
@@ -145,21 +156,7 @@ struct ComposerMentionSnapshot {
     }
 
     func memberCandidates(for query: String) -> [ComposerMentionCandidate] {
-        let query = normalized(query)
-        var seen = Set<String>()
-        return members.compactMap { member -> ComposerMentionCandidate? in
-            guard seen.insert(member.id).inserted, let candidate = candidate(for: member),
-                  query.isEmpty || normalized(candidate.nickname).contains(query) ||
-                    normalized(candidate.jid ?? "").contains(query) else { return nil }
-            return candidate
-        }
-        .sorted { lhs, rhs in
-            let lhsPrefix = normalized(lhs.nickname).hasPrefix(query)
-            let rhsPrefix = normalized(rhs.nickname).hasPrefix(query)
-            if lhsPrefix != rhsPrefix { return lhsPrefix }
-            let order = lhs.nickname.localizedCaseInsensitiveCompare(rhs.nickname)
-            return order == .orderedSame ? lhs.memberId < rhs.memberId : order == .orderedAscending
-        }
+        searchIndex.results(for: query)
     }
 
     func candidate(memberID: String) -> ComposerMentionCandidate? {
@@ -167,11 +164,16 @@ struct ComposerMentionSnapshot {
         return candidate(for: member)
     }
 
+    static func safeName(_ text: String?, privacy: GroupPrivacy?) -> String? {
+        guard let text, privacy == .incognito, text.contains("@") else { return text }
+        return text.range(of: #"[^\s@]+@[^\s@]+"#, options: .regularExpression) == nil ? text : nil
+    }
+
     private func candidate(for member: GroupMember) -> ComposerMentionCandidate? {
         guard !member.id.isEmpty, member.role != .some(.none), member.id != selfMemberID,
               owner.isEmpty || member.jid.map(GroupStorageKey.bareJID) != owner else { return nil }
         let jid = privacy == .incognito ? "" : (member.jid ?? "")
-        let storedNickname = member.nickname ?? ""
+        let storedNickname = Self.safeName(member.nickname, privacy: privacy) ?? ""
         let nickname = storedNickname.isEmpty
             ? (jid.split(separator: "@").first.map(String.init) ?? member.id)
             : storedNickname
