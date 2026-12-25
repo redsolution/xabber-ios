@@ -1096,20 +1096,34 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     ) ?? (pending.category != .mention && storage?.unreadAfterId?.isNotEmpty != true
                           && pending.date.timeIntervalSince1970 <= lastReadDate)
 
-                    let notificationPrimary = NotificationStorageItem.genPrimary(
+                    var uniqueID = pending.uniqueMessageId
+                    var notificationPrimary = NotificationStorageItem.genPrimary(
                         owner: self.owner,
                         jid: pending.jid,
-                        uniqueId: pending.uniqueMessageId
+                        uniqueId: uniqueID
                     )
                     let linked = pending.category == .mention
                         ? MentionNotificationSync.existingMentionNotification(
                             owner: self.owner, metadata: pending.metadata, in: realm
                         ) : nil
-                    let instance: NotificationStorageItem
-                    if let existing = linked ?? realm.object(
+                    var stored = linked ?? realm.object(
                         ofType: NotificationStorageItem.self,
                         forPrimaryKey: notificationPrimary
-                    ) {
+                    )
+                    // A client-supplied wrapper ID can be reused for a different
+                    // group stanza. Split the local keys only on collision. A
+                    // replay will find the same row by its scoped source above.
+                    if linked == nil, pending.category == .mention,
+                       let incoming = pending.metadata?["sourceArchivedId"] as? String,
+                       let previous = stored?.sourceArchivedId, previous.isNotEmpty,
+                       !incoming.utf8.elementsEqual(previous.utf8) {
+                        uniqueID = UUID().uuidString
+                        notificationPrimary = NotificationStorageItem.genPrimary(
+                            owner: self.owner, jid: pending.jid, uniqueId: uniqueID)
+                        stored = nil
+                    }
+                    let instance: NotificationStorageItem
+                    if let existing = stored {
                         instance = existing
                         if pending.category == .mention {
                             guard existing.isMentionNotification,
@@ -1123,7 +1137,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                         let created = NotificationStorageItem()
                         created.owner = self.owner
                         created.jid = pending.jid
-                        created.uniqueId = pending.uniqueMessageId
+                        created.uniqueId = uniqueID
                         created.primary = notificationPrimary
                         created.category = pending.category
                         created.isRead = resolvedIsRead

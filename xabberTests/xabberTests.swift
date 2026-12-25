@@ -14555,12 +14555,13 @@ final class NotificationsFeatureTests: XCTestCase {
     private func mentionPointer(
         _ content: String,
         wrapperId: String = "outer-notification",
+        serviceStanzaID: String? = nil,
         archived: Bool = false,
         service: String? = nil
     ) throws -> XMPPMessage {
         let notification = """
         <message xmlns='jabber:client' from='\(service ?? notificationsNode)' to='\(owner)' type='chat' id='\(wrapperId)'>
-          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='xen-\(wrapperId)'/>
+          <stanza-id xmlns='urn:xmpp:sid:0' by='\(owner)' id='\(serviceStanzaID ?? "xen-\(wrapperId)")'/>
           <notification xmlns='urn:xabber:xen:0' category='mention'>\(content)</notification>
           <addresses xmlns='http://jabber.org/protocol/address'><address type='ofrom' jid='\(groupchatJid)'/></addresses>
           <body>xmpp:\(groupchatJid)?id=not-an-anchor</body>
@@ -14664,6 +14665,28 @@ final class NotificationsFeatureTests: XCTestCase {
             XCTAssertEqual(first.text, "Hello @you")
             XCTAssertTrue(first.isRead)
             try realm.write { realm.delete(rows) }
+        }
+    }
+
+    func testReusedWrapperMessageIDDoesNotMergeDistinctMentionTargets() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let realm = try WRealm.safe()
+        let rows = realm.objects(NotificationStorageItem.self)
+        let second = validMentionPointer.replacingOccurrences(of: "archived-1", with: "archived-2")
+        for archived in [false, true] {
+            for (index, content) in [validMentionPointer, second].enumerated() {
+                let wire = try mentionPointer(content, serviceStanzaID: "service-\(index)", archived: archived)
+                XCTAssertTrue(manager.read(withMessage: wire))
+            }
+            waitForNotificationPersistence(manager)
+            XCTAssertEqual(rows.count, 2)
+            XCTAssertEqual(Set(rows.compactMap(\.sourceArchivedId)), ["archived-1", "archived-2"])
+            XCTAssertEqual(Set(rows.map(\.stanzaId)), ["service-0", "service-1"])
+            let first = try XCTUnwrap(rows.first { $0.sourceArchivedId == "archived-1" })
+            if !archived { try realm.write { first.markExplicitlyRead() } }
+            XCTAssertTrue(first.isRead)
+            XCTAssertEqual(rows.first { $0.sourceArchivedId == "archived-2" }?.isRead, false)
         }
     }
 
