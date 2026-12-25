@@ -977,7 +977,7 @@ class NotificationsListViewController: SimpleBaseViewController {
     internal let notificationsCompactBottomBarView = FloatingBottomBarView(frame: .zero)
     private let datasourceQueue = DispatchQueue(label: "com.xabber.notifications.datasource", qos: .userInitiated)
     private var datasourceGeneration: Int = 0
-    private var notificationSearchQuery: String = ""
+    private(set) var notificationSearchQuery: String = ""
     private var lastConfiguredBarsState: (filter: Filter, account: String?, unreadOnly: Bool)?
     private var claimedMentionOpenNotificationPrimaries: Set<String> = []
 
@@ -1062,7 +1062,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         return owners
     }
 
-    private func matchingUnreadNotificationCount() -> Int {
+    func matchingUnreadNotificationCount() -> Int {
         do {
             let realm = try WRealm.safe()
             return NotificationsSupport.unreadVisibleCount(
@@ -1077,44 +1077,142 @@ class NotificationsListViewController: SimpleBaseViewController {
         }
     }
 
+    private enum SearchPlacement { case compact, regular, selecting }
+    private var searchPlacement: SearchPlacement?
+    private var movingSearch = false
+    private var compactSearchExpanded = false
+    private var searchSelection: NSRange?
+    private var searchPlacementRevision = 0
+
+    // A standalone field stays in the list navigation bar. No search
+    // presentation needs to finish before a split column can change width again.
+    private lazy var regularSearchBar: UISearchBar = {
+        let bar = UISearchBar(frame: CGRect(x: 0, y: 0, width: 200, height: 44))
+        bar.searchBarStyle = .minimal
+        bar.placeholder = L10n.text("search", fallback: "Search")
+        bar.searchTextField.accessibilityIdentifier = "notifications.search.regular"
+        bar.searchTextField.clearButtonMode = .always
+        bar.searchTextField.returnKeyType = .done
+        bar.delegate = self
+        return bar
+    }()
+    private lazy var regularSearchWidth: NSLayoutConstraint = {
+        let width = regularSearchBar.widthAnchor.constraint(equalToConstant: 200)
+        width.priority = .defaultHigh
+        width.isActive = true
+        return width
+    }()
+    private lazy var regularSearchItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(customView: regularSearchBar)
+        if #available(iOS 26.0, *) { item.hidesSharedBackground = true }
+        return item
+    }()
+
+    private func updateRegularSearchWidth() {
+        guard searchPlacement == .regular else { return }
+        let width = max(112, min(300, floor(view.bounds.width * 0.32)))
+        if regularSearchWidth.constant != width { regularSearchWidth.constant = width }
+    }
+
+    private func setNotificationQuery(_ text: String?) {
+        guard !movingSearch else { return }
+        let query = text ?? ""
+        guard query != notificationSearchQuery else { return }
+        cancelSearchRoute()
+        searchSelection = nil
+        notificationSearchQuery = query
+        scheduleDatasourceReload()
+    }
+
+    private func transferFocus(_ focused: Bool, to field: UITextField, anchor: (String, CGFloat)?) {
+        let revision = searchPlacementRevision
+        let query = notificationSearchQuery
+        let selection = searchSelection
+        let restore = { [weak self, weak field] in
+            guard let self, let field, revision == self.searchPlacementRevision,
+                  self.notificationSearchQuery == query else { return }
+            if focused && !field.isFirstResponder {
+                field.becomeFirstResponder()
+            }
+            if let selection, let begin = field.position(from: field.beginningOfDocument, offset: selection.location),
+               let end = field.position(from: begin, offset: selection.length) {
+                field.selectedTextRange = field.textRange(from: begin, to: end)
+            }
+        }
+        restore()
+        // UIKit can attach the navigation search bar one layout pass later.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, revision == self.searchPlacementRevision,
+                  self.notificationSearchQuery == query else { return }
+            if focused && !field.isFirstResponder { restore() }
+            guard !self.tableView.isDragging, !self.tableView.isDecelerating else { return }
+            self.restoreNotificationAnchor(anchor)
+        }
+    }
+
     internal final func configureNotificationsBottomSearchIfNeeded() {
-        guard isViewLoaded else { return }
-
-        guard shouldUseNotificationsCompactBottomBar else {
-            let hadSearchQuery = notificationSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isNotEmpty
-            if bottomSearchHostView.superview != nil {
-                bottomSearchHostView.setExpanded(false, animated: false)
-                bottomSearchHostView.setQuery(nil, notify: false)
-                bottomSearchHostView.isHidden = true
-            }
-            notificationSearchQuery = ""
+        guard isViewLoaded, !movingSearch else { return }
+        let next: SearchPlacement = isSelectingNotifications ? .selecting :
+            (shouldUseNotificationsCompactBottomBar ? .compact : .regular)
+        guard next != searchPlacement else { return }
+        movingSearch = true
+        defer { movingSearch = false }
+        let anchor = visibleNotificationAnchor()
+        let oldField: UITextField?
+        switch searchPlacement {
+        case .compact:
+            compactSearchExpanded = bottomSearchHostView.isExpanded
+            oldField = bottomSearchHostView.searchTextField
+        case .regular:
+            oldField = regularSearchBar.searchTextField
+        default:
+            oldField = nil
+        }
+        let focused = oldField?.isFirstResponder == true
+        if let field = oldField, let range = field.selectedTextRange {
+            searchSelection = NSRange(location: field.offset(from: field.beginningOfDocument, to: range.start),
+                                      length: field.offset(from: range.start, to: range.end))
+        }
+        searchPlacement = next
+        searchPlacementRevision += 1
+        if next != .regular, let leading = navigationItem.leftBarButtonItems,
+           leading.contains(where: { $0 === regularSearchItem }) {
+            regularSearchBar.resignFirstResponder()
+            navigationItem.setLeftBarButtonItems(leading.filter { $0 !== regularSearchItem }, animated: false)
+        }
+        if next != .compact {
+            bottomSearchHostView.setExpanded(false, animated: false)
+            bottomSearchHostView.isHidden = true
             notificationsCompactBottomBarView.isHidden = true
-            updateNotificationsTableInsetsForBottomSearch()
-            if hadSearchQuery {
-                scheduleDatasourceReload()
+        }
+        switch next {
+        case .selecting:
+            break
+        case .regular:
+            regularSearchBar.text = notificationSearchQuery
+            updateRegularSearchWidth()
+            var leading = navigationItem.leftBarButtonItems ?? []
+            if !leading.contains(where: { $0 === regularSearchItem }) {
+                leading.append(regularSearchItem)
+                navigationItem.setLeftBarButtonItems(leading, animated: false)
             }
-            return
-        }
-
-        BottomInPlaceSearchHostHelper.install(
-            searchView: bottomSearchHostView,
-            in: view
-        )
-        bottomSearchHostView.isHidden = false
-        bottomSearchHostView.searchTextField.placeholder = "Search".localizeString(id: "search", arguments: [])
-        bottomSearchHostView.onTransitionPhaseChanged = { [weak self] _ in
-            self?.notificationBottomSearchPresentationStateDidChange()
-        }
-        bottomSearchHostView.onBegin = nil
-        bottomSearchHostView.onQueryChanged = { [weak self] query in
-            guard let self else { return }
-            self.notificationSearchQuery = query ?? ""
-            self.scheduleDatasourceReload()
-        }
-        bottomSearchHostView.onCancel = { [weak self] in
-            guard let self else { return }
-            self.notificationSearchQuery = ""
-            self.scheduleDatasourceReload()
+            navigationController?.navigationBar.layoutIfNeeded()
+            transferFocus(focused, to: regularSearchBar.searchTextField, anchor: anchor)
+        case .compact:
+            BottomInPlaceSearchHostHelper.install(searchView: bottomSearchHostView, in: view)
+            bottomSearchHostView.isHidden = false
+            let field = bottomSearchHostView.searchTextField
+            field.placeholder = L10n.text("search", fallback: "Search")
+            bottomSearchHostView.onTransitionPhaseChanged = { [weak self] _ in
+                self?.notificationBottomSearchPresentationStateDidChange()
+            }
+            bottomSearchHostView.onQueryChanged = { [weak self] query in self?.setNotificationQuery(query) }
+            bottomSearchHostView.onCancel = { [weak self] in self?.setNotificationQuery(nil) }
+            bottomSearchHostView.setQuery(notificationSearchQuery, notify: false)
+            let expand = focused || compactSearchExpanded || !notificationSearchQuery.isEmpty
+            bottomSearchHostView.setExpanded(expand, animated: false)
+            if !focused { field.resignFirstResponder() }
+            transferFocus(focused, to: field, anchor: anchor)
         }
         updateNotificationsTableInsetsForBottomSearch()
     }
@@ -1209,7 +1307,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 isCenterVisible: hasMatchingUnreadNotifications
             )
         )
-        notificationsCompactBottomBarView.isHidden = !shouldUseNotificationsCompactBottomBar ||
+        notificationsCompactBottomBarView.isHidden = isSelectingNotifications || !shouldUseNotificationsCompactBottomBar ||
             bottomSearchHostView.hidesUnderlyingActions
         notificationsCompactBottomBarView.refreshAppearance()
 
@@ -1221,10 +1319,13 @@ class NotificationsListViewController: SimpleBaseViewController {
     }
 
     internal final func updateNotificationsTableInsetsForBottomSearch() {
+        let keyboard = view.keyboardLayoutGuide.layoutFrame
+        let coversContent = searchPlacement == .regular && keyboard.height > view.safeAreaInsets.bottom
         bottomOverlayInsetCoordinator.apply(
             to: tableView,
             in: view,
-            overlays: [notificationsCompactBottomBarView, bottomSearchHostView]
+            overlays: [notificationsCompactBottomBarView, bottomSearchHostView],
+            additionalFrames: coversContent ? [keyboard] : []
         )
     }
 
@@ -1679,7 +1780,11 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     private func reloadNotifications(preserving anchor: (String, CGFloat)?) {
         tableView.reloadData()
-        guard let (primary, offset) = anchor else { return }
+        restoreNotificationAnchor(anchor)
+    }
+
+    private func restoreNotificationAnchor(_ anchor: (String, CGFloat)?) {
+        guard let (primary, offset) = anchor, searchRoute == nil, highlightedNotificationKey == nil else { return }
         for (index, section) in datasource.enumerated() where section.key == "notifications" {
             guard let row = section.childs.firstIndex(where: { $0.primary == primary }) else { continue }
             let path = IndexPath(row: row, section: index)
@@ -1717,9 +1822,10 @@ class NotificationsListViewController: SimpleBaseViewController {
                 self.datasource = snapshot.datasource
                 defer { self.finishSearchRouteAfterReload() }
                 self.expandedMentionPrimaries.formIntersection(snapshot.datasource.flatMap { $0.childs.map(\.primary) })
-                self.reconcileMentionOpenClaimsAfterApplying(
-                    snapshot.datasource
-                )
+                // Updating the bars forces a synchronous table layout. Commit any
+                // section/count changes before UIKit can request an old index path.
+                if !isCompatible { self.reloadNotifications(preserving: anchor) }
+                self.reconcileMentionOpenClaimsAfterApplying(snapshot.datasource)
                 let descriptor = Self.emptyStateDescriptor(
                     filter: filter,
                     hasResolvedSnapshot: snapshot.hasResolvedSnapshot,
@@ -1735,10 +1841,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 self.emptyView.isHidden = !shouldShowEmptyState
                 self.updateBarsIfNeeded(filter: filter, filterAccount: filterAccount, unreadOnly: unreadOnly)
                 self.updateNotificationsCompactBottomBarState()
-                guard isCompatible else {
-                    self.reloadNotifications(preserving: anchor)
-                    return
-                }
+                guard isCompatible else { return }
 
                 let changes = self.changedSectionsAndRows(old: previousDatasource, new: snapshot.datasource)
                 if changes.sections.isEmpty && changes.rows.isEmpty {
@@ -1771,6 +1874,7 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        updateRegularSearchWidth()
         refreshContinuousSplitBackgroundAppearance()
         updateNotificationsTableInsetsForBottomSearch()
     }
@@ -1893,6 +1997,8 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        // The next appearance subscribes again with a fresh Realm snapshot.
+        datasourceGeneration += 1
         listDidAppear = false
         cancelSearchRoute()
         notificationCalendar?.reset()
@@ -2591,6 +2697,7 @@ extension NotificationsListViewController {
         notificationCalendar?.reset()
         notificationCalendar = nil
         isSelectingNotifications = true
+        configureNotificationsBottomSearchIfNeeded()
         selectedNotificationKeys.removeAll()
         updateSelectionControls()
         tableView.reloadData()
@@ -2600,6 +2707,8 @@ extension NotificationsListViewController {
         guard !deletingNotifications else { return }
         isSelectingNotifications = false
         selectedNotificationKeys.removeAll()
+        configureNotificationsBottomSearchIfNeeded()
+        updateNotificationsCompactBottomBarState()
         configureBars()
         tableView.reloadData()
     }
@@ -2727,9 +2836,15 @@ extension NotificationsListViewController {
         if isSelectingNotifications { cancelNotificationSelection() }
         awaitingRouteSnapshot = filter.value != .all || filterAccount.value != nil ||
             unreadOnly.value || !notificationSearchQuery.isEmpty
+        movingSearch = true
+        searchPlacementRevision += 1
+        notificationSearchQuery = ""
+        compactSearchExpanded = false
+        searchSelection = nil
         bottomSearchHostView.setExpanded(false, animated: false)
         bottomSearchHostView.setQuery(nil, notify: false)
-        notificationSearchQuery = ""
+        if searchPlacement == .regular { regularSearchBar.text = "" }
+        movingSearch = false
         filter.accept(.all)
         filterAccount.accept(nil)
         unreadOnly.accept(false)
@@ -2849,5 +2964,24 @@ extension NotificationsListViewController {
             })
             present(alert, animated: true)
         }
+    }
+}
+
+extension NotificationsListViewController: UISearchBarDelegate {
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        guard searchPlacement == .regular else { return }
+        if searchText.isEmpty { compactSearchExpanded = false }
+        setNotificationQuery(searchText)
+    }
+
+    func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+        guard searchPlacement == .regular else { return }
+        searchBar.text = ""
+        compactSearchExpanded = false
+        setNotificationQuery(nil)
+    }
+
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.searchTextField.resignFirstResponder()
     }
 }

@@ -320,6 +320,9 @@ final class NotificationsListAppearanceTests: XCTestCase {
         XCTAssertEqual(title.intrinsicContentSize.height, 44)
         XCTAssertEqual(controller.navigationItem.rightBarButtonItems?.compactMap(\.accessibilityIdentifier), originalActions)
         XCTAssertNil(controller.navigationItem.searchController)
+        XCTAssertNotNil(controller.navigationItem.leftBarButtonItems?.first(where: {
+            $0.customView is UISearchBar
+        }))
     }
 
     func testNotificationsCategoriesUseInsetGroupedTransparentSplitAppearanceAndNativeSpacing() {
