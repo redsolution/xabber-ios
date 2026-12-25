@@ -35550,6 +35550,35 @@ final class FavoritesFeatureTests: XCTestCase {
 
 final class ComposerMentionsTests: XCTestCase {
 
+    @MainActor
+    func testSuggestionSelectionSurvivesDraftAndEditAndDeletesAsOneToken() throws {
+        let input = ModernXabberInputView(frame: .zero)
+        input.changeState(to: .normal)
+        input.mentionConversationType = .group
+        let snapshot = ComposerMentionSnapshot(
+            owner: "owner@example.com", groupJID: "trio@example.com", selfMemberID: "me",
+            senderRole: .member, members: [GroupMember(id: "person", nickname: "Alex")]
+        )
+        input.mentionSnapshotProvider = { snapshot }
+        input.setComposerText("👋 & @Al")
+        input.textViewDidChange(force: true)
+        XCTAssertEqual(input.mentionPanel.selectHighlightedItem()?.memberId, "person")
+        let payload = input.currentPayload()
+        XCTAssertEqual(payload.body, "👋 & Alex ")
+        XCTAssertEqual(payload.groupMentionIntent, .members(["person"]))
+        let data = try XCTUnwrap(input.draftSnapshot().data(for: payload.body))
+        let draft = try XCTUnwrap(ComposerDecorationDraft.decode(data, body: payload.body))
+        let edited = ModernXabberInputView(frame: .zero)
+        edited.setComposerBody(payload.body, references: draft.projected(onto: payload.body))
+        XCTAssertEqual(edited.currentPayload().groupMentionIntent, .members(["person"]))
+        let name = (payload.body as NSString).range(of: "Alex")
+        XCTAssertFalse(edited.textView(edited.textField, shouldChangeTextIn: NSRange(
+            location: name.location + 1, length: 1
+        ), replacementText: ""))
+        XCTAssertEqual(edited.currentPayload().body, "👋 &  ")
+        XCTAssertEqual(edited.currentPayload().groupMentionIntent, .absent)
+    }
+
     private final class MessagesPanelDelegateSpy: ChatViewMessagesPanelDelegate {
         private(set) var closeCount = 0
         private(set) var indicatorTouchCount = 0

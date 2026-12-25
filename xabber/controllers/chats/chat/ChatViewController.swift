@@ -7406,17 +7406,8 @@ class ChatViewController: MessagesViewController {
             self?.onSearchPanelOpenCalendar()
         }
         self.xabberInputView.searchPanel.onCancelCallback = nil
-        self.xabberInputView.mentionCanCompose = { [weak self] in
-            self?.canComposeGroupMentions ?? false
-        }
-        self.xabberInputView.mentionCandidatesProvider = { [weak self] query in
-            self?.mentionCandidates(for: query) ?? []
-        }
-        self.xabberInputView.mentionAllCandidateProvider = { [weak self] query in
-            self?.mentionAllCandidate(for: query)
-        }
-        self.xabberInputView.mentionMembersCountProvider = { [weak self] in
-            self?.currentMentionMembersCount() ?? 0
+        self.xabberInputView.mentionSnapshotProvider = { [weak self] in
+            self?.mentionSnapshot
         }
         self.xabberInputView.mentionUsersReloadHandler = { [weak self] in
             self?.requestMentionUsersIfNeeded()
@@ -7441,65 +7432,18 @@ class ChatViewController: MessagesViewController {
         self.xabberInputView.searchPanel.onCalendarCallback = nil
         self.xabberInputView.searchPanel.onCancelCallback = nil
         self.xabberInputView.hideMentionSuggestions()
-        self.xabberInputView.mentionCanCompose = nil
-        self.xabberInputView.mentionCandidatesProvider = nil
-        self.xabberInputView.mentionAllCandidateProvider = nil
-        self.xabberInputView.mentionMembersCountProvider = nil
+        self.xabberInputView.mentionSnapshotProvider = nil
         self.xabberInputView.mentionUsersReloadHandler = nil
         self.xabberInputView.groupMentionSenderRole = nil
         self.xabberInputView.groupMentionAllCapabilityGranted = false
     }
 
     internal func mentionAllCandidate(for query: String) -> ComposerMentionCandidate? {
-        guard canComposeGroupMentions, let state = mentionGroupState,
-              ComposerMentionAllPolicy.canPresent(senderRole: state.selfMember?.role) else { return nil }
-        let normalizedQuery = normalizeMentionSearchValue(query)
-        guard "all".hasPrefix(normalizedQuery) else { return nil }
-        var candidate = ComposerMentionCandidate.mentionAll(groupJID: self.jid)
-        candidate.groupPrimary = state.groupPrimary
-        return candidate
+        mentionSnapshot?.allCandidate(for: query)
     }
 
     internal func mentionCandidates(for query: String) -> [ComposerMentionCandidate] {
-        guard canComposeGroupMentions, let state = mentionGroupState else { return [] }
-        let normalizedQuery = normalizeMentionSearchValue(query)
-        let group = GroupStorageKey.bareJID(jid)
-        var seenMemberIds: Set<String> = []
-
-        return state.members.compactMap { item -> ComposerMentionCandidate? in
-            guard item.id.isNotEmpty, item.role != .some(.none),
-                  seenMemberIds.insert(item.id).inserted else { return nil }
-            let memberJID = state.privacy == .incognito ? "" : (item.jid ?? "")
-            let storedNickname = item.nickname ?? ""
-            let nickname = storedNickname.isEmpty
-                ? (memberJID.split(separator: "@").first.map(String.init) ?? item.id)
-                : storedNickname
-            guard normalizedQuery.isEmpty ||
-                    normalizeMentionSearchValue(nickname).contains(normalizedQuery) ||
-                    normalizeMentionSearchValue(memberJID).contains(normalizedQuery) else { return nil }
-            var candidate = ComposerMentionCandidate(
-                memberId: item.id,
-                nickname: nickname,
-                uri: "xmpp:\(group)?members;id=\(item.id)",
-                node: nil,
-                jid: memberJID.isEmpty ? nil : memberJID,
-                secondaryText: memberJID.isEmpty ? item.id : memberJID
-            )
-            candidate.groupPrimary = state.groupPrimary
-            return candidate
-        }
-        .sorted { lhs, rhs in
-            let lhsPrefix = self.normalizeMentionSearchValue(lhs.nickname).hasPrefix(normalizedQuery)
-            let rhsPrefix = self.normalizeMentionSearchValue(rhs.nickname).hasPrefix(normalizedQuery)
-            if lhsPrefix != rhsPrefix {
-                return lhsPrefix && !rhsPrefix
-            }
-            return lhs.nickname.localizedCaseInsensitiveCompare(rhs.nickname) == .orderedAscending
-        }
-    }
-
-    internal func currentMentionMembersCount() -> Int {
-        mentionGroupState?.members.count ?? 0
+        mentionSnapshot?.memberCandidates(for: query) ?? []
     }
 
     internal func requestMentionUsersIfNeeded() {
@@ -7535,12 +7479,6 @@ class ChatViewController: MessagesViewController {
         }
     }
 
-    private func normalizeMentionSearchValue(_ value: String) -> String {
-        value
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    
     override func shouldChangeFrame() {
         super.shouldChangeFrame()
         if previousFrame == self.view.bounds {
@@ -9522,6 +9460,7 @@ class ChatViewController: MessagesViewController {
     
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        xabberInputView?.hideMentionSuggestions()
         dataStoragePreloader.cancelAll()
         self.pauseArchiveAutomaticRecovery()
         self.didCancelNavigationDisappearanceTransition = false

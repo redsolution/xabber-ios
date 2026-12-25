@@ -1453,7 +1453,7 @@ class ModernXabberInputView: UIView {
 
         private var state: State = .empty
         private(set) var items: [ComposerMentionCandidate] = []
-        private(set) var highlightedIndex: Int = 0
+        private(set) var highlightedIndex: Int?
         var onSelect: ((ComposerMentionCandidate) -> Void)?
 
         override init(frame: CGRect) {
@@ -1511,7 +1511,8 @@ class ModernXabberInputView: UIView {
             layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 18).cgPath
         }
 
-        func update(items: [ComposerMentionCandidate], isLoading: Bool) {
+        func update(items: [ComposerMentionCandidate], isLoading: Bool, preservingSelection: Bool) {
+            let previous = highlightedIndex.map { self.items[$0] }
             self.items = items
             if isLoading {
                 state = .loading
@@ -1520,8 +1521,28 @@ class ModernXabberInputView: UIView {
             } else {
                 state = .results
             }
-            highlightedIndex = min(highlightedIndex, max(items.count - 1, 0))
+            // A disappearing member must never silently turn Enter into @all
+            // (or a revoked @all into a mention of the first participant).
+            if preservingSelection {
+                highlightedIndex = previous.flatMap { old in
+                    items.firstIndex {
+                        $0.groupPrimary == old.groupPrimary && $0.memberId == old.memberId &&
+                            $0.isMentionAll == old.isMentionAll
+                    }
+                }
+            } else {
+                highlightedIndex = items.indices.first
+            }
             applyState()
+        }
+
+        func dismiss() {
+            items = []
+            highlightedIndex = nil
+            activityIndicator.stopAnimating()
+            isHidden = true
+            tableView.reloadData()
+            removeFromSuperview()
         }
 
         func preferredHeight(maxHeight: CGFloat) -> CGFloat {
@@ -1536,13 +1557,14 @@ class ModernXabberInputView: UIView {
 
         func moveSelection(offset: Int) {
             guard !items.isEmpty else { return }
-            highlightedIndex = max(0, min(items.count - 1, highlightedIndex + offset))
+            highlightedIndex = highlightedIndex.map { max(0, min(items.count - 1, $0 + offset)) }
+                ?? (offset < 0 ? items.count - 1 : 0)
             refreshSelection(animated: true)
         }
 
         @discardableResult
         func selectHighlightedItem() -> ComposerMentionCandidate? {
-            guard !items.isEmpty, highlightedIndex < items.count else { return nil }
+            guard let highlightedIndex, items.indices.contains(highlightedIndex) else { return nil }
             let item = items[highlightedIndex]
             onSelect?(item)
             return item
@@ -1571,8 +1593,7 @@ class ModernXabberInputView: UIView {
         }
 
         private func refreshSelection(animated: Bool) {
-            guard !items.isEmpty else { return }
-            let indexPath = IndexPath(row: highlightedIndex, section: 0)
+            let indexPath = highlightedIndex.map { IndexPath(row: $0, section: 0) }
             tableView.selectRow(at: indexPath, animated: animated, scrollPosition: .none)
         }
 
@@ -2896,11 +2917,8 @@ class ModernXabberInputView: UIView {
         return view
     }()
 
-    internal let mentionPanel: MentionSuggestionsPanel = {
-        let view = MentionSuggestionsPanel(frame: CGRect(x: 0, y: 0, width: 220, height: 84))
-        view.isHidden = true
-        return view
-    }()
+    private let mentionSuggestions = ComposerMentionSuggestions()
+    internal var mentionPanel: MentionSuggestionsPanel { mentionSuggestions.panel }
     
     let contextPreviewPanel: ComposerContextPreviewView = {
         let view = ComposerContextPreviewView(frame: .zero)
@@ -2919,11 +2937,14 @@ class ModernXabberInputView: UIView {
     }
 
     var mentionConversationType: ClientSynchronizationManager.ConversationType = .regular
-    var mentionCanCompose: (() -> Bool)?
-    var mentionCandidatesProvider: ((String) -> [ComposerMentionCandidate])? = nil
-    var mentionAllCandidateProvider: ((String) -> ComposerMentionCandidate?)? = nil
-    var mentionMembersCountProvider: (() -> Int)? = nil
-    var mentionUsersReloadHandler: (() -> Void)? = nil
+    var mentionSnapshotProvider: (() -> ComposerMentionSnapshot?)? {
+        get { mentionSuggestions.snapshotProvider }
+        set { mentionSuggestions.snapshotProvider = newValue }
+    }
+    var mentionUsersReloadHandler: (() -> Void)? {
+        get { mentionSuggestions.onMissingMembers }
+        set { mentionSuggestions.onMissingMembers = newValue }
+    }
     /// The owner supplies the current account-scoped, localized catalogue.
     var botCommandSuggestionsProvider: (() -> [ComposerBotCommandSuggestion])? {
         didSet { refreshBotCommandSuggestions() }
@@ -3029,8 +3050,6 @@ class ModernXabberInputView: UIView {
     }()
     var groupMentionSenderRole: GroupMemberRole? = nil
     var groupMentionAllCapabilityGranted: Bool = false
-    private var currentMentionQuery: ComposerMentionQueryState? = nil
-    private var isMentionUsersReloadInFlight: Bool = false
     private var isApplyingComposerMutation: Bool = false
     
     public var barHeight: CGFloat = ModernXabberInputView.defaultBarHeight
@@ -3084,7 +3103,7 @@ class ModernXabberInputView: UIView {
         super.didMoveToSuperview()
         guard self.superview != nil else {
             self.botCommandDismissGesture.view?.removeGestureRecognizer(self.botCommandDismissGesture)
-            self.mentionPanel.removeFromSuperview()
+            self.hideMentionSuggestions()
             self.botCommandPanel.removeFromSuperview()
             self.botReplyPanel.removeFromSuperview()
             #if DEBUG
@@ -3637,9 +3656,10 @@ class ModernXabberInputView: UIView {
         self.recordAndPlayPanel.onPlay = { [weak self] in
             self?.playVoiceRecordingPreview()
         }
-        self.mentionPanel.onSelect = { [weak self] item in
-            self?.insertMentionCandidate(item)
+        self.mentionSuggestions.onSelect = { [weak self] item, range in
+            self?.insertMentionCandidate(item, replacing: range)
         }
+        self.mentionSuggestions.onNeedsLayout = { [weak self] in self?.layoutMentionPanel() }
         self.contextPreviewPanel.update(title: "title", normal: "message")
         self.contextPreviewPanel.configureForForward()
         let gesture = UILongPressGestureRecognizer(target: self, action: #selector(voiceRecordingLongPressGesture(_:)))
@@ -4658,8 +4678,7 @@ class ModernXabberInputView: UIView {
     }
 
     func refreshMentionSuggestions() {
-        guard currentMentionQuery != nil || textField.isFirstResponder else { return }
-        self.isMentionUsersReloadInFlight = false
+        guard !mentionPanel.isHidden || textField.isFirstResponder else { return }
         self.updateMentionSuggestions()
     }
 
@@ -4767,10 +4786,7 @@ class ModernXabberInputView: UIView {
     }
 
     func hideMentionSuggestions() {
-        self.currentMentionQuery = nil
-        self.isMentionUsersReloadInFlight = false
-        self.mentionPanel.isHidden = true
-        self.mentionPanel.removeFromSuperview()
+        mentionSuggestions.hide()
     }
 
     private var botOverlayHost: UIView? {
@@ -5030,58 +5046,27 @@ class ModernXabberInputView: UIView {
         textField.becomeFirstResponder()
     }
 
-    private var activeMentionQuery: ComposerMentionQueryState? {
-        guard state == .normal, mentionConversationType == .group, textField.isEditable,
-              textField.markedTextRange == nil, let text = textField.attributedText else { return nil }
-        return ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: textField.selectedRange)
-    }
-
-    private func mentionSuggestions(for query: ComposerMentionQueryState) -> [ComposerMentionCandidate] {
-        let memberCandidates = self.mentionCandidatesProvider?(query.query) ?? []
-        var candidates = memberCandidates
-        if ComposerMentionAllPolicy.canPresent(senderRole: self.groupMentionSenderRole),
-           let mentionAll = self.mentionAllCandidateProvider?(query.query),
-           mentionAll.isMentionAll {
-            candidates.insert(mentionAll, at: 0)
-        }
-        return candidates
-    }
-
     private func updateMentionSuggestions() {
-        guard let query = activeMentionQuery else {
-            hideMentionSuggestions()
-            return
-        }
-        guard mentionCanCompose?() != false else {
-            hideMentionSuggestions()
-            if mentionMembersCountProvider?() == 0 { mentionUsersReloadHandler?() }
-            return
-        }
-        currentMentionQuery = query
-        let candidates = mentionSuggestions(for: query)
-        let membersCount = self.mentionMembersCountProvider?() ?? candidates.count
-        let shouldReload = membersCount == 0 && !self.isMentionUsersReloadInFlight
-        if shouldReload {
-            self.isMentionUsersReloadInFlight = true
-            self.mentionUsersReloadHandler?()
-        }
-
-        self.mentionPanel.update(items: candidates, isLoading: shouldReload)
-        self.layoutMentionPanel()
+        // A restored draft or a late selection callback must not show the
+        // chat overlay while a different field (for example a caption) owns focus.
+        let acceptsSuggestions = canInsertAuthorMention && (superview == nil || textField.isFirstResponder)
+        mentionSuggestions.update(in: textField, enabled: acceptsSuggestions)
     }
 
-    private func insertMentionCandidate(_ candidate: ComposerMentionCandidate) {
-        guard !mentionPanel.isHidden, mentionCanCompose?() != false,
-              let attributedText = textField.attributedText,
-              let mentionQuery = activeMentionQuery, mentionQuery == currentMentionQuery,
-              mentionSuggestions(for: mentionQuery).contains(candidate) else {
-            hideMentionSuggestions()
-            return
-        }
+    var canInsertAuthorMention: Bool {
+        state == .normal && mentionConversationType == .group && !isSelectionPanelShowed &&
+            !isHidden && isUserInteractionEnabled &&
+            !textField.isHidden && textField.isEditable && textField.isUserInteractionEnabled &&
+            textField.markedTextRange == nil
+    }
+
+    private func insertMentionCandidate(_ candidate: ComposerMentionCandidate, replacing range: NSRange) {
+        guard state == .normal, mentionConversationType == .group,
+              let attributedText = textField.attributedText else { return }
         let entity = candidate.mentionEntity
         let result = ComposerMentionEditor.insertMention(
             in: attributedText,
-            replacementRange: mentionQuery.replacementRange,
+            replacementRange: range,
             entity: entity,
             baseAttributes: self.baseComposerAttributes(),
             mentionAttributes: self.mentionComposerAttributes(for: entity)
@@ -5970,6 +5955,7 @@ extension ModernXabberInputView: UITextViewDelegate, InputTextViewKeyHandler {
         if let textView = textView as? InputTextView {
             self.delegate?.composerTextViewDidBeginEditing(textView)
         }
+        self.updateMentionSuggestions()
         self.updateStickerSuggestions()
         self.refreshBotCommandSuggestions()
     }
@@ -6160,6 +6146,71 @@ final class ComposerMentionEntity: NSObject, NSSecureCoding {
         coder.encode(self.node, forKey: "node")
         coder.encode(self.jid, forKey: "jid")
         coder.encode(self.isMentionAll, forKey: "isMentionAll")
+    }
+}
+
+/// A session belongs to exactly one editor. It never writes to the editor:
+/// the owner applies the verified selection using its own styling and undo stack.
+@MainActor
+final class ComposerMentionSuggestions {
+    let panel = ModernXabberInputView.MentionSuggestionsPanel(frame: CGRect(x: 0, y: 0, width: 220, height: 84))
+    var snapshotProvider: (() -> ComposerMentionSnapshot?)?
+    var onSelect: ((ComposerMentionCandidate, NSRange) -> Void)?
+    var onNeedsLayout: (() -> Void)?
+    var onMissingMembers: (() -> Void)?
+    private weak var editor: UITextView?
+    private var currentQuery: ComposerMentionQueryState?
+
+    init() {
+        panel.isHidden = true
+        panel.onSelect = { [weak self] candidate in self?.select(candidate) }
+    }
+
+    func update(in textView: UITextView, enabled: Bool = true) {
+        guard enabled, let query = activeQuery(in: textView) else {
+            hide()
+            return
+        }
+        guard let snapshot = snapshotProvider?() else {
+            hide()
+            onMissingMembers?()
+            return
+        }
+        if editor !== textView { hide() }
+        editor = textView
+        let preservingSelection = currentQuery == query
+        currentQuery = query
+        let loading = snapshot.memberCount == 0 && onMissingMembers != nil
+        if loading { onMissingMembers?() }
+        panel.update(items: snapshot.candidates(for: query.query), isLoading: loading,
+                     preservingSelection: preservingSelection)
+        onNeedsLayout?()
+    }
+
+    func hide() {
+        currentQuery = nil
+        editor = nil
+        guard !panel.isHidden || panel.superview != nil else { return }
+        panel.dismiss()
+        onNeedsLayout?()
+    }
+
+    private func activeQuery(in textView: UITextView) -> ComposerMentionQueryState? {
+        guard textView.isEditable, textView.markedTextRange == nil, let text = textView.attributedText else {
+            return nil
+        }
+        return ComposerMentionQueryDetector.activeQuery(in: text, selectedRange: textView.selectedRange)
+    }
+
+    private func select(_ candidate: ComposerMentionCandidate) {
+        guard !panel.isHidden, let editor, let query = activeQuery(in: editor), query == currentQuery,
+              let snapshot = snapshotProvider?(), snapshot.groupPrimary == candidate.groupPrimary,
+              snapshot.candidates(for: query.query).contains(candidate) else {
+            hide()
+            return
+        }
+        hide()
+        onSelect?(candidate, query.replacementRange)
     }
 }
 

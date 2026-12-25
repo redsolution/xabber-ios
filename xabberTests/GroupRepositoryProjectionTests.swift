@@ -1141,8 +1141,8 @@ final class GroupRepositoryProjectionTests: XCTestCase {
             encoding: .utf8
         )
 
-        XCTAssertTrue(chat.contains("mentionAllCandidateProvider"))
-        XCTAssertTrue(chat.contains("ComposerMentionCandidate.mentionAll(groupJID: self.jid)"))
+        XCTAssertTrue(chat.contains("mentionSnapshotProvider"))
+        XCTAssertTrue(chat.contains("self?.mentionSnapshot"))
         XCTAssertTrue(chat.contains("groupMentionSenderRole = nil"))
         XCTAssertTrue(chat.contains("groupMentionAllCapabilityGranted = false"))
         XCTAssertTrue(projection.contains("groupMentionSenderRole = state.selfMember?.role"))

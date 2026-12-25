@@ -200,8 +200,7 @@ final class ChatAttachmentPickerEntryPointTests: XCTestCase {
             file: file,
             line: line
         )
-        XCTAssertNotNil(controller.xabberInputView.mentionCandidatesProvider, file: file, line: line)
-        XCTAssertNotNil(controller.xabberInputView.mentionMembersCountProvider, file: file, line: line)
+        XCTAssertNotNil(controller.xabberInputView.mentionSnapshotProvider, file: file, line: line)
         XCTAssertNotNil(controller.xabberInputView.mentionUsersReloadHandler, file: file, line: line)
     }
 
@@ -224,8 +223,7 @@ final class ChatAttachmentPickerEntryPointTests: XCTestCase {
             line: line
         )
         XCTAssertNil(controller.xabberInputView.searchPanel.onCalendarCallback, file: file, line: line)
-        XCTAssertNil(controller.xabberInputView.mentionCandidatesProvider, file: file, line: line)
-        XCTAssertNil(controller.xabberInputView.mentionMembersCountProvider, file: file, line: line)
+        XCTAssertNil(controller.xabberInputView.mentionSnapshotProvider, file: file, line: line)
         XCTAssertNil(controller.xabberInputView.mentionUsersReloadHandler, file: file, line: line)
     }
 }

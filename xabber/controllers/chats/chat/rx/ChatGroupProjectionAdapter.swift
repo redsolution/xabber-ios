@@ -93,6 +93,95 @@ extension ChatViewController {
         // a roster subscription. The repository derives rights from their role.
         return state.isComposerActive && !state.isDeleted && state.selfMemberID != nil
     }
+
+    var mentionSnapshot: ComposerMentionSnapshot? {
+        guard canComposeGroupMentions, let state = mentionGroupState, let selfMember = state.selfMember,
+              let role = selfMember.role, role != .none else { return nil }
+        return ComposerMentionSnapshot(
+            owner: owner, groupJID: jid, selfMemberID: selfMember.id, senderRole: role,
+            members: state.members, privacy: state.privacy
+        )
+    }
+}
+
+/// One account-scoped value serves the query and its membership count. The
+/// text field and its selection live in the individual suggestion session.
+struct ComposerMentionSnapshot {
+    let groupPrimary: String
+    let senderRole: GroupMemberRole?
+    private let owner: String
+    private let groupJID: String
+    private let selfMemberID: String
+    private let members: [GroupMember]
+    private let privacy: GroupPrivacy?
+
+    init(
+        owner: String, groupJID: String, selfMemberID: String, senderRole: GroupMemberRole?,
+        members: [GroupMember], privacy: GroupPrivacy? = nil
+    ) {
+        self.owner = GroupStorageKey.bareJID(owner)
+        self.groupJID = GroupStorageKey.bareJID(groupJID)
+        self.groupPrimary = GroupStorageKey.groupPrimary(owner: owner, groupJID: groupJID)
+        self.selfMemberID = selfMemberID
+        self.senderRole = senderRole
+        self.members = members
+        self.privacy = privacy
+    }
+
+    var memberCount: Int { members.count }
+
+    func candidates(for query: String) -> [ComposerMentionCandidate] {
+        var candidates = memberCandidates(for: query)
+        if let all = allCandidate(for: query) { candidates.insert(all, at: 0) }
+        return candidates
+    }
+
+    func allCandidate(for query: String) -> ComposerMentionCandidate? {
+        guard ComposerMentionAllPolicy.canPresent(senderRole: senderRole),
+              "all".hasPrefix(normalized(query)) else { return nil }
+        var candidate = ComposerMentionCandidate.mentionAll(groupJID: groupJID)
+        candidate.groupPrimary = groupPrimary
+        return candidate
+    }
+
+    func memberCandidates(for query: String) -> [ComposerMentionCandidate] {
+        let query = normalized(query)
+        var seen = Set<String>()
+        return members.compactMap { member -> ComposerMentionCandidate? in
+            guard seen.insert(member.id).inserted, let candidate = candidate(for: member),
+                  query.isEmpty || normalized(candidate.nickname).contains(query) ||
+                    normalized(candidate.jid ?? "").contains(query) else { return nil }
+            return candidate
+        }
+        .sorted { lhs, rhs in
+            let lhsPrefix = normalized(lhs.nickname).hasPrefix(query)
+            let rhsPrefix = normalized(rhs.nickname).hasPrefix(query)
+            if lhsPrefix != rhsPrefix { return lhsPrefix }
+            let order = lhs.nickname.localizedCaseInsensitiveCompare(rhs.nickname)
+            return order == .orderedSame ? lhs.memberId < rhs.memberId : order == .orderedAscending
+        }
+    }
+
+    private func candidate(for member: GroupMember) -> ComposerMentionCandidate? {
+        guard !member.id.isEmpty, member.role != .some(.none), member.id != selfMemberID,
+              owner.isEmpty || member.jid.map(GroupStorageKey.bareJID) != owner else { return nil }
+        let jid = privacy == .incognito ? "" : (member.jid ?? "")
+        let storedNickname = member.nickname ?? ""
+        let nickname = storedNickname.isEmpty
+            ? (jid.split(separator: "@").first.map(String.init) ?? member.id)
+            : storedNickname
+        var candidate = ComposerMentionCandidate(
+            memberId: member.id, nickname: nickname, uri: "xmpp:\(groupJID)?members;id=\(member.id)",
+            node: nil, jid: jid.isEmpty ? nil : jid, secondaryText: jid.isEmpty ? member.id : jid
+        )
+        candidate.groupPrimary = groupPrimary
+        return candidate
+    }
+
+    private func normalized(_ value: String) -> String {
+        value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 enum ChatGroupNavbarStatusPolicy {
