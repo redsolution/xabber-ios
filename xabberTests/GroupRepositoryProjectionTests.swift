@@ -6,6 +6,137 @@ final class GroupRepositoryProjectionTests: XCTestCase {
     private let owner = "romeo@example.com/ios"
     private let group = "Stage@Example.com/Group"
 
+    func testMemberRefreshRequiresCompleteActiveListAndExpiresAtFiveMinutes() throws {
+        let realm = try makeRealm()
+        var now = Date(timeIntervalSince1970: 1000)
+        let repository = GroupRepository(realm: realm, now: { now })
+        let members = (1...10).map { GroupMember(id: "\($0)", role: .member) }
+        func needsRefresh() throws -> Bool {
+            try GroupRepository(realm: realm, now: { now }).needsMemberRefresh(
+                owner: "ROMEO@example.com", groupJID: "stage@example.com"
+            )
+        }
+
+        try repository.applySnapshot(GroupSnapshot(jid: group, memberCount: 10), owner: owner, groupJID: group)
+        XCTAssertTrue(try needsRefresh())
+        try repository.replaceMembers(members, owner: owner, groupJID: group)
+        now.addTimeInterval(299)
+        XCTAssertFalse(try needsRefresh())
+        try repository.applySnapshot(
+            GroupSnapshot(jid: group, memberCount: 10, info: GroupInfo(name: "New")),
+            owner: owner, groupJID: group
+        )
+        XCTAssertThrowsError(try repository.replaceMembers(members + [members[0]], owner: owner, groupJID: group))
+        now.addTimeInterval(1)
+        XCTAssertTrue(try needsRefresh())
+        try repository.replaceMembers(members, owner: owner, groupJID: group)
+        XCTAssertFalse(try needsRefresh())
+
+        // A missing active row wins over a fresh stamp, even with 10 stored rows.
+        let item = try XCTUnwrap(realm.objects(GroupMemberStorageItem.self).first)
+        try realm.write { item.roleRaw = GroupMemberRole.none.rawValue }
+        XCTAssertTrue(try needsRefresh())
+        try realm.write { realm.delete(item) }
+        XCTAssertTrue(try needsRefresh())
+    }
+
+    func testMemberRefreshCannotBorrowAnotherOwnerOrReadmitADeletedGroupAsFresh() throws {
+        let realm = try makeRealm()
+        let repository = GroupRepository(realm: realm)
+        let second = "juliet@example.com"
+        let member = GroupMember(id: "me", jid: owner, role: .owner)
+        try repository.admitSnapshot(
+            GroupSnapshot(jid: group, memberCount: 1), membership: .both, memberID: "me",
+            owner: owner, groupJID: group, members: [member]
+        )
+        XCTAssertFalse(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+        try repository.admitCreatedOwner(
+            GroupSnapshot(jid: group), creator: GroupMember(id: "me", jid: second, role: .owner),
+            owner: second, groupJID: group
+        )
+        XCTAssertTrue(try repository.needsMemberRefresh(owner: second, groupJID: group))
+        try repository.recordLeave(owner: owner, groupJID: group)
+        XCTAssertEqual(
+            try repository.replaceMembers([member], owner: owner, groupJID: group), .ignoredInactiveMembership
+        )
+        XCTAssertFalse(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+        try repository.admitCreatedOwner(
+            GroupSnapshot(jid: group), creator: member, owner: owner, groupJID: group
+        )
+        XCTAssertTrue(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+    }
+
+    func testFailedAdmissionPreservesLastFullRefreshAndIncompleteListCannotRefreshStamp() throws {
+        let repository = GroupRepository(realm: try makeRealm())
+        let snapshot = GroupSnapshot(jid: group, memberCount: 2)
+        let members = [GroupMember(id: "me", role: .member), GroupMember(id: "other", role: .member)]
+        try repository.admitSnapshot(
+            snapshot, membership: .both, memberID: "me", owner: owner, groupJID: group, members: members
+        )
+        XCTAssertFalse(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+        XCTAssertThrowsError(try repository.admitSnapshot(
+            snapshot, membership: .wait, memberID: "me", owner: owner, groupJID: group,
+            additionalMutation: { _ in throw GroupRepositoryError.invalidOwner }
+        ))
+        XCTAssertFalse(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+        try repository.replaceMembers([members[0]], owner: owner, groupJID: group)
+        try repository.applySnapshot(GroupSnapshot(jid: group), owner: owner, groupJID: group)
+        XCTAssertTrue(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+    }
+
+    @MainActor
+    func testMemberRefreshDefersThreeSecondsAndRetriesOnlyMissedConnection() {
+        let opened = Date(timeIntervalSince1970: 1000)
+        let check = ChatMemberRefreshCheck(openedAt: opened)
+        XCTAssertFalse(check.claim(at: opened.addingTimeInterval(2), connection: 1))
+        XCTAssertFalse(check.claim(at: opened.addingTimeInterval(3), connection: nil))
+        XCTAssertTrue(check.claim(at: opened.addingTimeInterval(4), connection: 2))
+        XCTAssertFalse(check.claim(at: opened.addingTimeInterval(5), connection: 2))
+        XCTAssertTrue(check.claim(at: opened.addingTimeInterval(6), connection: 3))
+        check.finish()
+        XCTAssertFalse(check.claim(at: opened.addingTimeInterval(7), connection: 4))
+
+        let reopened = ChatMemberRefreshCheck(openedAt: opened)
+        XCTAssertTrue(reopened.claim(at: opened.addingTimeInterval(3), connection: 1))
+        let empty = ChatMemberRefreshCheck(openedAt: opened)
+        let allowed = (1...10).filter { _ in
+            empty.claim(at: opened, connection: 1, emptyQuery: true)
+        }
+        XCTAssertEqual(allowed.count, 1)
+        XCTAssertFalse(empty.claim(at: opened.addingTimeInterval(3), connection: 1))
+    }
+
+    @MainActor
+    func testChangingChatIgnoresLateMemberRefreshEvenAfterReopeningTheSameRoom() throws {
+        let repository = GroupRepository(realm: try makeRealm())
+        let ownerMember = CanonicalGroupSelfIdentity.provisionalCreatedOwner(ownerJID: owner)
+        try repository.admitCreatedOwner(
+            GroupSnapshot(jid: group, privacy: .incognito), creator: ownerMember, owner: owner, groupJID: group
+        )
+        let chat = ChatViewController()
+        chat.owner = owner
+        chat.jid = group
+        chat.conversationType = .group
+        let projection = try repository.projection(owner: owner, groupJID: group)
+        chat.canonicalGroupProjectionState = ChatGroupProjectionAdapter.map(projection)
+        let check = ChatMemberRefreshCheck()
+        chat.mentionMemberRefresh = check
+        chat.jid = "elsewhere@example.com"
+        XCTAssertNil(chat.mentionMemberRefresh)
+        chat.jid = group
+        let reopened = ChatMemberRefreshCheck()
+        chat.mentionMemberRefresh = reopened
+        let list = [GroupMember(id: "server-me", role: .owner), GroupMember(id: "guest", role: .member)]
+        try chat.applyMentionMemberRefresh(list, for: check, primary: projection.groupPrimary, repository: repository)
+        XCTAssertTrue(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+        XCTAssertEqual(try repository.projection(owner: owner, groupJID: group).selfMemberID, ownerMember.id)
+        try chat.applyMentionMemberRefresh(list, for: reopened, primary: projection.groupPrimary, repository: repository)
+        XCTAssertFalse(try repository.needsMemberRefresh(owner: owner, groupJID: group))
+        XCTAssertEqual(try repository.projection(owner: owner, groupJID: group).selfMemberID, "server-me")
+        chat.owner = "juliet@example.com"
+        XCTAssertNil(chat.mentionMemberRefresh)
+    }
+
     func testMentionProjectionChangesWhenOnlyGroupPrivacyOrParentChanges() throws {
         let repository = GroupRepository(realm: try makeRealm())
         func state(_ privacy: GroupPrivacy, parent: String? = nil) throws -> ChatGroupProjectionState {

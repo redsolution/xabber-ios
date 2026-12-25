@@ -218,6 +218,8 @@ enum GroupPermissionResetMutationBuilder {
 /// correlates their IQ responses, and returns immutable protocol values. Incoming
 /// non-IQ group events continue through `GroupStanzaRouter` to the domain reducer.
 final class GroupchatService {
+    static let transportDidPrepare = Notification.Name("GroupchatService.transportDidPrepare")
+
     private enum CoordinatedResponse {
         case payload(GroupIQPayload)
         case iqError(GroupIQStanzaError)
@@ -229,6 +231,19 @@ final class GroupchatService {
         let send: GroupchatTransport
     }
 
+    // Each account owns its own service. A replacement stream must never
+    // inherit an in-flight IQ issued on a previous connection.
+    private struct MembersKey: Hashable {
+        let group: String
+        let generation: UInt64
+    }
+
+    private struct MembersFlight {
+        let id: UUID
+        let task: Task<[GroupMember], Error>
+        var readers: Set<UUID>
+    }
+
     private let coordinator: GroupRequestCoordinator<CoordinatedResponse>
     private let requestIDProvider: () -> String
     private let stateQueue = DispatchQueue(
@@ -236,6 +251,7 @@ final class GroupchatService {
     )
     private var transport: GroupchatTransport?
     private var transportGeneration: UInt64 = 0
+    private var membersFlights: [MembersKey: MembersFlight] = [:]
 
     init(
         defaultTimeout: TimeInterval = 15,
@@ -251,6 +267,17 @@ final class GroupchatService {
 
     var pendingRequestCount: Int {
         coordinator.pendingRequestCount
+    }
+
+    var membersTransportGeneration: UInt64? {
+        stateQueue.sync { transport == nil ? nil : transportGeneration }
+    }
+
+    func memberRefreshWaiterCount(groupJID: String) -> Int {
+        guard let group = try? groupDestination(groupJID).bare else { return 0 }
+        return stateQueue.sync {
+            membersFlights[MembersKey(group: group, generation: transportGeneration)]?.readers.count ?? 0
+        }
     }
 
     /// Installs the transport for the current stream generation.
@@ -269,6 +296,7 @@ final class GroupchatService {
                 transportGeneration: previousGeneration
             )
         }
+        NotificationCenter.default.post(name: Self.transportDidPrepare, object: self)
     }
 
     /// Removes the stream transport and completes every pending request once.
@@ -397,10 +425,53 @@ final class GroupchatService {
     }
 
     func refreshMembers(groupJID: String) async throws -> [GroupMember] {
+        try Task.checkCancellation()
+        let destination = try groupDestination(groupJID)
+        let prepared = try currentTransport()
+        let key = MembersKey(group: destination.bare, generation: prepared.generation)
+        let reader = UUID()
+        let task = stateQueue.sync { () -> Task<[GroupMember], Error> in
+            if let task = membersFlights[key]?.task {
+                membersFlights[key]?.readers.insert(reader)
+                return task
+            }
+            let id = UUID()
+            let task = Task {
+                defer {
+                    self.stateQueue.sync {
+                        if self.membersFlights[key]?.id == id {
+                            self.membersFlights[key] = nil
+                        }
+                    }
+                }
+                return try await self.fetchMembers(destination: destination, using: prepared)
+            }
+            membersFlights[key] = MembersFlight(id: id, task: task, readers: [reader])
+            return task
+        }
+        return try await withTaskCancellationHandler(operation: {
+            let result = await task.result
+            try Task.checkCancellation()
+            return try result.get()
+        }, onCancel: {
+            let lastReader = self.stateQueue.sync {
+                guard self.membersFlights[key]?.readers.remove(reader) != nil,
+                      self.membersFlights[key]?.readers.isEmpty == true else { return false }
+                self.membersFlights[key] = nil
+                return true
+            }
+            if lastReader { task.cancel() }
+        })
+    }
+
+    // A GET following a successful mutation must not join an earlier GET
+    // whose snapshot predates that mutation.
+    private func fetchMembers(destination: XMPPJID, using prepared: PreparedTransport? = nil) async throws -> [GroupMember] {
         let payload = try await request(
             command: .fullMembers,
             iqType: .get,
-            destination: try groupDestination(groupJID)
+            destination: destination,
+            using: prepared
         )
         guard case let .members(members) = payload else {
             throw unexpectedPayload(expected: .members, actual: payload)
@@ -590,7 +661,7 @@ final class GroupchatService {
         default:
             throw unexpectedPayload(expected: .empty, actual: payload)
         }
-        return try await refreshMembers(groupJID: groupJID)
+        return try await fetchMembers(destination: groupDestination(groupJID))
     }
 
     func updateMemberAvatar(
@@ -612,7 +683,7 @@ final class GroupchatService {
         memberID: String
     ) async throws -> [GroupMember] {
         try await emptyMutation(.setOwner(memberID: memberID), groupJID: groupJID)
-        return try await refreshMembers(groupJID: groupJID)
+        return try await fetchMembers(destination: groupDestination(groupJID))
     }
 
     func pin(
@@ -751,7 +822,7 @@ final class GroupchatService {
         }
 
         do {
-            return try await refreshMembers(groupJID: groupJID)
+            return try await fetchMembers(destination: groupDestination(groupJID))
         } catch {
             throw GroupModerationPartialFailure(
                 failedStage: .refreshMembers,
@@ -837,7 +908,7 @@ final class GroupchatService {
             firstRefreshError = error
         }
         do {
-            members = try await refreshMembers(groupJID: groupJID)
+            members = try await fetchMembers(destination: groupDestination(groupJID))
         } catch {
             refreshFailures.append(.refreshMembers)
             if firstRefreshError == nil {
@@ -996,7 +1067,7 @@ private extension GroupchatService {
             }
         }
         do {
-            members = try await refreshMembers(groupJID: groupJID)
+            members = try await fetchMembers(destination: groupDestination(groupJID))
         } catch {
             refreshFailures.append(.refreshMembers)
         }
@@ -1038,13 +1109,14 @@ private extension GroupchatService {
         try requireEmpty(payload)
     }
 
-    func request(
+    private func request(
         command: GroupCommand,
         iqType: XMPPIQ.IQType,
-        destination: XMPPJID
+        destination: XMPPJID,
+        using prepared: PreparedTransport? = nil
     ) async throws -> GroupIQPayload {
         let child = try GroupCommandCodec.encode(command)
-        let preparedTransport = try currentTransport()
+        let preparedTransport = try prepared ?? currentTransport()
         let requestID = try nextRequestID()
         let iq = XMPPIQ(
             iqType: iqType,

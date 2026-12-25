@@ -141,6 +141,7 @@ extension ChatViewController {
                 guard let affected = notification.userInfo?["conversations"] as? Set<ArchiveConversationKey> else { return }
                 self?.refreshSearchAfterRewrite(affected: affected)
             }).disposed(by: bag)
+        self.mentionMemberRefresh = nil
         self.groupProjectionObserver?.invalidate()
         self.groupProjectionObserver = nil
         self.canonicalGroupProjectionState = nil
@@ -502,6 +503,21 @@ extension ChatViewController {
         let repository = GroupRepository(realm: try WRealm.safe())
         groupProjectionObserver?.invalidate()
         groupProjectionObserver = observer
+        let check = ChatMemberRefreshCheck()
+        mentionMemberRefresh = check
+        Observable<Int>.timer(.seconds(ChatMemberRefreshCheck.delay), scheduler: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self, weak check] _ in
+                guard let self, let check, self.mentionMemberRefresh === check else { return }
+                self.checkMentionMembers()
+            }).disposed(by: bag)
+        NotificationCenter.default.rx.notification(GroupchatService.transportDidPrepare)
+            .observe(on: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self, weak check] notification in
+                guard let self, let check, self.mentionMemberRefresh === check,
+                      let service = notification.object as? GroupchatService,
+                      AccountManager.shared.find(for: self.owner)?.groupchatService === service else { return }
+                self.checkMentionMembers()
+            }).disposed(by: bag)
         do {
             try observer.observe(
                 repository: repository,
@@ -527,7 +543,7 @@ extension ChatViewController {
                     }
                     self.xabberInputView.groupMentionAllCapabilityGranted = false
                     if previousState != state {
-                        self.hasRequestedMentionUsersRefresh = false
+                        self.checkMentionMembers()
                         self.xabberInputView.refreshMentionSuggestions()
                         (self.chatAttachmentFlowCoordinator as? ChatAttachmentFlowCoordinator)?
                             .pickerViewController?.refreshMentionSuggestions()
@@ -565,6 +581,7 @@ extension ChatViewController {
                 }
             }
         } catch {
+            mentionMemberRefresh = nil
             groupProjectionObserver = nil
             throw error
         }

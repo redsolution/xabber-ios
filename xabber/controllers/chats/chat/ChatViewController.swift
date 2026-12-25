@@ -218,6 +218,34 @@ struct ChatSearchPendingNavigation: Equatable {
     let scrollDirection: ChatViewController.ChatDirection
 }
 
+/// One check per chat appearance. A missed or interrupted check can resume
+/// on the next authenticated Groups transport, independently of keystrokes.
+@MainActor
+final class ChatMemberRefreshCheck {
+    static let delay = 3
+    private let due: Date
+    private var attemptedConnection: UInt64?
+    private var finished = false
+    var task: Task<Void, Never>?
+
+    init(openedAt: Date = Date()) {
+        due = openedAt.addingTimeInterval(TimeInterval(Self.delay))
+    }
+
+    func claim(at now: Date, connection: UInt64?, emptyQuery: Bool = false) -> Bool {
+        guard !finished, now >= due || emptyQuery,
+              let connection, attemptedConnection != connection else { return false }
+        attemptedConnection = connection
+        return true
+    }
+
+    func finish() {
+        finished = true
+    }
+
+    deinit { task?.cancel() }
+}
+
 enum ChatConnectionStatusTextPolicy {
     static var waitingForNetworkText: String {
         "Waiting for network...".localizeString(id: "waiting_for_network", arguments: [])
@@ -2698,7 +2726,7 @@ class ChatViewController: MessagesViewController {
     }
 
     private func resetMentionContext() {
-        hasRequestedMentionUsersRefresh = false
+        mentionMemberRefresh = nil
         xabberInputView?.hideMentionSuggestions()
         xabberInputView?.mentionConversationType = conversationType
         xabberInputView?.groupMentionSenderRole = nil
@@ -3121,7 +3149,7 @@ class ChatViewController: MessagesViewController {
     var isExecutingOpenMessageRequest: Bool = false
     var isMessageAnchorNavigationInFlight: Bool = false
     var searchAnchorNavigationWasScrollEnabled: Bool? = nil
-    var hasRequestedMentionUsersRefresh: Bool = false
+    var mentionMemberRefresh: ChatMemberRefreshCheck?
     internal var chatOpenTimingSession: ChatOpenTimingSession?
     private var chatOpenFirstFrameSignpost: ChatPerformanceSignposts.Interval?
     internal let chatOpenPerformanceTraceLifecycle =
@@ -7450,36 +7478,61 @@ class ChatViewController: MessagesViewController {
     }
 
     internal func requestMentionUsersIfNeeded() {
-        guard canReadGroupMentions, let state = mentionGroupState, state.isActive,
-              state.members.isEmpty,
-              !hasRequestedMentionUsersRefresh,
-              let account = AccountManager.shared.find(for: owner) else {
-            return
-        }
-        hasRequestedMentionUsersRefresh = true
+        guard mentionGroupState?.members.isEmpty == true else { return }
+        checkMentionMembers(emptyQuery: true)
+    }
+
+    internal func checkMentionMembers(emptyQuery: Bool = false) {
+        guard let check = mentionMemberRefresh, canReadGroupMentions,
+              let state = mentionGroupState, state.isActive,
+              let account = AccountManager.shared.find(for: owner),
+              let generation = account.groupchatService.membersTransportGeneration,
+              check.claim(at: Date(), connection: generation, emptyQuery: emptyQuery) else { return }
         let requestedOwner = owner
         let requestedGroup = jid
-        Task { [weak self, weak account] in
-            guard let account else { return }
+        let primary = state.groupPrimary
+        check.task = Task { [weak self, weak account, weak check] in
+            guard let account, check != nil, !Task.isCancelled else { return }
             do {
+                guard try GroupRepository(realm: WRealm.safe()).needsMemberRefresh(
+                    owner: requestedOwner, groupJID: requestedGroup
+                ) else {
+                    check?.finish()
+                    return
+                }
                 let members = try await account.groupchatService.refreshMembers(
                     groupJID: requestedGroup
                 )
-                guard let self, self.canReadGroupMentions,
-                      let current = self.mentionGroupState, current.groupPrimary == state.groupPrimary,
-                      current.isActive, current.members.isEmpty else { return }
-                try GroupRepository(realm: WRealm.safe()).replaceMembers(
-                    members,
-                    owner: requestedOwner,
-                    groupJID: requestedGroup
+                guard let self, let check,
+                      AccountManager.shared.find(for: requestedOwner) === account,
+                      account.groupchatService.membersTransportGeneration == generation else { return }
+                try self.applyMentionMemberRefresh(
+                    members, for: check, primary: primary, repository: GroupRepository(realm: WRealm.safe())
                 )
+            } catch is CancellationError {
+                return
             } catch {
-                if self?.mentionGroupState?.groupPrimary == state.groupPrimary {
-                    self?.hasRequestedMentionUsersRefresh = false
-                }
                 DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
             }
         }
+    }
+
+    internal func applyMentionMemberRefresh(
+        _ members: [GroupMember], for check: ChatMemberRefreshCheck, primary: String?, repository: GroupRepository
+    ) throws {
+        guard mentionMemberRefresh === check, canReadGroupMentions, let current = mentionGroupState,
+              current.groupPrimary == primary, current.isActive else { return }
+        // Another consumer of the same IQ may already have applied it.
+        if try repository.needsMemberRefresh(owner: owner, groupJID: jid) {
+            let memberID = CanonicalGroupSelfIdentity.resolve(
+                existingMemberID: current.selfMemberID, ownerJID: owner, members: members
+            )
+            let reconciled = CanonicalGroupSelfIdentity.attachingOwnerJID(
+                to: members, selfMemberID: memberID, ownerJID: owner
+            )
+            try repository.replaceMembers(reconciled, owner: owner, groupJID: jid)
+        }
+        check.finish()
     }
 
     override func shouldChangeFrame() {
@@ -7702,6 +7755,7 @@ class ChatViewController: MessagesViewController {
     
     private func unsubscribe() {
         NotifyManager.shared.currentDialog = nil
+        self.mentionMemberRefresh = nil
         self.groupProjectionObserver?.invalidate()
         self.groupProjectionObserver = nil
         self.canonicalGroupProjectionState = nil
