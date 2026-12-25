@@ -14706,6 +14706,136 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(matches(), [exact.primary, byOrigin.primary])
     }
 
+    func testMentionRecipientEvidenceDistinguishesEveryoneAndPendingFromRemovedByEdit() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let item = try insertMentionNotification()
+        try realm.write {
+            message.references.removeAll()
+            message.groupMentionIntent = .absent
+            let groupLink = MessageReferenceStorageItem()
+            groupLink.kind = .mention
+            groupLink.metadata = ["uri": "xmpp:\(groupchatJid)?members", "groupchatJid": groupchatJid]
+            message.references.append(groupLink)
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .pending)
+            XCTAssertTrue(item.shouldShow)
+            message.references.removeAll()
+            message.groupMentionIntent = .all
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .resolved)
+            message.editDate = Date()
+            message.groupMentionIntent = .absent
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .pending)
+            XCTAssertTrue(item.shouldShow)
+            message.groupMentionIntent = .members(["another", currentMemberId])
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .resolved)
+            message.editDate = Date()
+            message.groupMentionIntent = .members(["another"])
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+        }
+        XCTAssertEqual(item.mentionLinkStatus, .invalidated)
+        XCTAssertTrue(item.isRead)
+        XCTAssertFalse(item.shouldShow)
+        XCTAssertNil(item.text)
+        XCTAssertNil(item.sourceBodyFingerprint)
+    }
+
+    func testMentionPersonalReferenceRemovedByEditInvalidatesOnlyConfirmedTarget() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let item = try insertMentionNotification()
+        try realm.write {
+            message.groupMentionIntent = .absent
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .resolved)
+            message.references.removeLast()
+            message.editDate = Date()
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            XCTAssertEqual(item.mentionLinkStatus, .invalidated)
+            XCTAssertNil(item.text)
+        }
+    }
+
+    func testMentionDeletionClearsTextAndRemainsHiddenAfterSourceEvictionAndReplay() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage(isDeleted: true)
+        let item = try insertMentionNotification()
+        try realm.write {
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            realm.delete(message)
+        }
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: try makeMentionNotificationMessage(wrapperId: "stale")))
+        waitForNotificationPersistence(manager)
+        XCTAssertEqual(realm.objects(NotificationStorageItem.self).count, 1)
+        XCTAssertEqual(item.mentionLinkStatus, .missing)
+        XCTAssertTrue(item.isRead)
+        XCTAssertFalse(item.shouldShow)
+        XCTAssertNil(item.text)
+        XCTAssertNil(item.sourceBodyFingerprint)
+        XCTAssertNil(realm.objects(LastChatsStorageItem.self).first?.mentionId)
+    }
+
+    func testMentionRetractionWithoutLocalSourceAlsoSuppressesLaterXENReplay() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let group = GroupSnapshotStorageItem()
+        group.primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: groupchatJid)
+        group.owner = owner
+        group.groupJID = groupchatJid
+        try realm.write { realm.add(group, update: .modified) }
+        let item = try insertMentionNotification()
+        let manager = MessageDeleteManager(withOwner: owner)
+        for id in ["archived-1", "not-yet-received"] {
+            let event = try makeMessage(xml: """
+            <message xmlns='jabber:client' from='\(groupchatJid)' to='\(owner)/ios' type='headline'>
+              <retract-message xmlns='https://xabber.com/protocol/rewrite' conversation='\(groupchatJid)' version='v-\(id)'>
+                <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='\(id)'/>
+              </retract-message>
+            </message>
+            """)
+            XCTAssertTrue(manager.read(headline: event))
+        }
+        XCTAssertEqual(item.mentionLinkStatus, .missing)
+        XCTAssertNil(item.text)
+        let xen = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(xen.read(withMessage: try mentionPointer(
+            validMentionPointer.replacingOccurrences(of: "archived-1", with: "not-yet-received")
+        )))
+        waitForNotificationPersistence(xen)
+        XCTAssertTrue(realm.objects(NotificationStorageItem.self).filter("shouldShow == true").isEmpty)
+    }
+
+    func testMentionExpiryCannotClearAnotherGroupOrAnOuterIDCollision() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let message = try insertMentionMessage()
+        let expired = try insertMentionNotification()
+        let otherGroup = try insertMentionNotification(primary: "other", uniqueId: "other")
+        let collision = try insertMentionNotification(
+            primary: "collision", uniqueId: "collision", sourceArchivedId: "different", sourceMessageId: "different"
+        )
+        try realm.write {
+            otherGroup.sourceChatJid = "elsewhere@example.test"
+            otherGroup.associatedJid = otherGroup.sourceChatJid
+            collision.stanzaId = message.archivedId
+            message.applyAutoDeleteTTL(10, startsAt: Date(timeIntervalSince1970: 20))
+            MentionNotificationSync.refreshLastChatMentionId(owner: owner, groupchatJid: groupchatJid, in: realm)
+        }
+        ChatMarkersManager(withOwner: owner, withoutAfterburnTimer: true).runEphemeralCleanup()
+        XCTAssertEqual(expired.mentionLinkStatus, .missing)
+        XCTAssertNil(expired.sourceBodyFingerprint)
+        XCTAssertTrue(otherGroup.shouldShow)
+        XCTAssertTrue(collision.shouldShow)
+        XCTAssertEqual(realm.objects(LastChatsStorageItem.self).first?.mentionId, "different")
+    }
+
     func testReadDeduplicatesMentionNotificationsBySourceMessage() throws {
         try insertGroupchatContext()
         let manager = XMPPNotificationsManager(withOwner: owner)

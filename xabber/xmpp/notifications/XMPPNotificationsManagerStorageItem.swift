@@ -97,6 +97,7 @@ class NotificationStorageItem: Object {
         static let sourceMessageId = "sourceMessageId"
         static let sourceSenderId = "sourceSenderId"
         static let mentionTargetUserId = "mentionTargetUserId"
+        static let personalMentionReference = "personalMentionReference"
         static let sourceMessageDate = "sourceMessageDate"
         static let sourceBodyFingerprint = "sourceBodyFingerprint"
         static let linkStatus = "linkStatus_"
@@ -227,6 +228,15 @@ class NotificationStorageItem: Object {
     var mentionTargetUserId: String? {
         get { metadataString(forKey: MetadataKeys.mentionTargetUserId) }
         set { setMetadataValue(newValue, forKey: MetadataKeys.mentionTargetUserId) }
+    }
+
+    fileprivate var hadPersonalMentionReference: Bool {
+        get { metadata?[MetadataKeys.personalMentionReference] as? Bool == true }
+        set {
+            if newValue != hadPersonalMentionReference {
+                setMetadataValue(newValue ? true : nil, forKey: MetadataKeys.personalMentionReference)
+            }
+        }
     }
 
     var sourceMessageDate: Date? {
@@ -645,27 +655,56 @@ enum MentionNotificationSync {
         }
     }
 
-    static func messageStillMentionsTarget(
-        _ message: MessageStorageItem,
-        notification: NotificationStorageItem,
-        in realm: Realm
-    ) -> Bool {
-        guard message.conversationType == .group else {
-            return false
-        }
+    private enum RecipientEvidence {
+        case addressed, personalReference, removedByEdit, unknown
+    }
 
-        let targetMemberId = notification.mentionTargetUserId
-            ?? currentGroupMemberId(owner: message.owner, groupchatJid: message.opponent, in: realm)
-
-        guard let targetMemberId, targetMemberId.isNotEmpty else {
-            return false
+    private static func recipientEvidence(
+        _ message: MessageStorageItem, notification: NotificationStorageItem
+    ) -> RecipientEvidence {
+        // The group may strip <mentions/> before distributing a message.
+        // A missing personal decoration alone cannot disprove the XEN.
+        if message.groupMentionIntent == .all { return .addressed }
+        guard let target = notification.mentionTargetUserId, target.isNotEmpty else { return .unknown }
+        switch message.groupMentionIntent {
+        case .members(let ids):
+            if ids.contains(target) { return .addressed }
+            return message.editDate == nil ? .unknown : .removedByEdit
+        case .invalid:
+            return .unknown
+        default:
+            break
         }
-
-        return message.references.contains {
-            $0.kind == .mention
-                && ($0.metadata?["memberId"] as? String) == targetMemberId
-                && (($0.metadata?["groupchatJid"] as? String) ?? message.opponent) == message.opponent
+        let references = message.references.filter { reference in
+            reference.kind == .mention &&
+                ((reference.metadata?["groupchatJid"] as? String) ?? message.opponent) == message.opponent
         }
+        if references.contains(where: { ($0.metadata?["memberId"] as? String) == target }) {
+            return .personalReference
+        }
+        // A group link is a presentation hint, not proof of a mass send.
+        if references.contains(where: {
+            (($0.metadata?["uri"] as? String) ?? $0.url) == "xmpp:\(message.opponent)?members"
+        }) { return .unknown }
+        // A server can strip the group recipient list, including "all".
+        // Only a previously observed personal decoration can disappear here.
+        if message.editDate != nil, message.groupMentionIntent == .absent,
+           notification.hadPersonalMentionReference {
+            return .removedByEdit
+        }
+        return .unknown
+    }
+
+    private static func hide(
+        _ notification: NotificationStorageItem, as status: NotificationStorageItem.MentionLinkStatus
+    ) {
+        notification.isRead = true
+        notification.shouldShow = false
+        notification.text = nil
+        notification.fallbackText = nil
+        notification.sourceBodyFingerprint = nil
+        notification.mentionLinkStatus = status
+        notification.linkedAt = notification.linkedAt ?? Date()
     }
 
     @discardableResult
@@ -673,40 +712,46 @@ enum MentionNotificationSync {
         notification: NotificationStorageItem,
         in realm: Realm
     ) -> MentionNotificationReconcileResult {
-        guard notification.isMentionNotification else {
-            return MentionNotificationReconcileResult(linkedMessagePrimaryToMarkRead: nil)
+        let noRead = MentionNotificationReconcileResult(linkedMessagePrimaryToMarkRead: nil)
+        guard notification.isMentionNotification else { return noRead }
+        if let status = notification.mentionLinkStatus, status == .missing || status == .invalidated {
+            if notification.shouldShow || !notification.isRead || notification.text != nil ||
+                notification.fallbackText != nil || notification.sourceBodyFingerprint != nil {
+                hide(notification, as: status)
+            }
+            return noRead
         }
-
+        if let group = groupchatJidForLastChatMentionState(from: notification),
+           let id = notification.sourceArchivedId, id.isNotEmpty,
+           MessageDeleteManager.isRetractedGroupMessage(owner: notification.owner, group: group, stanzaID: id, in: realm) {
+            hide(notification, as: .missing)
+            return noRead
+        }
         guard let message = matchingMessage(for: notification, in: realm) else {
-            notification.mentionLinkStatus = .pending
-            return MentionNotificationReconcileResult(linkedMessagePrimaryToMarkRead: nil)
+            if notification.mentionLinkStatus != .pending { notification.mentionLinkStatus = .pending }
+            return noRead
         }
-
         if message.isDeleted {
-            notification.isRead = true
-            notification.shouldShow = false
-            notification.mentionLinkStatus = .missing
-            notification.linkedAt = notification.linkedAt ?? Date()
-            return MentionNotificationReconcileResult(linkedMessagePrimaryToMarkRead: nil)
+            hide(notification, as: .missing)
+            return noRead
         }
 
         if notification.mentionTargetUserId == nil,
            let currentMemberId = currentGroupMemberId(owner: message.owner, groupchatJid: message.opponent, in: realm) {
             notification.mentionTargetUserId = currentMemberId
         }
-
-        guard notification.mentionTargetUserId?.isEmpty == false else {
+        switch recipientEvidence(message, notification: notification) {
+        case .unknown:
             notification.mentionLinkStatus = .pending
             notification.linkedAt = nil
-            return MentionNotificationReconcileResult(linkedMessagePrimaryToMarkRead: nil)
-        }
-
-        if !messageStillMentionsTarget(message, notification: notification, in: realm) {
-            notification.isRead = true
-            notification.shouldShow = false
-            notification.mentionLinkStatus = .invalidated
-            notification.linkedAt = notification.linkedAt ?? Date()
-            return MentionNotificationReconcileResult(linkedMessagePrimaryToMarkRead: nil)
+            return noRead
+        case .removedByEdit:
+            hide(notification, as: .invalidated)
+            return noRead
+        case .addressed:
+            notification.hadPersonalMentionReference = false
+        case .personalReference:
+            notification.hadPersonalMentionReference = true
         }
 
         if notification.sourceConversationType == nil {

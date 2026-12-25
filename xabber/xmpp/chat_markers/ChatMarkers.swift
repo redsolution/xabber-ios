@@ -852,6 +852,7 @@ class ChatMarkersManager: AbstractXMPPManager {
                 return
             }
             let jids = Set(collection.compactMap { return $0.opponent })
+            let expiredGroups = Set(collection.compactMap { $0.conversationType == .group ? $0.opponent : nil })
             let archivedIds = Set(collection.compactMap { $0.archivedId.isNotEmpty ? $0.archivedId : nil })
             let messageIds = Set(collection.compactMap { $0.messageId.isNotEmpty ? $0.messageId : nil })
             
@@ -865,10 +866,17 @@ class ChatMarkersManager: AbstractXMPPManager {
                     $0.markAutoDeleted()
                 }
 
+                // XEN wrapper IDs and IDs from other groups are unrelated to
+                // this expiry. Resolve each mention against its own source.
+                if !expiredGroups.isEmpty {
+                    _ = MentionNotificationSync.reconcileMentionNotifications(
+                        for: self.owner, chats: expiredGroups, in: realm
+                    )
+                }
                 if archivedIds.isNotEmpty || messageIds.isNotEmpty {
                     realm
                         .objects(NotificationStorageItem.self)
-                        .filter("owner == %@", self.owner)
+                        .filter("owner == %@ AND category_ != %@", self.owner, XMPPNotificationsManager.Category.mention.rawValue)
                         .forEach {
                             if archivedIds.contains($0.stanzaId)
                                 || archivedIds.contains($0.sourceArchivedId ?? "")

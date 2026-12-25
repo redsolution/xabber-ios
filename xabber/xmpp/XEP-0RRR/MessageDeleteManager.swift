@@ -106,6 +106,12 @@ class MessageDeleteManager: AbstractXMPPManager {
         "rewrite-v3-delete:" + correctionKey([owner, conversation, target.by, target.id])
     }
 
+    static func isRetractedGroupMessage(owner: String, group: String, stanzaID: String, in realm: Realm) -> Bool {
+        let target = RewriteV3.Target(id: stanzaID, by: group)
+        return realm.object(ofType: BotCorrectionEvent.self,
+            forPrimaryKey: tombstoneKey(owner: owner, conversation: group, target: target)) != nil
+    }
+
     static func isHiddenByCorrection(owner: String, conversation: String, message: DDXMLElement,
                                      archive: String, in realm: Realm) -> Bool {
         guard let target = RewriteV3.target(in: message, by: archive) else { return false }
@@ -221,6 +227,10 @@ class MessageDeleteManager: AbstractXMPPManager {
                     guard candidates.count <= 1 else { return }
                     if event.kind == .retractMessage {
                         recordRetraction(target, conversation: peer, version: event.version, in: realm)
+                        if group {
+                            // The XEN row may have arrived before its source was ever paged in.
+                            _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: [peer], in: realm)
+                        }
                     }
                     guard let row = candidates.first else {
                         // A missing local target needs no archive reset. A
@@ -396,6 +406,9 @@ class MessageDeleteManager: AbstractXMPPManager {
         row.applyIncomingSenderTrust(authenticatedSender, encryption: encryption)
         row.storeStanza(in: realm)
         MessageStorageItem.persistPendingMediaAttachments(attachments, forMessagePrimary: row.primary, in: realm)
+        if row.conversationType == .group {
+            _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: [row.opponent], in: realm)
+        }
         return true
     }
 
@@ -946,6 +959,7 @@ class MessageDeleteManager: AbstractXMPPManager {
                                     symmetric: Bool?) throws -> Set<String> {
         var hidden = Set<String>()
         var changedChats = Set<String>()
+        var affectedGroups = Set<String>()
         var delivered: [ArchiveConversationKey: Set<String>] = [:]
         try realm.write {
             for row in selection where !row.isDeleted {
@@ -967,12 +981,16 @@ class MessageDeleteManager: AbstractXMPPManager {
                     row.systemMetadata = metadata
                 }
                 row.markDeleted()
+                if row.conversationType == .group { affectedGroups.insert(row.opponent) }
                 hidden.insert(row.primary)
                 if !row.archivedId.isEmpty {
                     let scope = ArchiveConversationKey(owner: owner, jid: row.opponent,
                                                        conversationType: row.conversationType)
                     delivered[scope, default: []].insert(row.archivedId)
                 }
+            }
+            if !affectedGroups.isEmpty {
+                _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: affectedGroups, in: realm)
             }
             for primary in changedChats {
                 guard let chat = realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary) else { continue }
