@@ -670,7 +670,7 @@ final class ForwardComposerIntentTests: XCTestCase {
         var onCompletion: (() -> Void)?
         var completesImmediately = true
         var pendingCompletions: [(Bool) -> Void] = []
-        func sendMediaMessage(references: [MessageReferenceStorageItem], body: String, legacyBody: String,
+        func sendMediaMessage(payload: ComposerMessagePayload, legacyBody: String,
                               requiresUpload: Bool, context: ChatAttachmentFlowContext,
                               completion: @escaping (Bool) -> Void) {
             contexts.append(context)

@@ -103,13 +103,27 @@ protocol ChatAttachmentQuotaAccessProviding: AnyObject {
 
 protocol ChatAttachmentMediaMessageSending: AnyObject {
     func sendMediaMessage(
+        payload: ComposerMessagePayload,
+        legacyBody: String,
+        requiresUpload: Bool,
+        context: ChatAttachmentFlowContext,
+        completion: @escaping (Bool) -> Void
+    )
+}
+
+extension ChatAttachmentMediaMessageSending {
+    // Voice recordings have no caption editor.
+    func sendMediaMessage(
         references: [MessageReferenceStorageItem],
         body: String,
         legacyBody: String,
         requiresUpload: Bool,
         context: ChatAttachmentFlowContext,
         completion: @escaping (Bool) -> Void
-    )
+    ) {
+        sendMediaMessage(payload: ComposerMessagePayload(body: body, references: references), legacyBody: legacyBody,
+                         requiresUpload: requiresUpload, context: context, completion: completion)
+    }
 }
 
 protocol ChatAttachmentSendCoordinating: AnyObject {
@@ -236,9 +250,24 @@ final class ChatAttachmentSendPipeline: ChatAttachmentSendCoordinating {
                 conversationType: context.conversationType,
                 references: references
             )
-            mediaMessageSender.sendMediaMessage(
-                references: references,
+            // A location's body is the geo URI, even if the previous selection
+            // had a caption. Never carry its recipients into that packet.
+            let caption = references.count == 1 && references.first?.kind == .geoloc
+                ? ChatAttachmentCaptionState() : captionState
+            guard let formatted = caption.payload(for: context) else {
+                completion(.blocked(.referenceBuildFailed))
+                return
+            }
+            let payload = ComposerMessagePayload(
                 body: outgoingBody.body,
+                references: references + formatted.references,
+                groupMentionIntent: formatted.groupMentionIntent,
+                groupMentionSenderRole: formatted.groupMentionSenderRole,
+                groupMentionAllCapabilityGranted: formatted.groupMentionAllCapabilityGranted,
+                forwardIntent: context.forwardIntent
+            )
+            mediaMessageSender.sendMediaMessage(
+                payload: payload,
                 legacyBody: outgoingBody.legacyBody,
                 requiresUpload: requiresUpload,
                 context: context
@@ -332,13 +361,14 @@ final class MediaUploadQuotaAccessProvider: ChatAttachmentQuotaAccessProviding {
 
 final class AccountChatAttachmentMediaMessageSender: ChatAttachmentMediaMessageSending {
     func sendMediaMessage(
-        references: [MessageReferenceStorageItem],
-        body: String,
+        payload: ComposerMessagePayload,
         legacyBody: String,
         requiresUpload: Bool,
         context: ChatAttachmentFlowContext,
         completion: @escaping (Bool) -> Void
     ) {
+        let references = payload.references
+        let body = payload.body
         guard let account = AccountManager.shared.find(for: context.owner) else {
             ChatAttachmentMediaUploadTrace.log("media_sender_account_missing", details: [
                 ("owner", context.owner),
@@ -364,7 +394,10 @@ final class AccountChatAttachmentMediaMessageSender: ChatAttachmentMediaMessageS
                     forwarded: context.forwardedMessageIds,
                     conversationType: context.conversationType,
                     references: references,
-                    forwardIntent: context.forwardIntent
+                    forwardIntent: context.forwardIntent,
+                    groupMentionIntent: payload.groupMentionIntent,
+                    groupMentionSenderRole: payload.groupMentionSenderRole,
+                    groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
                 )
                 DispatchQueue.main.async {
                     completion(admittedID.isNotEmpty)
@@ -385,7 +418,10 @@ final class AccountChatAttachmentMediaMessageSender: ChatAttachmentMediaMessageS
                 conversationType: context.conversationType,
                 body: body,
                 legacyBody: legacyBody,
-                forwardIntent: context.forwardIntent
+                forwardIntent: context.forwardIntent,
+                groupMentionIntent: payload.groupMentionIntent,
+                groupMentionSenderRole: payload.groupMentionSenderRole,
+                groupMentionAllCapabilityGranted: payload.groupMentionAllCapabilityGranted
             )
             guard let primary else {
                 ChatAttachmentMediaUploadTrace.log("media_sender_local_row_failed", details: [

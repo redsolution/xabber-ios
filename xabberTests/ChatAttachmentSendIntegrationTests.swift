@@ -26,6 +26,31 @@ final class ChatAttachmentSendIntegrationTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCaptionRecipientsAreSeparateFromFileCountForReadyAndUploadingDrafts() throws {
+        let context = ChatAttachmentFlowContext(owner: Self.context.owner, jid: "room@example.com",
+            conversationType: .group, forwardedMessageIds: [])
+        let attributed = NSMutableAttributedString(string: "😀 & @Anna")
+        let entity = ComposerMentionEntity(memberId: "anna", nickname: "@Anna",
+            uri: "xmpp:\(context.jid)?members;id=anna", node: nil, jid: nil)
+        attributed.addAttribute(.composerMention, value: entity, range: NSRange(location: 5, length: 5))
+        let caption = ChatAttachmentCaptionState(attributedText: attributed,
+            groupPrimary: GroupStorageKey.groupPrimary(owner: context.owner, groupJID: context.jid), senderRole: .member)
+        for draft in [cloudFileDraft(id: 7, filename: "cloud.pdf"), preparedDraft(id: "asset:local", filename: "local.jpg")] {
+            let sender = FakeTask18MediaMessageSender()
+            makePipeline(sender: sender).send(drafts: [draft], captionState: caption, context: context) { result in
+                XCTAssertEqual(result, .sent(referenceCount: 1))
+            }
+            let request = try XCTUnwrap(sender.requests.first)
+            XCTAssertEqual(request.requiresUpload, draft.requiresUpload)
+            XCTAssertEqual(request.body, attributed.string)
+            XCTAssertEqual(request.groupMentionIntent, .members(["anna"]))
+            XCTAssertEqual(request.groupMentionSenderRole, .member)
+            let mention = try XCTUnwrap(request.references.first { $0.kind == .mention })
+            XCTAssertEqual(mention.range, NSRange(location: 8, length: 5))
+            XCTAssertEqual(request.references.filter { $0.kind == .media }.count, 1)
+        }
+    }
+
     func testSendButtonDisabledUntilEverySelectedDraftIsPrepared() {
         let pending = draft(id: "asset:pending", state: .pending)
         let prepared = preparedDraft(id: "asset:prepared", filename: "prepared.jpg")
@@ -1031,6 +1056,8 @@ private final class FakeTask18QuotaAccessProvider: ChatAttachmentQuotaAccessProv
 
 private final class FakeTask18MediaMessageSender: ChatAttachmentMediaMessageSending {
     struct Request {
+        let groupMentionIntent: GroupMessageMentionIntent
+        let groupMentionSenderRole: GroupMemberRole?
         let references: [MessageReferenceStorageItem]
         let body: String
         let legacyBody: String
@@ -1041,8 +1068,7 @@ private final class FakeTask18MediaMessageSender: ChatAttachmentMediaMessageSend
     private(set) var requests: [Request] = []
 
     func sendMediaMessage(
-        references: [MessageReferenceStorageItem],
-        body: String,
+        payload: ComposerMessagePayload,
         legacyBody: String,
         requiresUpload: Bool,
         context: ChatAttachmentFlowContext,
@@ -1050,8 +1076,10 @@ private final class FakeTask18MediaMessageSender: ChatAttachmentMediaMessageSend
     ) {
         requests.append(
             Request(
-                references: references,
-                body: body,
+                groupMentionIntent: payload.groupMentionIntent,
+                groupMentionSenderRole: payload.groupMentionSenderRole,
+                references: payload.references,
+                body: payload.body,
                 legacyBody: legacyBody,
                 requiresUpload: requiresUpload,
                 context: context

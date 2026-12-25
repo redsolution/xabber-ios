@@ -2747,6 +2747,22 @@ class MessageStorageItem: Object {
         return false
     }
     
+    /// Direct media rows stay on screen during an upload. Their local ranges
+    /// use UTF-16. Keep the original escaped bounds for a retry after relaunch.
+    /// Prepared forwards already have a separate, complete wire stanza.
+    func projectAttachmentCaptionForDisplay() {
+        guard conversationType == .group,
+              references.contains(where: { [.media, .voice].contains($0.kind) }) else { return }
+        for reference in references where reference.kind == .mention {
+            guard reference.metadata?["captionWireRange"] == nil,
+                  let range = ComposerMentionRangeCodec.rawRange(for: reference.range, in: body) else { continue }
+            var metadata = reference.metadata ?? [:]
+            metadata["captionWireRange"] = [reference.begin, reference.end]
+            reference.metadata = metadata
+            reference.range = range
+        }
+    }
+
     func createReferences() -> [DDXMLElement] {
         var out: [DDXMLElement] = []
         
@@ -2761,8 +2777,9 @@ class MessageStorageItem: Object {
             let referenceElement = DDXMLElement(name: "reference",
                                                 xmlns: "https://xabber.com/protocol/references")
             referenceElement.addAttribute(withName: "type", stringValue: reference.xmlType)
-            referenceElement.addAttribute(withName: "begin", integerValue: reference.begin)
-            referenceElement.addAttribute(withName: "end", integerValue: reference.end)
+            let captionRange = reference.kind == .mention ? reference.metadata?["captionWireRange"] as? [Int] : nil
+            referenceElement.addAttribute(withName: "begin", integerValue: captionRange?.first ?? reference.begin)
+            referenceElement.addAttribute(withName: "end", integerValue: captionRange?.last ?? reference.end)
             switch reference.kind {
                 case .sticker:
                     guard let sticker = ChatStickerWireCodec.stickerElement(for: reference) else { return }

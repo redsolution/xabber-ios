@@ -1348,6 +1348,7 @@ extension MessageManager {
             instance.groupMentionSenderRole = groupMentionSenderRole
             instance.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
             if references.contains(where: { [.media, .voice].contains($0.kind) }) {
+                instance.projectAttachmentCaptionForDisplay()
                 instance.createLegacyBody()
             }
             if instance.conversationType == .regular && instance.displayAs == .text {
@@ -1707,7 +1708,10 @@ extension MessageManager {
         body: String,
         legacyBody captionLegacyBody: String,
         forwardIntent: ForwardSendIntent = .forward,
-        forwardOptions: ForwardSendOptions = .init()
+        forwardOptions: ForwardSendOptions = .init(),
+        groupMentionIntent: GroupMessageMentionIntent? = nil,
+        groupMentionSenderRole: GroupMemberRole? = nil,
+        groupMentionAllCapabilityGranted: Bool = false
     ) -> String? {
         guard optOutAllowsOutgoing(to: jid) else { return nil }
         if attachments.isEmpty { return nil }
@@ -1715,7 +1719,9 @@ extension MessageManager {
             do {
                 return try admitForwarding(body: body, legacyBody: captionLegacyBody, to: jid, forwarded: forwarded,
                     conversationType: conversationType, references: attachments,
-                    intent: forwardIntent, options: forwardOptions, requiresUpload: true).uploadPrimary
+                    intent: forwardIntent, options: forwardOptions, requiresUpload: true,
+                    groupMentionIntent: groupMentionIntent, groupMentionSenderRole: groupMentionSenderRole,
+                    groupMentionAllCapabilityGranted: groupMentionAllCapabilityGranted).uploadPrimary
             } catch {
                 DDLogDebug("MessageManager: media forwarding admission rejected")
                 return nil
@@ -1748,6 +1754,10 @@ extension MessageManager {
                 instance.applyOutgoingAuthoredTime(try Omemo2PayloadCodec.authoredTime())
             }
             instance.state = .uploading
+            instance.groupMentionIntent = groupMentionIntent
+            instance.groupMentionSenderRole = groupMentionSenderRole
+            instance.groupMentionAllCapabilityGranted = groupMentionAllCapabilityGranted
+            instance.projectAttachmentCaptionForDisplay()
             instance.updatePrimary()
             instance.references.forEach {
                 $0.owner = owner
