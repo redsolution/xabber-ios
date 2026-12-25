@@ -38166,6 +38166,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
     @MainActor
     private func withHostedDeletedMentionBadgeFixture(
         includesFollowingMention: Bool,
+        pendingMentionCount: Int = 0,
         _ body: (HostedDeletedMentionBadgeFixture) throws -> Void
     ) throws {
         let fixtureID = UUID().uuidString.lowercased()
@@ -38369,6 +38370,22 @@ final class ChatUnreadMentionsTests: XCTestCase {
                 realm.add($0, update: .modified)
             }
             realm.add(staleNotification, update: .modified)
+            for index in 0..<pendingMentionCount {
+                let date = staleMessage.date.addingTimeInterval(Double(index + 1) / 2)
+                let pending = makeMentionNotification(
+                    primary: "\(fixtureIdentity)-pending-\(index)",
+                    archivedId: "unloaded-\(index)",
+                    linkStatus: .pending,
+                    date: date,
+                    fixtureOwner: fixtureOwner,
+                    fixtureGroupchatJid: fixtureGroupchatJid
+                )
+                pending.stanzaId = "pending-xen-\(index)"
+                pending.associatedJid = fixtureGroupchatJid
+                pending.shouldShow = true
+                pending.date = date
+                realm.add(pending)
+            }
             if includesFollowingMention {
                 realm.add(followingNotification, update: .modified)
             }
@@ -38584,7 +38601,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
                     controller.unreadMentionItems.contains(where: {
                         $0.notificationPrimary == staleNotificationPrimary
                     }) &&
-                    (!includesFollowingMention ||
+                    (!includesFollowingMention || pendingMentionCount >= ArchivePageSizing.initial ||
                         controller.unreadMentionItems.contains(where: {
                             $0.notificationPrimary == followingNotificationPrimary
                         }))
@@ -39165,6 +39182,158 @@ final class ChatUnreadMentionsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testUnreadMentionNavigationPolicyExplicitSelectionOutsideFirstPageReadsOnlyAfterVisible() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true, pendingMentionCount: 159) { fixture in
+            let realm = try WRealm.safe()
+            let target = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let source = try XCTUnwrap(fixture.followingMessagePrimary)
+            let controller = fixture.controller
+            XCTAssertEqual(controller.unreadMentionItems.count, ArchivePageSizing.initial)
+            XCTAssertFalse(controller.unreadMentionItems.contains { $0.notificationPrimary == target })
+            var selection: NotificationsMentionOpenSelection?
+            try realm.write {
+                selection = NotificationsMentionOpenRouter.resolveSelection(notificationPrimary: target, in: realm)
+            }
+            guard case .exact(let request, _) = selection?.resolution else {
+                return XCTFail("Explicit mention #161 must be reachable outside the badge page")
+            }
+            XCTAssertEqual(selection?.selectedNotificationPrimary, target)
+            XCTAssertTrue(request.markReadOnVisible)
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: target).isRead)
+            XCTAssertTrue(ChatMentionReadOnVisiblePolicy.notificationPrimariesToMarkRead(
+                for: request, owner: "switched-account@invalid", chatJid: fixture.groupchatJid,
+                conversationType: .group, positionedPrimary: source, visiblePrimaries: [source], in: realm
+            ).isEmpty)
+            controller.queueOpenMessageRequest(request)
+            XCTAssertTrue(waitUntilV15(timeout: 5) {
+                controller.visibleRealMessagePrimaries().contains(source) &&
+                    (try? self.deletedMentionBadgeNotificationState(primary: target).isRead) == true
+            })
+            // #1 was deleted by the fixture and may already be reconciled.
+            // All the unloaded mentions between it and #161 must stay unread.
+            XCTAssertEqual(realm.objects(NotificationStorageItem.self).filter(
+                "owner == %@ AND associatedJid == %@ AND stanzaId BEGINSWITH 'pending-xen-' AND isRead == false",
+                fixture.owner, fixture.groupchatJid
+            ).count, 159)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyBadgeAdvancesBeyondFirstPageAfterRemoteRead() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true, pendingMentionCount: 159) { fixture in
+            let realm = try WRealm.safe()
+            let target = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let controller = fixture.controller
+            XCTAssertEqual(controller.unreadMentionItems.count, ArchivePageSizing.initial)
+            XCTAssertFalse(controller.unreadMentionItems.contains { $0.notificationPrimary == target })
+            // Read #2...160 elsewhere between projection and the tap on the deleted #1.
+            try realm.write {
+                let pending = realm.objects(NotificationStorageItem.self)
+                    .filter("owner == %@ AND stanzaId BEGINSWITH 'pending-xen-'", fixture.owner)
+                XCTAssertEqual(pending.count, 159)
+                pending.forEach { $0.isRead = true }
+            }
+            var requests: [ChatOpenMessageRequest] = []
+            controller.performanceOpenMessageRequestAdmissionObserver = { request, _ in
+                requests.append(request)
+            }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertEqual(requests.map(\.anchor.archivedId), [fixture.followingArchivedId])
+            XCTAssertEqual(requests.first?.markReadOnVisible, true)
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: target).isRead)
+            try waitForHostedDeletedMentionBadgeQuiescence(fixture)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyCancelledOfflineBadgeCanRetryWithoutReading() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true) { fixture in
+            let controller = fixture.controller
+            let target = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let realm = try WRealm.safe()
+            try realm.write {
+                let stale = NotificationsMentionOpenRouter.resolveSelection(
+                    notificationPrimary: fixture.staleNotificationPrimary,
+                    badge: .init(owner: "switched-account@invalid", groupchatJid: fixture.groupchatJid,
+                                 pageIndexByNotification: [:]),
+                    in: realm
+                )
+                XCTAssertEqual(stale.resolution, .unavailable(.sourceChatUnavailable))
+            }
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: fixture.staleNotificationPrimary).isRead)
+            var requests: [ChatOpenMessageRequest] = []
+            controller.performanceOpenMessageRequestAdmissionObserver = { request, _ in
+                requests.append(request)
+            }
+            controller.loadedAnchorPositioningDriverForTests = { _ in }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertTrue(controller.isUnreadMentionNavigationInFlight)
+            controller.cancelActiveAnchorExecutionForLifecycle()
+
+            XCTAssertFalse(controller.isUnreadMentionNavigationInFlight)
+            XCTAssertNil(controller.claimedUnreadMentionBadgeNotificationPrimary)
+            XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: target).isRead)
+            XCTAssertTrue(controller.shouldShowUnreadMentionsNavigator.value)
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertEqual(requests.map(\.anchor.archivedId), [fixture.followingArchivedId, fixture.followingArchivedId])
+            try waitForHostedDeletedMentionBadgeQuiescence(fixture)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyBadgeSkipsReadTargetUsingVerifiedOrderAtEqualDates() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: true) { fixture in
+            let realm = try WRealm.safe()
+            let original = try XCTUnwrap(realm.object(
+                ofType: NotificationStorageItem.self, forPrimaryKey: fixture.staleNotificationPrimary
+            ))
+            let nextPrimary = try XCTUnwrap(fixture.followingNotificationPrimary)
+            let next = try XCTUnwrap(realm.object(
+                ofType: NotificationStorageItem.self, forPrimaryKey: nextPrimary
+            ))
+            // A second device read the first row before the badge could refresh.
+            try realm.write {
+                let message = try XCTUnwrap(realm.object(
+                    ofType: MessageStorageItem.self, forPrimaryKey: fixture.staleMessagePrimary
+                ))
+                message.isDeleted = false
+                original.isRead = true
+                next.date = original.date
+            }
+            var requests: [ChatOpenMessageRequest] = []
+            fixture.controller.performanceOpenMessageRequestAdmissionObserver = { request, _ in
+                requests.append(request)
+            }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            try waitForHostedDeletedMentionBadgeQuiescence(fixture)
+
+            XCTAssertEqual(requests.map(\.anchor.archivedId), [fixture.followingArchivedId])
+            XCTAssertEqual(original.mentionLinkStatus, .resolved)
+            XCTAssertTrue(original.shouldShow)
+        }
+    }
+
+    @MainActor
+    func testUnreadMentionNavigationPolicyUnavailableBadgeReleasesClaimForRetry() throws {
+        try withHostedDeletedMentionBadgeFixture(includesFollowingMention: false) { fixture in
+            let realm = try WRealm.safe()
+            let original = try XCTUnwrap(realm.object(
+                ofType: NotificationStorageItem.self, forPrimaryKey: fixture.staleNotificationPrimary
+            ))
+            try realm.write { realm.delete(original) }
+            var results: [NotificationsMentionOpenResolution] = []
+            fixture.controller.unreadMentionBadgeOpenResolutionObserverForTests = { resolution, _ in
+                results.append(resolution)
+            }
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+
+            XCTAssertEqual(results, [.unavailable(.notificationUnavailable)])
+            XCTAssertNil(fixture.controller.claimedUnreadMentionBadgeNotificationPrimary)
+            XCTAssertNil(fixture.controller.pendingOpenMessageRequest)
+        }
+    }
+
     func testUnreadMentionMatcherUsesUnreadNotificationStateInsteadOfMessageReadState() throws {
         let message = makeMessage(
             primary: "m1",
@@ -39696,7 +39865,7 @@ final class ChatUnreadMentionsTests: XCTestCase {
         )
     }
 
-    func testUnreadMentionNavigationPolicyUsesSelectedNotificationAsCurrentAndJumpTarget() {
+    func testUnreadMentionNavigationPolicyKeepsCurrentSelectionWithoutSkippingOlderUnread() {
         let state = ChatUnreadMentionNavigationPolicy.resolveState(
             items: [
                 ChatUnreadMentionItem(notificationPrimary: "n1", messagePrimary: "m1", archivedId: "a1", messageId: "mid-1", chatPrimary: "chat-1", authorId: "other", date: Date(timeIntervalSince1970: 10), targetMemberId: currentMemberId, groupchatJid: groupchatJid),
@@ -39709,10 +39878,10 @@ final class ChatUnreadMentionsTests: XCTestCase {
         )
 
         XCTAssertEqual(state.currentTarget?.notificationPrimary, "n2")
-        XCTAssertEqual(state.jumpTarget?.notificationPrimary, "n2")
+        XCTAssertEqual(state.jumpTarget?.notificationPrimary, "n1")
     }
 
-    func testUnreadMentionNavigationPolicyUsesPreferredArchivedIdAsInitialTargetHint() {
+    func testUnreadMentionNavigationPolicyIgnoresLatestChatHintWhenOlderUnreadIsAvailable() {
         let state = ChatUnreadMentionNavigationPolicy.resolveState(
             items: [
                 ChatUnreadMentionItem(notificationPrimary: "n1", messagePrimary: nil, archivedId: "a1", messageId: nil, chatPrimary: "chat-1", authorId: "other", date: Date(timeIntervalSince1970: 10), targetMemberId: currentMemberId, groupchatJid: groupchatJid),
@@ -39723,8 +39892,100 @@ final class ChatUnreadMentionsTests: XCTestCase {
             preferredArchivedId: "a2"
         )
 
-        XCTAssertEqual(state.currentTarget?.archivedId, "a2")
-        XCTAssertEqual(state.jumpTarget?.archivedId, "a2")
+        XCTAssertEqual(state.currentTarget?.archivedId, "a1")
+        XCTAssertEqual(state.jumpTarget?.archivedId, "a1")
+    }
+
+    func testUnreadMentionNavigationPolicyConsumesReversedDeliveryByNotificationDate() throws {
+        let rows = [3, 2, 1].map { index in
+            let row = makeMentionNotification(
+                primary: "n\(index)",
+                archivedId: "stanza-\(4 - index)",
+                date: Date(timeIntervalSince1970: Double(4 - index))
+            )
+            row.date = Date(timeIntervalSince1970: Double(index))
+            row.shouldShow = true
+            return row
+        }
+        for expected in [1, 2, 3] {
+            let items = ChatUnreadMentionIndexPolicy.rebuild(
+                from: rows,
+                resolveMessagePrimary: { _ in nil },
+                chatPrimary: "chat-1",
+                currentMemberId: currentMemberId,
+                groupchatJid: groupchatJid
+            )
+            let state = ChatUnreadMentionNavigationPolicy.resolveState(
+                items: items,
+                residentPrimaryPositions: [:],
+                visiblePrimaries: [],
+                preferredArchivedId: rows.first?.sourceArchivedId
+            )
+            XCTAssertEqual(state.jumpTarget?.notificationPrimary, "n\(expected)")
+            XCTAssertEqual(state.unreadCount, 4 - expected)
+            let shown = try XCTUnwrap(rows.first { $0.primary == "n\(expected)" })
+            shown.isRead = true
+        }
+    }
+
+    func testUnreadMentionNavigationPolicyUsesPageOrderThenStableKeyAtIdenticalDates() {
+        let items = ["nB", "nA", "nC"].map { key in
+            ChatUnreadMentionItem(
+                notificationPrimary: key,
+                messagePrimary: "message-\(key)",
+                archivedId: key == "nA" ? "z" : "a-\(key)",
+                messageId: nil,
+                chatPrimary: "chat-1",
+                authorId: "other",
+                date: Date(timeIntervalSince1970: 42),
+                targetMemberId: currentMemberId,
+                groupchatJid: groupchatJid
+            )
+        }
+        for input in [items, Array(items.reversed())] {
+            let resident = ChatUnreadMentionNavigationPolicy.resolveState(
+                items: input,
+                residentPrimaryPositions: ["message-nB": 6, "message-nC": 1],
+                visiblePrimaries: []
+            )
+            XCTAssertEqual(resident.jumpTarget?.notificationPrimary, "nC")
+            let unloaded = ChatUnreadMentionNavigationPolicy.resolveState(
+                items: input,
+                residentPrimaryPositions: [:],
+                visiblePrimaries: []
+            )
+            XCTAssertEqual(unloaded.jumpTarget?.notificationPrimary, "nA")
+        }
+    }
+
+    func testUnreadMentionNavigationPolicyDeletedSourceAdvancesByNotificationDateAndPreservesExplicitChoice() throws {
+        let realm = try WRealm.safe()
+        let rows = [1, 2, 3].map { index in
+            let row = makeMentionNotification(
+                primary: "notification-\(index)",
+                archivedId: "stanza-\(index)",
+                linkStatus: index == 2 ? .missing : .pending,
+                date: Date(timeIntervalSince1970: Double(4 - index))
+            )
+            row.date = Date(timeIntervalSince1970: Double(index))
+            row.associatedJid = groupchatJid
+            row.shouldShow = index != 2
+            return row
+        }
+        try realm.write {
+            realm.add(rows)
+            let selected = NotificationsMentionOpenRouter.resolveSelection(
+                notificationPrimary: rows[2].primary,
+                in: realm
+            )
+            XCTAssertEqual(selected.selectedNotificationPrimary, rows[2].primary)
+            let afterDeletion = NotificationsMentionOpenRouter.resolveSelection(
+                notificationPrimary: rows[1].primary,
+                in: realm
+            )
+            XCTAssertEqual(afterDeletion.selectedNotificationPrimary, rows[2].primary)
+            XCTAssertFalse(rows[2].isRead)
+        }
     }
 
     func testLastChatMentionIdFallbackCreatesSingleUnreadMentionTarget() {

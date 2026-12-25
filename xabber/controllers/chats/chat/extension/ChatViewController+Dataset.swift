@@ -3846,21 +3846,26 @@ enum ChatUnreadMentionBadgeClaimPolicy {
     }
 }
 
+/// XEN time orders notifications. A verified page resolves ties before the
+/// stable notification key, even when some targets are outside that page.
+struct MentionNavigationOrder: Comparable {
+    let date: Date
+    let pageIndex: Int?
+    let notificationPrimary: String
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.date, lhs.pageIndex ?? Int.max, lhs.notificationPrimary) <
+            (rhs.date, rhs.pageIndex ?? Int.max, rhs.notificationPrimary)
+    }
+}
+
 enum ChatUnreadMentionNavigationPolicy {
-    private static func order(_ lhs: ChatUnreadMentionNavigationTarget, _ rhs: ChatUnreadMentionNavigationTarget) -> Bool {
-        if let leftIndex = lhs.observerIndex,
-           let rightIndex = rhs.observerIndex,
-           leftIndex != rightIndex {
-            return leftIndex > rightIndex
-        }
-
-        if lhs.date != rhs.date {
-            return lhs.date > rhs.date
-        }
-
-        let leftKey = lhs.archivedId ?? lhs.messageId ?? lhs.notificationPrimary ?? ""
-        let rightKey = rhs.archivedId ?? rhs.messageId ?? rhs.notificationPrimary ?? ""
-        return leftKey < rightKey
+    private static func orderKey(_ target: ChatUnreadMentionNavigationTarget) -> MentionNavigationOrder {
+        MentionNavigationOrder(
+            date: target.date,
+            pageIndex: target.observerIndex,
+            notificationPrimary: target.notificationPrimary ?? ""
+        )
     }
 
     static func resolveState(
@@ -3883,7 +3888,7 @@ enum ChatUnreadMentionNavigationPolicy {
                     observerIndex: item.messagePrimary.flatMap { residentPrimaryPositions[$0] }
                 )
             }
-            .sorted(by: order)
+            .sorted { orderKey($0) < orderKey($1) }
 
         guard !targets.isEmpty else {
             return .empty
@@ -3897,10 +3902,6 @@ enum ChatUnreadMentionNavigationPolicy {
             return target.notificationPrimary
         })
 
-        let preferredHintTarget = preferredArchivedId.flatMap { archivedId in
-            targets.first(where: { $0.archivedId == archivedId })
-        }
-
         let selectedTarget = selectedNotificationPrimary.flatMap { notificationPrimary in
             targets.first(where: { $0.notificationPrimary == notificationPrimary })
         }
@@ -3912,16 +3913,12 @@ enum ChatUnreadMentionNavigationPolicy {
             return visiblePrimaries.contains(messagePrimary)
         })
 
-        let currentTarget = selectedTarget ?? visibleTarget ?? preferredHintTarget ?? targets.first
-        let jumpTarget: ChatUnreadMentionNavigationTarget?
-
-        if let visibleTarget,
-           let visibleIndex = targets.firstIndex(where: { $0.notificationPrimary == visibleTarget.notificationPrimary }),
-           (visibleIndex + 1) < targets.count {
-            jumpTarget = targets[visibleIndex + 1]
-        } else {
-            jumpTarget = currentTarget
-        }
+        // Selection is presentation state. Only a committed read removes an
+        // earlier target. The last-chat hint is provisional until XEN arrives.
+        let jumpTarget = targets.first { $0.notificationPrimary != nil }
+            ?? targets.first { $0.archivedId == preferredArchivedId }
+            ?? targets.first
+        let currentTarget = selectedTarget ?? visibleTarget ?? jumpTarget
 
         let mode: ChatUnreadMentionNavigatorMode = .indicator
 
@@ -8418,9 +8415,12 @@ extension ChatViewController {
             return
         }
 
+        let verifiedPositions = self.timelineSession.flatMap { session in
+            session.verifiedScope == nil ? nil : session.snapshot.residentIndex.primaryIndexByID
+        }
         let state = ChatUnreadMentionNavigationPolicy.resolveState(
             items: self.unreadMentionItems,
-            residentPrimaryPositions: self.timelineSession?.snapshot.residentIndex.primaryIndexByID ?? [:],
+            residentPrimaryPositions: verifiedPositions ?? [:],
             visiblePrimaries: self.visibleRealMessagePrimaries(),
             preferredArchivedId: preferredArchivedId,
             selectedNotificationPrimary: self.currentUnreadMentionNotificationPrimary,

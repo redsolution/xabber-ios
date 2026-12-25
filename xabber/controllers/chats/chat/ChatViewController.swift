@@ -1763,6 +1763,7 @@ struct ChatReadVisiblePresentationReceiptHandoff: Equatable {
 
 final class ChatReadVisiblePresentationCoordinator {
     private let stateLock = NSLock()
+    private var presentationIDValue: UInt64 = 0
     private var generationValue: UInt64 = 0
     private var geometryGenerationValue: UInt64 = 0
     private var lifecycleStateValue:
@@ -1782,6 +1783,11 @@ final class ChatReadVisiblePresentationCoordinator {
 
     var generation: UInt64 {
         withStateLock { generationValue }
+    }
+
+    /// A suspended chat retains pending lookups, but a replaced chat cannot.
+    var presentationID: UInt64 {
+        withStateLock { presentationIDValue }
     }
 
     var hasPresentationReceipt: Bool {
@@ -2088,6 +2094,7 @@ final class ChatReadVisiblePresentationCoordinator {
 
     func invalidatePresentation() {
         withStateLock {
+            presentationIDValue &+= 1
             generationValue &+= 1
             geometryGenerationValue &+= 1
             lifecycleStateValue = .awaitingPresentationReceipt

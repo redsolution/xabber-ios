@@ -192,6 +192,12 @@ struct NotificationsMentionOpenRealmEntryDiagnostics: Equatable {
 #endif
 
 enum NotificationsMentionOpenRouter {
+    struct BadgeContext {
+        let owner: String
+        let groupchatJid: String
+        let pageIndexByNotification: [String: Int]
+    }
+
     static func resolve(
         notificationPrimary: String,
         in realm: Realm
@@ -204,6 +210,7 @@ enum NotificationsMentionOpenRouter {
 
     static func resolveSelection(
         notificationPrimary: String,
+        badge: BadgeContext? = nil,
         in realm: Realm
     ) -> NotificationsMentionOpenSelection {
         guard let notification = realm.object(
@@ -217,18 +224,30 @@ enum NotificationsMentionOpenRouter {
         }
 
         guard let sourceChatJid = notification.sourceChatJid ?? notification.associatedJid,
-              sourceChatJid.isNotEmpty else {
+              sourceChatJid.isNotEmpty,
+              (notification.sourceConversationType ?? .group) == .group,
+              badge == nil || (badge?.owner == notification.owner && badge?.groupchatJid == sourceChatJid) else {
             return NotificationsMentionOpenSelection(
                 resolution: .unavailable(.sourceChatUnavailable),
                 selectedNotificationPrimary: nil
             )
         }
 
-        let tappedOrder = orderKey(for: notification)
+        func orderKey(_ row: NotificationStorageItem) -> MentionNavigationOrder {
+            MentionNavigationOrder(
+                date: row.date,
+                pageIndex: badge?.pageIndexByNotification[row.primary],
+                notificationPrimary: row.primary
+            )
+        }
+
+        let tappedOrder = orderKey(notification)
         reconcileLocallyMaterializedTargetIfNeeded(notification, in: realm)
         let tappedWasInvalidated = isInvalidated(notification)
 
-        if !tappedWasInvalidated {
+        // An explicitly opened notification can already be read. A badge can
+        // lag a read from another device and must skip that row instead.
+        if !tappedWasInvalidated && (badge == nil || !notification.isRead) {
             guard let request = NotificationsListViewController.mentionOpenRequest(for: notification) else {
                 return NotificationsMentionOpenSelection(
                     resolution: .unavailable(.targetUnavailable),
@@ -246,39 +265,54 @@ enum NotificationsMentionOpenRouter {
 
         let candidates = realm.objects(NotificationStorageItem.self)
             .filter(
-                "owner == %@ AND category_ == %@ AND isRead == false AND associatedJid == %@",
+                "owner == %@ AND category_ == %@ AND isRead == false AND associatedJid == %@ AND shouldShow == true AND date >= %@",
                 notification.owner,
                 XMPPNotificationsManager.Category.mention.rawValue,
-                sourceChatJid
+                sourceChatJid,
+                tappedOrder.date
             )
-            .toArray()
-            .filter {
-                $0.primary != notification.primary
-                    && $0.shouldShow
-                    && ($0.sourceConversationType ?? .group) == .group
-                    && ($0.sourceChatJid ?? $0.associatedJid) == sourceChatJid
-                    && orderKey(for: $0) > tappedOrder
-            }
-            .sorted { orderKey(for: $0) < orderKey(for: $1) }
+            .sorted(by: [
+                SortDescriptor(keyPath: "date", ascending: true),
+                SortDescriptor(keyPath: "primary", ascending: true)
+            ])
 
-        for candidate in candidates {
+        let memberId = MentionNotificationSync.currentGroupMemberId(
+            owner: notification.owner, groupchatJid: sourceChatJid, in: realm
+        )
+        func requestIfAvailable(_ candidate: NotificationStorageItem) -> ChatOpenMessageRequest? {
+            guard orderKey(candidate) > tappedOrder,
+                  ChatUnreadMentionMatcher.isEligible(
+                    candidate, currentMemberId: memberId, groupchatJid: sourceChatJid
+                  ) else { return nil }
             reconcileLocallyMaterializedTargetIfNeeded(candidate, in: realm)
-            guard !isInvalidated(candidate),
-                  let request = NotificationsListViewController.mentionOpenRequest(for: candidate) else {
-                continue
+            guard !candidate.isRead, !isInvalidated(candidate) else { return nil }
+            return NotificationsListViewController.mentionOpenRequest(for: candidate)
+        }
+
+        // Only the bounded verified page can outrank the stable Realm order
+        // at equal dates. Rank it before doing any message lookups.
+        let positions = badge?.pageIndexByNotification ?? [:]
+        var verifiedByDate: [Date: [NotificationStorageItem]] = [:]
+        if !positions.isEmpty {
+            let verified = candidates.filter("primary IN %@", Array(positions.keys))
+                .sorted { orderKey($0) < orderKey($1) }
+            verifiedByDate = Dictionary(grouping: verified, by: \.date)
+        }
+        var next: (primary: String, request: ChatOpenMessageRequest)?
+        for candidate in candidates {
+            if let page = verifiedByDate.removeValue(forKey: candidate.date) {
+                for row in page {
+                    if let request = requestIfAvailable(row) {
+                        next = (row.primary, request)
+                        break
+                    }
+                }
+                if next != nil { break }
             }
-            MentionNotificationSync.refreshLastChatMentionId(
-                owner: notification.owner,
-                groupchatJid: sourceChatJid,
-                in: realm
-            )
-            return NotificationsMentionOpenSelection(
-                resolution: .exact(
-                    request,
-                    invalidatedNotificationPrimary: notification.primary
-                ),
-                selectedNotificationPrimary: candidate.primary
-            )
+            if positions[candidate.primary] == nil, let request = requestIfAvailable(candidate) {
+                next = (candidate.primary, request)
+                break
+            }
         }
 
         MentionNotificationSync.refreshLastChatMentionId(
@@ -286,6 +320,15 @@ enum NotificationsMentionOpenRouter {
             groupchatJid: sourceChatJid,
             in: realm
         )
+        if let next {
+            return NotificationsMentionOpenSelection(
+                resolution: .exact(
+                    next.request,
+                    invalidatedNotificationPrimary: tappedWasInvalidated ? notification.primary : nil
+                ),
+                selectedNotificationPrimary: next.primary
+            )
+        }
         return NotificationsMentionOpenSelection(
             resolution: .unavailable(
                 notification.mentionLinkStatus == .missing
@@ -353,27 +396,6 @@ enum NotificationsMentionOpenRouter {
         }
 
         return false
-    }
-
-    private static func orderKey(
-        for notification: NotificationStorageItem
-    ) -> MentionOrderKey {
-        MentionOrderKey(
-            date: notification.sourceMessageDate ?? notification.date,
-            primary: notification.primary
-        )
-    }
-
-    private struct MentionOrderKey: Comparable {
-        let date: Date
-        let primary: String
-
-        static func < (lhs: MentionOrderKey, rhs: MentionOrderKey) -> Bool {
-            if lhs.date != rhs.date {
-                return lhs.date < rhs.date
-            }
-            return lhs.primary < rhs.primary
-        }
     }
 }
 

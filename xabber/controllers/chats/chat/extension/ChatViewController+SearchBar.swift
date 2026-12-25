@@ -561,6 +561,28 @@ enum ChatLoadedMessageNavigationPolicy {
             return firstIncomingAfterBoundaryIndex(in: items, boundaryArchivedId: boundaryArchivedId)
         }
 
+        if request.source == .mentionNotification {
+            // A stale local primary or a reused origin must not redirect an
+            // XEN pointer to a different stanza in the loaded window.
+            guard request.conversationType == .group else { return nil }
+            let anchor = request.anchor
+            let matches = items.enumerated().filter { _, item in
+                guard isAnchorable(item), item.owner == request.owner, item.jid == request.chatJid else {
+                    return false
+                }
+                if let stanza = anchor.archivedId, stanza.isNotEmpty {
+                    return item.archivedId == stanza
+                }
+                return anchor.messageId?.isNotEmpty == true && item.messageId == anchor.messageId
+            }
+            guard matches.count == 1, let match = matches.first else { return nil }
+            if anchor.archivedId?.isNotEmpty != true,
+               let author = anchor.authorId, author.isNotEmpty, match.element.groupchatAuthorId != author {
+                return nil
+            }
+            return match.offset
+        }
+
         if request.source == .search, let cursor = request.anchor.archiveCursor {
             // Search responses may synthesize a logical primary shared by
             // distinct archive records. An explicit MAM cursor cannot fall
@@ -4103,6 +4125,14 @@ extension ChatViewController {
             executionState.request
         )
         let onFailed = invokeFailureHook ? self.activeAnchorExecutionHooks?.onFailed : nil
+        if !invokeFailureHook, executionState.request.source == .mentionNotification,
+           self.isUnreadMentionNavigationInFlight {
+            // Supersession and disappearance intentionally suppress callbacks.
+            // The cancelled button request must not lock a later presentation.
+            self.isUnreadMentionNavigationInFlight = false
+            self.claimedUnreadMentionBadgeNotificationPrimary = nil
+            self.pendingUnreadMentionNavigationRequest = nil
+        }
         self.cleanupAnchorExecutionResources(executionState)
         self.clearAnchorExecutionPresentationState(
             preservesViewportPresentation: preservesViewportPresentation
@@ -4508,34 +4538,48 @@ extension ChatViewController {
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.mentionReadOnVisibleSchedulingObserverForTests?(request)
 #endif
+        guard request.markReadOnVisible, request.conversationType == .group else { return }
+        let presentationID = self.readVisiblePresentationCoordinator.presentationID
         DispatchQueue.main.async { [weak self] in
-            guard let self else {
-                return
-            }
-            do {
-                let realm = try WRealm.safe()
-                let notificationPrimaries = ChatMentionReadOnVisiblePolicy.notificationPrimariesToMarkRead(
-                    for: request,
-                    owner: self.owner,
-                    chatJid: self.jid,
-                    conversationType: self.conversationType,
-                    positionedPrimary: positionedPrimary,
-                    visiblePrimaries: self.visibleRealMessagePrimaries(),
-                    in: realm
-                )
-                guard notificationPrimaries.isNotEmpty else {
-                    return
+            guard let self, self.canReadGroupMentions,
+                  self.owner == request.owner, self.jid == request.chatJid,
+                  self.readVisiblePresentationCoordinator.presentationID == presentationID else { return }
+            let visible = self.visibleRealMessagePrimaries()
+            guard visible.contains(positionedPrimary) else { return }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                do {
+                    let primaries = ChatMentionReadOnVisiblePolicy.notificationPrimariesToMarkRead(
+                        for: request, owner: request.owner, chatJid: request.chatJid,
+                        conversationType: request.conversationType, positionedPrimary: positionedPrimary,
+                        visiblePrimaries: visible, in: try WRealm.safe()
+                    )
+                    guard primaries.isNotEmpty else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.applyPositionedMentionLookup(primaries, for: request,
+                            positionedPrimary: positionedPrimary, presentationID: presentationID)
+                    }
+                } catch {
+                    DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
                 }
-
-                // Anchor-opened mentions should clear only after the target message is actually visible.
-                self.scheduleVisibleUnreadMentionReconciliation(
-                    notificationPrimaries: notificationPrimaries,
-                    positionedMessagePrimary: positionedPrimary
-                )
-            } catch {
-                DDLogDebug("ChatViewController: \(#function). \(error.localizedDescription)")
             }
         }
+    }
+
+    internal func applyPositionedMentionLookup(
+        _ notificationPrimaries: Set<String>,
+        for request: ChatOpenMessageRequest,
+        positionedPrimary: String,
+        presentationID: UInt64
+    ) {
+        guard self.readVisiblePresentationCoordinator.presentationID == presentationID,
+              request.markReadOnVisible, request.owner == self.owner, request.chatJid == self.jid,
+              request.conversationType == self.conversationType, self.canReadGroupMentions else { return }
+        // The coordinator rechecks meaningful visibility at flush and again
+        // before writing. A suspended screen keeps only the pending candidates.
+        self.scheduleVisibleUnreadMentionReconciliation(
+            notificationPrimaries: notificationPrimaries,
+            positionedMessagePrimary: positionedPrimary
+        )
     }
 
     @discardableResult
@@ -5105,7 +5149,7 @@ extension ChatViewController {
     }
 
     internal func navigateToNextUnreadMention() {
-        guard let target = self.unreadMentionsState.jumpTarget else {
+        guard self.canReadGroupMentions, let target = self.unreadMentionsState.jumpTarget else {
             return
         }
         guard self.timelineInteractionState.isUnlocked else {
@@ -5186,6 +5230,7 @@ extension ChatViewController {
             selectedNotificationPrimary = nil
         }
 
+        self.claimedUnreadMentionBadgeNotificationPrimary = nil
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionBadgeOpenResolutionObserverForTests?(
             effectiveResolution,
@@ -5197,6 +5242,15 @@ extension ChatViewController {
     private func resolveUnreadMentionBadgeSelection(
         notificationPrimary: String
     ) -> NotificationsMentionOpenSelection {
+        var pageIndexByNotification: [String: Int] = [:]
+        if let session = self.timelineSession, session.verifiedScope != nil {
+            let index = session.snapshot.residentIndex
+            for item in self.unreadMentionItems {
+                if let key = item.notificationPrimary, let primary = item.messagePrimary {
+                    pageIndexByNotification[key] = index.index(primary: primary)
+                }
+            }
+        }
         do {
             let realm = try WRealm.safe()
             var selection = NotificationsMentionOpenSelection(
@@ -5206,6 +5260,11 @@ extension ChatViewController {
             try realm.write {
                 selection = NotificationsMentionOpenRouter.resolveSelection(
                     notificationPrimary: notificationPrimary,
+                    badge: .init(
+                        owner: self.owner,
+                        groupchatJid: self.jid,
+                        pageIndexByNotification: pageIndexByNotification
+                    ),
                     in: realm
                 )
             }
@@ -5239,8 +5298,7 @@ extension ChatViewController {
             archivedId: request.anchor.archivedId,
             messageId: request.anchor.messageId,
             authorId: request.anchor.authorId,
-            date: request.anchor.sourceDate ??
-                indexedItem?.date ?? Date(timeIntervalSince1970: 0),
+            date: request.anchor.sourceDate ?? Date(timeIntervalSince1970: 0),
             observerIndex: messagePrimary.flatMap {
                 self.timelineSession?.snapshot.residentIndex.index(
                     primary: $0
@@ -5295,14 +5353,21 @@ extension ChatViewController {
                 }
             }
         }
+        // A deleted target may have advanced to a different notification.
+        // Release the original button claim if the replacement cannot open.
+        let claimedPrimary = self.claimedUnreadMentionBadgeNotificationPrimary
         let failNavigation: () -> Void = { [weak self] in
-            if self?.claimedUnreadMentionBadgeNotificationPrimary ==
-                target.notificationPrimary {
+            if self?.claimedUnreadMentionBadgeNotificationPrimary == claimedPrimary {
                 self?.claimedUnreadMentionBadgeNotificationPrimary = nil
             }
             finishNavigation()
         }
 
+        // A revalidated replacement can fall outside the bounded unread
+        // page. Such rows have no pre-enqueued visibility candidate.
+        let needsPositionedLookup = target.notificationPrimary.map { key in
+            !self.unreadMentionItems.contains { $0.notificationPrimary == key && $0.messagePrimary != nil }
+        } ?? false
         self.queueOpenMessageRequest(
             ChatOpenMessageRequest(
                 chatJid: self.jid,
@@ -5317,7 +5382,7 @@ extension ChatViewController {
                     sourceDate: target.date.timeIntervalSince1970 == 0 ? nil : target.date
                 ),
                 highlight: false,
-                markReadOnVisible: false,
+                markReadOnVisible: needsPositionedLookup,
                 source: .mentionNotification
             ),
             hooks: ChatAnchorExecutionHooks(
