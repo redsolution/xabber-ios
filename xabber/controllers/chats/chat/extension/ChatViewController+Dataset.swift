@@ -2766,7 +2766,7 @@ enum ChatUnreadMentionBulkResolutionPolicy {
             let messagePrimary = request.messageId.flatMap {
                 primaryByMessageId[$0]
             }
-            if let primary = archivedPrimary ?? messagePrimary {
+            if let primary = (request.archivedId == nil ? messagePrimary : archivedPrimary) {
                 result[request.notificationPrimary] = primary
             }
         }
@@ -3597,11 +3597,13 @@ struct ChatUnreadMentionItem: Equatable {
 /// not affect the mention navigator, so their changes must not schedule
 /// redundant main-thread presentation work.
 struct ChatUnreadMentionPresentationMetadata: Equatable {
+    let totalUnreadMentionCount: Int
     let mentions: [ChatUnreadMentionItem]
     let latestUnreadMentionArchivedId: String?
 
     init(_ metadata: ChatTimelineUnreadMetadata) {
         self.mentions = metadata.mentions
+        self.totalUnreadMentionCount = metadata.totalUnreadMentionCount
         self.latestUnreadMentionArchivedId =
             metadata.latestUnreadMentionArchivedId
     }
@@ -3686,6 +3688,16 @@ struct ChatUnreadMentionsState: Equatable {
 }
 
 enum ChatUnreadMentionMatcher {
+    static func isEligible(
+        _ notification: NotificationStorageItem,
+        currentMemberId: String?,
+        groupchatJid: String
+    ) -> Bool {
+        MentionNotificationSync.unreadTarget(
+            notification, group: groupchatJid, currentMemberID: currentMemberId
+        ) != nil
+    }
+
     static func unreadMentionItem(
         from notification: NotificationStorageItem,
         resolveMessagePrimary: (NotificationStorageItem) -> String?,
@@ -3693,47 +3705,40 @@ enum ChatUnreadMentionMatcher {
         currentMemberId: String?,
         groupchatJid: String
     ) -> ChatUnreadMentionItem? {
-        guard notification.isMentionNotification,
-              !notification.isRead,
-              notification.sourceChatJid == groupchatJid,
-              notification.sourceConversationType == nil || notification.sourceConversationType == .group,
-              notification.mentionLinkStatus != .invalidated,
-              notification.mentionLinkStatus != .missing else {
-            return nil
-        }
-
-        let archivedId = notification.sourceArchivedId?.isNotEmpty == true ? notification.sourceArchivedId : nil
-        let messageId = notification.sourceMessageId?.isNotEmpty == true ? notification.sourceMessageId : nil
-
-        guard archivedId != nil || messageId != nil else {
-            return nil
-        }
-
-        let targetMemberId = notification.mentionTargetUserId ?? currentMemberId
-
-        if let authorId = notification.sourceSenderId,
-           authorId.isNotEmpty,
-           let targetMemberId,
-           targetMemberId.isNotEmpty,
-           authorId == targetMemberId {
+        guard isEligible(notification, currentMemberId: currentMemberId, groupchatJid: groupchatJid) else {
             return nil
         }
 
         return ChatUnreadMentionItem(
             notificationPrimary: notification.primary,
             messagePrimary: resolveMessagePrimary(notification),
-            archivedId: archivedId,
-            messageId: messageId,
+            archivedId: notification.sourceArchivedId.flatMap { $0.isEmpty ? nil : $0 },
+            messageId: notification.sourceMessageId.flatMap { $0.isEmpty ? nil : $0 },
             chatPrimary: chatPrimary,
             authorId: notification.sourceSenderId,
-            date: notification.sourceMessageDate ?? notification.date,
-            targetMemberId: targetMemberId,
+            date: notification.date,
+            targetMemberId: notification.mentionTargetUserId ?? currentMemberId,
             groupchatJid: groupchatJid
         )
     }
 }
 
 enum ChatUnreadMentionIndexPolicy {
+    // A group stanza ID and an origin ID are distinct namespaces, even when
+    // their textual values match.
+    enum Identity: Hashable {
+        case stanza(Data)
+        case origin(Data)
+
+        init(archivedID: String?, messageID: String?) {
+            if let archivedID, !archivedID.isEmpty {
+                self = .stanza(Data(archivedID.utf8))
+            } else {
+                self = .origin(Data((messageID ?? "").utf8))
+            }
+        }
+    }
+
     static func rebuild<Notifications: Sequence>(
         from notifications: Notifications,
         resolveMessagePrimary: (NotificationStorageItem) -> String?,
@@ -3741,7 +3746,7 @@ enum ChatUnreadMentionIndexPolicy {
         currentMemberId: String?,
         groupchatJid: String
     ) -> [ChatUnreadMentionItem] where Notifications.Element == NotificationStorageItem {
-        var seenKeys: Set<String> = []
+        var seenKeys: Set<Identity> = []
         return notifications.compactMap {
             ChatUnreadMentionMatcher.unreadMentionItem(
                 from: $0,
@@ -3751,7 +3756,7 @@ enum ChatUnreadMentionIndexPolicy {
                 groupchatJid: groupchatJid
             )
         }.filter {
-            let key = $0.archivedId ?? $0.messageId ?? $0.notificationPrimary ?? $0.chatPrimary
+            let key = Identity(archivedID: $0.archivedId, messageID: $0.messageId)
             return seenKeys.insert(key).inserted
         }
     }
@@ -3863,7 +3868,8 @@ enum ChatUnreadMentionNavigationPolicy {
         residentPrimaryPositions: [String: Int],
         visiblePrimaries: Set<String>,
         preferredArchivedId: String? = nil,
-        selectedNotificationPrimary: String? = nil
+        selectedNotificationPrimary: String? = nil,
+        totalUnreadCount: Int? = nil
     ) -> ChatUnreadMentionsState {
         let targets = items
             .compactMap { item -> ChatUnreadMentionNavigationTarget? in
@@ -3921,7 +3927,7 @@ enum ChatUnreadMentionNavigationPolicy {
 
         return ChatUnreadMentionsState(
             items: items,
-            unreadCount: targets.count,
+            unreadCount: max(targets.count, totalUnreadCount ?? 0),
             visibleUnreadNotificationPrimaries: visibleUnreadNotificationPrimaries,
             currentTarget: currentTarget,
             jumpTarget: jumpTarget,
@@ -8353,7 +8359,8 @@ extension ChatViewController {
         }
         self.applyUnreadMentionsNavigatorState(
             animated: animated,
-            preferredArchivedId: next.latestUnreadMentionArchivedId
+            preferredArchivedId: next.latestUnreadMentionArchivedId,
+            totalUnreadCount: next.totalUnreadMentionCount
         )
         self.commitUnreadMentionPresentationMetadata(
             authoritative: metadata
@@ -8364,7 +8371,8 @@ extension ChatViewController {
     internal func refreshUnreadMentionsNavigatorState(animated: Bool = false) {
         self.applyUnreadMentionsNavigatorState(
             animated: animated,
-            preferredArchivedId: self.unreadMentionHintArchivedId()
+            preferredArchivedId: self.unreadMentionHintArchivedId(),
+            totalUnreadCount: self.timelineSession?.snapshot.unreadMetadata.totalUnreadMentionCount
         )
         guard self.conversationType == .group,
               let metadata = self.timelineSession?.snapshot.unreadMetadata else {
@@ -8391,7 +8399,8 @@ extension ChatViewController {
 
     private func applyUnreadMentionsNavigatorState(
         animated: Bool,
-        preferredArchivedId: String?
+        preferredArchivedId: String?,
+        totalUnreadCount: Int?
     ) {
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionNavigatorRefreshObserverForTests?()
@@ -8414,7 +8423,8 @@ extension ChatViewController {
             residentPrimaryPositions: self.timelineSession?.snapshot.residentIndex.primaryIndexByID ?? [:],
             visiblePrimaries: self.visibleRealMessagePrimaries(),
             preferredArchivedId: preferredArchivedId,
-            selectedNotificationPrimary: self.currentUnreadMentionNotificationPrimary
+            selectedNotificationPrimary: self.currentUnreadMentionNotificationPrimary,
+            totalUnreadCount: totalUnreadCount
         )
         if ChatUnreadMentionBadgeClaimPolicy.shouldClearClaim(
             claimedNotificationPrimary:

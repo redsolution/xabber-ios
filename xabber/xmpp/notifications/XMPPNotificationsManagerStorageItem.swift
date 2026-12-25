@@ -659,37 +659,51 @@ enum MentionNotificationSync {
         return sourceChatJid
     }
 
+    struct UnreadTarget {
+        let stanzaID: String?
+        let originID: String?
+    }
+
+    /// The list hint, the count and navigation must agree on eligibility.
+    /// Decode the JSON once per candidate, even for long notification archives.
+    static func unreadTarget(
+        _ row: NotificationStorageItem, group: String, currentMemberID: String?
+    ) -> UnreadTarget? {
+        guard row.isMentionNotification, !row.isRead,
+              let data = row.metadata, data["sourceChatJid"] as? String == group,
+              data["mentionConsumed"] as? Bool != true else { return nil }
+        if let type = data["sourceConversationType_"] as? String,
+           type != ClientSynchronizationManager.ConversationType.group.rawValue { return nil }
+        if let status = data["linkStatus_"] as? String,
+           status == NotificationStorageItem.MentionLinkStatus.invalidated.rawValue ||
+           status == NotificationStorageItem.MentionLinkStatus.missing.rawValue { return nil }
+        let recipient = data["mentionTargetUserId"] as? String ?? currentMemberID
+        if let author = data["sourceSenderId"] as? String, !author.isEmpty, author == recipient { return nil }
+        let stanzaID = (data["sourceArchivedId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let originID = (data["sourceMessageId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard stanzaID != nil || originID != nil else { return nil }
+        return UnreadTarget(stanzaID: stanzaID, originID: originID)
+    }
+
     private static func newestUnreadMentionArchivedId(
         owner: String,
         groupchatJid: String,
         in realm: Realm
     ) -> String? {
-        realm.objects(NotificationStorageItem.self)
+        let rows = realm.objects(NotificationStorageItem.self)
             .filter(
-                "owner == %@ AND category_ == %@ AND isRead == false",
-                owner,
-                XMPPNotificationsManager.Category.mention.rawValue
+                "owner == %@ AND category_ == %@ AND isRead == false AND shouldShow == true AND (associatedJid == %@ OR associatedJid == nil)",
+                owner, XMPPNotificationsManager.Category.mention.rawValue, groupchatJid
             )
-            .toArray()
-            .filter {
-                $0.sourceChatJid == groupchatJid
-                    && $0.isMentionNotification
-                    && ($0.sourceConversationType ?? .group) == .group
-                    && $0.mentionLinkStatus != .invalidated
-                    && $0.mentionLinkStatus != .missing
-                    && ($0.sourceArchivedId?.isNotEmpty ?? false)
+            .sorted(by: [SortDescriptor(keyPath: "date", ascending: false),
+                         SortDescriptor(keyPath: "primary", ascending: false)])
+        let member = currentGroupMemberId(owner: owner, groupchatJid: groupchatJid, in: realm)
+        for row in rows {
+            if let id = unreadTarget(row, group: groupchatJid, currentMemberID: member)?.stanzaID {
+                return id
             }
-            .sorted { lhs, rhs in
-                let lhsDate = lhs.sourceMessageDate ?? lhs.date
-                let rhsDate = rhs.sourceMessageDate ?? rhs.date
-                if lhsDate != rhsDate {
-                    return lhsDate > rhsDate
-                }
-
-                return (lhs.sourceArchivedId ?? "") > (rhs.sourceArchivedId ?? "")
-            }
-            .first?
-            .sourceArchivedId
+        }
+        return nil
     }
 
     static func refreshLastChatMentionId(

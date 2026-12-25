@@ -62,12 +62,14 @@ protocol ChatTimelineStoreObservation: AnyObject {
     var activeWorkCount: Int { get }
 
     func replaceResidentItems(_ items: [MessageStorageItem])
+    func requestUnreadMetadataRefresh()
     func authorizesResidentMutation(generation: UInt64) -> Bool
     func invalidate()
 }
 
 extension ChatTimelineStoreObservation {
     var activeWorkCount: Int { 0 }
+    func requestUnreadMetadataRefresh() {}
 
     func authorizesResidentMutation(generation: UInt64) -> Bool { false }
 }
@@ -241,6 +243,7 @@ struct ChatTimelineUnreadMetadata: Equatable {
 
     let unreadCount: Int
     let mentions: [ChatUnreadMentionItem]
+    let totalUnreadMentionCount: Int
     let candidateCount: Int
     let latestUnreadMentionArchivedId: String?
 
@@ -248,10 +251,12 @@ struct ChatTimelineUnreadMetadata: Equatable {
         unreadCount: Int,
         mentions: [ChatUnreadMentionItem],
         candidateCount: Int,
-        latestUnreadMentionArchivedId: String? = nil
+        latestUnreadMentionArchivedId: String? = nil,
+        totalUnreadMentionCount: Int? = nil
     ) {
         self.unreadCount = unreadCount
         self.mentions = mentions
+        self.totalUnreadMentionCount = max(mentions.count, totalUnreadMentionCount ?? 0)
         self.candidateCount = candidateCount
         self.latestUnreadMentionArchivedId =
             RegularChatArchiveSyncStateStorageItem.normalizedArchiveId(
@@ -279,7 +284,7 @@ enum ChatTimelineUnreadMentionMetadataTransitionPolicy {
         guard previous != current else {
             return .unchanged
         }
-        guard let previous else {
+        guard let previous, metadata.totalUnreadMentionCount == metadata.mentions.count else {
             return .resample
         }
 
@@ -2089,19 +2094,17 @@ final class ChatTimelineSession {
         }
     }
 
+    func requestUnreadMetadataRefresh() {
+        lock.withLock { observation }?.requestUnreadMetadataRefresh()
+    }
+
     @discardableResult
     func refreshUnreadMetadata() -> ChatTimelineSessionSnapshot {
         operationLock.withLock {
             let base = snapshot
             let hardLimit = base.residentHardLimit
             let metadata = store.unreadMetadata(limit: hardLimit)
-            let boundedMetadata = ChatTimelineUnreadMetadata(
-                unreadCount: max(0, metadata.unreadCount),
-                mentions: Array(metadata.mentions.prefix(hardLimit)),
-                candidateCount: min(max(0, metadata.candidateCount), hardLimit),
-                latestUnreadMentionArchivedId:
-                    metadata.latestUnreadMentionArchivedId
-            )
+            let boundedMetadata = boundedUnreadMetadata(metadata, hardLimit: hardLimit)
             return publish(
                 items: base.items,
                 state: base.state,
@@ -2675,7 +2678,8 @@ final class ChatTimelineSession {
             mentions: Array(metadata.mentions.prefix(hardLimit)),
             candidateCount: min(max(0, metadata.candidateCount), hardLimit),
             latestUnreadMentionArchivedId:
-                metadata.latestUnreadMentionArchivedId
+                metadata.latestUnreadMentionArchivedId,
+            totalUnreadMentionCount: metadata.totalUnreadMentionCount
         )
     }
 
@@ -2861,6 +2865,16 @@ final class RealmChatTimelineSessionStore: ChatTimelineSessionStore {
     }
 
 
+    fileprivate static func unreadGroupMentions(owner: String, jid: String, in realm: Realm) -> Results<NotificationStorageItem> {
+        realm.objects(NotificationStorageItem.self)
+            .filter(
+                "owner == %@ AND category_ == %@ AND isRead == false AND associatedJid == %@ AND shouldShow == true",
+                owner, XMPPNotificationsManager.Category.mention.rawValue, jid
+            )
+            .sorted(by: [SortDescriptor(keyPath: "date", ascending: true),
+                         SortDescriptor(keyPath: "primary", ascending: true)])
+    }
+
     private func readUnreadMetadata(
         limit: Int,
         realm suppliedRealm: Realm? = nil,
@@ -2907,22 +2921,27 @@ final class RealmChatTimelineSessionStore: ChatTimelineSessionStore {
                 limit,
                 ArchivePageSizing.initial
             )
-            let notifications = Array(
-                realm.objects(NotificationStorageItem.self)
-                    .filter(
-                        "owner == %@ AND category_ == %@ AND isRead == false AND associatedJid == %@",
-                        owner,
-                        XMPPNotificationsManager.Category.mention.rawValue,
-                        jid
-                    )
-                    .sorted(byKeyPath: "date", ascending: true)
-                    .prefix(boundedLimit)
-            )
             let currentMemberId = MentionNotificationSync.currentGroupMemberId(
-                owner: owner,
-                groupchatJid: jid,
-                in: realm
+                owner: owner, groupchatJid: jid, in: realm
             )
+            let rows = Self.unreadGroupMentions(owner: owner, jid: jid, in: realm)
+            // Walk only unread XEN rows, releasing each batch before reading the
+            // next. Keep IDs for the exact count, but hydrate one window only.
+            var seen = Set<ChatUnreadMentionIndexPolicy.Identity>()
+            var notifications: [NotificationStorageItem] = []
+            let rowCount = rows.count
+            for offset in stride(from: 0, to: rowCount, by: boundedLimit) {
+                autoreleasepool {
+                    for index in offset..<min(rowCount, offset + boundedLimit) {
+                        let row = rows[index]
+                        guard let target = MentionNotificationSync.unreadTarget(
+                            row, group: jid, currentMemberID: currentMemberId
+                        ), seen.insert(.init(archivedID: target.stanzaID, messageID: target.originID)).inserted
+                        else { continue }
+                        if notifications.count < boundedLimit { notifications.append(row) }
+                    }
+                }
+            }
             let provider = makeProvider(
                 realm: realm,
                 recordsDiagnostics: recordsDiagnostics,
@@ -2945,9 +2964,9 @@ final class RealmChatTimelineSessionStore: ChatTimelineSessionStore {
             return ChatTimelineUnreadMetadata(
                 unreadCount: unreadCount,
                 mentions: mentions,
-                candidateCount: notifications.count,
-                latestUnreadMentionArchivedId:
-                    latestUnreadMentionArchivedId
+                candidateCount: min(rowCount, boundedLimit),
+                latestUnreadMentionArchivedId: latestUnreadMentionArchivedId,
+                totalUnreadMentionCount: seen.count
             )
         } catch {
             DDLogDebug("RealmChatTimelineSessionStore.unreadMetadata: \(error.localizedDescription)")
@@ -3235,6 +3254,8 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
     // serial queue, so GCD thread hopping cannot violate Realm isolation.
     private var queueRealm: Realm?
     private var lastChatsToken: NotificationToken?
+    private var mentionsToken: NotificationToken?
+    private var needsMentionSample = false
     private var residentToken: NotificationToken?
     private var lastChatsRegistrationIdentity =
         ChatTimelineStoreObservationRegistrationIdentity(
@@ -3350,6 +3371,7 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
         let cancellation = lock.withLock { () -> (
             workCount: Int,
             lastToken: NotificationToken?,
+            unreadToken: NotificationToken?,
             lastIdentity: ChatTimelineStoreObservationRegistrationIdentity,
             residentToken: NotificationToken?,
             residentIdentity: ChatTimelineStoreObservationRegistrationIdentity?,
@@ -3362,12 +3384,14 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
             let cancellation = (
                 count,
                 lastChatsToken,
+                mentionsToken,
                 lastChatsRegistrationIdentity,
                 residentToken,
                 residentRegistrationIdentity,
                 queueRealm
             )
             lastChatsToken = nil
+            mentionsToken = nil
             residentToken = nil
             queueRealm = nil
             return cancellation
@@ -3378,6 +3402,7 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
         }
         let hooks = testHooks
         observationQueue.async {
+            cancellation.unreadToken?.invalidate()
             if let lastToken = cancellation.lastToken {
                 lastToken.invalidate()
                 hooks.didCancel?(cancellation.lastIdentity)
@@ -3416,6 +3441,7 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
                 return
             }
             installLastChatsObservation(realm: realm)
+            if conversationType == .group { installMentionObservation(realm: realm) }
             installResidentObservation(
                 generation: lock.withLock { requestedResidentGeneration },
                 realm: realm
@@ -3426,6 +3452,44 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
             )
         }
         finishActiveWork("activation")
+    }
+
+    // Reading a row outside the window need not change either the ordinary
+    // unread total or the last-chat hint. Observe the actual XEN selection.
+    private func installMentionObservation(realm: Realm) {
+        let work = "mentions-initial"
+        guard startActiveWork(work) else { return }
+        let rows = RealmChatTimelineSessionStore.unreadGroupMentions(owner: owner, jid: jid, in: realm)
+        let token = rows.observe(on: observationQueue) { [weak self] change in
+            guard let self, !self.isInvalidated else { return }
+            defer { self.finishActiveWork(work) }
+            switch change {
+            case .initial(let initial):
+                guard !initial.isEmpty || self.lastObservedUnreadMetadata.totalUnreadMentionCount > 0 else { return }
+            case .update:
+                break
+            case .error(let error):
+                DDLogDebug("RealmChatTimelineStoreObservation.mentions: \(error.localizedDescription)")
+                return
+            }
+            self.scheduleMentionSample()
+        }
+        let installed = lock.withLock {
+            guard !invalidated else { return false }
+            mentionsToken = token
+            return true
+        }
+        if !installed { token.invalidate() }
+    }
+
+    func requestUnreadMetadataRefresh() {
+        observationQueue.async { [weak self] in self?.scheduleMentionSample() }
+    }
+
+    private func scheduleMentionSample() {
+        guard !isInvalidated else { return }
+        needsMentionSample = true
+        scheduleMutationFlush()
     }
 
     private func installLastChatsObservation(realm: Realm) {
@@ -3574,6 +3638,10 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
         to currentArchivedId: String?,
         realm: Realm
     ) {
+        if conversationType == .group {
+            if previousArchivedId != currentArchivedId { scheduleMentionSample() }
+            return
+        }
         switch ChatTimelineUnreadMentionMetadataTransitionPolicy.resolve(
             metadata: lastObservedUnreadMetadata,
             previousArchivedId: previousArchivedId,
@@ -3923,6 +3991,14 @@ private final class RealmChatTimelineStoreObservation: ChatTimelineStoreObservat
                 enqueuedMutationCount: enqueuedMutationCount,
                 residentGenerationByRevision: residentGenerationByRevision
             )
+            if self.needsMentionSample, let realm = self.lock.withLock({ self.queueRealm }) {
+                self.needsMentionSample = false
+                let current = self.observedUnreadMetadata(realm, self.initialBaseline.unreadMetadataLimit)
+                if current != self.lastObservedUnreadMetadata {
+                    self.lastObservedUnreadMetadata = current
+                    self.pendingUnreadMetadata = current
+                }
+            }
             let unreadMetadata = self.pendingUnreadMetadata
             self.pendingUnreadMetadata = nil
             DispatchQueue.main.async { [weak self] in

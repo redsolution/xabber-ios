@@ -103,6 +103,76 @@ final class MentionReadAndPagingTests: XCTestCase {
         XCTAssertNil(chat.mentionId)
     }
 
+    func testPageFillsPastInvalidRowsAndDuplicateAnchors() throws {
+        let realm = try WRealm.safe()
+        let rows = (0..<163).map { notification($0, source: $0 < 160 ? "old" : nil) }
+        for row in rows.prefix(80) { row.mentionLinkStatus = .invalidated }
+        try realm.write { realm.add(rows) }
+        defer { try? realm.write { realm.delete(rows) } }
+        let store = RealmChatTimelineSessionStore(owner: owner, jid: group, conversationType: .group)
+        let snapshot = store.unreadMetadata(limit: 80)
+        XCTAssertEqual(snapshot.mentions.compactMap(\.archivedId), ["old", "inner-160", "inner-161", "inner-162"])
+        XCTAssertLessThanOrEqual(store.diagnosticsSnapshot.queryCount, 2)
+        XCTAssertLessThanOrEqual(store.diagnosticsSnapshot.maxCandidateCount, 80)
+    }
+
+    func testTotalCountAndJumpWindowRemainIndependentAcrossPageBoundaries() throws {
+        let realm = try WRealm.safe()
+        let rows = (0..<161).map { notification($0) }
+        let hidden = notification(200)
+        hidden.shouldShow = false
+        let wrongGroup = notification(201)
+        wrongGroup.associatedJid = "elsewhere@example.test"
+        let secondOwner = notification(202)
+        secondOwner.owner = "another@example.test"
+        let all = rows + [hidden, wrongGroup, secondOwner]
+        try realm.write { realm.add(all) }
+        defer { try? realm.write { realm.delete(all) } }
+        let store = RealmChatTimelineSessionStore(owner: owner, jid: group, conversationType: .group)
+        for count in [161, 100, 99, 81, 80, 79, 1, 0] {
+            try realm.write { rows.prefix(rows.count - count).forEach { $0.markExplicitlyRead() } }
+            let metadata = store.unreadMetadata(limit: 80)
+            XCTAssertEqual(metadata.totalUnreadMentionCount, count)
+            XCTAssertEqual(metadata.mentions.count, min(80, count))
+            XCTAssertEqual(metadata.mentions.first?.archivedId, rows.suffix(count).first?.sourceArchivedId)
+            let state = ChatUnreadMentionNavigationPolicy.resolveState(
+                items: metadata.mentions, residentPrimaryPositions: [:], visiblePrimaries: [],
+                totalUnreadCount: metadata.totalUnreadMentionCount)
+            XCTAssertEqual(state.unreadCount, count)
+            XCTAssertEqual(state.jumpTarget?.archivedId, rows.suffix(count).first?.sourceArchivedId)
+        }
+        XCTAssertEqual(store.diagnosticsSnapshot.fullScanCount, 0)
+        XCTAssertLessThanOrEqual(store.diagnosticsSnapshot.maxCandidateCount, 80)
+    }
+
+    func testObservingCountBeyondPageWhenLastChatHintAndFirstPageDoNotChange() throws {
+        let realm = try WRealm.safe()
+        let rows = (0..<161).map { notification($0) }
+        try realm.write { realm.add(rows) }
+        defer { try? realm.write { realm.delete(rows) } }
+        let store = RealmChatTimelineSessionStore(owner: owner, jid: group, conversationType: .group)
+        let first = expectation(description: "Initial count from the notification index")
+        let updated = expectation(description: "Read outside the navigation page")
+        var totals: [Int] = []
+        let token = store.observe(baseline: ChatTimelineStoreObservationBaseline(
+            isAuthoritative: false, residentItems: [], latestMessageFingerprint: nil,
+            unreadCount: 0, unreadMetadataLimit: 80
+        )) { change in
+            guard case .unreadMetadataChanged(let metadata) = change else { return }
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertEqual(metadata.mentions.count, 80)
+            totals.append(metadata.totalUnreadMentionCount)
+            if totals == [161] { first.fulfill() }
+            if totals == [161, 160] { updated.fulfill() }
+        }
+        defer { token.invalidate() }
+        wait(for: [first], timeout: 3)
+        try realm.write { rows[120].markExplicitlyRead() }
+        wait(for: [updated], timeout: 3)
+        XCTAssertEqual(totals, [161, 160])
+        XCTAssertEqual(store.diagnosticsSnapshot.observation.mainThreadMetadataQueryCount, 0)
+    }
+
     func testAggregateReadCanRecoverAfterHistoryArrivesButExplicitReadCannot() throws {
         let row = notification(1)
         row.applyMentionBoundary(true)
@@ -116,4 +186,50 @@ final class MentionReadAndPagingTests: XCTestCase {
         XCTAssertEqual(row.sourceArchivedId, "inner-1")
     }
 
+    func testLastChatHintCannotResurrectHiddenOrSelfAuthoredTargets() throws {
+        let realm = try Realm(configuration: .init(inMemoryIdentifier: owner))
+        let chat = LastChatsStorageItem()
+        chat.primary = LastChatsStorageItem.genPrimary(jid: group, owner: owner, conversationType: .group)
+        chat.owner = owner
+        chat.jid = group
+        chat.conversationType = .group
+        let valid = notification(0)
+        let hidden = notification(1)
+        hidden.shouldShow = false
+        let own = notification(2)
+        own.sourceSenderId = "me"
+        own.mentionTargetUserId = "me"
+        try realm.write {
+            realm.add(chat)
+            realm.add([valid, hidden, own])
+            MentionNotificationSync.refreshLastChatMentionId(owner: owner, groupchatJid: group, in: realm)
+        }
+        XCTAssertEqual(chat.mentionId, valid.sourceArchivedId)
+        try realm.write {
+            valid.markExplicitlyRead()
+            MentionNotificationSync.refreshLastChatMentionId(owner: owner, groupchatJid: group, in: realm)
+        }
+        XCTAssertNil(chat.mentionId)
+    }
+
+    @MainActor
+    func testNavigatorCapsDisplayNotCount() {
+        let view = ChatViewController.UnreadMentionsNavigatorView(frame: .zero)
+        for (total, text) in [(161, "99+"), (100, "99+"), (99, "99"), (1, "1")] {
+            view.update(mode: .indicator, unreadCount: total, accentColor: .systemBlue)
+            XCTAssertEqual(view.currentUnreadCountText, text)
+        }
+        view.update(mode: .hidden, unreadCount: 0, accentColor: .systemBlue)
+        XCTAssertNil(view.currentUnreadCountText)
+    }
+
+    func testMissingStanzaIDDoesNotFallBackToAnotherMessagesOriginID() {
+        let plan = ChatUnreadMentionBulkQueryPlan(requests: [
+            .init(notificationPrimary: "xen", archivedId: "expected", messageId: "reused")
+        ], limit: 80)
+        let actual = ChatUnreadMentionBulkResolutionPolicy.resolve(plan: plan, candidates: [
+            ChatUnreadMentionBulkCandidate(primary: "wrong", archivedId: "different", messageId: "reused")
+        ])
+        XCTAssertNil(actual["xen"])
+    }
 }

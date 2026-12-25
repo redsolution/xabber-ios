@@ -533,7 +533,7 @@ extension ChatViewController {
                     if previousState != nil,
                        previousState?.selfMemberID != state.selfMemberID ||
                         previousState?.members != state.members {
-                        _ = self.timelineSession?.refreshUnreadMetadata()
+                        self.timelineSession?.requestUnreadMetadataRefresh()
                     }
                     self.rebuildUnreadMentionItems()
                     self.refreshUnreadMentionsNavigatorState(animated: true)

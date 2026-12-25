@@ -37974,6 +37974,9 @@ final class ChatUnreadMentionsTests: XCTestCase {
         notification.primary = primary
         notification.owner = resolvedOwner
         notification.category = .mention
+        notification.shouldShow = true
+        notification.associatedJid = sourceChatJid ?? resolvedGroupchatJid
+        notification.date = date
         notification.isRead = isRead
         notification.sourceConversationType = conversationType
         notification.sourceChatJid = sourceChatJid ?? resolvedGroupchatJid
