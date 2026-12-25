@@ -60,13 +60,17 @@ struct NotificationsListCoordinator {
 
         let counters = NotificationsSupport.unreadCounters(in: realm, owners: owners)
         let visibleCounters = NotificationsSupport.visibleCounters(in: realm, owners: owners)
+        // The category describes the visible archive in the selected account,
+        // before search and the unread toggle. Global badges stay unread-only.
+        let mentionCount = filterAccount == nil ? visibleCounters.mentions :
+            NotificationsSupport.notifications(in: realm, owners: selectedOwners, filter: .mentions).count
         let categoriesDatasource = [
             [CategoryItem(title: L10n.text("notifications__screen__title", fallback: "Notifications"), icon: "bell.fill", key: "all", subtitle: L10n.text("notifications__overview__description", fallback: "Manage security alerts, information updates, mentions, and other notifications."), color: .tintColor, isHeader: true, isSelectable: false)],
             [CategoryItem(title: L10n.text("notifications__screen__title", fallback: "Notifications"), icon: "bell", key: "all", subtitle: "\(visibleCounters.total)", color: .tintColor, isHeader: false, isSelectable: true)],
             [
                 CategoryItem(title: L10n.text("notifications__category__security", fallback: "Security"), icon: "checkerboard.shield", key: "security", subtitle: "\(visibleCounters.security)", color: .tintColor, isHeader: false, isSelectable: true),
                 CategoryItem(title: L10n.text("notifications__category__information", fallback: "Information"), icon: "info.circle", key: "info", subtitle: "\(visibleCounters.info)", color: .tintColor, isHeader: false, isSelectable: true),
-                CategoryItem(title: L10n.text("notifications__category__mentions", fallback: "Mentions"), icon: "at", key: "mentions", subtitle: "\(visibleCounters.mentions)", color: .tintColor, isHeader: false, isSelectable: true),
+                CategoryItem(title: L10n.text("notifications__category__mentions", fallback: "Mentions"), icon: "at", key: "mentions", subtitle: "\(mentionCount)", color: .tintColor, isHeader: false, isSelectable: true),
             ]
         ]
 

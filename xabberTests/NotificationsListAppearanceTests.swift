@@ -862,6 +862,45 @@ final class NotificationsListAppearanceTests: XCTestCase {
         XCTAssertNil(expanded.messageLabel.attributedText)
     }
 
+    func testVisibleMentionCategoryFollowsAccountBeforeSearchAndUnreadFilters() throws {
+        let realm = try WRealm.safe()
+        let owners = ["first@example.test", "second@example.test"]
+        let controller = NotificationsListViewController()
+        for (index, account) in owners.enumerated() {
+            addEnabledAccount(owner: account)
+            for i in 0..<(5 - index) {
+                addNotification(owner: account, uniqueId: "id-\(i)", category: .mention,
+                                isRead: i >= 2 - index, text: "Mention")
+            }
+            addNotification(owner: account, uniqueId: "hidden", category: .mention, isRead: false, text: "Hidden")
+        }
+        try realm.write {
+            realm.objects(NotificationStorageItem.self).filter("uniqueId == 'hidden'").forEach { $0.shouldShow = false }
+        }
+        func state(_ account: String?) -> NotificationsListCoordinator.DerivedState {
+            NotificationsListCoordinator.deriveState(realm: realm, owners: owners, filter: .mentions,
+                filterAccount: account, unreadOnly: true, searchQuery: "not present",
+                headerBuilder: { _ in nil }, listMapper: { _, _ in [] })
+        }
+        func count(_ account: String?) -> String? {
+            state(account).categoriesDatasource.flatMap { $0 }.first { $0.key == "mentions" }?.subtitle
+        }
+        XCTAssertEqual(count(owners[0]), "5")
+        XCTAssertEqual(count(owners[1]), "4")
+        XCTAssertEqual(count(nil), "9")
+        XCTAssertEqual(state(owners[0]).counters.mentions, 3)
+        controller.filter.accept(.mentions)
+        controller.filterAccount.accept(owners[0])
+        let container = embedInTraitContainer(UINavigationController(rootViewController: controller),
+                                             horizontalSizeClass: .compact)
+        container.loadViewIfNeeded()
+        controller.updateNotificationsCompactBottomBarState()
+        controller.notificationsCompactBottomBarPrimaryButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(count(nil), "9")
+        XCTAssertEqual(count(owners[0]), "5")
+        XCTAssertEqual(state(nil).counters.mentions, 1)
+    }
+
     func testFilteredReadAllConsumesOnlySelectedAccountMentions() throws {
         let owner = "mentions-\(UUID().uuidString)@example.test"
         let second = "other-\(UUID().uuidString)@example.test"
