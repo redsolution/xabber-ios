@@ -116,6 +116,7 @@ struct ChatAttachmentCaptionState: Equatable, Codable {
 
     private let text: String
     private let tokens: [Token]
+    var mentionsEveryone: Bool { tokens.contains(where: \.everyone) }
     let groupPrimary: String?
     private let senderRoleRaw: String?
     var senderRole: GroupMemberRole? { senderRoleRaw.flatMap(GroupMemberRole.init(rawValue:)) }

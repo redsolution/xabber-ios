@@ -462,6 +462,22 @@ extension ChatAttachmentFlowCoordinator: ChatAttachmentPickerViewControllerDeleg
         finishSend()
     }
 
+    private func validateMentionCaption(_ caption: ChatAttachmentCaptionState,
+                                        in sheet: ChatAttachmentPickerViewController) -> Bool {
+        guard let scope = caption.groupPrimary else { return true }
+        let snapshot = mentionSnapshotProvider?()
+        if caption.mentionsEveryone, !ComposerMentionAllPolicy.canPresent(senderRole: snapshot?.senderRole) {
+            sheet.showScheduledFailure(title: ChatAttachmentLocalization.string(.statusSendFailedTitle),
+                                       message: ComposerMentionAllPolicy.permissionError)
+            return false
+        }
+        guard snapshot?.groupPrimary == scope, caption.payload(for: context) != nil else {
+            sheet.applySendBlockedReason(.sendFailed)
+            return false
+        }
+        return true
+    }
+
     func chatAttachmentSheetViewController(
         _ sheet: ChatAttachmentPickerViewController,
         didRequestSend drafts: [AttachmentDraft],
@@ -475,15 +491,7 @@ extension ChatAttachmentFlowCoordinator: ChatAttachmentPickerViewControllerDeleg
             return
         }
         guard scheduledOperationID == nil else { return }
-        if let scope = captionState.groupPrimary {
-            guard let snapshot = mentionSnapshotProvider?(), snapshot.groupPrimary == scope,
-                  let payload = captionState.payload(for: context),
-                  payload.groupMentionIntent != .all || ComposerMentionAllPolicy.canPresent(senderRole: snapshot.senderRole)
-            else {
-                sheet.applySendBlockedReason(.sendFailed)
-                return
-            }
-        }
+        guard validateMentionCaption(captionState, in: sheet) else { return }
         delegate?.chatAttachmentFlowCoordinatorWillSend(self)
         sendCoordinator.send(
             drafts: drafts,
@@ -526,11 +534,13 @@ extension ChatAttachmentFlowCoordinator: ChatAttachmentPickerViewControllerDeleg
     ) {
         guard scheduledOperationID == nil, pickerViewController === sheet, sheet.presentedViewController == nil,
               case .schedule(let canSchedule, let submit, let didSchedule, let review) = scheduledMode,
-              ScheduledAttachmentUpload.supports(drafts, context: context), canSchedule() else { return }
+              ScheduledAttachmentUpload.supports(drafts, context: context), canSchedule(),
+              validateMentionCaption(captionState, in: sheet) else { return }
         sheet.view.endEditing(true)
         let datePicker = ScheduledMessageDatePickerViewController { [weak self, weak sheet] date in
             guard let self, let sheet,
-                  sheet.selectedAttachmentDrafts == drafts, sheet.captionState == captionState else { return }
+                  sheet.selectedAttachmentDrafts == drafts, sheet.captionState == captionState,
+                  self.validateMentionCaption(captionState, in: sheet) else { return }
             self.prepareScheduledFiles(from: sheet, drafts: drafts, allow: canSchedule) { [weak self, weak sheet] operationID, references in
                 guard let self, let sheet else { return }
                 sheet.showScheduleSubmissionProgress()
@@ -554,6 +564,8 @@ extension ChatAttachmentFlowCoordinator: ChatAttachmentPickerViewControllerDeleg
                             case .notAcceptable:
                                 let message = L10n.text("scheduled_messages_time_error", fallback: "Choose a valid future send time.")
                                 sheet.showScheduledFailure(title: title, message: message)
+                            case .forbidden where captionState.mentionsEveryone:
+                                sheet.showScheduledFailure(title: title, message: ComposerMentionAllPolicy.permissionError)
                             case .unavailable, .forbidden:
                                 self.showScheduledError(.routeUnavailable, on: sheet)
                             default:

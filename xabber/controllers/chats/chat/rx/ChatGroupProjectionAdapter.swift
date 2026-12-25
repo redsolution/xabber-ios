@@ -143,14 +143,16 @@ struct ComposerMentionSnapshot {
 
     func candidates(for query: String) -> [ComposerMentionCandidate] {
         var candidates = memberCandidates(for: query)
-        if let all = allCandidate(for: query) { candidates.insert(all, at: 0) }
+        if let all = allCandidate(for: query) { candidates.append(all) }
         return candidates
     }
 
     func allCandidate(for query: String) -> ComposerMentionCandidate? {
-        guard ComposerMentionAllPolicy.canPresent(senderRole: senderRole),
-              "all".hasPrefix(normalized(query)) else { return nil }
+        guard ComposerMentionAllPolicy.canPresent(senderRole: senderRole) else { return nil }
+        let prefix = normalized(query)
         var candidate = ComposerMentionCandidate.mentionAll(groupJID: groupJID)
+        guard ["all", "everyone", ComposerMentionCandidate.everyoneAlias, candidate.displayName]
+            .contains(where: { normalized($0).hasPrefix(prefix) }) else { return nil }
         candidate.groupPrimary = groupPrimary
         return candidate
     }

@@ -303,6 +303,9 @@ final class ForwardOwnMediaProjectionTests: XCTestCase {
     }
 
     func testUploadAdmissionPersistsExplicitEveryoneBeforeStartingUpload() throws {
+        let repository = GroupRepository(realm: realm)
+        try repository.admitSnapshot(GroupSnapshot(jid: peer), membership: .both, memberID: "me",
+            owner: owner, groupJID: peer, members: [GroupMember(id: "me", role: .admin)])
         let file = mediaReference()
         file.isUploaded = false
         let primary = try XCTUnwrap(makeManager().willSendMediaMessage(
@@ -315,6 +318,20 @@ final class ForwardOwnMediaProjectionTests: XCTestCase {
         XCTAssertEqual(row.groupMentionSenderRole, .admin)
         XCTAssertTrue(row.groupMentionAllCapabilityGranted)
         XCTAssertNotNil(row.createMentionsElement())
+
+        try repository.replaceMembers([GroupMember(id: "me", role: .member)], owner: owner, groupJID: peer)
+        let manager = makeManager()
+        XCTAssertFalse(manager.processSender(item: primary))
+        XCTAssertEqual(row.state, .error)
+        XCTAssertEqual(row.messageError, ComposerMentionAllPolicy.permissionError)
+        manager.retrySending(item: primary)
+        XCTAssertEqual(row.state, .error)
+        XCTAssertEqual(row.body, "@all")
+        XCTAssertTrue(manager.sendSimpleMessage("@all", to: peer, forwarded: [], conversationType: .group,
+            groupMentionIntent: .all, groupMentionSenderRole: .admin).isEmpty)
+        XCTAssertNil(manager.willSendMediaMessage([mediaReference()], to: peer, forwarded: [],
+            conversationType: .group, body: "@all", legacyBody: "@all",
+            groupMentionIntent: .all, groupMentionSenderRole: .admin))
     }
 
     func testUploadFinalizationKeepsWireMarkupAndRebasesLocalCaptionMarkup() throws {

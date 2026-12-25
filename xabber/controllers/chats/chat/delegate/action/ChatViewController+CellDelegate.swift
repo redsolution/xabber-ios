@@ -835,6 +835,12 @@ extension ChatViewController: MessageCellDelegate {
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
+                guard instance.owner == owner, instance.opponent == jid,
+                      instance.conversationType == conversationType else { return }
+                guard instance.canSendGroupMention(in: realm) else {
+                    ToastPresenter().presentError(message: ComposerMentionAllPolicy.permissionError)
+                    return
+                }
                 try realm.write {
                     instance.state = .sending
                     instance.messageError = nil

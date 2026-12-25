@@ -224,11 +224,28 @@ extension MessageManager {
         senderBag = DisposeBag()
     }
     
+    private func validateOutgoingMention(_ row: MessageStorageItem, in realm: Realm) throws -> Bool {
+        guard row.owner == owner else { return false }
+        guard !row.canSendGroupMention(in: realm) else { return true }
+        let reject = {
+            row.state = .error
+            row.messageError = ComposerMentionAllPolicy.permissionError
+        }
+        if realm.isInWriteTransaction {
+            reject()
+        } else {
+            try realm.write { reject() }
+            LastChats.updateErrorState(for: row.opponent, owner: owner, conversationType: row.conversationType)
+        }
+        return false
+    }
+
     internal func retrySending(item primary: String) {
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
                 guard optOutAllowsOutgoing(to: instance.opponent) else { return }
+                guard try validateOutgoingMention(instance, in: realm) else { return }
                 guard preparedBatchPredecessorsAllowed(for: instance, in: realm) else { return }
                 let requiresMediaUpload = Self.retryRequiresMediaUpload(instance)
                 if requiresMediaUpload {
@@ -322,6 +339,7 @@ extension MessageManager {
                 }
             }
             let conversationType = item.conversationType
+            guard try validateOutgoingMention(item, in: realm) else { return false }
             let conversationJID = Self.canonicalOutgoingConversationJID(
                 for: item.opponent,
                 conversationType: conversationType
@@ -847,6 +865,8 @@ extension MessageManager {
                   let archive = MessageDeleteManager.archiveJID(for: instance),
                   RewriteV3.target(in: original, by: archive) != nil else { return false }
             let conversationType = instance.conversationType
+            guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+                owner: owner, groupJID: instance.opponent, type: conversationType, in: realm) else { return false }
             let projection = MessageStorageItem()
             projection.groupMentionIntent = groupMentionIntent
             projection.groupMentionSenderRole = groupMentionSenderRole
@@ -1088,6 +1108,10 @@ extension MessageManager {
         groupMentionAllCapabilityGranted: Bool = false
     ) throws -> ForwardOutgoingAdmission {
         let realm = try WRealm.safe()
+        guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+            owner: owner, groupJID: jid, type: conversationType, in: realm) else {
+            throw ForwardOutgoingAdmissionError.gateClosed
+        }
         let sources = try ForwardSourceLoader.load(ids: forwarded, owner: owner, realm: realm)
         var units = try ForwardSendPlanner.plan(sources: sources, comment: legacyBody, intent: intent, options: options)
         // New local attachments need a final authored carrier even when there is
@@ -1313,6 +1337,8 @@ extension MessageManager {
         let originalId = NanoID.new(8)
         do {
             let realm = try  WRealm.safe()
+            guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+                owner: owner, groupJID: jid, type: conversationType, in: realm) else { return "" }
             let conversationJID = Self.canonicalOutgoingConversationJID(for: jid, conversationType: conversationType)
             let instance = MessageStorageItem()
             var legacyBody: String = ""
@@ -1729,6 +1755,8 @@ extension MessageManager {
         }
         do {
             let realm = try  WRealm.safe()
+            guard GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+                owner: owner, groupJID: jid, type: conversationType, in: realm) else { return nil }
             let conversationJID = Self.canonicalOutgoingConversationJID(for: jid, conversationType: conversationType)
             let instance = MessageStorageItem()
             var legacyBody: String = ""

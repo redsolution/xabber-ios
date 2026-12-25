@@ -1439,7 +1439,7 @@ class ModernXabberInputView: UIView {
             func configure(with item: ComposerMentionCandidate) {
                 cancelAvatar()
                 let colors = item.memberColorKey.map { GroupMentionAppearance.colors(key: $0) }
-                nicknameLabel.text = item.nickname
+                nicknameLabel.text = item.displayName
                 nicknameLabel.textColor = colors?.text ?? .label
                 let detail = item.jid.map(GroupStorageKey.bareJID) ?? item.secondaryText
                 secondaryLabel.text = detail
@@ -1448,7 +1448,7 @@ class ModernXabberInputView: UIView {
                 badgeLabel.isHidden = badge == nil
                 badgeLabel.textColor = colors?.text ?? .label
                 badgeLabel.backgroundColor = colors?.fill ?? .systemGray5
-                accessibilityLabel = [item.nickname, badge, detail]
+                accessibilityLabel = [item.displayName, badge, detail]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
                 avatarView.initials = nil
                 avatarView.backgroundColor = colors?.fill ?? .systemGray5
@@ -1467,7 +1467,7 @@ class ModernXabberInputView: UIView {
                 representedMember = identity
                 deliveryToken = token
                 let request = ChatAvatarRequest(
-                    entityIdentity: identity, remoteURL: url, displayName: item.nickname,
+                    entityIdentity: identity, remoteURL: url, displayName: item.displayName,
                     colorKey: item.memberColorKey ?? item.memberId,
                     displaySize: ChatCollectionPrefetchSize(width: 32, height: 32),
                     scale: Double(window?.screen.scale ?? UIScreen.main.scale),
@@ -4772,7 +4772,7 @@ class ModernXabberInputView: UIView {
         self.applyComposerAttributedText(attributed, selectedRange: NSRange(location: attributed.length, length: 0))
     }
 
-    func setComposerBody(_ body: String, references: [MessageReferenceStorageItem]) {
+    func setComposerBody(_ body: String, references: [MessageReferenceStorageItem], mentionAllGroup: String? = nil) {
         decorationDraft = ComposerDecorationDraft(body: body, references: references)
         let attributed = ComposerMentionSerializer.attributedText(
             body: body,
@@ -4783,6 +4783,13 @@ class ModernXabberInputView: UIView {
                 self?.mentionComposerAttributes(for: entity) ?? [.composerMention: entity]
             }
         )
+        if let mentionAllGroup, let range = ComposerMentionAllPolicy.explicitRange(in: attributed) {
+            let text = NSMutableAttributedString(attributedString: attributed)
+            let entity = ComposerMentionCandidate.mentionAll(groupJID: mentionAllGroup).mentionEntity
+            text.addAttributes(mentionComposerAttributes(for: entity), range: range)
+            applyComposerAttributedText(text, selectedRange: NSRange(location: text.length, length: 0))
+            return
+        }
         self.applyComposerAttributedText(attributed, selectedRange: NSRange(location: attributed.length, length: 0))
     }
 
@@ -6394,6 +6401,10 @@ struct ComposerMentionCandidate: Equatable {
         self.isMentionAll = isMentionAll
     }
 
+    static var everyoneAlias: String {
+        L10n.text("chat_bottom__mentions_list__item_everyone", fallback: "Everyone")
+    }
+
     static func mentionAll(groupJID: String) -> ComposerMentionCandidate {
         ComposerMentionCandidate(
             memberId: "",
@@ -6401,10 +6412,7 @@ struct ComposerMentionCandidate: Equatable {
             uri: "xmpp:\(groupJID)?members",
             node: nil,
             jid: nil,
-            secondaryText: "Everyone".localizeString(
-                id: "chat_bottom__mentions_list__item_everyone",
-                arguments: []
-            ),
+            secondaryText: ["@all", "@everyone"].joined(separator: " · "),
             isMentionAll: true
         )
     }
@@ -6430,6 +6438,10 @@ struct ComposerMentionCandidate: Equatable {
         )
         entity.memberColorKey = memberColorKey
         return entity
+    }
+
+    var displayName: String {
+        isMentionAll ? L10n.text("chat_mention__all_members", fallback: "All members") : nickname
     }
 }
 
@@ -6569,6 +6581,23 @@ struct ComposerMessagePayload {
 }
 
 enum ComposerMentionAllPolicy {
+    static var permissionError: String {
+        L10n.text("chat_mention__all_forbidden",
+                  fallback: "Only group owners and admins can mention everyone. Remove the mention to send.")
+    }
+
+    /// The caller must have an explicit broadcast intent from the original.
+    /// Never infer a broadcast from a typed word or an ambiguous range.
+    static func explicitRange(in text: NSAttributedString) -> NSRange? {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(?<![\p{L}\p{N}_@])@?(?:all|everyone)(?![\p{L}\p{N}_@])"#, options: .caseInsensitive
+        ) else { return nil }
+        let matches = regex.matches(in: text.string, range: NSRange(location: 0, length: text.length)).filter {
+            text.attribute(.composerMention, at: $0.range.location, effectiveRange: nil) == nil
+        }
+        return matches.count == 1 ? matches.first?.range : nil
+    }
+
     static func canPresent(senderRole: GroupMemberRole?) -> Bool {
         senderRole == .admin || senderRole == .owner
     }

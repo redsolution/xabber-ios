@@ -35158,6 +35158,90 @@
         }
       }
     },
+    "chat_mention__all_forbidden": {
+      "comment": "Sending a mention of everyone requires a privileged group role.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يمكن للمالكين والمشرفين فقط الإشارة إلى الجميع. احذف الإشارة للإرسال."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only group owners and admins can mention everyone. Remove the mention to send."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo los propietarios y administradores del grupo pueden mencionar a todos. Quita la mención para enviar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seuls les propriétaires et administrateurs du groupe peuvent mentionner tout le monde. Retirez la mention pour envoyer le message."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Упомянуть всех могут только владелец и администраторы группы. Удалите упоминание, чтобы отправить сообщение."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有群主和管理员可以提及全体成员。请移除该提及后再发送。"
+          }
+        }
+      }
+    },
+    "chat_mention__all_members": {
+      "comment": "Mention suggestion that notifies the entire group.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جميع الأعضاء"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All members"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Todos los miembros"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tous les membres"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Все участники"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全体成员"
+          }
+        }
+      }
+    },
     "chat_message__action_mention": {
       "comment": "VoiceOver action on a group message author.",
       "extractionState": "manual",

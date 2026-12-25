@@ -528,7 +528,8 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
             switch mentions {
             case .all:
                 let role = group.state.members.first { $0.id == group.selfMemberID }?.role
-                guard role == .admin || role == .owner else { return .forbidden }
+                guard group.state.snapshot.parentJID?.isEmpty != false,
+                      role == .admin || role == .owner else { return .forbidden }
             case .invalid: return .forbidden
             case .members, .absent: break
             }
@@ -701,6 +702,10 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
                     capabilityGranted: request.groupMentionAllCapabilityGranted,
                     senderRole: request.groupMentionSenderRole
                 ) : nil
+            guard request.groupMentionIntent == .absent || mentions != nil else {
+                callback?(.failure(.forbidden))
+                return
+            }
             let payload = user.messageSchedule.makePlaintextMessagePayload(
                 to: request.conversation, body: request.body, conversationType: request.conversationType,
                 references: request.references, forwardedMessagePrimaries: request.forwardedMessagePrimaries,

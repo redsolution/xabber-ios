@@ -253,6 +253,17 @@ final class ScheduledMessageActionsTests: XCTestCase {
                 owner: context.owner, conversation: context.jid))
             let restored = content.editableCaption(context: context, senderRole: .admin)
             XCTAssertEqual(restored.payload(for: context)?.groupMentionIntent, explicit ? .all : .absent)
+            var draft = ScheduledMessageEditDraft(content: content)
+            draft.prepareCaption(restored)
+            XCTAssertTrue(draft.allowsMentionSubmission(as: .admin))
+            XCTAssertEqual(draft.allowsMentionSubmission(as: .member), !explicit)
+            XCTAssertEqual(draft.allowsMentionSubmission(as: nil), !explicit)
+            // The scheduled editor trims the trailing space inserted after the token.
+            XCTAssertEqual(draft.body, body.trimmingCharacters(in: .whitespacesAndNewlines))
+            XCTAssertEqual(draft.caption?.rawText, draft.body)
+            XCTAssertFalse(draft.canSave)
+            draft.applyCaption(ChatAttachmentCaptionState(rawText: "Hello"))
+            XCTAssertTrue(draft.allowsMentionSubmission(as: .member))
         }
     }
 

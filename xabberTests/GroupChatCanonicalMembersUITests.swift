@@ -57,10 +57,10 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
         caption.selectedRange = NSRange(location: 2, length: 0)
         first.update(in: composer)
         second.update(in: caption)
-        first.panel.moveSelection(offset: 2)
+        first.panel.moveSelection(offset: 1)
         chat = mentionChat([GroupMember(id: "b", nickname: "Bob")])
         first.update(in: composer)
-        XCTAssertEqual(first.panel.highlightedIndex, 1)
+        XCTAssertEqual(first.panel.highlightedIndex, 0)
         var pickedRange: NSRange?
         first.onSelect = { _, range in pickedRange = range }
         XCTAssertEqual(first.panel.selectHighlightedItem()?.memberId, "b")
@@ -85,15 +85,16 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
         )
         session.snapshotProvider = { snapshot }
         session.update(in: editor)
-        session.panel.moveSelection(offset: 1)
+        XCTAssertEqual(session.panel.items.first?.memberId, "a")
         snapshot = ComposerMentionSnapshot(
             owner: "owner@example.com", groupJID: "room@example.com", selfMemberID: "me",
             senderRole: .owner, members: [GroupMember(id: "b", nickname: "Alex")]
         )
         session.update(in: editor)
         XCTAssertNil(session.panel.selectHighlightedItem())
-        session.panel.moveSelection(offset: 1)
-        XCTAssertEqual(session.panel.highlightedIndex, 0)
+        session.panel.moveSelection(offset: -1)
+        XCTAssertEqual(session.panel.highlightedIndex, 1)
+        XCTAssertTrue(session.panel.items[1].isMentionAll)
         snapshot = ComposerMentionSnapshot(
             owner: "owner@example.com", groupJID: "room@example.com", selfMemberID: "me",
             senderRole: .member, members: [alex]
@@ -147,7 +148,7 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
         input.mentionSnapshotProvider = { chat.mentionSnapshot }
         input.setComposerText("@A")
         input.textViewDidChange(force: true)
-        let old = try XCTUnwrap(input.mentionPanel.items.last)
+        let old = try XCTUnwrap(input.mentionPanel.items.first)
         chat.owner = "second@example.com"
         input.mentionPanel.onSelect?(old)
         XCTAssertEqual(input.currentPayload().body, "@A")
@@ -177,7 +178,7 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
         input.mentionSnapshotProvider = { current.mentionSnapshot }
         input.setComposerText("@Al")
         input.textViewDidChange(force: true)
-        let stale = try XCTUnwrap(input.mentionPanel.items.last)
+        let stale = try XCTUnwrap(input.mentionPanel.items.first)
 
         current = mentionChat([GroupMember(id: "new", nickname: "Alex")])
         input.mentionPanel.onSelect?(stale)
@@ -185,7 +186,7 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
         XCTAssertEqual(input.currentPayload().groupMentionIntent, .absent)
 
         input.textViewDidChange(force: true)
-        input.mentionPanel.onSelect?(try XCTUnwrap(input.mentionPanel.items.last))
+        input.mentionPanel.onSelect?(try XCTUnwrap(input.mentionPanel.items.first))
         XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["new"]))
     }
 

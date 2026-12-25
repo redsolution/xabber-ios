@@ -916,7 +916,18 @@ extension ChatViewController: XabberInputBarDelegate {
         self.present(picker, animated: true)
     }
 
+    private func canSendMention(_ payload: ComposerMessagePayload, showError: Bool) -> Bool {
+        guard payload.groupMentionIntent == .all else { return true }
+        guard ComposerMentionAllPolicy.canPresent(senderRole: payload.groupMentionSenderRole),
+              ComposerMentionAllPolicy.canPresent(senderRole: mentionSnapshot?.senderRole) else {
+            if showError { ToastPresenter().presentError(message: ComposerMentionAllPolicy.permissionError) }
+            return false
+        }
+        return true
+    }
+
     private func canSchedulePayload(_ payload: ComposerMessagePayload, showError: Bool) -> Bool {
+        guard canSendMention(payload, showError: showError) else { return false }
         let menuState = ChatSendOptionsMenuPolicy.makeMenuState(scheduleContext: ChatScheduleActionContext(
             scheduleAvailable: self.scheduledMessageService.isScheduleAvailable(owner: self.owner),
             isEditingMessage: self.editMessageId.value?.isNotEmpty == true,
@@ -979,7 +990,9 @@ extension ChatViewController: XabberInputBarDelegate {
                         && self.recordedReferenceObject == nil
                     self.completeScheduledMessageSend(clearComposer: composerUnchanged)
                 case .failure(let error):
-                    ToastPresenter().presentError(message: self.scheduleErrorMessage(for: error))
+                    let message = error == .forbidden && request.groupMentionIntent == .all
+                        ? ComposerMentionAllPolicy.permissionError : self.scheduleErrorMessage(for: error)
+                    ToastPresenter().presentError(message: message)
                     switch error {
                     case .timeout, .disconnected, .invalidResponse:
                         self.presentScheduledMessagesIfVisible()
@@ -1226,6 +1239,7 @@ extension ChatViewController: XabberInputBarDelegate {
     }
 
     private func sendComposerMessageAwaitingAdmission(_ payload: ComposerMessagePayload, editing primary: String? = nil) {
+        guard canSendMention(payload, showError: true) else { return }
         var payload = payload
         payload.forwardIntent = self.composerForwardIntent
         let forwardIntent = payload.forwardIntent

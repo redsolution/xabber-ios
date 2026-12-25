@@ -204,6 +204,18 @@ final class ScheduledComposerSubmissionTests: XCTestCase {
         XCTAssertTrue(edited.xmlString.contains("file-sharing"))
     }
 
+    func testRevokedMentionAllDoesNotSubmitOrClearTheScheduledDraft() {
+        let (controller, service) = makeController()
+        controller.conversationType = .group
+        controller.xabberInputView.setComposerText("Everyone")
+        let payload = ComposerMessagePayload(body: "Everyone", references: [],
+            groupMentionIntent: .all, groupMentionSenderRole: .admin)
+        controller.sendScheduledMessage(payload: payload, deliverAt: Date().addingTimeInterval(3600))
+        XCTAssertTrue(service.requests.isEmpty)
+        XCTAssertEqual(controller.xabberInputView.currentPayload().body, "Everyone")
+        XCTAssertFalse(controller.isComposerSendAdmissionInFlight)
+    }
+
     func testNativeScheduledComposerPreservesMemberMentionIntent() {
         let (controller, service) = makeController()
         controller.conversationType = .group

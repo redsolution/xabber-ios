@@ -340,7 +340,9 @@ extension ChatViewController {
                                 title: nickname,
                                 attributed: text
                                )
-                               self.xabberInputView.setComposerBody(item.body, references: item.referencesForEditing())
+                               self.xabberInputView.setComposerBody(item.body, references: item.referencesForEditing(),
+                                   mentionAllGroup: item.conversationType == .group && item.groupMentionIntent == .all
+                                       ? item.opponent : nil)
                                self.xabberInputView.textViewDidChange(force: true)
                                self.showEditPanel()
                            }

@@ -4,6 +4,97 @@ import RealmSwift
 @testable import xabber
 
 final class GroupLegacyXMLHardCutTests: XCTestCase {
+    @MainActor
+    func testMentionAllEditingRestoresOnlyAnExplicitUnambiguousBroadcast() {
+        let input = ModernXabberInputView(frame: .zero)
+        input.setComposerBody("Hello @everyone", references: [])
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .absent)
+        input.setComposerBody("Hello @everyone", references: [], mentionAllGroup: "room@example.test")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .all)
+        input.setComposerBody("Hello all", references: [], mentionAllGroup: "room@example.test")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .all)
+        input.setComposerBody("all or @everyone", references: [], mentionAllGroup: "room@example.test")
+        XCTAssertEqual(input.currentPayload().groupMentionIntent, .absent)
+    }
+
+    func testMentionAllRetryAndEditedMessageRequireCurrentOwnerOrAdminInSameGroup() throws {
+        var config = Realm.Configuration(inMemoryIdentifier: UUID().uuidString)
+        config.schemaVersion = XabberRealmSchema.current
+        let realm = try Realm(configuration: config)
+        let repository = GroupRepository(realm: realm)
+        let group = "stage@example.test"
+        let owner = "me@example.test"
+        let row = MessageStorageItem()
+        row.primary = "retry"
+        row.owner = owner
+        row.opponent = group
+        row.conversationType = .group
+        row.groupMentionIntent = .all
+        row.groupMentionSenderRole = .owner
+        row.groupMentionAllCapabilityGranted = true
+        row.body = "Hello @all"
+        try realm.write { realm.add(row) }
+        XCTAssertFalse(row.canSendGroupMention(in: realm))
+        try repository.admitSnapshot(GroupSnapshot(jid: group), membership: .both, memberID: "me",
+            owner: owner, groupJID: group, members: [GroupMember(id: "me", role: .owner)])
+        XCTAssertTrue(row.canSendGroupMention(in: realm))
+        for role in [GroupMemberRole.member, .admin, .member] {
+            try repository.replaceMembers([GroupMember(id: "me", role: role)], owner: owner, groupJID: group)
+            XCTAssertEqual(row.canSendGroupMention(in: realm), role == .admin)
+            XCTAssertFalse(GroupMessageMentionsCodec.canSubmit(.all, role: .owner, owner: "other@example.test",
+                                                               groupJID: group, type: .group, in: realm))
+        }
+        XCTAssertEqual(row.body, "Hello @all")
+        XCTAssertEqual(row.groupMentionIntent, .all)
+        try realm.write { row.groupMentionIntent = .members(["abc"]) }
+        XCTAssertTrue(row.canSendGroupMention(in: realm))
+    }
+
+    func testMentionEveryoneAndAllShareTheLastRowOnlyForPrivilegedRoles() throws {
+        for role in [GroupMemberRole.owner, .admin, .member] {
+            let group = ComposerMentionSnapshot(owner: "me@example.test", groupJID: "room@example.test",
+                selfMemberID: "me", senderRole: role, members: [
+                    GroupMember(id: "alpha", nickname: "Allan"), GroupMember(id: "ev", nickname: "Eve")
+                ])
+            for query in ["", "al", "ALL", "e", "EvErY", "everyone"] {
+                let rows = group.candidates(for: query)
+                let everyone = rows.filter(\.isMentionAll)
+                XCTAssertEqual(everyone.count, role == .member ? 0 : 1, query)
+                if role != .member {
+                    XCTAssertTrue(rows.last?.isMentionAll == true, query)
+                    XCTAssertEqual(everyone.first, group.allCandidate(for: "all"))
+                }
+            }
+            XCTAssertNil(group.allCandidate(for: "everybody"))
+        }
+    }
+
+    func testMentionEveryoneKeepsMemberLinksAndDeletionRestoresIndividualRecipients() throws {
+        let group = ComposerMentionSnapshot(owner: "me@example.test", groupJID: "room@example.test",
+            selfMemberID: "me", senderRole: .admin, members: [GroupMember(id: "a", nickname: "Anna")])
+        let all = try XCTUnwrap(group.allCandidate(for: "everyone"))
+        let anna = try XCTUnwrap(group.candidate(memberID: "a"))
+        let text = NSMutableAttributedString(string: "@all @everyone ")
+        XCTAssertEqual(ComposerMentionSerializer.payload(from: text).groupMentionIntent, .absent)
+        text.append(NSAttributedString(string: "Anna", attributes: [.composerMention: anna.mentionEntity]))
+        let end = text.length
+        text.append(NSAttributedString(string: " "))
+        text.append(NSAttributedString(string: all.nickname, attributes: [.composerMention: all.mentionEntity]))
+        let payload = ComposerMentionSerializer.payload(from: text)
+        XCTAssertEqual(payload.groupMentionIntent, .all)
+        XCTAssertEqual(GroupMessageMentionsCodec.memberIDs(from: payload.references), ["a"])
+        let item = MessageStorageItem()
+        item.groupMentionIntent = payload.groupMentionIntent
+        item.groupMentionSenderRole = group.senderRole
+        item.references.append(objectsIn: payload.references)
+        let container = try XCTUnwrap(item.createMentionsElement())
+        XCTAssertTrue(container.elements(forName: "user").isEmpty)
+        text.deleteCharacters(in: NSRange(location: end, length: text.length - end))
+        XCTAssertEqual(ComposerMentionSerializer.payload(from: text).groupMentionIntent, .members(["a"]))
+        text.deleteCharacters(in: (text.string as NSString).range(of: "Anna"))
+        XCTAssertEqual(ComposerMentionSerializer.payload(from: text).groupMentionIntent, .absent)
+    }
+
     func testComposerMentionAllCandidateProducesExplicitIntentWithoutMemberReference() {
         let candidate = ComposerMentionCandidate.mentionAll(groupJID: "stage@example.com")
         let attributed = NSMutableAttributedString(string: "Ping ")

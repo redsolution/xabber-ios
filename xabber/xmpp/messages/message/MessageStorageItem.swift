@@ -37,6 +37,20 @@ enum GroupMessageMentionIntent: Equatable, Sendable {
 enum GroupMessageMentionsCodec {
     private static let groupsNamespace = "https://xabber.com/protocol/groups"
 
+    /// A persisted role describes what was selected, not the current permission.
+    /// Consult the same account's live group projection again at each send boundary.
+    static func canSubmit(_ intent: GroupMessageMentionIntent?, role: GroupMemberRole?,
+                          owner: String, groupJID: String, type: ClientSynchronizationManager.ConversationType,
+                          in realm: Realm) -> Bool {
+        guard intent == .all else { return intent != .invalid }
+        guard type == .group, role == .admin || role == .owner,
+              let group = try? GroupRepository(realm: realm).projection(owner: owner, groupJID: groupJID),
+              group.state.isActive, !group.state.isDeleted, group.capabilities.sendMessages,
+              group.state.snapshot.parentJID?.isEmpty != false, let selfID = group.selfMemberID,
+              let current = group.state.members.first(where: { $0.id == selfID })?.role else { return false }
+        return current == .admin || current == .owner
+    }
+
     static func decode(from message: DDXMLElement) -> GroupMessageMentionIntent {
         let namedContainers = directChildren(of: message).filter { $0.name == "mentions" }
         let containers = namedContainers.filter { effectiveNamespace(of: $0) == groupsNamespace }
@@ -3052,6 +3066,11 @@ class MessageStorageItem: Object {
         }
         
         return out
+    }
+
+    func canSendGroupMention(in realm: Realm) -> Bool {
+        GroupMessageMentionsCodec.canSubmit(groupMentionIntent, role: groupMentionSenderRole,
+            owner: owner, groupJID: opponent, type: conversationType, in: realm)
     }
 
     func createMentionsElement() -> DDXMLElement? {

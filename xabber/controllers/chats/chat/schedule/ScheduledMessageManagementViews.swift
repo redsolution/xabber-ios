@@ -162,14 +162,9 @@ extension ScheduledMessageContent {
         }
         // The native serializer intentionally omits the decoration for @all.
         // Plain text alone can never create this token.
-        if mentionIntent == .all,
-           let expression = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_@])@?all(?![\p{L}\p{N}_])"#) {
-            let matches = expression.matches(in: body, range: NSRange(location: 0, length: text.length))
-            if matches.count == 1, let range = matches.first?.range,
-               text.attribute(.composerMention, at: range.location, effectiveRange: nil) == nil {
-                text.addAttribute(.composerMention, value: ComposerMentionCandidate.mentionAll(groupJID: group).mentionEntity,
-                                  range: range)
-            }
+        if mentionIntent == .all, let range = ComposerMentionAllPolicy.explicitRange(in: text) {
+            text.addAttribute(.composerMention, value: ComposerMentionCandidate.mentionAll(groupJID: group).mentionEntity,
+                              range: range)
         }
         return ChatAttachmentCaptionState(attributedText: text,
             groupPrimary: GroupStorageKey.groupPrimary(owner: context.owner, groupJID: group), senderRole: senderRole)
@@ -217,6 +212,10 @@ struct ScheduledMessageEditDraft {
     mutating func applyCaption(_ state: ChatAttachmentCaptionState) {
         body = state.rawText
         caption = state
+    }
+
+    func allowsMentionSubmission(as role: GroupMemberRole?) -> Bool {
+        caption?.mentionsEveryone != true || ComposerMentionAllPolicy.canPresent(senderRole: role)
     }
 
     var canSave: Bool {
@@ -578,6 +577,10 @@ final class ScheduledMessageEditViewController: UIViewController, UITextViewDele
 
     private func save() {
         guard !saving, draft.canSave else { return }
+        guard draft.allowsMentionSubmission(as: mentionSnapshot?.senderRole) else {
+            showStatus(ComposerMentionAllPolicy.permissionError)
+            return
+        }
         saving = true
         view.endEditing(true)
         refreshControls()
