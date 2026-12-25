@@ -139,6 +139,7 @@ final class ChatAttachmentFlowCoordinator: NSObject, ChatAttachmentFlowCoordinat
     ) -> Void
 
     weak var delegate: ChatAttachmentFlowCoordinatorDelegate?
+    var mentionSnapshotProvider: (() -> ComposerMentionSnapshot?)?
 
     private weak var presentingViewController: UIViewController?
     let context: ChatAttachmentFlowContext
@@ -257,6 +258,9 @@ final class ChatAttachmentFlowCoordinator: NSObject, ChatAttachmentFlowCoordinat
         )
         if case .schedule(let canSchedule, _, _, _) = scheduledMode {
             picker.isScheduleAvailable = canSchedule
+        }
+        if !isAddingToSchedule, context.conversationType == .group {
+            picker.mentionSnapshotProvider = mentionSnapshotProvider
         }
         picker.delegate = self
         picker.navigationItem.largeTitleDisplayMode = .never
@@ -471,6 +475,15 @@ extension ChatAttachmentFlowCoordinator: ChatAttachmentPickerViewControllerDeleg
             return
         }
         guard scheduledOperationID == nil else { return }
+        if let scope = captionState.groupPrimary {
+            guard let snapshot = mentionSnapshotProvider?(), snapshot.groupPrimary == scope,
+                  let payload = captionState.payload(for: context),
+                  payload.groupMentionIntent != .all || ComposerMentionAllPolicy.canPresent(senderRole: snapshot.senderRole)
+            else {
+                sheet.applySendBlockedReason(.sendFailed)
+                return
+            }
+        }
         delegate?.chatAttachmentFlowCoordinatorWillSend(self)
         sendCoordinator.send(
             drafts: drafts,

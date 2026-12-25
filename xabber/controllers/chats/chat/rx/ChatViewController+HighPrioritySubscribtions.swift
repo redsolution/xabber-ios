@@ -529,6 +529,8 @@ extension ChatViewController {
                     if previousState != state {
                         self.hasRequestedMentionUsersRefresh = false
                         self.xabberInputView.refreshMentionSuggestions()
+                        (self.chatAttachmentFlowCoordinator as? ChatAttachmentFlowCoordinator)?
+                            .pickerViewController?.refreshMentionSuggestions()
                     }
                     if previousState != nil,
                        previousState?.selfMemberID != state.selfMemberID ||

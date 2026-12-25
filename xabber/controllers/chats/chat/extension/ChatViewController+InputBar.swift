@@ -202,6 +202,11 @@ extension ChatViewController {
                 }
             )
         )
+        coordinator.mentionSnapshotProvider = { [weak self] in
+            guard let self, self.isCurrentScheduleAttachmentContext(context) else { return nil }
+            if self.mentionGroupState?.members.isEmpty == true { self.requestMentionUsersIfNeeded() }
+            return self.mentionSnapshot
+        }
         coordinator.delegate = self
         self.chatAttachmentFlowCoordinator = coordinator
         coordinator.start()

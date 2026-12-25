@@ -96,15 +96,108 @@ enum ChatAttachmentPreviewSendScopePolicy {
     }
 }
 
-struct ChatAttachmentCaptionState: Equatable {
-    var rawText: String = ""
+struct ChatAttachmentCaptionState: Equatable, Codable {
+    // Keep value types only. The picker, the preview and an upload in progress
+    // must not share attributed-string storage, UIKit objects or Realm rows.
+    private struct Token: Equatable, Codable {
+        let range: NSRange
+        let memberID: String
+        let nickname: String
+        let uri: String
+        let node: String?
+        let jid: String?
+        let everyone: Bool
+
+        var entity: ComposerMentionEntity {
+            ComposerMentionEntity(memberId: memberID, nickname: nickname, uri: uri,
+                                  node: node, jid: jid, isMentionAll: everyone)
+        }
+    }
+
+    private let text: String
+    private let tokens: [Token]
+    let groupPrimary: String?
+    private let senderRoleRaw: String?
+    var senderRole: GroupMemberRole? { senderRoleRaw.flatMap(GroupMemberRole.init(rawValue:)) }
+
+    init(rawText: String = "") {
+        text = rawText
+        tokens = []
+        groupPrimary = nil
+        senderRoleRaw = nil
+    }
+
+    init(attributedText: NSAttributedString, groupPrimary: String? = nil, senderRole: GroupMemberRole? = nil) {
+        text = attributedText.string
+        var spans: [Token] = []
+        attributedText.enumerateAttribute(.composerMention, in: NSRange(location: 0, length: attributedText.length)) {
+            value, range, _ in
+            guard let entity = value as? ComposerMentionEntity else { return }
+            spans.append(Token(range: range, memberID: entity.memberId, nickname: entity.nickname,
+                               uri: entity.uri, node: entity.node, jid: entity.jid, everyone: entity.isMentionAll))
+        }
+        tokens = spans
+        self.groupPrimary = spans.isEmpty ? nil : groupPrimary
+        senderRoleRaw = spans.isEmpty ? nil : senderRole?.rawValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        text = try values.decode(String.self, forKey: .text)
+        tokens = try values.decode([Token].self, forKey: .tokens)
+        groupPrimary = try values.decodeIfPresent(String.self, forKey: .groupPrimary)
+        senderRoleRaw = try values.decodeIfPresent(String.self, forKey: .senderRoleRaw)
+        let length = text.utf16.count
+        var end = 0
+        for token in tokens {
+            let range = token.range
+            guard range.location >= end, range.location <= length, range.length > 0,
+                  range.length <= length - range.location, Range(range, in: text) != nil else {
+                throw DecodingError.dataCorruptedError(forKey: .tokens, in: values,
+                                                       debugDescription: "Invalid caption mention range")
+            }
+            end = NSMaxRange(range)
+        }
+    }
+
+    var rawText: String {
+        get { text }
+        set { self = Self(rawText: newValue) }
+    }
+
+    var attributedText: NSAttributedString {
+        let output = NSMutableAttributedString(string: text)
+        for token in tokens {
+            output.addAttribute(.composerMention, value: token.entity, range: token.range)
+        }
+        return output
+    }
+
+    func payload(for context: ChatAttachmentFlowContext) -> ComposerMessagePayload? {
+        guard !tokens.isEmpty else { return ComposerMessagePayload(body: text, references: []) }
+        let group = GroupStorageKey.bareJID(context.jid)
+        guard context.conversationType == .group,
+              groupPrimary == GroupStorageKey.groupPrimary(owner: context.owner, groupJID: group),
+              tokens.allSatisfy({ token in
+                  let uri = "xmpp:\(group)?members"
+                  if token.everyone {
+                      return token.uri == uri && ComposerMentionAllPolicy.canPresent(senderRole: senderRole)
+                  }
+                  return token.uri == "\(uri);id=\(token.memberID)" &&
+                      GroupMessageMentionsCodec.canonicalMentionMemberID(from: token.uri) == token.memberID
+              }) else { return nil }
+        let serialized = ComposerMentionSerializer.payload(from: attributedText)
+        guard serialized.groupMentionIntent != .invalid else { return nil }
+        return ComposerMessagePayload(body: text, references: serialized.references,
+                                      groupMentionIntent: serialized.groupMentionIntent, groupMentionSenderRole: senderRole)
+    }
 
     var isEmpty: Bool {
         rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     mutating func reset() {
-        rawText = ""
+        self = Self()
     }
 }
 
@@ -201,12 +294,25 @@ final class ChatAttachmentCaptionInputView: UIView, UITextViewDelegate {
         textView.placeholderLabel
     }
 
-    var onTextChanged: ((String) -> Void)?
+    private(set) var captionState = ChatAttachmentCaptionState()
+    let mentionSuggestions = ComposerMentionSuggestions()
+    var mentionSnapshotProvider: (() -> ComposerMentionSnapshot?)? {
+        didSet {
+            mentionSuggestions.snapshotProvider = mentionSnapshotProvider
+            refreshMentionSuggestions()
+        }
+    }
+    private weak var panelHost: UIView?
+    private var panelHeight: NSLayoutConstraint?
+    var onStateChanged: ((ChatAttachmentCaptionState) -> Void)?
     var onPreferredHeightChanged: ((CGFloat) -> Void)?
 
     var text: String {
         get { textView.text ?? "" }
-        set { setText(newValue, notify: true) }
+        set {
+            apply(ChatAttachmentCaptionState(rawText: newValue))
+            notifyChange()
+        }
     }
 
     private(set) var preferredHeight: CGFloat = NativeGlassBarStyle.minimumHeight
@@ -231,26 +337,127 @@ final class ChatAttachmentCaptionInputView: UIView, UITextViewDelegate {
     }
 
     func apply(_ state: ChatAttachmentCaptionState) {
-        setText(state.rawText, notify: false)
+        guard captionState != state || text != state.rawText else { return }
+        mentionSuggestions.hide()
+        captionState = state
+        let display = NSMutableAttributedString(attributedString: state.attributedText)
+        let full = NSRange(location: 0, length: display.length)
+        display.addAttributes(baseAttributes, range: full)
+        display.enumerateAttribute(.composerMention, in: full) { value, range, _ in
+            if let entity = value as? ComposerMentionEntity {
+                display.addAttributes(mentionAttributes(entity), range: range)
+            }
+        }
+        textView.attributedText = display
+        textView.typingAttributes = baseAttributes
+        updatePlaceholderVisibility()
+        updateHeight()
+    }
+
+    func installMentionSuggestions(in host: UIView, belowInput: Bool = false) {
+        panelHost = host
+        mentionSuggestions.onNeedsLayout = { [weak self] in self?.layoutMentionSuggestions(belowInput: belowInput) }
+        mentionSuggestions.onSelect = { [weak self] candidate, range in
+            guard let self, self.textView.isFirstResponder,
+                  self.captionState.groupPrimary == nil || self.captionState.groupPrimary == candidate.groupPrimary
+            else { return }
+            let entity = candidate.mentionEntity
+            self.applyMutation(ComposerMentionEditor.insertMention(
+                in: self.textView.attributedText, replacementRange: range, entity: entity,
+                baseAttributes: self.baseAttributes, mentionAttributes: self.mentionAttributes(entity)))
+        }
+    }
+
+    private var baseAttributes: [NSAttributedString.Key: Any] {
+        [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label]
+    }
+
+    private func mentionAttributes(_ entity: ComposerMentionEntity) -> [NSAttributedString.Key: Any] {
+        var attributes = baseAttributes
+        attributes[.composerMention] = entity
+        attributes[.foregroundColor] = tintColor
+        attributes[.backgroundColor] = tintColor.withAlphaComponent(0.12)
+        return attributes
+    }
+
+    private func layoutMentionSuggestions(belowInput: Bool) {
+        let panel = mentionSuggestions.panel
+        if panel.isHidden {
+            panelHeight?.isActive = false
+            panelHeight = nil
+            return
+        }
+        guard !panel.isHidden, let host = panelHost, isDescendant(of: host) else { return }
+        if panel.superview !== host {
+            panel.removeFromSuperview()
+            panel.translatesAutoresizingMaskIntoConstraints = false
+            host.addSubview(panel)
+            let height = panel.heightAnchor.constraint(equalToConstant: 0)
+            height.priority = .defaultHigh
+            panelHeight = height
+            let safeArea = host.safeAreaLayoutGuide
+            NSLayoutConstraint.activate([
+                panel.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 12),
+                panel.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -12),
+                belowInput
+                    ? panel.topAnchor.constraint(equalTo: bottomAnchor, constant: 6)
+                    : panel.topAnchor.constraint(greaterThanOrEqualTo: safeArea.topAnchor, constant: 4),
+                belowInput
+                    ? panel.bottomAnchor.constraint(lessThanOrEqualTo: host.keyboardLayoutGuide.topAnchor, constant: -4)
+                    : panel.bottomAnchor.constraint(equalTo: topAnchor, constant: -6),
+                height
+            ])
+        }
+        panelHeight?.constant = panel.preferredHeight(maxHeight: 260)
+    }
+
+    func refreshMentionSuggestions() {
+        mentionSuggestions.update(in: textView, enabled: textView.isFirstResponder && !isHidden)
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) { refreshMentionSuggestions() }
+    func textViewDidChangeSelection(_ textView: UITextView) { refreshMentionSuggestions() }
+    func textViewDidEndEditing(_ textView: UITextView) { mentionSuggestions.hide() }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { mentionSuggestions.hide() }
+    }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard textView.markedTextRange == nil else { return true }
+        guard let mutation = ComposerMentionEditor.mutationForEditing(
+            attributedText: textView.attributedText, range: range,
+            replacementText: text, baseAttributes: baseAttributes
+        ) else {
+            textView.typingAttributes = baseAttributes
+            return true
+        }
+        applyMutation(mutation)
+        return false
+    }
+
+    private func applyMutation(_ mutation: ComposerTextMutation) {
+        textView.attributedText = mutation.attributedText
+        textView.selectedRange = mutation.selectedRange
+        textView.typingAttributes = baseAttributes
+        textViewDidChange(textView)
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        let snapshot = mentionSnapshotProvider?()
+        captionState = ChatAttachmentCaptionState(
+            attributedText: textView.attributedText,
+            groupPrimary: captionState.groupPrimary ?? snapshot?.groupPrimary,
+            senderRole: snapshot?.senderRole ?? captionState.senderRole)
         updatePlaceholderVisibility()
         updateHeight()
-        onTextChanged?(textView.text ?? "")
+        refreshMentionSuggestions()
+        notifyChange()
     }
 
-    private func setText(_ text: String, notify: Bool) {
-        textView.text = text
-        textView.typingAttributes = [
-            .font: textView.font ?? UIFont.preferredFont(forTextStyle: .body),
-            .foregroundColor: UIColor.label
-        ]
-        updatePlaceholderVisibility()
-        updateHeight()
-        if notify {
-            onTextChanged?(text)
-        }
+    private func notifyChange() {
+        onStateChanged?(captionState)
     }
 
     private func setupView() {
@@ -635,13 +842,13 @@ final class ChatAttachmentPreviewViewController: UIViewController {
         }
 
         captionInputView.apply(captionState)
-        composerBarView.onCaptionChanged = { [weak self] text in
+        captionInputView.onStateChanged = { [weak self] state in
             guard let self else {
                 return
             }
 
-            self.captionState.rawText = text
-            self.onCaptionChanged(self.captionState)
+            self.captionState = state
+            self.onCaptionChanged(state)
         }
 
         rootView.addSubview(closeButton)
@@ -651,6 +858,7 @@ final class ChatAttachmentPreviewViewController: UIViewController {
         rootView.addSubview(bottomControlsView)
         bottomControlsView.addSubview(statusBannerView)
         bottomControlsView.addSubview(composerBarView)
+        captionInputView.installMentionSuggestions(in: rootView)
         let statusHeightConstraint = statusBannerView.heightAnchor.constraint(equalToConstant: 0)
         statusBannerHeightConstraint = statusHeightConstraint
         let composerBarHeightConstraint = composerBarView.heightAnchor.constraint(

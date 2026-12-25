@@ -5,6 +5,168 @@ import XCTest
 
 @MainActor
 final class ChatAttachmentCaptionInputTests: XCTestCase {
+    private let groupContext = ChatAttachmentFlowContext(
+        owner: "owner@example.com", jid: "room@example.com", conversationType: .group, forwardedMessageIds: [])
+
+    private func caption(_ id: String, all: Bool = false, role: GroupMemberRole = .member) -> ChatAttachmentCaptionState {
+        let text = NSMutableAttributedString(string: "👩‍🚀 & < Аня !")
+        let entity = ComposerMentionEntity(
+            memberId: all ? "" : id, nickname: "Аня",
+            uri: "xmpp:room@example.com?members" + (all ? "" : ";id=\(id)"),
+            node: nil, jid: nil, isMentionAll: all)
+        text.addAttribute(.composerMention, value: entity, range: (text.string as NSString).range(of: "Аня"))
+        return ChatAttachmentCaptionState(
+            attributedText: text,
+            groupPrimary: GroupStorageKey.groupPrimary(owner: groupContext.owner, groupJID: groupContext.jid),
+            senderRole: role)
+    }
+
+    func testCaptionDistinguishesNamesakesAndBindsWireReferencesToTheSourceGroup() throws {
+        let original = caption("a")
+        let replacement = caption("b")
+        XCTAssertEqual(original.rawText, replacement.rawText)
+        XCTAssertEqual(original, caption("a"))
+        XCTAssertNotEqual(original, replacement)
+        let payload = try XCTUnwrap(replacement.payload(for: groupContext))
+        XCTAssertEqual(payload.groupMentionIntent, .members(["b"]))
+        let reference = try XCTUnwrap(payload.references.first)
+        let range = try XCTUnwrap(ComposerMentionRangeCodec.rawRange(for: reference.range, in: payload.body))
+        XCTAssertEqual((payload.body as NSString).substring(with: range), "Аня")
+        XCTAssertNil(replacement.payload(for: .init(
+            owner: "other@example.com", jid: groupContext.jid, conversationType: .group, forwardedMessageIds: [])))
+        XCTAssertNil(replacement.payload(for: .init(
+            owner: groupContext.owner, jid: "other@example.com", conversationType: .group, forwardedMessageIds: [])))
+        XCTAssertNil(replacement.payload(for: .init(
+            owner: groupContext.owner, jid: groupContext.jid, conversationType: .regular, forwardedMessageIds: [])))
+    }
+
+    func testRestoredScheduledCaptionRejectsTruncatedTextAndKeepsExplicitAll() throws {
+        let decoder = JSONDecoder()
+        for state in [caption("a"), caption("", all: true, role: .admin), ChatAttachmentCaptionState(rawText: "plain")] {
+            let data = try JSONEncoder().encode(state)
+            let restored = try decoder.decode(ChatAttachmentCaptionState.self, from: data)
+            XCTAssertEqual(restored, state)
+            XCTAssertEqual(restored.payload(for: groupContext)?.groupMentionIntent,
+                           state.payload(for: groupContext)?.groupMentionIntent)
+        }
+        let data = try JSONEncoder().encode(caption("a"))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["text"] = "x"
+        let corrupt = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertThrowsError(try decoder.decode(ChatAttachmentCaptionState.self, from: corrupt))
+    }
+
+    func testOnlyExplicitPrivilegedAllSurvivesCaptionRoundTrip() throws {
+        let field = ChatAttachmentCaptionInputView()
+        field.apply(caption("", all: true, role: .owner))
+        XCTAssertEqual(field.captionState.payload(for: groupContext)?.groupMentionIntent, .all)
+        XCTAssertNil(caption("", all: true).payload(for: groupContext))
+        field.text = "@all"
+        XCTAssertEqual(field.captionState.payload(for: groupContext)?.groupMentionIntent, .absent)
+        var plain = caption("a")
+        plain.rawText = "new text"
+        XCTAssertEqual(plain.payload(for: groupContext)?.groupMentionIntent, .absent)
+    }
+
+    func testCaptionTokensStayIndependentAndDeleteAtomically() throws {
+        let first = ChatAttachmentCaptionInputView()
+        let second = ChatAttachmentCaptionInputView()
+        first.apply(caption("first"))
+        second.apply(caption("second"))
+        let token = try XCTUnwrap(ComposerMentionEditor.mentionRanges(in: first.textView.attributedText).first)
+        XCTAssertFalse(first.textView(first.textView, shouldChangeTextIn: NSRange(location: token.location + 1, length: 1), replacementText: ""))
+        XCTAssertEqual(first.text, "👩‍🚀 & <  !")
+        XCTAssertEqual(first.captionState.payload(for: groupContext)?.groupMentionIntent, .absent)
+        XCTAssertEqual(second.captionState, caption("second"))
+        XCTAssertFalse(first.mentionSuggestions.panel === second.mentionSuggestions.panel)
+    }
+
+    func testFocusedCaptionSelectsFromItsOwnPanelAndHidesOnBlur() throws {
+        let scene = try requireHostedForegroundWindowScene()
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.rootViewController = host
+        let field = ChatAttachmentCaptionInputView()
+        host.view.addSubview(field)
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: host.view.leadingAnchor, constant: 16),
+            field.trailingAnchor.constraint(equalTo: host.view.trailingAnchor, constant: -16),
+            field.centerYAnchor.constraint(equalTo: host.view.centerYAnchor)
+        ])
+        field.installMentionSuggestions(in: host.view)
+        field.mentionSnapshotProvider = {
+            ComposerMentionSnapshot(owner: "owner@example.com", groupJID: "room@example.com",
+                selfMemberID: "self", senderRole: .member,
+                members: [GroupMember(id: "self", role: .member, nickname: "Аня"),
+                          GroupMember(id: "a", role: .member, nickname: "Аня")])
+        }
+        window.makeKeyAndVisible()
+        defer {
+            field.textView.resignFirstResponder()
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        XCTAssertTrue(field.textView.becomeFirstResponder())
+        func query() {
+            field.textView.text = "👋 @Ан"
+            field.textView.selectedRange = NSRange(location: field.textView.text.utf16.count, length: 0)
+            field.textViewDidChange(field.textView)
+            host.view.layoutIfNeeded()
+        }
+        query()
+        let panel = field.mentionSuggestions.panel
+        XCTAssertIdentical(panel.superview, host.view)
+        XCTAssertEqual(panel.items.map(\.memberId), ["a"])
+        XCTAssertGreaterThan(panel.frame.height, 0)
+        XCTAssertLessThan(panel.frame.maxY, field.frame.minY)
+        XCTAssertNotNil(panel.selectHighlightedItem())
+        XCTAssertEqual(field.text, "👋 Аня ")
+        XCTAssertEqual(field.captionState.payload(for: groupContext)?.groupMentionIntent, .members(["a"]))
+        XCTAssertTrue(panel.isHidden)
+        query()
+        field.textView.resignFirstResponder()
+        XCTAssertTrue(panel.isHidden)
+        XCTAssertNil(panel.superview)
+    }
+
+    func testSheetAndPreviewExchangeStructuredCaptionAcrossReopenAndReset() throws {
+        let source = FakeTask13SelectableSourceController(source: .gallery)
+        let sheet = ChatAttachmentPickerViewController(
+            context: groupContext,
+            sourceControllerFactory: FakeTask13SourceControllerFactory(source: source),
+            previewPresentationHandler: { _, _, _, completion in completion?() },
+            previewDismissalHandler: { _, _, completion in completion?() })
+        sheet.mentionSnapshotProvider = {
+            ComposerMentionSnapshot(owner: "owner@example.com", groupJID: "room@example.com",
+                selfMemberID: "self", senderRole: .member,
+                members: [GroupMember(id: "a", role: .member, nickname: "Аня"),
+                          GroupMember(id: "b", role: .member, nickname: "Аня")])
+        }
+        sheet.loadViewIfNeeded()
+        let drafts = ["one", "two"].map { makeTask13AssetDraft(localIdentifier: $0) }
+        source.replaceSelectedDrafts(drafts)
+        let input = sheet.selectionComposerBarView.captionInputView
+        input.textView.attributedText = caption("a").attributedText
+        input.textViewDidChange(input.textView)
+        XCTAssertEqual(sheet.captionState, caption("a"))
+        var preview = try openPreview(from: sheet)
+        XCTAssertEqual(preview.captionInputView.captionState, caption("a"))
+        preview.captionInputView.textView.attributedText = caption("b").attributedText
+        preview.captionInputView.textViewDidChange(preview.captionInputView.textView)
+        preview.removeCurrentDraft()
+        preview.closeButton.sendActions(for: .touchUpInside)
+        sheet.switchSource(to: .file)
+        sheet.switchSource(to: .gallery)
+        XCTAssertEqual(input.captionState, caption("b"))
+        preview = try openPreview(from: sheet)
+        XCTAssertEqual(preview.captionInputView.captionState, caption("b"))
+        preview.removeCurrentDraft()
+        XCTAssertEqual(sheet.captionState, ChatAttachmentCaptionState())
+        XCTAssertTrue(input.captionState.isEmpty)
+    }
+
     func testPreviewShowsCaptionInputAndStartsEmpty() {
         let preview = makePreview(drafts: [makeTask13AssetDraft(localIdentifier: "asset-1")])
 
