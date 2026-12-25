@@ -377,6 +377,130 @@ struct MentionNotificationReconcileResult {
     let linkedMessagePrimaryToMarkRead: String?
 }
 
+/// Detached, display-only XEN content. No stanza, contact JID, file URL,
+/// link target, nested message or unmasked spoiler crosses this boundary.
+struct MentionNotificationPreview: Codable, Equatable {
+    struct Run: Codable, Equatable {
+        let begin: Int
+        let end: Int
+        let mention: Bool
+        let quote: Bool
+        let styles: [String]
+
+        init?(_ ref: ChatAttributedBodyReference, length: Int) {
+            guard let range = ref.intersectedRange(renderedUTF16Length: length) else { return nil }
+            begin = range.location
+            end = NSMaxRange(range)
+            mention = ref.kind == .mention
+            quote = ref.structure["quote"] != nil
+            styles = ["bold", "italic", "underline", "strike"].filter { ref.styles.contains($0) }
+            guard mention || quote || !styles.isEmpty else { return nil }
+        }
+    }
+
+    let owner: String
+    let group: String
+    let author: String?
+    let authorID: String?
+    let avatar: String?
+    let body: String
+    let runs: [Run]
+    let attachments: [LastChatAttachmentPreviewKind]
+    let hasForward: Bool
+    let hasContact: Bool
+    let hasLocation: Bool
+    let hasSticker: Bool
+
+    static func bounded(_ value: String, bytes: Int = 4096) -> String {
+        guard value.utf8.count > bytes else { return value }
+        var result = ""
+        for character in value {
+            let next = String(character)
+            if result.utf8.count + next.utf8.count + 3 > bytes { break }
+            result += next
+        }
+        return result + "…"
+    }
+
+    static func safeAvatar(_ value: String?) -> String? {
+        guard let value, value.utf8.count <= 1024, let url = URL(string: value),
+              url.scheme?.lowercased() == "https", url.host?.isNotEmpty == true,
+              url.user == nil, url.password == nil else { return nil }
+        return value
+    }
+
+    static func safeFallback(_ text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              !text.lowercased().hasPrefix("xmpp:") else { return nil }
+        return bounded(text)
+    }
+
+    static func forwarded(_ message: XMPPMessage, owner: String, group: String) -> Self? {
+        let refs = SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references")
+        let raw = SCEReceivePolicy.children(of: message, named: "body", xmlns: SCEReceivePolicy.client)
+            .first?.stringValue ?? ""
+        // Never truncate the input before interpreting concealment ranges.
+        guard refs.count <= 96, raw.utf8.count <= 65536,
+              !((message.children ?? []).contains { $0.localName == "encrypted" }) else { return nil }
+        let display = chatListDisplayBody(raw, references: refs, includeMentions: true)
+        let text = bounded(display.text)
+        let admitted = admittedMessageContentReferences(in: message)
+        let kinds = Set(admitted.compactMap(getReferenceType))
+        let member = SCEReceivePolicy.children(of: message, named: "x", xmlns: GroupProtocolNamespace.groups)
+        let user = member.count == 1 ? try? GroupProtocolCodec.decodeMessageAuthor(member[0]) : nil
+        return Self(
+            owner: owner, group: group, author: user?.nickname.map { bounded($0, bytes: 256) },
+            authorID: user?.id, avatar: safeAvatar(user?.avatar?.url), body: text,
+            runs: display.runs.prefix(48).compactMap { Run($0, length: text.utf16.count) },
+            attachments: Array(admitted.compactMap { LastChatListSyncPreviewParser.attachmentKind(in: $0) }.prefix(16)),
+            hasForward: kinds.contains("forward"), hasContact: kinds.contains("contact"),
+            hasLocation: kinds.contains("geoloc"), hasSticker: kinds.contains("sticker")
+        )
+    }
+
+    static func unavailable(_ message: MessageStorageItem) -> Bool {
+        let expiry = message.effectiveAutoDeleteExpiresAt
+        return message.isDeleted || message.deleteState != .visible || message.isLocallyHiddenByReport ||
+            message.localReportPlaceholderText != nil || (expiry > 0 && expiry <= Date().timeIntervalSince1970)
+    }
+
+    static func local(_ message: MessageStorageItem) -> Self {
+        let text = bounded(message.previewBody)
+        let refs = message.references.filter { !$0.isLocallyHiddenByReport }
+        let runs = refs.compactMap { ref -> Run? in
+            guard [.markup, .mention, .quote].contains(ref.kind) else { return nil }
+            return Run(.init(storageReference: ref, mentionColor: nil), length: text.utf16.count)
+        }
+        let attachments = refs.compactMap {
+            LastChatAttachmentPreviewFormatter.kind(referenceKindRaw: $0.kind.rawValue,
+                mimeType: $0.mimeType, mediaType: $0.metadata?["media-type"] as? String)
+        }
+        return Self(
+            owner: message.owner, group: message.opponent,
+            author: (message.groupchatMetadata?["nickname"] as? String).map { bounded($0, bytes: 256) },
+            authorID: message.groupchatAuthorId, avatar: safeAvatar(message.groupchatAuthorAvatarURL),
+            body: text, runs: Array(runs.prefix(48)), attachments: Array(attachments.prefix(16)),
+            hasForward: !message.inlineForwards.isEmpty || refs.contains { $0.kind == .forward },
+            hasContact: refs.contains { $0.kind == .contact }, hasLocation: refs.contains { $0.kind == .geoloc },
+            hasSticker: refs.contains { $0.kind == .sticker }
+        )
+    }
+
+    var dictionary: [String: Any]? {
+        guard let data = try? JSONEncoder().encode(self), data.count <= 16384 else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    static func stored(in notification: NotificationStorageItem) -> Self? {
+        guard let data = notification.metadata?["mentionPreview"] as? [String: Any],
+              let encoded = try? JSONSerialization.data(withJSONObject: data), encoded.count <= 16384,
+              let value = try? JSONDecoder().decode(Self.self, from: encoded),
+              value.owner == notification.owner, value.group == notification.sourceChatJid,
+              value.authorID == notification.sourceSenderId else { return nil }
+        return value
+    }
+}
+
 enum MentionNotificationSync {
 
     static func normalizedBodyFingerprint(_ body: String?) -> String? {
@@ -512,7 +636,17 @@ enum MentionNotificationSync {
                 ?? forwarded.element(forName: "delay", xmlns: "urn:xmpp:delay")?
                     .attributeStringValue(forName: "stamp")?.xmppDate
             metadata["sourceMessageDate"] = date?.timeIntervalSince1970
-            metadata["sourceBodyFingerprint"] = normalizedBodyFingerprint(forwarded.body)
+            let timer = forwarded.element(forName: "ephemeral", xmlns: "urn:xmpp:ephemeral:0")?
+                .attributeDoubleValue(forName: "timer") ?? 0
+            if timer > 0, let date, timer.isFinite {
+                metadata["mentionExpiresAt"] = date.timeIntervalSince1970 + timer
+            }
+            if timer == 0 || (metadata["mentionExpiresAt"] as? Double ?? 0) > Date().timeIntervalSince1970,
+               let preview = MentionNotificationPreview.forwarded(forwarded, owner: owner, group: group.bare),
+               let value = preview.dictionary {
+                metadata["mentionPreview"] = value
+                metadata["sourceBodyFingerprint"] = normalizedBodyFingerprint(preview.body)
+            }
         }
         guard sourceID != nil || metadata["sourceMessageId"] != nil else { return nil }
         metadata["sourceArchivedId"] = sourceID
@@ -804,7 +938,12 @@ enum MentionNotificationSync {
         notification.shouldShow = false
         notification.text = nil
         notification.fallbackText = nil
-        notification.sourceBodyFingerprint = nil
+        notification.displayedNick = nil
+        var metadata = notification.metadata ?? [:]
+        for key in ["mentionPreview", "mentionLocalSource", "mentionEditedAt", "sourceBodyFingerprint", "mentionExpiresAt"] {
+            metadata.removeValue(forKey: key)
+        }
+        notification.metadata = metadata
         notification.mentionLinkStatus = status
         notification.linkedAt = notification.linkedAt ?? Date()
     }
@@ -818,24 +957,54 @@ enum MentionNotificationSync {
         guard notification.isMentionNotification else { return noRead }
         if let status = notification.mentionLinkStatus, status == .missing || status == .invalidated {
             if notification.shouldShow || !notification.isRead || notification.text != nil ||
-                notification.fallbackText != nil || notification.sourceBodyFingerprint != nil {
+                notification.fallbackText != nil || notification.sourceBodyFingerprint != nil ||
+                notification.metadata?["mentionPreview"] != nil {
                 hide(notification, as: status)
             }
             return noRead
         }
-        if let group = groupchatJidForLastChatMentionState(from: notification),
-           let id = notification.sourceArchivedId, id.isNotEmpty,
-           MessageDeleteManager.isRetractedGroupMessage(owner: notification.owner, group: group, stanzaID: id, in: realm) {
+        if let expiry = notification.metadata?["mentionExpiresAt"] as? Double,
+           expiry <= Date().timeIntervalSince1970 {
             hide(notification, as: .missing)
             return noRead
+        }
+        if let group = groupchatJidForLastChatMentionState(from: notification) {
+            let key = ArchiveConversationKey(owner: notification.owner, jid: group, conversationType: .group)
+            let retracted = notification.sourceArchivedId.map {
+                !$0.isEmpty && MessageDeleteManager.isRetractedGroupMessage(
+                    owner: notification.owner, group: group, stanzaID: $0, in: realm
+                )
+            } ?? false
+            if retracted || MessageDeleteManager.isHiddenByLocalClear(
+                key, archivedAt: notification.sourceMessageDate ?? notification.date, in: realm
+            ) {
+                hide(notification, as: .missing)
+                return noRead
+            }
         }
         guard let message = matchingMessage(for: notification, in: realm) else {
             if notification.mentionLinkStatus != .pending { notification.mentionLinkStatus = .pending }
             return noRead
         }
-        if message.isDeleted {
+        if MentionNotificationPreview.unavailable(message) {
             hide(notification, as: .missing)
             return noRead
+        }
+
+        // After the original materializes it is the only content authority.
+        // A replay cannot restore a previous revision after eviction or hiding.
+        let fingerprint = normalizedBodyFingerprint(MentionNotificationPreview.bounded(message.previewBody))
+        var metadata = notification.metadata ?? [:]
+        if metadata["mentionLocalSource"] as? String != message.primary ||
+            metadata["mentionEditedAt"] as? Double != message.editDate?.timeIntervalSince1970 ||
+            metadata["sourceBodyFingerprint"] as? String != fingerprint || metadata["mentionPreview"] != nil {
+            metadata.removeValue(forKey: "mentionPreview")
+            metadata["mentionLocalSource"] = message.primary
+            metadata["mentionEditedAt"] = message.editDate?.timeIntervalSince1970
+            metadata["sourceBodyFingerprint"] = fingerprint
+            notification.metadata = metadata
+            notification.text = nil
+            notification.fallbackText = nil
         }
 
         // A later group page can prove position even if the server stripped
@@ -882,10 +1051,6 @@ enum MentionNotificationSync {
         if notification.sourceMessageDate == nil {
             notification.sourceMessageDate = message.date
         }
-        if notification.sourceBodyFingerprint == nil || notification.sourceBodyFingerprint?.isEmpty == true {
-            notification.sourceBodyFingerprint = normalizedBodyFingerprint(message.body)
-        }
-
         notification.associatedJid = notification.sourceChatJid ?? notification.associatedJid
         notification.linkedAt = notification.linkedAt ?? Date()
         notification.mentionLinkStatus = .resolved

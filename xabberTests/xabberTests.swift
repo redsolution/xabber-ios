@@ -14519,7 +14519,8 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(payload?.category, .mention)
         XCTAssertEqual(payload?.jid, groupchatJid)
         XCTAssertEqual(payload?.originalSenderJid, groupchatJid)
-        XCTAssertEqual(payload?.text, "Careful Sea Slug 23:\n@you")
+        XCTAssertEqual(payload?.text, "@you")
+        XCTAssertEqual((payload?.metadata?["mentionPreview"] as? [String: Any])?["author"] as? String, "Careful Sea Slug 23")
         XCTAssertEqual(payload?.metadata?["sourceChatJid"] as? String, groupchatJid)
         XCTAssertEqual(payload?.metadata?["sourceArchivedId"] as? String, "1774446425449434")
         XCTAssertEqual(payload?.metadata?["sourceMessageId"] as? String, "dc27b589374e6db3")
@@ -14580,6 +14581,241 @@ final class NotificationsFeatureTests: XCTestCase {
 
     private var validMentionPointer: String {
         "<mention xmlns='https://xabber.com/protocol/markup'>xmpp:\(groupchatJid)?id=archived-1</mention>"
+    }
+
+    func testMentionPreviewMasksSpoilersInPointerOnlyFallbackBeforeTrimming() throws {
+        try insertGroupchatContext()
+        let wire = try makeMessage(xml: """
+        <message xmlns='jabber:client' from='\(notificationsNode)' to='\(owner)' type='chat' id='pointer'>
+          <notification xmlns='urn:xabber:xen:0' category='mention'>\(validMentionPointer)</notification>
+          <addresses xmlns='http://jabber.org/protocol/address'><address type='ofrom' jid='\(groupchatJid)'/></addresses>
+          <body>  See secret</body>
+          <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='6' end='12'>
+            <spoiler xmlns='https://xabber.com/protocol/markup'/>
+          </reference>
+          <time xmlns='https://xabber.com/protocol/delivery' by='\(owner)' stamp='2026-03-24T11:00:00Z'/>
+        </message>
+        """)
+        let parsed = try XCTUnwrap(XMPPNotificationsManager.parsePayload(from: wire, owner: owner))
+        XCTAssertEqual(parsed.text, "See ██████")
+        XCTAssertEqual(parsed.fallbackText, parsed.text)
+    }
+
+    func testMentionPreviewMasksSpoilerAndKeepsBoundedRunsWithoutCreatingHistory() throws {
+        try insertGroupchatContext()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let content = """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <stanza-id xmlns='urn:xmpp:sid:0' by='\(groupchatJid)' id='archived-1'/>
+            <x xmlns='https://xabber.com/protocol/groups'><user id='author-1'><nickname>Romeo</nickname></user></x>
+            <body>@you secret \(String(repeating: "abc", count: 3000))</body>
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='0' end='4'>
+              <link xmlns='https://xabber.com/protocol/markup'>xmpp:\(groupchatJid)?members;id=me</link>
+            </reference>
+            <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='5' end='11'>
+              <spoiler xmlns='https://xabber.com/protocol/markup'/>
+            </reference>
+          </message>
+        </forwarded>
+        """
+        XCTAssertTrue(manager.read(withMessage: try mentionPointer(validMentionPointer + content)))
+        waitForNotificationPersistence(manager)
+        let realm = try WRealm.safe()
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let preview = try XCTUnwrap(row.metadata?["mentionPreview"] as? [String: Any])
+        XCTAssertEqual(preview["author"] as? String, "Romeo")
+        XCTAssertEqual((preview["runs"] as? [[String: Any]])?.first?["end"] as? Int, 4)
+        let text = try XCTUnwrap(row.text)
+        XCTAssertTrue(text.hasPrefix("@you ██████"))
+        XCTAssertLessThanOrEqual(text.utf8.count, 4096)
+        XCTAssertFalse((row.metadata_ ?? "").contains("secret"))
+        XCTAssertNil(row.fallbackText)
+        XCTAssertTrue(realm.objects(MessageStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewDescribesFileWithoutPersistingItsSourceURL() throws {
+        try insertGroupchatContext()
+        let payload = try mentionPointer(validMentionPointer + """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <body>Photo https://private.test/photo</body>
+            <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='6' end='32'>
+              <file-sharing xmlns='https://xabber.com/protocol/files'>
+                <file><media-type>image/jpeg</media-type></file>
+                <sources><uri>https://private.test/photo</uri></sources>
+              </file-sharing>
+            </reference>
+          </message>
+        </forwarded>
+        """)
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: payload))
+        waitForNotificationPersistence(manager)
+        let realm = try WRealm.safe()
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let preview = try XCTUnwrap(row.metadata?["mentionPreview"] as? [String: Any])
+        XCTAssertEqual(preview["attachments"] as? [String], ["photo"])
+        XCTAssertEqual(row.text?.trimmingCharacters(in: .whitespacesAndNewlines), "Photo")
+        XCTAssertFalse((row.metadata_ ?? "").contains("private.test"))
+        XCTAssertTrue(realm.objects(MessageMediaAttachmentStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewKeepsOnlyForwardDescriptionAndComment() throws {
+        try insertGroupchatContext()
+        let payload = try mentionPointer(validMentionPointer + """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <body>fallback @you</body>
+            <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='8'>
+              <forwarded xmlns='urn:xmpp:forward:0'>
+                <message xmlns='jabber:client' from='private@example.test' to='\(owner)' type='chat' id='nested'>
+                  <body>Concealed source</body>
+                </message>
+              </forwarded>
+            </reference>
+          </message>
+        </forwarded>
+        """)
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: payload))
+        waitForNotificationPersistence(manager)
+        let realm = try WRealm.safe()
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let preview = try XCTUnwrap(MentionNotificationPreview.stored(in: row))
+        XCTAssertEqual(preview.body.trimmingCharacters(in: .whitespacesAndNewlines), "@you")
+        XCTAssertTrue(preview.hasForward)
+        XCTAssertFalse((row.metadata_ ?? "").contains("private@example.test"))
+        XCTAssertFalse((row.metadata_ ?? "").contains("Concealed source"))
+        XCTAssertTrue(realm.objects(MessageStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewClearsWithConversationAndAccountEvenBeforeHistoryLoads() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let wire = try makeArchivedCategoryMentionNotificationMessage()
+        XCTAssertTrue(manager.read(withMessage: wire))
+        waitForNotificationPersistence(manager)
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        XCTAssertNotNil(MentionNotificationPreview.stored(in: row))
+        let boundary = try XCTUnwrap(row.sourceMessageDate)
+        try MessageDeleteManager.hideConversation(owner: owner, jid: groupchatJid, type: .group,
+                                                   through: boundary, in: realm)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.metadata?["mentionPreview"])
+        XCTAssertNil(row.sourceBodyFingerprint)
+        XCTAssertTrue(manager.read(withMessage: wire))
+        waitForNotificationPersistence(manager)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.metadata?["mentionPreview"])
+        let newer = try makeArchivedCategoryMentionNotificationMessage(
+            wrapperId: "newer", wrapperArchivedId: "newer-xen", wrapperDate: "2026-03-26T13:47:05.469615Z",
+            sourceArchivedId: "newer-stanza", sourceMessageId: "newer-id", sourceDate: "2026-03-26T13:47:05.449434Z")
+        XCTAssertTrue(manager.read(withMessage: newer))
+        waitForNotificationPersistence(manager)
+        let visible = realm.objects(NotificationStorageItem.self).filter("owner == %@ AND shouldShow == true", owner)
+        XCTAssertEqual(visible.count, 1)
+        XCTAssertNotNil(visible.first?.metadata?["mentionPreview"])
+        XMPPNotificationsManager.remove(for: owner, commitTransaction: true)
+        XCTAssertTrue(realm.objects(NotificationStorageItem.self).isEmpty)
+    }
+
+    func testMentionPreviewDoesNotResurrectOldTextAfterEditReportAndReplay() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let original = try makeMentionNotificationMessage(wrapperId: "preview")
+        XCTAssertTrue(manager.read(withMessage: original))
+        waitForNotificationPersistence(manager)
+        let item = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        XCTAssertNotNil(item.metadata?["mentionPreview"])
+        let message = try insertMentionMessage()
+        try realm.write {
+            message.editDate = Date()
+            message.body = "Updated @you"
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+        }
+        XCTAssertFalse((item.metadata_ ?? "").lowercased().contains("hello"))
+        XCTAssertEqual(item.sourceBodyFingerprint, "updated @you")
+        try realm.write {
+            message.isLocallyHiddenByReport = true
+            MentionNotificationSync.reconcile(notification: item, in: realm)
+            realm.delete(message)
+        }
+        XCTAssertTrue(manager.read(withMessage: original))
+        waitForNotificationPersistence(manager)
+        XCTAssertFalse(item.shouldShow)
+        XCTAssertNil(item.metadata?["mentionPreview"])
+        XCTAssertNil(item.text)
+        XCTAssertNil(item.fallbackText)
+        XCTAssertNil(item.sourceBodyFingerprint)
+    }
+
+    func testMentionPreviewIsPurgedWhenTheOnlyAttachmentIsHiddenByReport() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: try makeMentionNotificationMessage(wrapperId: "media")))
+        waitForNotificationPersistence(manager)
+        let row = try XCTUnwrap(realm.objects(NotificationStorageItem.self).first)
+        let message = try insertMentionMessage()
+        let reference = MessageReferenceStorageItem()
+        reference.owner = owner
+        reference.primary = "media"
+        reference.messageId = message.primary
+        reference.kind = .media
+        try realm.write {
+            message.body = ""
+            message.references.append(reference)
+        }
+        let report = ModerationReportFactory.mediaReport(
+            message: message, reference: reference, attachment: nil, owner: owner,
+            conversationJid: groupchatJid, conversationType: .group, reason: .other,
+            comment: nil, includeMessageExcerpt: false
+        )
+        ModerationReportLocalStateWriter.record(report: report, state: .pending, hideLocally: true)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.metadata?["mentionPreview"])
+    }
+
+    func testMentionPreviewSuppressesExpiredForwardedCopyWithoutLocalOriginal() throws {
+        try insertGroupchatContext()
+        let wire = try mentionPointer(validMentionPointer + """
+        <forwarded xmlns='urn:xmpp:forward:0'>
+          <message xmlns='jabber:client' type='chat' from='\(groupchatJid)' id='inner'>
+            <time xmlns='https://xabber.com/protocol/delivery' by='\(groupchatJid)' stamp='2001-01-01T10:00:00Z'/>
+            <ephemeral xmlns='urn:xmpp:ephemeral:0' timer='30'/>
+            <body>expired secret</body>
+          </message>
+        </forwarded>
+        """)
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        XCTAssertTrue(manager.read(withMessage: wire))
+        waitForNotificationPersistence(manager)
+        let row = try XCTUnwrap(try WRealm.safe().objects(NotificationStorageItem.self).first)
+        XCTAssertFalse(row.shouldShow)
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.fallbackText)
+        XCTAssertFalse((row.metadata_ ?? "").contains("secret"))
+    }
+
+    func testMentionPreviewRestoresPendingExpirationOnStartup() throws {
+        try insertGroupchatContext()
+        let realm = try WRealm.safe()
+        let row = try insertMentionNotification()
+        try realm.write { row.metadata?["mentionExpiresAt"] = Date().addingTimeInterval(0.3).timeIntervalSince1970 }
+        let manager = XMPPNotificationsManager(withOwner: owner)
+        let expired = expectation(description: "remove expired XEN preview without a local chat message")
+        let token = row.observe { change in
+            if case .change = change, !row.shouldShow { expired.fulfill() }
+        }
+        defer { token.invalidate() }
+        withExtendedLifetime(manager) { wait(for: [expired], timeout: 3) }
+        XCTAssertNil(row.text)
+        XCTAssertNil(row.sourceBodyFingerprint)
     }
 
     func testMentionPointerOnlyUsesGroupStanzaIDAndTrustedServiceLiveAndArchived() throws {
@@ -14904,7 +15140,7 @@ final class NotificationsFeatureTests: XCTestCase {
         XCTAssertEqual(stored.sourceArchivedId, "1774446425449434")
         XCTAssertEqual(stored.sourceMessageId, "dc27b589374e6db3")
         XCTAssertEqual(stored.sourceSenderId, "author-1")
-        XCTAssertEqual(stored.text, "Careful Sea Slug 23:\n@you")
+        XCTAssertEqual(stored.text, "@you")
     }
 
     func testReadMentionNotificationUpdatesLastChatMentionIdFromUnreadNotifications() throws {
@@ -14959,7 +15195,7 @@ final class NotificationsFeatureTests: XCTestCase {
 
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.category, .mention)
-        XCTAssertEqual(rows.first?.message?.string, "Careful Sea Slug 23:\n@you")
+        XCTAssertEqual(rows.first?.message?.string, "@you")
     }
 
     func testMentionOpenRequestUsesOriginalMessageAnchorMetadataInsteadOfOuterNotificationIdentity() throws {

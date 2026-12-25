@@ -923,6 +923,11 @@ class MessageDeleteManager: AbstractXMPPManager {
                 let runtime = rows.filter("unreadCounterBucket_ == %@", MessageStorageItem.UnreadCounterBucket.runtime.rawValue).count
                 rows.setValue(MessageStorageItem.UnreadCounterBucket.none.rawValue, forKey: "unreadCounterBucket_")
                 rows.setValue(true, forKey: "isDeleted")
+                if key.conversationType == .group {
+                    _ = MentionNotificationSync.reconcileMentionNotifications(
+                        for: owner, chats: [key.jid], in: realm
+                    )
+                }
                 if let state = ChatLocalHistoryLinkedIndex.state(owner: owner, jid: key.jid,
                                                                   conversationType: key.conversationType, in: realm) {
                     // Readers fall back to their scoped visible-row query. The

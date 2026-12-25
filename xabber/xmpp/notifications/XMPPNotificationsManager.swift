@@ -224,11 +224,47 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     in: realm
                 )
             }
+            for row in realm.objects(NotificationStorageItem.self).filter(
+                "owner == %@ AND category_ == %@ AND shouldShow == true AND metadata_ CONTAINS %@",
+                owner, Category.mention.rawValue, "mentionExpiresAt"
+            ) {
+                if let expiry = row.metadata?["mentionExpiresAt"] as? Double {
+                    scheduleMentionExpiry(primary: row.primary, expiry: expiry)
+                }
+            }
             messagePrimariesToMarkRead.forEach { primary in
                 AccountManager.shared.find(for: self.owner)?.messages.readMessage(primary, last: false)
             }
         } catch {
             DDLogDebug("XMPPNotificationsManager: \(#function). \(error.localizedDescription)")
+        }
+    }
+
+    // A copied original may expire before the group history is materialized.
+    // Re-read its key instead of retaining a managed object or its contents.
+    private func scheduleMentionExpiry(primary: String, expiry: Double) {
+        let delay = max(0, min(86400, expiry - Date().timeIntervalSince1970))
+        notificationPersistenceQueue.asyncAfter(wallDeadline: .now() + delay) { [weak self] in
+            guard let self, self.isNotificationPersistenceActive() else { return }
+            do {
+                let realm = try WRealm.safe()
+                guard let row = realm.object(ofType: NotificationStorageItem.self, forPrimaryKey: primary),
+                      row.owner == self.owner, row.metadata?["mentionExpiresAt"] as? Double == expiry else { return }
+                if expiry > Date().timeIntervalSince1970 {
+                    self.scheduleMentionExpiry(primary: primary, expiry: expiry)
+                    return
+                }
+                try realm.write {
+                    guard !row.isInvalidated, self.isNotificationPersistenceActive(),
+                          row.owner == self.owner, row.metadata?["mentionExpiresAt"] as? Double == expiry else { return }
+                    MentionNotificationSync.reconcile(notification: row, in: realm)
+                    if let group = row.sourceChatJid {
+                        MentionNotificationSync.refreshLastChatMentionId(owner: self.owner, groupchatJid: group, in: realm)
+                    }
+                }
+            } catch {
+                DDLogDebug("XMPPNotificationsManager: \(#function). \(error.localizedDescription)")
+            }
         }
     }
 
@@ -721,16 +757,31 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             )
             let sourceChat = metadata?["sourceChatJid"] as? String
             let hasTrustedCopy = sourceChat != nil && forwardedMessage != nil
+            let preview = metadata?["mentionPreview"] as? [String: Any]
+            let visibleBody = preview?["body"] as? String
+            // The outer fallback may repeat hidden ranges from the original.
+            // Only pointer-only deliveries can supply a plain fallback.
+            let fallback: String?
+            if !(notification.children ?? []).contains(where: { $0.localName == "forwarded" }),
+               let body = bareMessage.element(forName: "body")?.stringValue, body.utf8.count <= 65536 {
+                let refs = SCEReceivePolicy.children(of: bareMessage, named: "reference",
+                    xmlns: "https://xabber.com/protocol/references")
+                fallback = refs.count <= 96
+                    ? MentionNotificationPreview.safeFallback(chatListDisplayBody(body, references: refs).text)
+                    : nil
+            } else {
+                fallback = nil
+            }
             return ParsedPayload(
                 jid: sourceChat ?? jid,
                 originalSenderJid: sourceChat,
                 category: .mention,
                 notificationType: notificationType,
-                fallbackText: fallbackText,
+                fallbackText: fallback,
                 forwardedMessage: hasTrustedCopy ? forwardedMessage : nil,
-                text: hasTrustedCopy ? forwardedBody ?? fallbackText : fallbackText,
+                text: visibleBody ?? fallback,
                 metadata: metadata,
-                displayNick: hasTrustedCopy ? displayNick : nil,
+                displayNick: nil,
                 shouldShow: notificationType != "system",
                 date: date
             )
@@ -1077,6 +1128,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             let realm = try WRealm.safe()
             var messagePrimariesToMarkRead: Set<String> = []
             var affectedGroupchatJids: Set<String> = []
+            var expirations: [String: Double] = [:]
             var didPersist = false
 
             try realm.write {
@@ -1156,17 +1208,26 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     instance.stanzaId = pending.stanzaId.isNotEmpty ? pending.stanzaId : instance.stanzaId
                     instance.notificationType = pending.notificationType ?? instance.notificationType
                     instance.originalSenderJid = pending.originalSenderJid ?? instance.originalSenderJid
-                    instance.fallbackText = pending.fallbackText ?? instance.fallbackText
                     if pending.category == .mention {
                         // URI-only deliveries must not erase a forwarded copy or
                         // replace the original recipient with a later membership.
-                        if instance.text == nil || pending.metadata?["sourceBodyFingerprint"] != nil {
-                            instance.text = pending.text ?? instance.text
-                        }
+                        var metadata = instance.metadata ?? [:]
                         if let incoming = pending.metadata {
-                            instance.metadata = (instance.metadata ?? [:]).merging(incoming) { current, _ in current }
+                            metadata.merge(incoming) { current, _ in current }
                         }
+                        if metadata["mentionLocalSource"] != nil {
+                            metadata.removeValue(forKey: "mentionPreview")
+                        } else if let snapshot = metadata["mentionPreview"] as? [String: Any] {
+                            let visibleBody = snapshot["body"] as? String
+                            instance.text = visibleBody
+                            instance.fallbackText = nil
+                        } else {
+                            instance.text = instance.text ?? pending.text
+                            instance.fallbackText = instance.fallbackText ?? pending.fallbackText
+                        }
+                        instance.metadata = metadata
                     } else {
+                        instance.fallbackText = pending.fallbackText ?? instance.fallbackText
                         instance.text = pending.text ?? instance.text
                         instance.metadata = pending.metadata ?? instance.metadata
                     }
@@ -1204,6 +1265,9 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                         ) {
                             affectedGroupchatJids.insert(sourceChatJid)
                         }
+                        if let expiry = instance.metadata?["mentionExpiresAt"] as? Double {
+                            expirations[instance.primary] = expiry
+                        }
                     }
                 }
 
@@ -1221,6 +1285,9 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 return .invalidated
             }
 
+            for (primary, expiry) in expirations {
+                scheduleMentionExpiry(primary: primary, expiry: expiry)
+            }
             messagePrimariesToMarkRead.forEach { primary in
                 AccountManager.shared.find(for: self.owner)?.messages.readMessage(primary, last: false)
             }

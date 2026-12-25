@@ -58,7 +58,7 @@ struct LastChatListSyncPreviewProjection: Equatable, Sendable, Codable {
     }
 }
 
-enum LastChatAttachmentPreviewKind: CaseIterable, Equatable, Sendable {
+enum LastChatAttachmentPreviewKind: String, CaseIterable, Equatable, Sendable, Codable {
     case photo
     case video
     case file
@@ -712,7 +712,7 @@ enum LastChatListSyncPreviewParser {
         )
     }
 
-    private static func attachmentKind(
+    static func attachmentKind(
         in reference: DDXMLElement
     ) -> LastChatAttachmentPreviewKind? {
         let payloads = (reference.children ?? []).compactMap { $0 as? DDXMLElement }

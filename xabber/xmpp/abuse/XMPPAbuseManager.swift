@@ -695,5 +695,10 @@ struct ModerationReportLocalStateWriter {
                 }
             }
         }
+
+        if hideLocally, report.reportTargetType == .message || report.reportTargetType == .media,
+           let owner = report.reporterAccountJid, let group = report.roomJid {
+            _ = MentionNotificationSync.reconcileMentionNotifications(for: owner, chats: [group], in: realm)
+        }
     }
 }

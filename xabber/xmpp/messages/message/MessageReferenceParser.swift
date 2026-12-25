@@ -1161,7 +1161,7 @@ func getReferenceType(_ ref: DDXMLElement) -> String? {
 
 /// Resolve list-only decorations using the same admitted wire ranges and prefix
 /// transformations as parseReferences, without materializing a message or attachments.
-func chatListDisplayBody(_ body: String, references: [DDXMLElement]) -> (text: String, runs: [ChatAttributedBodyReference]) {
+func chatListDisplayBody(_ body: String, references: [DDXMLElement], includeMentions: Bool = false) -> (text: String, runs: [ChatAttributedBodyReference]) {
     guard !references.isEmpty else { return (body, []) }
     let escaped = body.xmlEscaping(reverse: false)
     let admissions = admittedMessageReferences(references, in: escaped)
@@ -1190,6 +1190,9 @@ func chatListDisplayBody(_ body: String, references: [DDXMLElement]) -> (text: S
     }
     let runs = admissions.compactMap { item -> ChatAttributedBodyReference? in
         guard item.decorationRange != nil, let range = item.range else { return nil }
+        if includeMentions, item.kind == "mention" {
+            return .mention(begin: offset(range.begin), end: offset(range.end), destination: nil)
+        }
         let quote = item.kind == "quote"
         let styles = item.permittedFields == nil ? ["bold", "italic"].filter {
             referenceChild(item.reference, named: $0, xmlns: markupXMLNS)?.childCount == 0
