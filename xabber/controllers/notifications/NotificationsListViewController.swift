@@ -265,7 +265,7 @@ enum NotificationsMentionOpenRouter {
 
         let candidates = realm.objects(NotificationStorageItem.self)
             .filter(
-                "owner == %@ AND category_ == %@ AND isRead == false AND associatedJid == %@ AND shouldShow == true AND date >= %@",
+                "owner == %@ AND category_ == %@ AND isRead == false AND (associatedJid == %@ OR associatedJid == nil) AND shouldShow == true AND date >= %@",
                 notification.owner,
                 XMPPNotificationsManager.Category.mention.rawValue,
                 sourceChatJid,

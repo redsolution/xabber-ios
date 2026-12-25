@@ -220,6 +220,41 @@ final class MentionReadAndPagingTests: XCTestCase {
         XCTAssertEqual(row.sourceArchivedId, "inner-1")
     }
 
+    func testLegacyRowWithOnlySourceGroupAgreesWithChatListHint() throws {
+        let realm = try WRealm.safe()
+        let legacy = notification(0)
+        legacy.associatedJid = nil
+        let read = notification(2)
+        read.markExplicitlyRead()
+        read.date = legacy.date.addingTimeInterval(-1)
+        let unrelated = notification(1)
+        unrelated.associatedJid = nil
+        unrelated.sourceChatJid = "elsewhere@example.test"
+        let chat = LastChatsStorageItem()
+        chat.primary = LastChatsStorageItem.genPrimary(jid: group, owner: owner, conversationType: .group)
+        chat.owner = owner
+        chat.jid = group
+        chat.conversationType = .group
+        try realm.write {
+            realm.add(chat)
+            realm.add([legacy, unrelated, read])
+            MentionNotificationSync.refreshLastChatMentionId(owner: owner, groupchatJid: group, in: realm)
+        }
+        defer { try? realm.write { realm.delete([legacy, unrelated, read]); realm.delete(chat) } }
+        let store = RealmChatTimelineSessionStore(owner: owner, jid: group, conversationType: .group)
+        let metadata = store.unreadMetadata(limit: 80)
+        XCTAssertEqual(chat.mentionId, legacy.sourceArchivedId)
+        XCTAssertEqual(metadata.totalUnreadMentionCount, 1)
+        XCTAssertEqual(metadata.mentions.first?.notificationPrimary, legacy.primary)
+        try realm.write {
+            let selection = NotificationsMentionOpenRouter.resolveSelection(
+                notificationPrimary: read.primary,
+                badge: .init(owner: owner, groupchatJid: group, pageIndexByNotification: [:]),
+                in: realm)
+            XCTAssertEqual(selection.selectedNotificationPrimary, legacy.primary)
+        }
+    }
+
     func testLastChatHintCannotResurrectHiddenOrSelfAuthoredTargets() throws {
         let realm = try Realm(configuration: .init(inMemoryIdentifier: owner))
         let chat = LastChatsStorageItem()

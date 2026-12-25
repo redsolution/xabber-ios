@@ -2868,7 +2868,7 @@ final class RealmChatTimelineSessionStore: ChatTimelineSessionStore {
     fileprivate static func unreadGroupMentions(owner: String, jid: String, in realm: Realm) -> Results<NotificationStorageItem> {
         realm.objects(NotificationStorageItem.self)
             .filter(
-                "owner == %@ AND category_ == %@ AND isRead == false AND associatedJid == %@ AND shouldShow == true",
+                "owner == %@ AND category_ == %@ AND isRead == false AND (associatedJid == %@ OR associatedJid == nil) AND shouldShow == true",
                 owner, XMPPNotificationsManager.Category.mention.rawValue, jid
             )
             .sorted(by: [SortDescriptor(keyPath: "date", ascending: true),
