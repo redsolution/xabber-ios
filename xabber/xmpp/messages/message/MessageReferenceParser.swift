@@ -1338,7 +1338,11 @@ func parseReferences(_ message: XMPPMessage, primary: String, jid: String, owner
                 metadata["name"] = referenceChild(file, named: "name")?.stringValue ?? ""
                 metadata["height"] = referenceChild(file, named: "height")?.stringValueAsNSInteger() ?? 0
                 metadata["width"] = referenceChild(file, named: "width")?.stringValueAsNSInteger() ?? 0
-                metadata["size"] = isEncrypted ? protectedFileSize(in: file) : (referenceChild(file, named: "size")?.stringValueAsNSInteger() ?? 0)
+                if isEncrypted {
+                    metadata["size"] = protectedFileSize(in: file)
+                } else if let size = childText(file, name: "size").flatMap(Int.init), size >= 0 {
+                    metadata["size"] = size
+                }
                 metadata["desc"] = referenceChild(file, named: "desc")?.stringValue ?? ""
                 metadata["duration"] = referenceChild(file, named: "duration")?.stringValueAsNSInteger() ?? 0
                 if isEncrypted {

@@ -10,9 +10,9 @@ struct MentionForwardBlock {
     let runs: [MentionNotificationPreview.Run]
     let tints: [Int: MentionCardTint]
     let nestedCount: Int
-    let media: [MentionCardMedia]
+    let attachments: [MentionAttachment]
 
-    static func blocks(in message: MessageStorageItem) -> [Self] {
+    static func blocks(in message: MessageStorageItem, fromCopy: Bool = false) -> [Self] {
         guard !MentionNotificationPreview.unavailable(message) else { return [] }
         let limits = ChatForwardSnapshotLimits(maxDepth: 0, maxNodes: 1, maxBytes: 32 * 1024)
         return message.inlineForwards.prefix(16).compactMap { forward in
@@ -40,16 +40,10 @@ struct MentionForwardBlock {
             }
             let refs = forward.references.toArray()
             let safeBody = ChatSpoilers.preview(forward.body, references: refs)
-            let kinds = refs.compactMap { ref in
-                LastChatAttachmentPreviewFormatter.kind(referenceKindRaw: ref.kind.rawValue,
-                    mimeType: ref.mimeType, mediaType: ref.metadata?["media-type"] as? String)
-            }
-            let body = [safeBody, LastChatAttachmentPreviewFormatter.text(for: kinds)]
-                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
             return Self(owner: message.owner,
                 author: MentionNotificationPreview.safeFallback(name)
                     ?? L10n.text("notifications__mention__unknown_author", fallback: "Unknown author"),
-                avatar: avatar, body: body,
+                avatar: avatar, body: safeBody,
                 runs: refs.compactMap { ref in
                     guard [.markup, .mention, .quote].contains(ref.kind) else { return nil }
                     return MentionNotificationPreview.Run(.init(storageReference: ref, mentionColor: nil),
@@ -58,19 +52,19 @@ struct MentionForwardBlock {
                 tints: MentionCardTint.resolve(refs, owner: forward.owner,
                     group: forward.attribution.sourceGroupJID, in: message.realm),
                 nestedCount: forward.subforwards.count,
-                media: MentionCardMedia.items(refs, owner: message.owner, message: forward.primary))
+                attachments: MentionAttachment.items(refs, owner: message.owner, message: forward.primary, fromCopy: fromCopy))
         }
     }
 }
 
 final class MentionForwardStack: UIStackView {
     private var avatars = [AvatarHTTPImageLoad]()
-    private var strips = [MentionMediaStrip]()
+    private var strips = [MentionAttachmentStack]()
 
     func show(_ blocks: [MentionForwardBlock], expanded: Bool, valid: @escaping () -> Bool) {
         avatars.forEach { $0.cancel() }
         avatars.removeAll()
-        strips.forEach { $0.show([], expanded: false) }
+        strips.forEach { $0.reset() }
         strips.removeAll()
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         isHidden = blocks.isEmpty
@@ -114,9 +108,10 @@ final class MentionForwardStack: UIStackView {
                 text.numberOfLines = expanded ? 0 : 4
                 group.addArrangedSubview(text)
             }
-            if !block.media.isEmpty {
-                let strip = MentionMediaStrip()
-                strip.show(block.media, expanded: expanded, valid: valid)
+            if !block.attachments.isEmpty {
+                let strip = MentionAttachmentStack()
+                strip.show(block.attachments, owner: block.owner, message: UUID().uuidString,
+                           expanded: expanded, valid: valid)
                 strips.append(strip)
                 group.addArrangedSubview(strip)
             }

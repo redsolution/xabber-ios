@@ -831,7 +831,9 @@ extension MentionNotificationCard {
                     supplement: preview == nil ? "" : supplement,
                     original: matches.first.map(MentionOriginalRevision.init), hasCopyableBody: hasCopyableBody,
                     maskSearchAddresses: snapshot?.privacyRaw != GroupPrivacy.publicGroup.rawValue,
-                    canLoadOriginal: matches.isEmpty && source?.permitsLookup == true
+                    canLoadOriginal: matches.isEmpty && source?.permitsLookup == true,
+                    caption: preview?.body, hasContact: preview?.hasContact == true,
+                    hasForward: preview?.hasForward == true
                 )
             }
         }

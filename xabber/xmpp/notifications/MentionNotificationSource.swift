@@ -18,7 +18,7 @@ struct MentionNotificationCopy {
     let body: String
     let runs: [MentionNotificationPreview.Run]
     let targets: [(Int, String)]
-    let media: [MentionCardMedia]
+    let attachments: [MentionAttachment]
     let forwards: [MentionForwardBlock]
     let cost: Int
 
@@ -55,8 +55,7 @@ struct MentionNotificationCopy {
         let length = display.text.utf16.count
         self.runs = display.runs.compactMap { MentionNotificationPreview.Run($0, length: length) }
         self.targets = MentionCardTint.memberTargets(refs, owner: owner, groupID: group)
-        self.media = Array(MentionCardMedia.items(refs, owner: owner, message: temporaryID)
-            .filter { !$0.url.isFileURL }.prefix(16))
+        attachments = MentionAttachment.items(refs, owner: owner, message: temporaryID, fromCopy: true)
         // Reuse the chat's admitted forwards and the M26 redaction policy.
         // This scratch container is unmanaged and never added to Realm.
         if preview["hasForward"] as? Bool == true {
@@ -65,7 +64,7 @@ struct MentionNotificationCopy {
             scratch.opponent = group
             scratch.inlineForwards.append(objectsIn: parseInlineMessages(message,
                 parentId: temporaryID, jid: group, owner: owner).prefix(16))
-            self.forwards = MentionForwardBlock.blocks(in: scratch)
+            self.forwards = MentionForwardBlock.blocks(in: scratch, fromCopy: true)
         } else {
             self.forwards = []
         }

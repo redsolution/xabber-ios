@@ -19,7 +19,7 @@ struct MentionNotificationCard: Equatable {
     let participantID: String?
     let avatar: String?
     let title: String
-    let body: String
+    var body: String
     let runs: [MentionNotificationPreview.Run]
     var source: MentionCardSource? = nil
     var isTruncated = false
@@ -29,6 +29,24 @@ struct MentionNotificationCard: Equatable {
     var hasCopyableBody = true
     var maskSearchAddresses = false
     var canLoadOriginal = false
+    var caption: String?
+    var hasContact = false
+    var hasForward = false
+
+    /// Replace only the attachment labels that received their own view.
+    /// Search and clipboard still use the original compact projection.
+    func displayingAttachments(_ available: Bool, forwards: Bool = false) -> Self {
+        guard available, let caption else { return self }
+        var card = self
+        var labels = [String]()
+        if hasForward && !forwards {
+            labels.append(L10n.text("chat_message_forwarded_message", fallback: "Forwarded message"))
+        }
+        if hasContact { labels.append(L10n.text("chat_attachment_source_contact", fallback: "Contact")) }
+        card.supplement = labels.joined(separator: "\n")
+        card.body = [caption, card.supplement].filter { !$0.isEmpty }.joined(separator: "\n")
+        return card
+    }
 
     func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
         NSAttributedString(string: title, attributes: [
@@ -159,7 +177,7 @@ extension NotificationsListViewController {
 
         private var didToggle: ((Bool) -> Void)?
         private var measuredWidth: CGFloat = 0
-        private let mediaStrip = MentionMediaStrip()
+        private let mediaStrip = MentionAttachmentStack()
         private let forwardStack = MentionForwardStack()
         private var details: MentionCardDetails?
         private var observation: NotificationToken?
@@ -221,7 +239,7 @@ extension NotificationsListViewController {
             expiry?.cancel()
             expiry = nil
             details = nil
-            mediaStrip.show([], expanded: false)
+            mediaStrip.reset()
             forwardStack.show([], expanded: false) { false }
         }
 
@@ -305,8 +323,11 @@ extension NotificationsListViewController {
         private func renderBody() {
             guard let card = mentionCard else { return }
             let body = isExpanded ? details?.expandedBody : nil
-            let text = card.displayBody(for: traitCollection, expanded: body,
+            let display = card.displayingAttachments(details?.attachments.isEmpty == false,
+                                                    forwards: details?.forwards.isEmpty == false)
+            let text = display.displayBody(for: traitCollection, expanded: body,
                 showIncomplete: isExpanded && body == nil, tints: details?.tints ?? [:])
+            messageLabel.isHidden = text.length == 0
             messageLabel.attributedText = NotificationSearchMatch.highlighted(
                 text, query: searchQuery, maskAddresses: card.maskSearchAddresses)
             messageLabel.accessibilityLabel = card.maskSearchAddresses ? NotificationsSupport.maskAddresses(text.string) : nil
@@ -321,12 +342,13 @@ extension NotificationsListViewController {
         }
 
         private func updateDetails() {
-            let items = details?.media ?? []
+            let items = details?.attachments ?? []
             let valid: () -> Bool = { [weak self] in
                 guard let self, let source = self.mentionCard?.source else { return false }
                 return self.details?.valid(for: source) == true
             }
-            mediaStrip.show(items, expanded: isExpanded, valid: valid)
+            mediaStrip.show(items, owner: mentionCard?.source?.key.owner ?? "", message: details?.primary ?? "",
+                            expanded: isExpanded, valid: valid)
             forwardStack.show(details?.forwards ?? [], expanded: isExpanded, valid: valid)
             measuredWidth = 0
             updateExpansionVisibility(width: messageLabel.bounds.width)
@@ -446,7 +468,12 @@ extension NotificationsListViewController {
             guard mentionCard != nil, width > 0, width != measuredWidth,
                   let text = messageLabel.attributedText else { return }
             measuredWidth = width
-            if isExpanded || mentionCard?.isTruncated == true {
+            if isExpanded || mentionCard?.isTruncated == true || details?.attachments.contains(where: {
+                switch $0 {
+                case .sticker, .location, .file: return true
+                default: return false
+                }
+            }) == true {
                 if mentionExpansionButton.isHidden { applyExpansion() }
                 return
             }

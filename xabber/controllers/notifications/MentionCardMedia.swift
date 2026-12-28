@@ -292,7 +292,8 @@ struct MentionCardDetails {
     let primary: String
     let editDate: Date?
     let expires: Double
-    let media: [MentionCardMedia]
+    let attachments: [MentionAttachment]
+    var media: [MentionCardMedia] { attachments.compactMap(\.visual) }
     let forwards: [MentionForwardBlock]
 
     let tints: [Int: MentionCardTint]
@@ -305,7 +306,7 @@ struct MentionCardDetails {
         editDate = nil
         expires = min(source.expires ?? .infinity, copy.expires)
         copyID = id
-        media = copy.media
+        attachments = copy.attachments
         forwards = copy.forwards
         tints = MentionCardTint.resolve(copy.targets, owner: source.key.owner, groupID: source.group,
                                         in: realm, fromCopy: true)
@@ -335,7 +336,7 @@ struct MentionCardDetails {
         editDate = message.editDate
         let ttl = message.effectiveAutoDeleteExpiresAt
         expires = min(source.expires ?? .infinity, ttl > 0 ? ttl : .infinity)
-        media = MentionCardMedia.items(in: message)
+        attachments = MentionAttachment.items(message.references.toArray(), owner: message.owner, message: message.primary)
         forwards = MentionForwardBlock.blocks(in: message)
     }
 
