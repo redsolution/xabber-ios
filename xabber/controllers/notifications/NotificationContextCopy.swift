@@ -31,67 +31,92 @@ struct MentionOriginalRevision: Equatable {
 
 /// A menu is bound to the displayed revision, never to a reusable cell or a
 /// mutable index path. No Realm objects, link targets or full originals escape.
-struct NotificationCopyTarget: Equatable {
+struct NotificationContextTarget: Equatable {
     let key: NotificationSelectionKey
-    let compact: String
+    private let compact: String?
     let expires: Double
     private let date: Date
     private let category: XMPPNotificationsManager.Category
     private let source: MentionCardSource?
     private let original: MentionOriginalRevision?
-    private let storedRevision: Int?
+    private let storedRevision: Int
     private let masksAddresses: Bool
 
     init?(_ row: NotificationStorageItem, key: NotificationSelectionKey,
           card: MentionNotificationCard?, body: String?) {
         let metadata = row.metadata
         if let service = metadata?["xenService"] as? String, service != key.service { return nil }
-        guard !row.isMentionNotification || card?.hasCopyableBody == true,
-              let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard row.shouldShow, row.category != .contact, !row.isMentionNotification || card != nil else { return nil }
         self.key = key
         date = row.date
         category = row.category
         source = card?.source
         original = card?.original
-        storedRevision = row.isMentionNotification && original == nil ? Self.storedRevision(row) : nil
+        storedRevision = Self.storedRevision(row)
         let ttl = original?.expires ?? 0
         expires = min(metadata?["mentionExpiresAt"] as? Double ?? .infinity, ttl > 0 ? ttl : .infinity)
         masksAddresses = card?.maskSearchAddresses == true
-        compact = masksAddresses ? NotificationsSupport.maskAddresses(body) : body
+        if (!row.isMentionNotification || card?.hasCopyableBody == true),
+           let body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            compact = masksAddresses ? NotificationsSupport.maskAddresses(body) : body
+        } else {
+            compact = nil
+        }
+    }
+
+    var copyTarget: NotificationCopyTarget? {
+        compact.map { NotificationCopyTarget(context: self, compact: $0) }
     }
 
     private static func storedRevision(_ row: NotificationStorageItem) -> Int {
         var revision = Hasher()
+        revision.combine(row.stanzaId)
+        revision.combine(row.jid)
+        revision.combine(row.associatedJid)
+        revision.combine(row.displayedNick)
+        revision.combine(row.originalSenderJid)
+        revision.combine(row.notificationType)
         revision.combine(row.metadata_)
         revision.combine(row.text)
         revision.combine(row.fallbackText)
         return revision.finalize()
     }
 
-    /// Check once more on the pasteboard thread after background formatting.
+    /// Revalidate the displayed revision both at dispatch and before publishing text.
     func isCurrent(in realm: Realm) -> Bool {
         guard expires > Date().timeIntervalSince1970,
               realm.object(ofType: AccountStorageItem.self, forPrimaryKey: key.owner)?.enabled == true,
-              let row = key.visibleRow(in: realm), row.date == date, row.category == category else { return false }
-        let metadata = row.metadata
-        if let service = metadata?["xenService"] as? String, service != key.service { return false }
+              let row = key.visibleRow(in: realm), row.date == date, row.category == category,
+              Self.storedRevision(row) == storedRevision else { return false }
         guard row.isMentionNotification else {
+            guard let compact else { return true }
             return NotificationsSupport.messageText(for: row)?.utf16.elementsEqual(compact.utf16) == true
         }
+        let metadata = row.metadata
         guard (metadata?["mentionExpiresAt"] as? Double ?? .infinity) > Date().timeIntervalSince1970,
               row.mentionLinkStatus != .invalidated, row.mentionLinkStatus != .missing,
               MentionCardSource(row, in: realm) == source else { return false }
         let group = row.sourceChatJid ?? ""
-        let privacy = realm.object(ofType: GroupSnapshotStorageItem.self,
-            forPrimaryKey: GroupStorageKey.groupPrimary(owner: key.owner, groupJID: group))?.privacyRaw
-        guard masksAddresses == (privacy != GroupPrivacy.publicGroup.rawValue) else { return false }
+        let primary = GroupStorageKey.groupPrimary(owner: key.owner, groupJID: group)
+        let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: primary)
+        guard MentionCardSource.permitsGroup(snapshot, primary: primary, in: realm),
+              masksAddresses == (snapshot?.privacyRaw != GroupPrivacy.publicGroup.rawValue) else { return false }
         guard let original else {
-            return storedRevision == Self.storedRevision(row) && metadata?["mentionLocalSource"] == nil &&
+            return (compact == nil || metadata?["mentionLocalSource"] == nil) &&
                 (source?.matches(in: realm).isEmpty ?? true)
         }
         guard let message = source?.current(in: realm) else { return false }
         return MentionOriginalRevision(message) == original
     }
+}
+
+/// Only rows with sanitized, copyable content get text actions.
+struct NotificationCopyTarget: Equatable {
+    let context: NotificationContextTarget
+    let compact: String
+    var key: NotificationSelectionKey { context.key }
+
+    func isCurrent(in realm: Realm) -> Bool { context.isCurrent(in: realm) }
 }
 
 struct NotificationCopySnapshot {
@@ -113,7 +138,9 @@ struct NotificationCopySnapshot {
             let card = cards[item.primary]
             let body = card?.formattedBody().string ?? NotificationsSupport.messageText(for: item)
             let key = NotificationSelectionKey(item, in: realm)
-            guard let target = NotificationCopyTarget(item, key: key, card: card, body: body) else { return nil }
+            guard let target = NotificationContextTarget(item, key: key, card: card, body: body)?.copyTarget else {
+                return nil
+            }
             // Transient XEN details are display-only. Never substitute a
             // different, clipped string when selection starts on a full page.
             if expandedPrimaries.contains(item.primary), let card, !card.hasLocalOriginal,
@@ -211,12 +238,12 @@ enum NotificationCopyAction: CaseIterable {
 /// Keep watching while UIKit owns the menu or covers the feed with a sheet.
 /// Expiry is time-based and does not necessarily produce a Realm notification.
 @MainActor
-final class NotificationCopyWatch {
-    let target: NotificationCopyTarget
+final class NotificationContextWatch {
+    let target: NotificationContextTarget
     private var token: NotificationToken?
     private var timeout: DispatchWorkItem?
 
-    init(_ target: NotificationCopyTarget, invalidate: @escaping () -> Void) {
+    init(_ target: NotificationContextTarget, invalidate: @escaping () -> Void) {
         self.target = target
         token = try? WRealm.safe().observe { _, realm in
             if !target.isCurrent(in: realm) { invalidate() }
@@ -258,7 +285,7 @@ final class NotificationTextSelectionViewController: UIViewController, UITextVie
     private(set) var snapshot: NotificationCopySnapshot?
     var onCopy: (([NSRange]) -> Void)?
     var onInvalidated: (() -> Void)?
-    private var watch: NotificationCopyWatch?
+    private var watch: NotificationContextWatch?
 
     init(snapshot: NotificationCopySnapshot) {
         self.snapshot = snapshot
@@ -306,7 +333,7 @@ final class NotificationTextSelectionViewController: UIViewController, UITextVie
             onInvalidated?()
             return
         }
-        watch = NotificationCopyWatch(target) { [weak self] in self?.onInvalidated?() }
+        watch = NotificationContextWatch(target.context) { [weak self] in self?.onInvalidated?() }
         textView.becomeFirstResponder()
     }
 

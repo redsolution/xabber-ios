@@ -561,6 +561,7 @@
 		4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */; };
 		0555C42244904A41953EBF58 /* NotificationContextCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67BE0F5096A74F8B8293D8B5 /* NotificationContextCopyTests.swift */; };
 		6CD13C11805C4BE29008B4CE /* MentionNotificationSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6F8B9BFB76C4803A5CF622F /* MentionNotificationSourceTests.swift */; };
+		4F9E23F8062747FD86864DD8 /* NotificationContextActionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C91080DFFF2407FA940206E /* NotificationContextActionTests.swift */; };
 		E218EE096A8F46419C2268DB /* MentionCardSearchHighlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F314BB6634484548979DDD7B /* MentionCardSearchHighlightTests.swift */; };
 		4B7F0897C1E440B29C6E8B8C /* MentionForwardAttributionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A8202AB944A43AF954CBFAD /* MentionForwardAttributionTests.swift */; };
 		866F166C9BCE4D6494B75FB1 /* MentionNotificationMarkupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F70CC976310746608FE40749 /* MentionNotificationMarkupTests.swift */; };
@@ -1153,6 +1154,7 @@
 		FD13CF8CA6ED4A8E80DC2C0C /* GlobalNotificationSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE0E4F8C679A4DF5BC42181B /* GlobalNotificationSearch.swift */; };
 		940198AD833F4CFFA01C812A /* MentionForwardBlock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CBC0685BE724F178ACEEEB6 /* MentionForwardBlock.swift */; };
 		CE181108E2DB42499E45219E /* MentionCardMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = B12E1DB352F04999A190A05E /* MentionCardMedia.swift */; };
+		AC7DDCE6D39949918953438C /* NotificationContextAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F300390E45B458BA3BA6AD4 /* NotificationContextAction.swift */; };
 		E7B5A907046542BCBDFEC920 /* MentionForwardAttribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = F406C8DC4DEE4FFE936ABFAC /* MentionForwardAttribution.swift */; };
 		F44CD8A11492419CB5DF56B4 /* MentionNotificationMarkup.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9EBC46CB914491C9BB82537 /* MentionNotificationMarkup.swift */; };
 		7D42D3EA2A98468B956A8D9F /* MentionNotificationAttachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0556C89426114399AD697EB9 /* MentionNotificationAttachment.swift */; };
@@ -1970,6 +1972,7 @@
 		4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsListAppearanceTests.swift; sourceTree = "<group>"; };
 		67BE0F5096A74F8B8293D8B5 /* NotificationContextCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationContextCopyTests.swift; sourceTree = "<group>"; };
 		D6F8B9BFB76C4803A5CF622F /* MentionNotificationSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationSourceTests.swift; sourceTree = "<group>"; };
+		3C91080DFFF2407FA940206E /* NotificationContextActionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationContextActionTests.swift; sourceTree = "<group>"; };
 		F314BB6634484548979DDD7B /* MentionCardSearchHighlightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionCardSearchHighlightTests.swift; sourceTree = "<group>"; };
 		7A8202AB944A43AF954CBFAD /* MentionForwardAttributionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionForwardAttributionTests.swift; sourceTree = "<group>"; };
 		F70CC976310746608FE40749 /* MentionNotificationMarkupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationMarkupTests.swift; sourceTree = "<group>"; };
@@ -2600,6 +2603,7 @@
 		FE0E4F8C679A4DF5BC42181B /* GlobalNotificationSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalNotificationSearch.swift; sourceTree = "<group>"; };
 		3CBC0685BE724F178ACEEEB6 /* MentionForwardBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionForwardBlock.swift; sourceTree = "<group>"; };
 		B12E1DB352F04999A190A05E /* MentionCardMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionCardMedia.swift; sourceTree = "<group>"; };
+		7F300390E45B458BA3BA6AD4 /* NotificationContextAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationContextAction.swift; sourceTree = "<group>"; };
 		F406C8DC4DEE4FFE936ABFAC /* MentionForwardAttribution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionForwardAttribution.swift; sourceTree = "<group>"; };
 		B9EBC46CB914491C9BB82537 /* MentionNotificationMarkup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationMarkup.swift; sourceTree = "<group>"; };
 		0556C89426114399AD697EB9 /* MentionNotificationAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationAttachment.swift; sourceTree = "<group>"; };
@@ -5086,6 +5090,7 @@
 				4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */,
 				67BE0F5096A74F8B8293D8B5 /* NotificationContextCopyTests.swift */,
 				D6F8B9BFB76C4803A5CF622F /* MentionNotificationSourceTests.swift */,
+				3C91080DFFF2407FA940206E /* NotificationContextActionTests.swift */,
 				F314BB6634484548979DDD7B /* MentionCardSearchHighlightTests.swift */,
 				7A8202AB944A43AF954CBFAD /* MentionForwardAttributionTests.swift */,
 				F70CC976310746608FE40749 /* MentionNotificationMarkupTests.swift */,
@@ -5710,6 +5715,7 @@
 				FE0E4F8C679A4DF5BC42181B /* GlobalNotificationSearch.swift */,
 				3CBC0685BE724F178ACEEEB6 /* MentionForwardBlock.swift */,
 				B12E1DB352F04999A190A05E /* MentionCardMedia.swift */,
+				7F300390E45B458BA3BA6AD4 /* NotificationContextAction.swift */,
 				F406C8DC4DEE4FFE936ABFAC /* MentionForwardAttribution.swift */,
 				B9EBC46CB914491C9BB82537 /* MentionNotificationMarkup.swift */,
 				0556C89426114399AD697EB9 /* MentionNotificationAttachment.swift */,
@@ -6777,6 +6783,7 @@
 				FD13CF8CA6ED4A8E80DC2C0C /* GlobalNotificationSearch.swift in Sources */,
 				940198AD833F4CFFA01C812A /* MentionForwardBlock.swift in Sources */,
 				CE181108E2DB42499E45219E /* MentionCardMedia.swift in Sources */,
+				AC7DDCE6D39949918953438C /* NotificationContextAction.swift in Sources */,
 				E7B5A907046542BCBDFEC920 /* MentionForwardAttribution.swift in Sources */,
 				F44CD8A11492419CB5DF56B4 /* MentionNotificationMarkup.swift in Sources */,
 				7D42D3EA2A98468B956A8D9F /* MentionNotificationAttachment.swift in Sources */,
@@ -7767,6 +7774,7 @@
 				4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */,
 				0555C42244904A41953EBF58 /* NotificationContextCopyTests.swift in Sources */,
 				6CD13C11805C4BE29008B4CE /* MentionNotificationSourceTests.swift in Sources */,
+				4F9E23F8062747FD86864DD8 /* NotificationContextActionTests.swift in Sources */,
 				E218EE096A8F46419C2268DB /* MentionCardSearchHighlightTests.swift in Sources */,
 				4B7F0897C1E440B29C6E8B8C /* MentionForwardAttributionTests.swift in Sources */,
 				866F166C9BCE4D6494B75FB1 /* MentionNotificationMarkupTests.swift in Sources */,

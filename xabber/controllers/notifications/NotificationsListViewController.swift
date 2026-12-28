@@ -943,7 +943,8 @@ class NotificationsListViewController: SimpleBaseViewController {
         var mentionCard: MentionNotificationCard?
         var searchQuery = ""
         var notificationKey: NotificationSelectionKey?
-        var copyTarget: NotificationCopyTarget?
+        var contextTarget: NotificationContextTarget?
+        var copyTarget: NotificationCopyTarget? { contextTarget?.copyTarget }
         
         init(primary: String, category: XMPPNotificationsManager.Category, owner: String, jid: String, title: NSAttributedString, message: NSAttributedString? = nil, key: String? = nil, date: Date, avatarUrl: String? = nil, badgeIcon: String, isRead: Bool, isHeader: Bool) {
             self.primary = primary
@@ -963,7 +964,8 @@ class NotificationsListViewController: SimpleBaseViewController {
     
     var datasource: [Datasource] = [] {
         didSet {
-            if let target = contextCopyTarget, !displaysCopyTarget(target) { dismissCopyMenu() }
+            if let target = activeContextTarget, !displaysContextTarget(target) { dismissNotificationMenu() }
+            if let target = deletionWatch?.target, !displaysContextTarget(target) { dismissDeletionChoices() }
             if let target = textSelection?.snapshot?.target, !displaysCopyTarget(target) {
                 finishTextSelection(success: false)
             }
@@ -979,9 +981,17 @@ class NotificationsListViewController: SimpleBaseViewController {
     private var deletingNotifications = false
     private(set) var notificationCalendar: ChatSearchCalendarViewController?
     lazy var notificationPasteboard = UIPasteboard.general
-    private var contextCopyWatch: NotificationCopyWatch?
-    private var contextCopyID: UUID?
-    var contextCopyTarget: NotificationCopyTarget? { contextCopyWatch?.target }
+    private var contextWatch: NotificationContextWatch?
+    private var contextID: UUID?
+    private weak var contextPreview: UIViewController?
+    var activeContextTarget: NotificationContextTarget? { contextWatch?.target }
+    var contextCopyTarget: NotificationCopyTarget? { activeContextTarget?.copyTarget }
+    private var preparingDeletion = false
+    private var deletionWatch: NotificationContextWatch?
+    private weak var deletionAlert: UIAlertController?
+    private var deletionInProgress: Bool {
+        preparingDeletion || deletingNotifications || deletionAlert?.presentingViewController != nil
+    }
     private weak var textSelection: NotificationTextSelectionViewController?
     private var expandedMentionPrimaries = Set<String>()
     private var searchRoute: NotificationSearchRoute?
@@ -1795,7 +1805,7 @@ class NotificationsListViewController: SimpleBaseViewController {
             child.searchQuery = searchQuery ?? ""
             let key = NotificationSelectionKey(item, service: services[item.owner] ?? nil)
             child.notificationKey = key
-            child.copyTarget = NotificationCopyTarget(item, key: key, card: card, body: child.message?.string)
+            child.contextTarget = NotificationContextTarget(item, key: key, card: card, body: child.message?.string)
             if newDate != currentDate {
                 currentDate = newDate
                 out.append(
@@ -1844,7 +1854,7 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     private func childNeedsReload(old: DatasourceChild, new: DatasourceChild) -> Bool {
         old.primary != new.primary ||
-        old.copyTarget != new.copyTarget ||
+        old.contextTarget != new.contextTarget ||
         old.notificationKey != new.notificationKey ||
         old.category != new.category ||
         old.owner != new.owner ||
@@ -2147,7 +2157,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         super.viewDidDisappear(animated)
         // The next appearance subscribes again with a fresh Realm snapshot.
         datasourceGeneration += 1
-        dismissCopyMenu()
+        dismissNotificationMenu()
         listDidAppear = false
         cancelSearchRoute()
         notificationCalendar?.reset()
@@ -2387,34 +2397,44 @@ extension NotificationsListViewController: UITableViewDataSource {
 extension NotificationsListViewController: UITableViewDelegate {
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
                    point: CGPoint) -> UIContextMenuConfiguration? {
-        guard !isSelectingNotifications, !deletingNotifications,
-              let item = datasource[safe: indexPath.section]?.childs[safe: indexPath.row],
-              !item.isHeader, let target = item.copyTarget, let realm = try? WRealm.safe(),
-              target.isCurrent(in: realm) else { return nil }
+        guard let section = datasource[safe: indexPath.section], section.key == "notifications",
+              let item = section.childs[safe: indexPath.row], !item.isHeader,
+              let target = item.contextTarget, canPerformNotificationAction(on: target) else { return nil }
         let id = UUID()
-        contextCopyID = id
-        contextCopyWatch = NotificationCopyWatch(target) { [weak self] in
-            guard self?.contextCopyID == id else { return }
-            self?.dismissCopyMenu()
+        contextID = id
+        contextWatch = NotificationContextWatch(target) { [weak self] in
+            guard self?.contextID == id else { return }
+            self?.dismissNotificationMenu()
         }
         return UIContextMenuConfiguration(identifier: id as NSUUID, previewProvider: { [weak self] in
-            guard self?.contextCopyID == id else { return nil }
-            return NotificationCopyAction.preview(target)
+            guard let self, self.contextID == id, self.canPerformNotificationAction(on: target) else {
+                return NotificationContextTarget.placeholderPreview()
+            }
+            let preview = target.preview()
+            self.contextPreview = preview
+            return preview
         }) { [weak self] _ in
-            guard self?.contextCopyID == id else { return nil }
-            return UIMenu(children: NotificationCopyAction.allCases.map { action in
-                UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self] _ in
-                    self?.performCopyAction(action, target: target)
-                }
-            })
+            guard self?.contextID == id else { return nil }
+            return self?.notificationMenu(for: target)
         }
+    }
+
+    func notificationMenu(for target: NotificationContextTarget) -> UIMenu? {
+        guard canPerformNotificationAction(on: target) else { return nil }
+        return UIMenu(children: target.actions.map { action in
+            UIAction(title: action.title, image: UIImage(systemName: action.symbol),
+                     attributes: action == .delete ? .destructive : []) { [weak self] _ in
+                self?.performNotificationAction(action, on: target)
+            }
+        })
     }
 
     func tableView(_ tableView: UITableView, willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
                    animator: UIContextMenuInteractionAnimating?) {
-        guard configuration.identifier as? UUID == contextCopyID else { return }
-        contextCopyID = nil
-        contextCopyWatch = nil
+        guard configuration.identifier as? UUID == contextID else { return }
+        contextID = nil
+        contextWatch = nil
+        contextPreview = nil
     }
 
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
@@ -2787,13 +2807,13 @@ extension NotificationsListViewController: NotificationsControllerFilterProtocol
 
 extension NotificationsListViewController {
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        let item = self.datasource[indexPath.section].childs[indexPath.row]
-        guard !isSelectingNotifications, !deletingNotifications, let key = item.notificationKey else { return nil }
+        guard let item = datasource[safe: indexPath.section]?.childs[safe: indexPath.row],
+              !item.isHeader, !isSelectingNotifications, !deletionInProgress,
+              let target = item.contextTarget else { return nil }
         let deleteAction = UIContextualAction(style: .destructive,
             title: L10n.text("common__action__delete", fallback: "Delete")) { [weak self] _, _, handler in
-            guard let self else { handler(false); return }
             handler(false)
-            self.presentDeletionChoices([key])
+            self?.performNotificationAction(.delete, on: target)
         }
 
         let readAction = UIContextualAction(style: .destructive,
@@ -2906,18 +2926,21 @@ extension NotificationsListViewController {
         selectedRowsInOrder.compactMap(\.notificationKey)
     }
 
-    func beginNotificationSelection() {
-        guard !isSelectingNotifications, !deletingNotifications else { return }
+    func beginNotificationSelection(initial: NotificationSelectionKey? = nil) {
+        guard !isSelectingNotifications, !deletionInProgress else { return }
+        if let initial, searchIndexPath(initial) == nil { return }
+        let anchor = visibleNotificationAnchor()
         cancelSearchRoute()
         view.endEditing(true)
         notificationCalendar?.reset()
         notificationCalendar = nil
-        dismissCopyMenu()
+        dismissNotificationMenu()
         isSelectingNotifications = true
         configureNotificationsBottomSearchIfNeeded()
         selectedNotificationKeys.removeAll()
+        if let initial { selectedNotificationKeys.insert(initial) }
         updateSelectionControls()
-        tableView.reloadData()
+        reloadNotifications(preserving: anchor)
     }
 
     @objc func cancelNotificationSelection() {
@@ -2963,29 +2986,55 @@ extension NotificationsListViewController {
         cell.mentionExpansionButton.isUserInteractionEnabled = !isSelectingNotifications
         cell.moreTextButton.isUserInteractionEnabled = !isSelectingNotifications
         cell.loadOriginalButton.isUserInteractionEnabled = !isSelectingNotifications && !deletingNotifications
-        guard !isSelectingNotifications, !deletingNotifications, !item.isHeader, let target = item.copyTarget else {
-            cell.copyActions = []
+        guard !isSelectingNotifications, !deletingNotifications, !item.isHeader, let target = item.contextTarget else {
+            cell.rowActions = []
             return
         }
-        cell.copyActions = NotificationCopyAction.allCases.map { action in
+        cell.rowActions = target.actions.map { action in
             UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
-                guard let self else { return false }
-                self.performCopyAction(action, target: target)
-                return true
+                self?.performNotificationAction(action, on: target) ?? false
             }
         }
     }
 
-    private func displaysCopyTarget(_ target: NotificationCopyTarget) -> Bool {
+    private func displaysContextTarget(_ target: NotificationContextTarget) -> Bool {
         guard let path = searchIndexPath(target.key) else { return false }
         let row = datasource[path.section].childs[path.row]
-        return !row.isHeader && row.copyTarget == target
+        return !row.isHeader && row.contextTarget == target
     }
 
-    private func dismissCopyMenu() {
-        guard contextCopyID != nil else { return }
-        contextCopyID = nil
-        contextCopyWatch = nil
+    private func displaysCopyTarget(_ target: NotificationCopyTarget) -> Bool {
+        displaysContextTarget(target.context)
+    }
+
+    private func canPerformNotificationAction(on target: NotificationContextTarget) -> Bool {
+        guard !isSelectingNotifications, !deletionInProgress, displaysContextTarget(target),
+              let realm = try? WRealm.safe() else { return false }
+        return target.isCurrent(in: realm)
+    }
+
+    /// Menu, swipe and VoiceOver may outlive the cell that created them.
+    @discardableResult
+    private func performNotificationAction(_ action: NotificationContextAction, on target: NotificationContextTarget) -> Bool {
+        guard canPerformNotificationAction(on: target) else { return false }
+        switch action {
+        case .select:
+            beginNotificationSelection(initial: target.key)
+        case .text(let action):
+            guard let text = target.copyTarget else { return false }
+            performCopyAction(action, target: text)
+        case .delete:
+            presentDeletionChoices([target.key], target: target)
+        }
+        return true
+    }
+
+    private func dismissNotificationMenu() {
+        guard contextID != nil else { return }
+        contextID = nil
+        contextWatch = nil
+        (contextPreview?.viewIfLoaded as? UITextView)?.text = nil
+        contextPreview = nil
         tableView.contextMenuInteraction?.dismissMenu()
     }
 
@@ -3085,27 +3134,40 @@ extension NotificationsListViewController {
         presentDeletionChoices(orderedNotificationSelection)
     }
 
-    private func presentDeletionChoices(_ keys: [NotificationSelectionKey]) {
-        guard !keys.isEmpty, !deletingNotifications else { return }
+    private func presentDeletionChoices(_ keys: [NotificationSelectionKey], target: NotificationContextTarget? = nil) {
+        guard !keys.isEmpty, !deletionInProgress else { return }
         let owners = Set(keys.map(\.owner))
         guard keys.allSatisfy({ $0.service != nil }), owners.allSatisfy(MessageDeleteManager.availability) else {
-            showDeletionChoices(keys, canRetract: false)
+            showDeletionChoices(keys, canRetract: false, target: target)
             return
         }
-        let selecting = isSelectingNotifications
+        preparingDeletion = true
         datasourceQueue.async { [weak self] in
             let canRetract = (try? WRealm.safe()).map { realm in
                 keys.allSatisfy { NotificationRetraction($0, in: realm) != nil }
             } ?? false
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.viewIfLoaded?.window != nil, !self.deletingNotifications,
-                      self.presentedViewController == nil, self.isSelectingNotifications == selecting else { return }
-                self.showDeletionChoices(keys, canRetract: canRetract)
+                guard let self else { return }
+                self.preparingDeletion = false
+                guard self.viewIfLoaded?.window != nil, self.presentedViewController == nil else { return }
+                self.showDeletionChoices(keys, canRetract: canRetract, target: target)
             }
         }
     }
 
-    private func showDeletionChoices(_ keys: [NotificationSelectionKey], canRetract: Bool) {
+    private func dismissDeletionChoices() {
+        deletionWatch = nil
+        deletionAlert?.dismiss(animated: false)
+        deletionAlert = nil
+    }
+
+    private func showDeletionChoices(_ keys: [NotificationSelectionKey], canRetract: Bool,
+                                     target: NotificationContextTarget?) {
+        if let target {
+            guard canPerformNotificationAction(on: target) else { return }
+        } else {
+            guard isSelectingNotifications, Set(keys) == selectedNotificationKeys else { return }
+        }
         let title = canRetract
             ? L10n.format("notifications__archive_choice",
                 fallback: "Remove notifications (%@)? Chat messages will stay.", arguments: [String(keys.count)])
@@ -3113,21 +3175,36 @@ extension NotificationsListViewController {
                 fallback: "Remove selected notifications (%@) from this device only? Chat messages will stay.",
                 arguments: [String(keys.count)])
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
+        deletionAlert = alert
+        if let target {
+            deletionWatch = NotificationContextWatch(target) { [weak self, weak alert] in
+                guard let alert, self?.deletionAlert === alert else { return }
+                self?.dismissDeletionChoices()
+            }
+        }
+        alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel) {
+            [weak self] _ in self?.deletionWatch = nil
+        })
         if canRetract {
             alert.addAction(UIAlertAction(title: L10n.text("notifications__archive_all_devices",
                 fallback: "Delete on my devices"), style: .destructive) { [weak self] _ in
-                self?.removeNotifications(keys, fromArchive: true)
+                self?.removeNotifications(keys, fromArchive: true, target: target)
             })
         }
         alert.addAction(UIAlertAction(title: L10n.text("notifications__archive_local",
             fallback: "Delete on this device only"), style: .destructive) { [weak self] _ in
-            self?.removeNotifications(keys, fromArchive: false)
+            self?.removeNotifications(keys, fromArchive: false, target: target)
         })
         self.present(alert, animated: true)
     }
 
-    private func removeNotifications(_ requested: [NotificationSelectionKey], fromArchive: Bool) {
+    private func removeNotifications(_ requested: [NotificationSelectionKey], fromArchive: Bool,
+                                     target: NotificationContextTarget? = nil) {
+        deletionWatch = nil
+        if let target {
+            guard !isSelectingNotifications, displaysContextTarget(target),
+                  let realm = try? WRealm.safe(), target.isCurrent(in: realm) else { return }
+        }
         let visible = Set(datasource.flatMap { $0.childs.compactMap(\.notificationKey) })
         let keys = requested.filter { visible.contains($0) && (!isSelectingNotifications || selectedNotificationKeys.contains($0)) }
         guard !keys.isEmpty, !deletingNotifications else { return }
@@ -3150,6 +3227,7 @@ extension NotificationsListViewController {
         }
         datasourceQueue.async {
             guard let realm = try? WRealm.safe() else { finish(keys); return }
+            if let target, !target.isCurrent(in: realm) { finish([]); return }
             let owners = Set(Self.enabledOwnerJids(in: realm))
             let active = keys.filter { owners.contains($0.owner) }
             if fromArchive {

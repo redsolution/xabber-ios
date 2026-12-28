@@ -182,13 +182,13 @@ extension NotificationsListViewController {
         private var mentionCard: MentionNotificationCard?
         private var searchQuery = ""
         private var isExpanded = false
-        var copyActions: [UIAccessibilityCustomAction] = [] {
+        var rowActions: [UIAccessibilityCustomAction] = [] {
             didSet { updateAccessibleActions() }
         }
         private var expansionAction: UIAccessibilityCustomAction?
 
         private func updateAccessibleActions() {
-            let actions = [expansionAction].compactMap { $0 } + copyActions
+            let actions = [expansionAction].compactMap { $0 } + rowActions
             accessibilityCustomActions = actions.isEmpty ? nil : actions
         }
 
@@ -337,7 +337,7 @@ extension NotificationsListViewController {
             moreTextButton.isHidden = true
             messageLabel.accessibilityLabel = nil
             expansionAction = nil
-            copyActions = []
+            rowActions = []
         }
 
         private func renderBody() {
@@ -405,7 +405,7 @@ extension NotificationsListViewController {
                        mentionCard: MentionNotificationCard? = nil, isExpanded: Bool = false,
                        searchQuery: String = "", didToggle: ((Bool) -> Void)? = nil) {
             stopMentionDetails()
-            copyActions = []
+            rowActions = []
             messageLabel.accessibilityLabel = nil
             titleLabel.accessibilityLabel = mentionCard?.maskSearchAddresses == true
                 ? NotificationsSupport.maskAddresses(title.string) : nil
@@ -588,7 +588,7 @@ extension NotificationsListViewController {
             mentionAvatarLoad?.cancel()
             mentionAvatarLoad = nil
             expansionAction = nil
-            copyActions = []
+            rowActions = []
             titleLabel.accessibilityLabel = nil
             messageLabel.accessibilityLabel = nil
             searchQuery = ""

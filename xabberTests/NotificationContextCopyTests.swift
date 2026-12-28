@@ -304,7 +304,8 @@ final class NotificationContextCopyTests: XCTestCase {
         list.applyMentionOpenDatasourceForTests(list.buildDatasourceSnapshot(
             filter: .mentions, filterAccount: account.jid).datasource)
         XCTAssertEqual(list.datasource.last?.childs.first?.primary, row.primary)
-        XCTAssertNil(list.tableView(list.tableView, contextMenuConfigurationForRowAt: .init(row: 0, section: 1), point: .zero))
+        XCTAssertNotNil(list.tableView(list.tableView, contextMenuConfigurationForRowAt: .init(row: 0, section: 1), point: .zero))
+        XCTAssertNil(list.contextCopyTarget)
     }
 
     private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) {
