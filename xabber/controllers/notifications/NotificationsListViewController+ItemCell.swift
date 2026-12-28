@@ -24,6 +24,7 @@ struct MentionNotificationCard: Equatable {
     var source: MentionCardSource? = nil
     var isTruncated = false
     var supplement = ""
+    var hasLocalOriginal = false
     var maskSearchAddresses = false
 
     func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
@@ -192,18 +193,21 @@ extension NotificationsListViewController {
                 let hadMedia = !self.mediaStrip.isHidden || !self.forwardStack.isHidden
                 let hadSource = self.details != nil
                 self.details = value?.valid(for: source) == true ? value : nil
-                if self.details == nil && (changed || hadSource || value != nil) {
-                    self.messageLabel.attributedText = nil
-                    self.moreTextButton.isHidden = true
-                } else {
-                    self.renderBody()
+                // A local original can disappear before the initial callback
+                // of a newly expanded page. Never restore its cached preview.
+                if self.details == nil && (changed || hadSource || value != nil || self.mentionCard?.hasLocalOriginal == true) {
+                    self.clearUnavailableMention()
+                    self.updateDetails()
+                    resize(true)
+                    return
                 }
+                self.renderBody()
                 self.updateDetails()
                 if let expires = self.details?.expires, expires.isFinite {
                     let expire = DispatchWorkItem { [weak self] in
                         guard let self, self.observationID == id else { return }
                         self.stopMentionDetails()
-                        self.messageLabel.attributedText = nil
+                        self.clearUnavailableMention()
                         resize(true)
                     }
                     self.expiry = expire
@@ -211,6 +215,13 @@ extension NotificationsListViewController {
                 }
                 if changed || self.isExpanded || hadMedia || !self.mediaStrip.isHidden || !self.forwardStack.isHidden { resize(changed) }
             }
+        }
+
+        private func clearUnavailableMention() {
+            messageLabel.attributedText = nil
+            mentionExpansionButton.isHidden = true
+            moreTextButton.isHidden = true
+            accessibilityCustomActions = nil
         }
 
         private func renderBody() {

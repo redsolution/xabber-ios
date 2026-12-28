@@ -820,6 +820,7 @@ extension MentionNotificationCard {
                     title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? [], source: source,
                     isTruncated: preview?.isTruncated ?? ((item.text ?? item.fallbackText)?.utf8.count ?? 0 > 4096),
                     supplement: preview == nil ? "" : supplement,
+                    hasLocalOriginal: !matches.isEmpty,
                     maskSearchAddresses: snapshot?.privacyRaw != GroupPrivacy.publicGroup.rawValue
                 )
             }
@@ -2151,9 +2152,12 @@ class NotificationsListViewController: SimpleBaseViewController {
             // A roster update changes neither XEN nor the message. Re-resolve
             // just the visible rows, including their first-level forwards.
             Observable.merge([
-                Observable.collection(from: realm.objects(GroupMemberStorageItem.self)).skip(1).map { _ in () },
-                Observable.collection(from: realm.objects(GroupSnapshotStorageItem.self)).skip(1).map { _ in () },
-                Observable.collection(from: realm.objects(GroupSelfMembershipStorageItem.self)).skip(1).map { _ in () }
+                Observable.collection(from: realm.objects(GroupMemberStorageItem.self),
+                    keyPaths: ["memberID", "jid", "groupJID", "owner"]).skip(1).map { _ in () },
+                Observable.collection(from: realm.objects(GroupSnapshotStorageItem.self),
+                    keyPaths: ["privacyRaw"]).skip(1).map { _ in () },
+                Observable.collection(from: realm.objects(GroupSelfMembershipStorageItem.self),
+                    keyPaths: ["memberID"]).skip(1).map { _ in () }
             ])
             .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
             .subscribe(onNext: { [weak self] in

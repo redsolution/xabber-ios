@@ -48,6 +48,75 @@ final class MentionNotificationExpansionTests: XCTestCase {
         XCTAssertEqual(full.runs.last?.styles, ["bold"])
     }
 
+    func testVisibleCardCanReachLastPageAndCollapseWithoutExposingSpoilersOrReading() throws {
+        let saved = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = saved }
+        let realm = try WRealm.safe()
+        let row = NotificationStorageItem()
+        row.primary = "notification"
+        row.owner = "viewer@example.test"
+        row.jid = "room@example.test"
+        row.sourceChatJid = row.jid
+        row.sourceArchivedId = "stanza"
+        row.shouldShow = true
+        row.category = .mention
+        row.isRead = false
+        let message = MessageStorageItem()
+        message.primary = "message"
+        message.owner = row.owner
+        message.opponent = row.jid
+        message.conversationType = .group
+        message.archivedId = "stanza"
+        message.body = "secret " + String(repeating: "слово ", count: 1600) + "конец"
+        let ref = MessageReferenceStorageItem()
+        ref.kind = .markup
+        ref.begin = 0
+        ref.end = 6
+        ref.metadata = ["structure": ["spoiler": "1"]]
+        message.references.append(ref)
+        try realm.write { realm.add(row); realm.add(message) }
+        let card = try XCTUnwrap(MentionNotificationCard.resolve([row], in: realm, rosterMap: [:])[row.primary])
+        let cell = NotificationsListViewController.NotificationItemCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 360, height: 300)
+        cell.configure(jid: row.jid, owner: row.owner, avatarUrl: nil, icon: "at",
+            title: card.formattedTitle(), message: card.formattedBody(), date: row.date,
+            isRead: false, mentionCard: card, searchQuery: "слово")
+        cell.layoutIfNeeded()
+        let page = expectation(description: "Initial portion")
+        let hidden = expectation(description: "Source no longer available")
+        let tail = expectation(description: "Final portion")
+        var waitingForRemoval = false
+        cell.observeMentionDetails { [weak cell] changed in
+            guard let cell else { return }
+            if changed && cell.messageLabel.text == nil { hidden.fulfill() }
+            if !waitingForRemoval && !cell.moreTextButton.isHidden { page.fulfill() }
+            if cell.messageLabel.text?.hasSuffix("конец") == true { tail.fulfill() }
+        }
+        defer { cell.prepareForReuse() }
+        XCTAssertEqual(cell.messageLabel.numberOfLines, 4)
+        cell.mentionExpansionButton.sendActions(for: .touchUpInside)
+        wait(for: [page], timeout: 4)
+        XCTAssertEqual(cell.messageLabel.numberOfLines, 0)
+        XCTAssertFalse(cell.messageLabel.text?.contains("secret") ?? true)
+        cell.moreTextButton.sendActions(for: .touchUpInside)
+        wait(for: [tail], timeout: 4)
+        XCTAssertTrue(cell.moreTextButton.isHidden)
+        XCTAssertFalse(cell.messageLabel.accessibilityLabel?.contains("secret") ?? false)
+        XCTAssertNotNil(cell.messageLabel.attributedText?.attribute(.backgroundColor, at: 7, effectiveRange: nil))
+        cell.mentionExpansionButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(cell.messageLabel.numberOfLines, 4)
+        waitingForRemoval = true
+        XCTAssertEqual(cell.messageLabel.text, card.body)
+        cell.mentionExpansionButton.sendActions(for: .touchUpInside)
+        try realm.write { message.isDeleted = true }
+        wait(for: [hidden], timeout: 4)
+        XCTAssertTrue(cell.mentionExpansionButton.isHidden)
+        cell.mentionExpansionButton.sendActions(for: .touchUpInside)
+        XCTAssertNil(cell.messageLabel.text)
+        XCTAssertFalse(row.isRead)
+    }
+
     func testExpandedObservationFollowsHistoryEditAndDeletionWithoutReading() throws {
         let saved = Realm.Configuration.defaultConfiguration
         Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
