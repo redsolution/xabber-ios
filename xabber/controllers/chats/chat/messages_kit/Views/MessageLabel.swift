@@ -114,6 +114,8 @@ open class MessageLabel: UILabel {
     // Retain at most one empty card per label, regardless of the previous block count.
     private var reusableCard: ChatCodeBlockView?
     private var codeParts: [(view: UIView, label: MessageLabel)] = []
+    /// Passive previews draw code in the text flow, without copy controls.
+    var usesInteractiveCodeBlocks = true
     private var hasCodeBlocks = false
     private var codeWidth: CGFloat?
     private var segmentReveal: ((NSRange) -> Bool)?
@@ -512,7 +514,7 @@ open class MessageLabel: UILabel {
 
         if shouldParse {
             clearCodeParts()
-            hasCodeBlocks = newText.map { !ChatCodeLayout.blocks(in: $0).isEmpty } ?? false
+            hasCodeBlocks = usesInteractiveCodeBlocks && (newText.map { !ChatCodeLayout.blocks(in: $0).isEmpty } ?? false)
             if hasCodeBlocks { setNeedsLayout() }
             rangesForDetectors.removeAll()
             configureSpoilers(newText)

@@ -4,7 +4,7 @@ import UIKit
 import XMPPFramework
 
 /// Transient display data. Only the compact MentionNotificationPreview is
-/// serialized. No managed Realm objects, XML or link destinations escape here.
+/// serialized. Managed objects and raw XML stay on the parsing queue.
 struct MentionNotificationCopy {
     let owner: String
     let service: String
@@ -18,6 +18,7 @@ struct MentionNotificationCopy {
     let body: String
     let runs: [MentionNotificationPreview.Run]
     let targets: [(Int, String)]
+    let markup: MentionMarkup
     let attachments: [MentionAttachment]
     let forwards: [MentionForwardBlock]
     let cost: Int
@@ -55,6 +56,7 @@ struct MentionNotificationCopy {
         let length = display.text.utf16.count
         self.runs = display.runs.compactMap { MentionNotificationPreview.Run($0, length: length) }
         self.targets = MentionCardTint.memberTargets(refs, owner: owner, groupID: group)
+        markup = MentionMarkup(body: display.text, references: refs, owner: owner)
         attachments = MentionAttachment.items(refs, owner: owner, message: temporaryID, fromCopy: true)
         // Reuse the chat's admitted forwards and the M26 redaction policy.
         // This scratch container is unmanaged and never added to Realm.

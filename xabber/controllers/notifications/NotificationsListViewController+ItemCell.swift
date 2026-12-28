@@ -56,7 +56,7 @@ struct MentionNotificationCard: Equatable {
     }
 
     func formattedBody(for traits: UITraitCollection? = nil, expanded: MentionExpandedBody? = nil,
-                       showIncomplete: Bool = false) -> NSAttributedString {
+                       showIncomplete: Bool = false, markup: MentionMarkup? = nil) -> NSAttributedString {
         var rendered = body
         if let expanded {
             rendered = [expanded.text, supplement].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -65,12 +65,17 @@ struct MentionNotificationCard: Equatable {
         }
         return ChatAttributedBodyFormatter.format(
             body: rendered,
-            references: (expanded?.runs ?? runs).map { run in
-                run.mention
-                    ? .mention(begin: run.begin, end: run.end, destination: nil, color: .label)
-                    : .markup(begin: run.begin, end: run.end, styles: run.styles,
+            references: (expanded?.runs ?? runs).compactMap { run -> ChatAttributedBodyReference? in
+                let source = rendered as NSString
+                let end = min(run.end, textLength(expanded))
+                guard run.begin >= 0, run.begin < end, end <= source.length else { return nil }
+                let range = NSRange(location: run.begin, length: end - run.begin)
+                guard source.rangeOfComposedCharacterSequences(for: range) == range else { return nil }
+                return run.mention
+                    ? .mention(begin: run.begin, end: end, destination: nil, color: .label)
+                    : .markup(begin: run.begin, end: end, styles: run.styles,
                               structure: run.quote ? ["quote": "1"] : [:])
-            },
+            } + (markup?.references(through: textLength(expanded)) ?? []),
             attributes: [
                 .font: UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits),
                 .foregroundColor: UIColor.secondaryLabel
@@ -80,10 +85,17 @@ struct MentionNotificationCard: Equatable {
         )
     }
 
+    func textLength(_ expanded: MentionExpandedBody?) -> Int {
+        if let expanded { return expanded.text.utf16.count }
+        let text = caption ?? body
+        return text.utf16.count - (isTruncated && text.hasSuffix("…") ? 1 : 0)
+    }
+
     @MainActor
     func displayBody(for traits: UITraitCollection, expanded: MentionExpandedBody? = nil,
-                     showIncomplete: Bool = false, tints: [Int: MentionCardTint] = [:]) -> NSAttributedString {
-        let base = formattedBody(for: traits, expanded: expanded, showIncomplete: showIncomplete)
+                     showIncomplete: Bool = false, tints: [Int: MentionCardTint] = [:],
+                     markup: MentionMarkup? = nil) -> NSAttributedString {
+        let base = formattedBody(for: traits, expanded: expanded, showIncomplete: showIncomplete, markup: markup)
         guard !tints.isEmpty else { return base }
         let text = NSMutableAttributedString(attributedString: base)
         for run in (expanded?.runs ?? runs) where run.mention {
@@ -154,7 +166,9 @@ extension NotificationsListViewController {
         }()
 
         let messageLabel: UILabel = {
-            let label = UILabel()
+            let label = MessageLabel(frame: .zero)
+            label.usesInteractiveCodeBlocks = false
+            label.isUserInteractionEnabled = false
             label.font = UIFont.systemFont(ofSize: 14, weight: .regular)
             label.textColor = .secondaryLabel
             label.numberOfLines = 0
@@ -178,6 +192,7 @@ extension NotificationsListViewController {
         private var didToggle: ((Bool) -> Void)?
         private var measuredWidth: CGFloat = 0
         private let mediaStrip = MentionAttachmentStack()
+        private let links = MentionLinkStack()
         private let forwardStack = MentionForwardStack()
         private var details: MentionCardDetails?
         private var observation: NotificationToken?
@@ -240,6 +255,7 @@ extension NotificationsListViewController {
             expiry = nil
             details = nil
             mediaStrip.reset()
+            links.reset()
             forwardStack.show([], expanded: false) { false }
         }
 
@@ -276,7 +292,8 @@ extension NotificationsListViewController {
             observation = MentionCardDetails.observe(source, expandedLimit: limit) { [weak self] value, changed in
                 guard let self, self.observationID == id else { return }
                 self.expiry?.cancel()
-                let hadMedia = !self.mediaStrip.isHidden || !self.forwardStack.isHidden
+                let hadMedia = !self.mediaStrip.isHidden || !self.forwardStack.isHidden ||
+                    self.details?.markup.isEmpty == false
                 let hadSource = self.details != nil
                 self.details = value?.valid(for: source) == true ? value : nil
                 // A local original can disappear before the initial callback
@@ -306,7 +323,7 @@ extension NotificationsListViewController {
                     DispatchQueue.main.asyncAfter(deadline: .now() + max(0, expires - Date().timeIntervalSince1970), execute: expire)
                 }
                 if changed || self.isExpanded || hadMedia || !self.mediaStrip.isHidden || !self.forwardStack.isHidden ||
-                    loadVisibilityChanged { resize(changed) }
+                    self.details?.markup.isEmpty == false || loadVisibilityChanged { resize(changed) }
             }
         }
 
@@ -326,7 +343,7 @@ extension NotificationsListViewController {
             let display = card.displayingAttachments(details?.attachments.isEmpty == false,
                                                     forwards: details?.forwards.isEmpty == false)
             let text = display.displayBody(for: traitCollection, expanded: body,
-                showIncomplete: isExpanded && body == nil, tints: details?.tints ?? [:])
+                showIncomplete: isExpanded && body == nil, tints: details?.tints ?? [:], markup: details?.markup)
             messageLabel.isHidden = text.length == 0
             messageLabel.attributedText = NotificationSearchMatch.highlighted(
                 text, query: searchQuery, maskAddresses: card.maskSearchAddresses)
@@ -349,6 +366,12 @@ extension NotificationsListViewController {
             }
             mediaStrip.show(items, owner: mentionCard?.source?.key.owner ?? "", message: details?.primary ?? "",
                             expanded: isExpanded, valid: valid)
+            let length = mentionCard?.textLength(isExpanded ? details?.expandedBody : nil) ?? 0
+            let previews = details?.markup.cards(through: length) ?? []
+            let resized: () -> Void = { [weak self] in self?.resize?(false) }
+            links.show(previews, owner: mentionCard?.source?.key.owner ?? "", expanded: isExpanded,
+                       maskAddresses: mentionCard?.maskSearchAddresses == true, valid: valid, resize: resized)
+            forwardStack.resize = resized
             forwardStack.show(details?.forwards ?? [], expanded: isExpanded, valid: valid)
             measuredWidth = 0
             updateExpansionVisibility(width: messageLabel.bounds.width)
@@ -468,7 +491,9 @@ extension NotificationsListViewController {
             guard mentionCard != nil, width > 0, width != measuredWidth,
                   let text = messageLabel.attributedText else { return }
             measuredWidth = width
-            if isExpanded || mentionCard?.isTruncated == true || details?.attachments.contains(where: {
+            if isExpanded || mentionCard?.isTruncated == true ||
+                (details?.markup.cards(through: mentionCard?.textLength(nil) ?? 0).count ?? 0) > 1 ||
+                details?.attachments.contains(where: {
                 switch $0 {
                 case .sticker, .location, .file: return true
                 default: return false
@@ -648,6 +673,8 @@ extension NotificationsListViewController {
             loadHeight.isActive = true
             mediaStrip.isHidden = true
             textStack.addArrangedSubview(mediaStrip)
+            links.isHidden = true
+            textStack.addArrangedSubview(links)
             forwardStack.isHidden = true
             textStack.addArrangedSubview(forwardStack)
             for label in [titleLabel, messageLabel, dateLabel] {

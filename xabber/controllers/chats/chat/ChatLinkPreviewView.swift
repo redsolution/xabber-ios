@@ -67,6 +67,7 @@ final class ChatLinkPreviewView: UIView {
     private var requestID: UUID?
     private var finished = false
     private let resolveImage: (URL, String) async throws -> URL
+    var acceptsDelivery: (() -> Bool)?
     var onImageFailure: (() -> Void)?
     var openLink: (() -> Bool)?
 
@@ -107,6 +108,12 @@ final class ChatLinkPreviewView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func accessibilityActivate() -> Bool { openLink?() ?? false }
+
+    func transformPreviewText(_ transform: (String) -> String) {
+        title.text = transform(card.title)
+        detail.text = transform(card.description)
+        accessibilityLabel = accessibilityLabel.map(transform)
+    }
 
     func apply(_ layout: ChatLinkPreviewLayout) {
         title.font = layout.titleFont
@@ -153,6 +160,7 @@ final class ChatLinkPreviewView: UIView {
                 return
             }
             guard let self, self.requestID == id else { return }
+            guard self.acceptsDelivery?() != false else { self.cancel(); return }
             guard let redirects = PrivacyProxyMediaRouter.redirectHandler(
                 for: image, resolvedURL: resolved, owner: owner, force: true
             ) else {
@@ -165,6 +173,11 @@ final class ChatLinkPreviewView: UIView {
                 .cacheMemoryOnly, .onlyLoadFirstFrame
             ]) { [weak self] result in
                 guard let self, self.requestID == id else { return }
+                guard self.acceptsDelivery?() != false else {
+                    self.cover.image = nil
+                    self.cancel()
+                    return
+                }
                 switch result {
                 case .success:
                     self.requestID = nil

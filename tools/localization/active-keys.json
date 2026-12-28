@@ -25557,7 +25557,7 @@
           "argumentCount": 0,
           "fallback": "Forwarded message",
           "formatSignature": [],
-          "line": 120,
+          "line": 138,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/MentionForwardBlock.swift",
           "surfaces": [
@@ -26214,7 +26214,7 @@
               "width": null
             }
           ],
-          "line": 121,
+          "line": 139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/MentionForwardBlock.swift",
           "surfaces": [
@@ -65975,7 +65975,7 @@
           "argumentCount": 0,
           "fallback": "Show less",
           "formatSignature": [],
-          "line": 457,
+          "line": 480,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController+ItemCell.swift",
           "surfaces": [
@@ -66011,7 +66011,7 @@
           "argumentCount": 0,
           "fallback": "Show more",
           "formatSignature": [],
-          "line": 458,
+          "line": 481,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController+ItemCell.swift",
           "surfaces": [
@@ -66025,7 +66025,7 @@
           "argumentCount": 0,
           "fallback": "Show more",
           "formatSignature": [],
-          "line": 627,
+          "line": 652,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController+ItemCell.swift",
           "surfaces": [
@@ -66097,7 +66097,7 @@
           "argumentCount": 0,
           "fallback": "Load message",
           "formatSignature": [],
-          "line": 198,
+          "line": 213,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController+ItemCell.swift",
           "surfaces": [
@@ -66133,7 +66133,7 @@
           "argumentCount": 0,
           "fallback": "Retry loading message",
           "formatSignature": [],
-          "line": 214,
+          "line": 229,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController+ItemCell.swift",
           "surfaces": [
@@ -66321,7 +66321,7 @@
           "argumentCount": 0,
           "fallback": "Unknown author",
           "formatSignature": [],
-          "line": 45,
+          "line": 46,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/MentionForwardBlock.swift",
           "surfaces": [

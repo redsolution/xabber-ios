@@ -10,6 +10,7 @@ struct MentionForwardBlock {
     let runs: [MentionNotificationPreview.Run]
     let tints: [Int: MentionCardTint]
     let nestedCount: Int
+    let markup: MentionMarkup
     let attachments: [MentionAttachment]
 
     static func blocks(in message: MessageStorageItem, fromCopy: Bool = false) -> [Self] {
@@ -52,6 +53,7 @@ struct MentionForwardBlock {
                 tints: MentionCardTint.resolve(refs, owner: forward.owner,
                     group: forward.attribution.sourceGroupJID, in: message.realm),
                 nestedCount: forward.subforwards.count,
+                markup: MentionMarkup(body: safeBody, references: refs, owner: message.owner),
                 attachments: MentionAttachment.items(refs, owner: message.owner, message: forward.primary, fromCopy: fromCopy))
         }
     }
@@ -60,12 +62,16 @@ struct MentionForwardBlock {
 final class MentionForwardStack: UIStackView {
     private var avatars = [AvatarHTTPImageLoad]()
     private var strips = [MentionAttachmentStack]()
+    private var links = [MentionLinkStack]()
+    var resize: (() -> Void)?
 
     func show(_ blocks: [MentionForwardBlock], expanded: Bool, valid: @escaping () -> Bool) {
         avatars.forEach { $0.cancel() }
         avatars.removeAll()
         strips.forEach { $0.reset() }
         strips.removeAll()
+        links.forEach { $0.reset() }
+        links.removeAll()
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         isHidden = blocks.isEmpty
         axis = .vertical
@@ -102,9 +108,13 @@ final class MentionForwardStack: UIStackView {
             header.alignment = .center
             group.addArrangedSubview(header)
             if !block.body.isEmpty {
-                let text = label(block.body, style: .subheadline, color: .secondaryLabel)
+                let text = MessageLabel(frame: .zero)
+                text.usesInteractiveCodeBlocks = false
+                text.isUserInteractionEnabled = false
+                text.adjustsFontForContentSizeCategory = true
                 text.attributedText = MentionNotificationCard(group: nil, participantID: nil, avatar: nil,
-                    title: "", body: block.body, runs: block.runs).displayBody(for: traitCollection, tints: block.tints)
+                    title: "", body: block.body, runs: block.runs).displayBody(
+                        for: traitCollection, tints: block.tints, markup: block.markup)
                 text.numberOfLines = expanded ? 0 : 4
                 group.addArrangedSubview(text)
             }
@@ -114,6 +124,14 @@ final class MentionForwardStack: UIStackView {
                            expanded: expanded, valid: valid)
                 strips.append(strip)
                 group.addArrangedSubview(strip)
+            }
+            let previews = block.markup.cards(through: block.body.utf16.count)
+            if !previews.isEmpty {
+                let stack = MentionLinkStack()
+                stack.show(previews, owner: block.owner, expanded: expanded, maskAddresses: true,
+                           valid: valid, resize: resize)
+                links.append(stack)
+                group.addArrangedSubview(stack)
             }
             if block.nestedCount > 0 {
                 let text = block.nestedCount == 1

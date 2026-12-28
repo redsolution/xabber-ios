@@ -53,13 +53,18 @@ struct ChatLinkPreview: Equatable {
 
     static func cards(in kind: MessageKind, references: [ChatMessageReferenceSnapshot],
                       allowImages: @autoclosure () -> Bool = true) -> [Self] {
+        cardsWithRanges(in: kind, references: references, allowImages: allowImages()).map(\.card)
+    }
+
+    static func cardsWithRanges(in kind: MessageKind, references: [ChatMessageReferenceSnapshot],
+                                allowImages: @autoclosure () -> Bool = true) -> [(range: NSRange, card: Self)] {
         guard case .attributedText(let text) = kind else { return [] }
         let previews = references.filter { $0.kind == .ogp && !$0.isLocallyHiddenByReport }
         guard !previews.isEmpty else { return [] }
         let links = links(in: text.string)
         let images = allowImages()
         var seen = Set<URL>()
-        var result: [Self] = []
+        var result: [(NSRange, Self)] = []
         for ref in previews.sorted(by: { $0.begin < $1.begin }) {
             guard let card = Self(metadata: ref.metadata, allowImages: images),
                   let range = links[card.url.absoluteString]?.first(where: {
@@ -74,7 +79,7 @@ struct ChatLinkPreview: Equatable {
                     stop.pointee = true
                 }
             }
-            if !hidden, seen.insert(card.url).inserted { result.append(card) }
+            if !hidden, seen.insert(card.url).inserted { result.append((range, card)) }
         }
         return result
     }
