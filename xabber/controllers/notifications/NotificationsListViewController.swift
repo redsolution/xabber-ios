@@ -2059,6 +2059,20 @@ class NotificationsListViewController: SimpleBaseViewController {
                     
                 }.disposed(by: self.bag)
             
+            // A roster update changes neither XEN nor the message. Re-resolve
+            // just the visible rows, including their first-level forwards.
+            Observable.merge([
+                Observable.collection(from: realm.objects(GroupMemberStorageItem.self)).skip(1).map { _ in () },
+                Observable.collection(from: realm.objects(GroupSnapshotStorageItem.self)).skip(1).map { _ in () },
+                Observable.collection(from: realm.objects(GroupSelfMembershipStorageItem.self)).skip(1).map { _ in () }
+            ])
+            .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
+            .subscribe(onNext: { [weak self] in
+                for case let cell as NotificationItemCell in self?.tableView.visibleCells ?? [] {
+                    cell.refreshMentionMembers()
+                }
+            }).disposed(by: bag)
+
             self.emptyScreenShowObserver
                 .asObservable()
                 .debounce(.milliseconds(1), scheduler: MainScheduler.asyncInstance)

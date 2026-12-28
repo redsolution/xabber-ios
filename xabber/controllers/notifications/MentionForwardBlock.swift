@@ -7,6 +7,8 @@ struct MentionForwardBlock {
     let author: String
     let avatar: URL?
     let body: String
+    let runs: [MentionNotificationPreview.Run]
+    let tints: [Int: MentionCardTint]
     let nestedCount: Int
     let media: [MentionCardMedia]
 
@@ -47,7 +49,15 @@ struct MentionForwardBlock {
             return Self(owner: message.owner,
                 author: MentionNotificationPreview.safeFallback(name)
                     ?? L10n.text("notifications__mention__unknown_author", fallback: "Unknown author"),
-                avatar: avatar, body: body, nestedCount: forward.subforwards.count,
+                avatar: avatar, body: body,
+                runs: refs.compactMap { ref in
+                    guard [.markup, .mention, .quote].contains(ref.kind) else { return nil }
+                    return MentionNotificationPreview.Run(.init(storageReference: ref, mentionColor: nil),
+                                                          length: safeBody.utf16.count)
+                },
+                tints: MentionCardTint.resolve(refs, owner: forward.owner,
+                    group: forward.attribution.sourceGroupJID, in: message.realm),
+                nestedCount: forward.subforwards.count,
                 media: MentionCardMedia.items(refs, owner: message.owner, message: forward.primary))
         }
     }
@@ -99,6 +109,8 @@ final class MentionForwardStack: UIStackView {
             group.addArrangedSubview(header)
             if !block.body.isEmpty {
                 let text = label(block.body, style: .subheadline, color: .secondaryLabel)
+                text.attributedText = MentionNotificationCard(group: nil, participantID: nil, avatar: nil,
+                    title: "", body: block.body, runs: block.runs).displayBody(for: traitCollection, tints: block.tints)
                 text.numberOfLines = expanded ? 0 : 4
                 group.addArrangedSubview(text)
             }

@@ -44,7 +44,7 @@ struct MentionNotificationCard: Equatable {
             body: rendered,
             references: (expanded?.runs ?? runs).map { run in
                 run.mention
-                    ? .mention(begin: run.begin, end: run.end, destination: nil, color: .systemBlue)
+                    ? .mention(begin: run.begin, end: run.end, destination: nil, color: .label)
                     : .markup(begin: run.begin, end: run.end, styles: run.styles,
                               structure: run.quote ? ["quote": "1"] : [:])
             },
@@ -55,6 +55,21 @@ struct MentionNotificationCard: Equatable {
             detectsPlainURLs: false,
             spoilerMode: .preview
         )
+    }
+
+    @MainActor
+    func displayBody(for traits: UITraitCollection, expanded: MentionExpandedBody? = nil,
+                     showIncomplete: Bool = false, tints: [Int: MentionCardTint] = [:]) -> NSAttributedString {
+        let base = formattedBody(for: traits, expanded: expanded, showIncomplete: showIncomplete)
+        guard !tints.isEmpty else { return base }
+        let text = NSMutableAttributedString(attributedString: base)
+        for run in (expanded?.runs ?? runs) where run.mention {
+            guard let tint = tints[run.begin], run.begin >= 0, run.begin < run.end, run.end <= text.length else { continue }
+            let colors = GroupMentionAppearance.colors(key: tint.key, personal: tint.personal, owner: tint.owner)
+            text.addAttributes([.foregroundColor: colors.text, .backgroundColor: colors.fill],
+                               range: NSRange(location: run.begin, length: run.end - run.begin))
+        }
+        return text
     }
 }
 
@@ -158,6 +173,11 @@ extension NotificationsListViewController {
             observeBody()
         }
 
+        func refreshMentionMembers() {
+            guard mentionCard?.source != nil, resize != nil else { return }
+            observeBody()
+        }
+
         private func observeBody() {
             guard let source = mentionCard?.source, let resize else { return }
             observation?.invalidate()
@@ -194,8 +214,8 @@ extension NotificationsListViewController {
         private func renderBody() {
             guard let card = mentionCard else { return }
             let body = isExpanded ? details?.expandedBody : nil
-            messageLabel.attributedText = card.formattedBody(for: traitCollection, expanded: body,
-                                                              showIncomplete: isExpanded && body == nil)
+            messageLabel.attributedText = card.displayBody(for: traitCollection, expanded: body,
+                showIncomplete: isExpanded && body == nil, tints: details?.tints ?? [:])
             moreTextButton.isHidden = body?.hasMore != true
         }
 

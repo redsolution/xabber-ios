@@ -164,6 +164,45 @@ final class MentionMediaStrip: UIStackView {
     }
 }
 
+/// Only a palette key goes to the view. Never infer identity from display text
+/// or put a member's URI in a cached preview or attributed link.
+struct MentionCardTint: Equatable {
+    let key: String
+    let personal: Bool
+    let owner: String
+
+    static func resolve(_ refs: [MessageReferenceStorageItem], owner: String, group: String?,
+                        in realm: Realm?) -> [Int: Self] {
+        guard let realm, let group, !group.isEmpty else { return [:] }
+        let groupID = GroupStorageKey.bareJID(group)
+        let targets = refs.compactMap { ref -> (Int, String)? in
+            guard ref.kind == .mention, !ref.isLocallyHiddenByReport,
+                  ref.owner.isEmpty || ref.owner == owner, ref.begin >= 0, ref.begin < ref.end,
+                  let uri = ref.metadata?["uri"] as? String ?? ref.url,
+                  case let .members(jid, id?) = ChatLinkTarget(uri),
+                  GroupStorageKey.bareJID(jid) == groupID else { return nil }
+            return (ref.begin, id)
+        }
+        guard !targets.isEmpty else { return [:] }
+        let primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: groupID)
+        let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: primary)
+        let privacy = snapshot?.privacyRaw.flatMap(GroupPrivacy.init(rawValue:)) ?? .incognito
+        let ownID = MentionNotificationSync.currentGroupMemberId(owner: owner, groupchatJid: groupID, in: realm)
+        let members = Dictionary(grouping: realm.objects(GroupMemberStorageItem.self).filter(
+            "owner == %@ AND groupJID == %@ AND memberID IN %@", owner, groupID, targets.map { $0.1 }
+        ), by: \.memberID)
+        var result: [Int: Self] = [:]
+        for (start, matches) in Dictionary(grouping: targets, by: { $0.0 }) where matches.count == 1 {
+            let id = matches[0].1
+            guard id == ownID || members[id]?.count == 1 else { continue }
+            let key = GroupMentionAppearance.key(groupJID: groupID, memberID: id,
+                jid: members[id]?.first?.jid, privacy: privacy)
+            result[start] = Self(key: key, personal: id == ownID, owner: owner)
+        }
+        return result
+    }
+}
+
 /// Prepared only for a visible, expanded row. Mask the complete original
 /// before cutting a page so a spoiler crossing either limit stays concealed.
 struct MentionExpandedBody {
@@ -200,9 +239,12 @@ struct MentionCardDetails {
     let media: [MentionCardMedia]
     let forwards: [MentionForwardBlock]
 
+    let tints: [Int: MentionCardTint]
     var expandedBody: MentionExpandedBody?
 
     init(message: MessageStorageItem, source: MentionCardSource, expandedLimit: Int? = nil) {
+        tints = MentionCardTint.resolve(message.references.toArray(), owner: message.owner,
+                                        group: message.opponent, in: message.realm)
         expandedBody = expandedLimit.map { MentionExpandedBody(message, limit: $0) }
         primary = message.primary
         editDate = message.editDate
