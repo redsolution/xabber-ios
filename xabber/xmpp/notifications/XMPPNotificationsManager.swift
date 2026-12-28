@@ -73,8 +73,9 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         let uniqueMessageId: String
         let messageId: String
         let stanzaId: String
+        let copyID: UUID?
 
-        init(parsed: ParsedPayload, uniqueMessageId: String, messageId: String, stanzaId: String) {
+        init(parsed: ParsedPayload, owner: String, uniqueMessageId: String, messageId: String, stanzaId: String) {
             self.jid = parsed.jid
             self.originalSenderJid = parsed.originalSenderJid
             self.category = parsed.category
@@ -88,6 +89,9 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             self.uniqueMessageId = uniqueMessageId
             self.messageId = messageId
             self.stanzaId = stanzaId
+            copyID = MentionNotificationCopy(parsed, owner: owner).flatMap {
+                MentionNotificationCopies.shared.stage($0)
+            }
         }
     }
 
@@ -598,6 +602,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             return
         }
         _ = self.recordConfiguredNotificationNode(jid)
+        if self.node != jid { MentionNotificationCopies.shared.removeAll(owner: owner) }
         self.node = jid
         do {
             guard self.isNotificationPersistenceActive() else {
@@ -969,6 +974,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         self.isNotificationPersistenceDrainScheduled = false
         self.notificationPersistenceLock.unlock()
         self.invalidateNotificationSyncIdentity()
+        MentionNotificationCopies.shared.removeAll(owner: owner)
         self.resetSyncState()
     }
 
@@ -1207,6 +1213,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             var messagePrimariesToMarkRead: Set<String> = []
             var affectedGroupchatJids: Set<String> = []
             var expirations: [String: Double] = [:]
+            var copies: [UUID: String] = [:]
             var didPersist = false
 
             try realm.write {
@@ -1335,6 +1342,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                     }
 
                     if pending.category == .mention {
+                        if let id = pending.copyID { copies[id] = instance.primary }
                         let reconcileResult = MentionNotificationSync.reconcile(
                             notification: instance,
                             in: realm
@@ -1366,6 +1374,16 @@ class XMPPNotificationsManager: AbstractXMPPManager {
 
             guard didPersist else {
                 return .invalidated
+            }
+
+            for pending in notifications {
+                guard let id = pending.copyID else { continue }
+                if let primary = copies[id], isNotificationPersistenceActive(),
+                   let row = realm.object(ofType: NotificationStorageItem.self, forPrimaryKey: primary) {
+                    MentionNotificationCopies.shared.publish(id, row: row, in: realm)
+                } else {
+                    MentionNotificationCopies.shared.discard(id)
+                }
             }
 
             for (primary, expiry) in expirations {
@@ -1420,6 +1438,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
         self.enqueueNotificationPersistence(
             PendingNotification(
                 parsed: parsed,
+                owner: owner,
                 uniqueMessageId: uniqueMessageId,
                 messageId: messageId,
                 stanzaId: stanzaId
@@ -2016,6 +2035,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
     }
     
     static func remove(for owner: String, commitTransaction: Bool) {
+        MentionNotificationCopies.shared.removeAll(owner: owner)
         do {
             let realm = try WRealm.safe()
             let collection = realm.objects(XMPPNotificationsManagerStorageItem.self)

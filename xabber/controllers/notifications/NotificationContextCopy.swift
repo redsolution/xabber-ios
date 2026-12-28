@@ -114,6 +114,11 @@ struct NotificationCopySnapshot {
             let body = card?.formattedBody().string ?? NotificationsSupport.messageText(for: item)
             let key = NotificationSelectionKey(item, in: realm)
             guard let target = NotificationCopyTarget(item, key: key, card: card, body: body) else { return nil }
+            // Transient XEN details are display-only. Never substitute a
+            // different, clipped string when selection starts on a full page.
+            if expandedPrimaries.contains(item.primary), let card, !card.hasLocalOriginal,
+               card.isTruncated, let source = card.source,
+               MentionNotificationCopies.shared.value(for: source, in: realm) != nil { return nil }
             guard expandedPrimaries.contains(item.primary), let card, card.hasLocalOriginal else {
                 return Self(target: target, expanded: false, text: target.compact)
             }

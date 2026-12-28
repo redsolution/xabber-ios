@@ -10,18 +10,44 @@ struct MentionCardSource: Equatable {
     let byStanza: Bool
     let author: String?
     let expires: Double?
+    private let revision: Int
+    private let receiptID: String?
+    private let trustedScope: Bool
+    let permitsLookup: Bool
 
     init?(_ item: NotificationStorageItem, in realm: Realm) {
-        guard let group = item.sourceChatJid, !group.isEmpty else { return nil }
-        let stanza = item.sourceArchivedId ?? ""
-        let id = stanza.isEmpty ? item.sourceMessageId ?? "" : stanza
+        guard let metadata = item.metadata, let group = metadata["sourceChatJid"] as? String,
+              !group.isEmpty else { return nil }
+        let stanza = metadata["sourceArchivedId"] as? String ?? ""
+        let id = stanza.isEmpty ? metadata["sourceMessageId"] as? String ?? "" : stanza
         guard !id.isEmpty else { return nil }
         self.id = id
         self.group = group
         byStanza = !stanza.isEmpty
-        author = item.sourceSenderId
-        expires = item.metadata?["mentionExpiresAt"] as? Double
+        author = metadata["sourceSenderId"] as? String
+        expires = metadata["mentionExpiresAt"] as? Double
         key = NotificationSelectionKey(item, in: realm)
+        revision = item.metadata_.hashValue
+        receiptID = metadata[NotificationRetraction.metadataKey] as? String
+        let service = metadata["xenService"] as? String
+        let status = (metadata["linkStatus_"] as? String).flatMap(NotificationStorageItem.MentionLinkStatus.init(rawValue:))
+        let type = metadata["sourceConversationType_"] as? String
+        trustedScope = (service == nil || service == key.service) &&
+            (type == nil || type == ClientSynchronizationManager.ConversationType.group.rawValue) &&
+            status != .missing && status != .invalidated
+        permitsLookup = trustedScope && !stanza.isEmpty && service?.isEmpty == false &&
+            status == .pending && metadata["mentionLocalSource"] == nil
+    }
+
+    /// Reconciling an original replaces preview metadata. Re-check the
+    /// receipt and target independently of that expected revision change.
+    func loadedOriginal(in realm: Realm) -> Bool {
+        guard let row = key.visibleRow(in: realm),
+              let updated = Self(row, in: realm),
+              updated.receiptID == receiptID, updated.group == group, updated.author == author,
+              updated.byStanza, updated.id.utf8.elementsEqual(id.utf8),
+              let original = updated.current(in: realm) else { return false }
+        return original.archivedId.utf8.elementsEqual(id.utf8)
     }
 
     func matches(in realm: Realm) -> Results<MessageStorageItem> {
@@ -40,12 +66,29 @@ struct MentionCardSource: Equatable {
         return true
     }
 
-    func current(in realm: Realm) -> MessageStorageItem? {
-        guard let row = key.visibleRow(in: realm), row.isMentionNotification,
-              row.mentionLinkStatus != .invalidated, row.mentionLinkStatus != .missing,
-              (row.sourceConversationType ?? .group) == .group,
+    static func permitsGroup(_ snapshot: GroupSnapshotStorageItem?, primary: String, in realm: Realm) -> Bool {
+        guard snapshot?.lifecycleStateRaw != GroupLifecycleState.inactive.rawValue,
+              snapshot?.parentJID?.isEmpty != false else { return false }
+        let membership = realm.object(ofType: GroupSelfMembershipStorageItem.self, forPrimaryKey: primary)
+        return membership?.stateRaw != GroupSelfMembershipState.none.rawValue || membership?.memberID?.isEmpty == false
+    }
+
+    func visibleReceipt(in realm: Realm) -> NotificationStorageItem? {
+        // The metadata was decoded when the source was built. Validate its
+        // revision without deserializing a snapshot for each thumbnail.
+        guard trustedScope, (expires ?? .infinity) > Date().timeIntervalSince1970,
+              let row = key.visibleRow(in: realm), row.isMentionNotification,
               row.associatedJid == nil || row.associatedJid == group,
-              MentionCardSource(row, in: realm) == self else { return nil }
+              row.metadata_.hashValue == revision,
+              realm.object(ofType: AccountStorageItem.self, forPrimaryKey: key.owner)?.enabled != false else { return nil }
+        let primary = GroupStorageKey.groupPrimary(owner: key.owner, groupJID: group)
+        let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: primary)
+        guard Self.permitsGroup(snapshot, primary: primary, in: realm) else { return nil }
+        return row
+    }
+
+    func current(in realm: Realm) -> MessageStorageItem? {
+        guard visibleReceipt(in: realm) != nil else { return nil }
         let rows = matches(in: realm)
         guard rows.count == 1, let message = rows.first, permits(message) else { return nil }
         return message
@@ -175,7 +218,12 @@ struct MentionCardTint: Equatable {
                         in realm: Realm?) -> [Int: Self] {
         guard let realm, let group, !group.isEmpty else { return [:] }
         let groupID = GroupStorageKey.bareJID(group)
-        let targets = refs.compactMap { ref -> (Int, String)? in
+        return resolve(memberTargets(refs, owner: owner, groupID: groupID),
+                       owner: owner, groupID: groupID, in: realm)
+    }
+
+    static func memberTargets(_ refs: [MessageReferenceStorageItem], owner: String, groupID: String) -> [(Int, String)] {
+        refs.compactMap { ref -> (Int, String)? in
             guard ref.kind == .mention, !ref.isLocallyHiddenByReport,
                   ref.owner.isEmpty || ref.owner == owner, ref.begin >= 0, ref.begin < ref.end,
                   let uri = ref.metadata?["uri"] as? String ?? ref.url,
@@ -183,6 +231,10 @@ struct MentionCardTint: Equatable {
                   GroupStorageKey.bareJID(jid) == groupID else { return nil }
             return (ref.begin, id)
         }
+    }
+
+    static func resolve(_ targets: [(Int, String)], owner: String, groupID: String,
+                        in realm: Realm, fromCopy: Bool = false) -> [Int: Self] {
         guard !targets.isEmpty else { return [:] }
         let primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: groupID)
         let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self, forPrimaryKey: primary)
@@ -194,7 +246,7 @@ struct MentionCardTint: Equatable {
         var result: [Int: Self] = [:]
         for (start, matches) in Dictionary(grouping: targets, by: { $0.0 }) where matches.count == 1 {
             let id = matches[0].1
-            guard id == ownID || members[id]?.count == 1 else { continue }
+            guard id == ownID || members[id]?.count == 1 || (fromCopy && members[id] == nil) else { continue }
             let key = GroupMentionAppearance.key(groupJID: groupID, memberID: id,
                 jid: members[id]?.first?.jid, privacy: privacy)
             result[start] = Self(key: key, personal: id == ownID, owner: owner)
@@ -213,6 +265,10 @@ struct MentionExpandedBody {
 
     init(_ message: MessageStorageItem, limit: Int) {
         let body = message.previewBody
+        self.init(body, limit: limit) { MentionNotificationPreview.displayRuns(in: message, length: $0) }
+    }
+
+    init(_ body: String, limit: Int, runs makeRuns: (Int) -> [MentionNotificationPreview.Run]) {
         var end = body.endIndex
         if body.utf16.count > limit {
             end = body.startIndex
@@ -226,7 +282,7 @@ struct MentionExpandedBody {
         }
         hasMore = end < body.endIndex
         text = String(body[..<end])
-        runs = MentionNotificationPreview.displayRuns(in: message, length: text.utf16.count)
+        runs = makeRuns(text.utf16.count)
     }
 }
 
@@ -241,6 +297,35 @@ struct MentionCardDetails {
 
     let tints: [Int: MentionCardTint]
     var expandedBody: MentionExpandedBody?
+    private(set) var copyID: UUID?
+
+    private init(copy: MentionNotificationCopy, id: UUID, source: MentionCardSource,
+                 in realm: Realm, expandedLimit: Int?) {
+        primary = source.key.primary
+        editDate = nil
+        expires = min(source.expires ?? .infinity, copy.expires)
+        copyID = id
+        media = copy.media
+        forwards = copy.forwards
+        tints = MentionCardTint.resolve(copy.targets, owner: source.key.owner, groupID: source.group,
+                                        in: realm, fromCopy: true)
+        expandedBody = expandedLimit.map { limit in
+            MentionExpandedBody(copy.body, limit: limit) { length in
+                copy.runs.filter { $0.begin < length }
+            }
+        }
+    }
+
+    static func resolve(_ source: MentionCardSource, in realm: Realm, expandedLimit: Int? = nil) -> Self? {
+        if let original = source.current(in: realm) {
+            MentionNotificationCopies.shared.remove(primary: source.key.primary)
+            return Self(message: original, source: source, expandedLimit: expandedLimit)
+        }
+        // A conflict, expired row or hidden original always wins over a copy.
+        guard source.matches(in: realm).isEmpty,
+              let (id, copy) = MentionNotificationCopies.shared.value(for: source, in: realm) else { return nil }
+        return Self(copy: copy, id: id, source: source, in: realm, expandedLimit: expandedLimit)
+    }
 
     init(message: MessageStorageItem, source: MentionCardSource, expandedLimit: Int? = nil) {
         tints = MentionCardTint.resolve(message.references.toArray(), owner: message.owner,
@@ -267,15 +352,18 @@ struct MentionCardDetails {
             case .update(let value, _, _, _): rows = value; changed = true
             case .error: return
             }
-            let details = rows.realm.flatMap { source.current(in: $0) }
-                .map { Self(message: $0, source: source, expandedLimit: expandedLimit) }
+            let details = rows.realm.flatMap { resolve(source, in: $0, expandedLimit: expandedLimit) }
             DispatchQueue.main.async { receive(details, changed) }
         }
     }
 
     func valid(for source: MentionCardSource) -> Bool {
-        guard expires > Date().timeIntervalSince1970, let realm = try? WRealm.safe(),
-              let row = source.current(in: realm) else { return false }
+        guard expires > Date().timeIntervalSince1970, let realm = try? WRealm.safe() else { return false }
+        if let copyID {
+            return source.visibleReceipt(in: realm) != nil && source.matches(in: realm).isEmpty &&
+                MentionNotificationCopies.shared.contains(copyID, primary: source.key.primary)
+        }
+        guard let row = source.current(in: realm) else { return false }
         return row.primary == primary && row.editDate == editDate
     }
 }

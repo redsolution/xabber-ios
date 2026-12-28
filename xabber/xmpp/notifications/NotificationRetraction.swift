@@ -39,6 +39,7 @@ struct NotificationRetraction: Hashable {
               let metadata = row.metadata, metadata["xenService"] as? String == service,
               let id = metadata[Self.metadataKey] as? String, id.utf8.elementsEqual(target.id.utf8) else { return }
         let group = row.sourceChatJid
+        MentionNotificationCopies.shared.remove(primary: row.primary)
         realm.delete(row)
         if let group {
             MentionNotificationSync.refreshLastChatMentionIds(owner: target.by, groupchatJids: [group], in: realm)

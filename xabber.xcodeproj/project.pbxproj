@@ -560,6 +560,7 @@
 		4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */; };
 		4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */; };
 		0555C42244904A41953EBF58 /* NotificationContextCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67BE0F5096A74F8B8293D8B5 /* NotificationContextCopyTests.swift */; };
+		6CD13C11805C4BE29008B4CE /* MentionNotificationSourceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6F8B9BFB76C4803A5CF622F /* MentionNotificationSourceTests.swift */; };
 		6900907B0CAF421AB17EC74B /* NotificationRetractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20FBA5544CE4E2DA1FCA58C /* NotificationRetractionTests.swift */; };
 		9B19A7677AB246578E4E5671 /* NotificationCalendarLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F4808CDAFBB4C4E91590ED0 /* NotificationCalendarLayoutTests.swift */; };
 		0B3A241FB7BF444F81A488BE /* NotificationAccountCounterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5C5D9921EE346EBAED60FC0 /* NotificationAccountCounterTests.swift */; };
@@ -1051,6 +1052,7 @@
 		66C1CA012201BF3100EF8F4C /* ResourceInfoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C1CA002201BF3000EF8F4C /* ResourceInfoViewController.swift */; };
 		66C23EC120CA6C3700F98C2E /* BadgedButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C23EC020CA6C3700F98C2E /* BadgedButton.swift */; };
 		66C28E792BA87098000AF10B /* XMPPNotificationsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C28E782BA87098000AF10B /* XMPPNotificationsManager.swift */; };
+		79F638514AAD44978B1A564F /* MentionNotificationSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C1C14B2573F44A9A4B6C7B0 /* MentionNotificationSource.swift */; };
 		78720D2096244930817C7185 /* NotificationRetraction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9092CD7730114E488D2AE73E /* NotificationRetraction.swift */; };
 		66C28E7B2BA87845000AF10B /* XMPPNotificationsManagerStorageItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C28E7A2BA87845000AF10B /* XMPPNotificationsManagerStorageItem.swift */; };
 		66C3CEDF26145EC70028EBAE /* XMPPBackgroundTask+EndTaskDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C3CEDE26145EC70028EBAE /* XMPPBackgroundTask+EndTaskDelegate.swift */; };
@@ -1960,6 +1962,7 @@
 		4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsListAppearanceTests.swift; sourceTree = "<group>"; };
 		4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsListAppearanceTests.swift; sourceTree = "<group>"; };
 		67BE0F5096A74F8B8293D8B5 /* NotificationContextCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationContextCopyTests.swift; sourceTree = "<group>"; };
+		D6F8B9BFB76C4803A5CF622F /* MentionNotificationSourceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationSourceTests.swift; sourceTree = "<group>"; };
 		F20FBA5544CE4E2DA1FCA58C /* NotificationRetractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationRetractionTests.swift; sourceTree = "<group>"; };
 		2F4808CDAFBB4C4E91590ED0 /* NotificationCalendarLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationCalendarLayoutTests.swift; sourceTree = "<group>"; };
 		F5C5D9921EE346EBAED60FC0 /* NotificationAccountCounterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationAccountCounterTests.swift; sourceTree = "<group>"; };
@@ -2488,6 +2491,7 @@
 		66C1CA002201BF3000EF8F4C /* ResourceInfoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResourceInfoViewController.swift; sourceTree = "<group>"; };
 		66C23EC020CA6C3700F98C2E /* BadgedButton.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BadgedButton.swift; sourceTree = "<group>"; };
 		66C28E782BA87098000AF10B /* XMPPNotificationsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XMPPNotificationsManager.swift; sourceTree = "<group>"; };
+		2C1C14B2573F44A9A4B6C7B0 /* MentionNotificationSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationSource.swift; sourceTree = "<group>"; };
 		9092CD7730114E488D2AE73E /* NotificationRetraction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationRetraction.swift; sourceTree = "<group>"; };
 		66C28E7A2BA87845000AF10B /* XMPPNotificationsManagerStorageItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XMPPNotificationsManagerStorageItem.swift; sourceTree = "<group>"; };
 		66C3CEDE26145EC70028EBAE /* XMPPBackgroundTask+EndTaskDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "XMPPBackgroundTask+EndTaskDelegate.swift"; sourceTree = "<group>"; };
@@ -5067,6 +5071,7 @@
 				4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */,
 				4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */,
 				67BE0F5096A74F8B8293D8B5 /* NotificationContextCopyTests.swift */,
+				D6F8B9BFB76C4803A5CF622F /* MentionNotificationSourceTests.swift */,
 				F20FBA5544CE4E2DA1FCA58C /* NotificationRetractionTests.swift */,
 				2F4808CDAFBB4C4E91590ED0 /* NotificationCalendarLayoutTests.swift */,
 				F5C5D9921EE346EBAED60FC0 /* NotificationAccountCounterTests.swift */,
@@ -5502,6 +5507,7 @@
 			children = (
 				661AA9CC2E548C9F00B66351 /* UINotificationStorageItem.swift */,
 				66C28E782BA87098000AF10B /* XMPPNotificationsManager.swift */,
+				2C1C14B2573F44A9A4B6C7B0 /* MentionNotificationSource.swift */,
 				9092CD7730114E488D2AE73E /* NotificationRetraction.swift */,
 				66C28E7A2BA87845000AF10B /* XMPPNotificationsManagerStorageItem.swift */,
 			);
@@ -7183,6 +7189,7 @@
 				665F923522CF1DB20019D301 /* DefaultAvatarManager.swift in Sources */,
 				665D33D122D890D40034F74E /* LastCallsViewController+ItemCell.swift in Sources */,
 				66C28E792BA87098000AF10B /* XMPPNotificationsManager.swift in Sources */,
+				79F638514AAD44978B1A564F /* MentionNotificationSource.swift in Sources */,
 				78720D2096244930817C7185 /* NotificationRetraction.swift in Sources */,
 				665451A922A8EA750077635D /* AccountEditViewController.swift in Sources */,
 				6678DFFF249782BD00B3640B /* GroupchatContactInfoViewController+vCardCell.swift in Sources */,
@@ -7735,6 +7742,7 @@
 				4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */,
 				4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */,
 				0555C42244904A41953EBF58 /* NotificationContextCopyTests.swift in Sources */,
+				6CD13C11805C4BE29008B4CE /* MentionNotificationSourceTests.swift in Sources */,
 				6900907B0CAF421AB17EC74B /* NotificationRetractionTests.swift in Sources */,
 				9B19A7677AB246578E4E5671 /* NotificationCalendarLayoutTests.swift in Sources */,
 				0B3A241FB7BF444F81A488BE /* NotificationAccountCounterTests.swift in Sources */,

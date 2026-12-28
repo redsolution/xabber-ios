@@ -761,6 +761,8 @@ extension MentionNotificationCard {
             ), by: \.memberID)
             let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self,
                 forPrimaryKey: GroupStorageKey.groupPrimary(owner: owner, groupJID: group))
+            guard MentionCardSource.permitsGroup(snapshot,
+                primary: GroupStorageKey.groupPrimary(owner: owner, groupJID: group), in: realm) else { continue }
             let roster = rosterMap[NotificationsSupport.rosterKey(owner: owner, jid: group)]
             let groupName = MentionNotificationPreview.safeFallback(snapshot?.name)
                 ?? MentionNotificationPreview.safeFallback(roster?.displayName)
@@ -773,6 +775,8 @@ extension MentionNotificationCard {
                       item.mentionLinkStatus != .missing, item.mentionLinkStatus != .invalidated,
                       (metadata?["mentionExpiresAt"] as? Double ?? .infinity) > Date().timeIntervalSince1970 else { continue }
                 let source = MentionCardSource(item, in: realm)
+                let service = metadata?["xenService"] as? String
+                if let service, service != NotificationSelectionKey.service(owner: owner, in: realm) { continue }
                 let matches: [MessageStorageItem]
                 if let id = item.sourceArchivedId, !id.isEmpty {
                     matches = byStanza[id] ?? []
@@ -826,7 +830,8 @@ extension MentionNotificationCard {
                     isTruncated: preview?.isTruncated ?? ((item.text ?? item.fallbackText)?.utf8.count ?? 0 > 4096),
                     supplement: preview == nil ? "" : supplement,
                     original: matches.first.map(MentionOriginalRevision.init), hasCopyableBody: hasCopyableBody,
-                    maskSearchAddresses: snapshot?.privacyRaw != GroupPrivacy.publicGroup.rawValue
+                    maskSearchAddresses: snapshot?.privacyRaw != GroupPrivacy.publicGroup.rawValue,
+                    canLoadOriginal: matches.isEmpty && source?.permitsLookup == true
                 )
             }
         }
@@ -2931,6 +2936,7 @@ extension NotificationsListViewController {
         else { cell.accessibilityTraits.remove(.selected) }
         cell.mentionExpansionButton.isUserInteractionEnabled = !isSelectingNotifications
         cell.moreTextButton.isUserInteractionEnabled = !isSelectingNotifications
+        cell.loadOriginalButton.isUserInteractionEnabled = !isSelectingNotifications && !deletingNotifications
         guard !isSelectingNotifications, !deletingNotifications, !item.isHeader, let target = item.copyTarget else {
             cell.copyActions = []
             return

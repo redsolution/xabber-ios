@@ -3882,6 +3882,8 @@ notifications__item__new_login_format,New login to server %@,Новый вход
 notifications__mention__collapse,Show less,Свернуть,Afficher moins,Ver menos,عرض أقل,收起
 notifications__mention__expand,Show more,Развернуть,Afficher plus,Ver más,عرض المزيد,展开
 notifications__mention__incomplete,Only part of this message is available,Доступна только часть сообщения,Seule une partie de ce message est disponible,Solo está disponible una parte de este mensaje,لا يتوفر سوى جزء من هذه الرسالة,仅可查看此消息的部分内容
+notifications__mention__load,Load message,Загрузить сообщение,Charger le message,Cargar mensaje,تحميل الرسالة,加载消息
+notifications__mention__load_retry,Retry loading message,Повторить загрузку сообщения,Réessayer de charger le message,Reintentar cargar el mensaje,إعادة محاولة تحميل الرسالة,重新加载消息
 notifications__mention__not_loaded,Message not loaded yet,Сообщение ещё не загружено,Message pas encore chargé,Mensaje aún sin cargar,لم تُحمّل الرسالة بعد,消息尚未加载
 notifications__mention__title_format,%1$@ mentioned you in %2$@,%1$@ упоминает вас в группе «%2$@»,%1$@ vous a mentionné dans %2$@,%1$@ te mencionó en %2$@,أشار إليك %1$@ في %2$@,%1$@ 在 %2$@ 中提到了你
 notifications__mention__unavailable_toast,Original mention is unavailable,Исходное упоминание недоступно,La mention d’origine est indisponible,La mención original no está disponible,الإشارة الأصلية غير متاحة,原始提及不可用

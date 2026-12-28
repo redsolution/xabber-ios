@@ -638,7 +638,10 @@ enum MentionNotificationSync {
             }
             let origin = getOriginOrMessageId(forwarded)
             if origin.isNotEmpty { metadata["sourceMessageId"] = origin }
-            if let author = groupchatUserElement(from: forwarded)?.attributeStringValue(forName: "id") {
+            let authors = SCEReceivePolicy.children(of: forwarded, named: "x", xmlns: GroupProtocolNamespace.groups)
+            if !authors.isEmpty {
+                guard authors.count == 1, let author = groupchatUserElement(from: forwarded)?
+                    .attributeStringValue(forName: "id"), !author.isEmpty else { return nil }
                 metadata["sourceSenderId"] = author
             }
             let date = forwarded.element(forName: "time", xmlns: "https://xabber.com/protocol/delivery")?
@@ -944,6 +947,7 @@ enum MentionNotificationSync {
     private static func hide(
         _ notification: NotificationStorageItem, as status: NotificationStorageItem.MentionLinkStatus
     ) {
+        MentionNotificationCopies.shared.remove(primary: notification.primary)
         notification.isRead = true
         notification.shouldShow = false
         notification.text = nil
@@ -1001,6 +1005,7 @@ enum MentionNotificationSync {
             return noRead
         }
 
+        MentionNotificationCopies.shared.remove(primary: notification.primary)
         // After the original materializes it is the only content authority.
         // A replay cannot restore a previous revision after eviction or hiding.
         let fingerprint = normalizedBodyFingerprint(MentionNotificationPreview.bounded(message.previewBody))

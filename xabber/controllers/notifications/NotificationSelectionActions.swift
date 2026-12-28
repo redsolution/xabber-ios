@@ -69,6 +69,7 @@ enum NotificationSelectionActions {
                 try realm.write {
                     guard let current = key.visibleRow(in: realm) else { return }
                     if current.isMentionNotification && !current.mentionConsumed { throw RemovalError.unconfirmed }
+                    MentionNotificationCopies.shared.remove(primary: current.primary)
                     realm.delete(current)
                 }
             } catch {

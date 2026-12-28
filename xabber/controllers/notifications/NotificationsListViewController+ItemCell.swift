@@ -28,6 +28,7 @@ struct MentionNotificationCard: Equatable {
     var hasLocalOriginal: Bool { original != nil }
     var hasCopyableBody = true
     var maskSearchAddresses = false
+    var canLoadOriginal = false
 
     func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
         NSAttributedString(string: title, attributes: [
@@ -167,8 +168,47 @@ extension NotificationsListViewController {
         private var expandedLimit = MentionExpandedBody.pageSize
         let moreTextButton = UIButton(type: .system)
         private var observationID = UUID()
+        let loadOriginalButton = UIButton(type: .system)
+        private var originalRequest: Task<Void, Never>?
+        private var copyObservation: NSObjectProtocol?
+
+        private func resetOriginalRequest() {
+            originalRequest?.cancel()
+            originalRequest = nil
+            loadOriginalButton.isHidden = true
+            loadOriginalButton.isEnabled = true
+            loadOriginalButton.setTitle(L10n.text("notifications__mention__load", fallback: "Load message"), for: .normal)
+        }
+
+        @objc private func loadOriginal() {
+            guard let source = mentionCard?.source, mentionCard?.canLoadOriginal == true,
+                  !loadOriginalButton.isHidden, loadOriginalButton.isUserInteractionEnabled,
+                  details == nil, originalRequest == nil else { return }
+            loadOriginalButton.isEnabled = false
+            originalRequest = Task { [weak self] in
+                let loaded = await source.loadOriginal()
+                guard !Task.isCancelled, let self, self.mentionCard?.source == source else { return }
+                self.originalRequest = nil
+                self.loadOriginalButton.isEnabled = true
+                if loaded {
+                    self.resize?(true)
+                } else if self.details == nil {
+                    self.loadOriginalButton.setTitle(L10n.text("notifications__mention__load_retry",
+                        fallback: "Retry loading message"), for: .normal)
+                    self.resize?(false)
+                }
+            }
+        }
+
+        deinit {
+            if let copyObservation { NotificationCenter.default.removeObserver(copyObservation) }
+            originalRequest?.cancel()
+        }
 
         func stopMentionDetails() {
+            if let copyObservation { NotificationCenter.default.removeObserver(copyObservation) }
+            copyObservation = nil
+            resetOriginalRequest()
             resize = nil
             moreTextButton.isHidden = true
             if details?.expandedBody != nil {
@@ -188,6 +228,19 @@ extension NotificationsListViewController {
         func observeMentionDetails(resize: @escaping (Bool) -> Void) {
             stopMentionDetails()
             self.resize = resize
+            if let source = mentionCard?.source {
+                copyObservation = NotificationCenter.default.addObserver(forName: MentionNotificationCopies.changed,
+                    object: nil, queue: .main) { [weak self] note in
+                    guard let self, note.object as? String == source.key.primary,
+                          self.mentionCard?.source == source else { return }
+                    if self.details?.copyID != nil {
+                        self.details = nil
+                        self.clearUnavailableMention()
+                        self.updateDetails()
+                    }
+                    self.observeBody()
+                }
+            }
             observeBody()
         }
 
@@ -210,12 +263,18 @@ extension NotificationsListViewController {
                 self.details = value?.valid(for: source) == true ? value : nil
                 // A local original can disappear before the initial callback
                 // of a newly expanded page. Never restore its cached preview.
-                if self.details == nil && (changed || hadSource || value != nil || self.mentionCard?.hasLocalOriginal == true) {
+                if self.details == nil && (changed || hadSource || value != nil ||
+                    self.mentionCard?.hasLocalOriginal == true ||
+                    (try? source.visibleReceipt(in: WRealm.safe())) == nil) {
                     self.clearUnavailableMention()
                     self.updateDetails()
                     resize(true)
                     return
                 }
+                let showLoad = self.details == nil && self.mentionCard?.canLoadOriginal == true
+                let loadVisibilityChanged = self.loadOriginalButton.isHidden == showLoad
+                if self.details != nil { self.resetOriginalRequest() }
+                self.loadOriginalButton.isHidden = !showLoad
                 self.renderBody()
                 self.updateDetails()
                 if let expires = self.details?.expires, expires.isFinite {
@@ -228,11 +287,13 @@ extension NotificationsListViewController {
                     self.expiry = expire
                     DispatchQueue.main.asyncAfter(deadline: .now() + max(0, expires - Date().timeIntervalSince1970), execute: expire)
                 }
-                if changed || self.isExpanded || hadMedia || !self.mediaStrip.isHidden || !self.forwardStack.isHidden { resize(changed) }
+                if changed || self.isExpanded || hadMedia || !self.mediaStrip.isHidden || !self.forwardStack.isHidden ||
+                    loadVisibilityChanged { resize(changed) }
             }
         }
 
         private func clearUnavailableMention() {
+            resetOriginalRequest()
             messageLabel.attributedText = nil
             mentionExpansionButton.isHidden = true
             moreTextButton.isHidden = true
@@ -547,6 +608,17 @@ extension NotificationsListViewController {
             let moreHeight = moreTextButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
             moreHeight.priority = .defaultHigh
             moreHeight.isActive = true
+            loadOriginalButton.accessibilityIdentifier = "notifications.mention.loadOriginal"
+            loadOriginalButton.contentHorizontalAlignment = .leading
+            loadOriginalButton.titleLabel?.font = .preferredFont(forTextStyle: .callout)
+            loadOriginalButton.titleLabel?.adjustsFontForContentSizeCategory = true
+            loadOriginalButton.titleLabel?.numberOfLines = 0
+            loadOriginalButton.addTarget(self, action: #selector(loadOriginal), for: .touchUpInside)
+            resetOriginalRequest()
+            textStack.addArrangedSubview(loadOriginalButton)
+            let loadHeight = loadOriginalButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            loadHeight.priority = .defaultHigh
+            loadHeight.isActive = true
             mediaStrip.isHidden = true
             textStack.addArrangedSubview(mediaStrip)
             forwardStack.isHidden = true
