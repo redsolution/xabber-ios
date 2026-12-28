@@ -830,6 +830,9 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 from: notification, envelope: bareMessage, owner: owner
             )
             metadata?["xenService"] = service
+            if let target = RewriteV3.target(in: bareMessage, by: owner) {
+                metadata?[NotificationRetraction.metadataKey] = target.id
+            }
             let sourceChat = metadata?["sourceChatJid"] as? String
             let hasTrustedCopy = sourceChat != nil && forwardedMessage != nil
             let preview = metadata?["mentionPreview"] as? [String: Any]
@@ -1217,6 +1220,11 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 var lastReadDate = self.lastReadNotificationDate(in: realm)
 
                 for pending in notifications {
+                    if pending.category == .mention,
+                       let service = pending.metadata?["xenService"] as? String,
+                       let id = pending.metadata?[NotificationRetraction.metadataKey] as? String,
+                       MessageDeleteManager.hasRetraction(conversation: service,
+                           target: .init(id: id, by: self.owner), in: realm) { continue }
                     let resolvedIsRead = XMPPNotificationsManagerStorageItem.notificationUnreadBoundaryReadState(
                         stanzaId: pending.stanzaId,
                         storage: storage

@@ -78,6 +78,41 @@ enum NotificationSelectionActions {
         return failed
     }
 
+    /// Read confirmation is per row. A timeout does not roll back an already
+    /// committed read, and only failures are offered again by the selection UI.
+    static func deleteFromArchive(
+        _ keys: [NotificationSelectionKey], in realm: Realm, confirm: ReadConfirmation = confirmRead,
+        send: (NotificationRetraction, NotificationSelectionKey, @escaping (Bool) -> Void) -> Void = {
+            $0.send(for: $1, completion: $2)
+        }, completion: @escaping ([NotificationSelectionKey]) -> Void
+    ) {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var failed = Set<NotificationSelectionKey>()
+        func fail(_ key: NotificationSelectionKey) {
+            lock.lock()
+            failed.insert(key)
+            lock.unlock()
+        }
+        var seen = Set<NotificationSelectionKey>()
+        let unique = keys.filter { seen.insert($0).inserted }
+        for key in unique {
+            guard key.visibleRow(in: realm) != nil else { continue }
+            guard let operation = NotificationRetraction(key, in: realm),
+                  (try? synchronizeMentionNotificationRead(key, in: realm, confirm: confirm)) == true,
+                  NotificationRetraction(key, in: realm) == operation else {
+                if key.visibleRow(in: realm) != nil { fail(key) }
+                continue
+            }
+            group.enter()
+            send(operation, key) { success in
+                if !success { fail(key) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { completion(unique.filter(failed.contains)) }
+    }
+
     private enum RemovalError: Error { case unconfirmed }
 
     private static func synchronizeMentionNotificationRead(

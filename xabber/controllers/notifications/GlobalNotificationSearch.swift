@@ -107,6 +107,8 @@ enum GlobalNotificationSearch {
         case .archived(let owner, let service, let identity):
             guard !service.isEmpty, (identity.expires ?? .infinity) > Date().timeIntervalSince1970,
                   !identity.stanzaID.isEmpty || !identity.messageID.isEmpty else { return .unavailable }
+            if !identity.stanzaID.isEmpty, MessageDeleteManager.hasRetraction(conversation: service,
+                target: .init(id: identity.stanzaID, by: owner), in: realm) { return .unavailable }
             let rows = realm.objects(NotificationStorageItem.self).filter("owner == %@", owner)
             let matches = !identity.stanzaID.isEmpty
                 ? rows.filter("stanzaId == %@", identity.stanzaID)

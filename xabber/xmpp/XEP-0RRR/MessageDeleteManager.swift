@@ -112,6 +112,11 @@ class MessageDeleteManager: AbstractXMPPManager {
             forPrimaryKey: tombstoneKey(owner: owner, conversation: group, target: target)) != nil
     }
 
+    static func hasRetraction(conversation: String, target: RewriteV3.Target, in realm: Realm) -> Bool {
+        realm.object(ofType: BotCorrectionEvent.self,
+                     forPrimaryKey: tombstoneKey(owner: target.by, conversation: conversation, target: target)) != nil
+    }
+
     static func isHiddenByCorrection(owner: String, conversation: String, message: DDXMLElement,
                                      archive: String, in realm: Realm) -> Bool {
         guard let target = RewriteV3.target(in: message, by: archive) else { return false }
@@ -203,11 +208,22 @@ class MessageDeleteManager: AbstractXMPPManager {
             var refill = Set<ArchiveConversationKey>()
             var affected = Set<ArchiveConversationKey>()
             var removedNotifications: [ArchiveConversationKey: Set<String>] = [:]
+            var notificationRemoval: NotificationRetraction?
             var applied = false
             try realm.write {
                 switch event.kind {
                 case .replace, .retractMessage:
                     guard let target = event.target, let peer = event.conversation else { return }
+                    if !group, event.kind == .retractMessage,
+                       NotificationSelectionKey.service(owner: owner, in: realm) == peer {
+                        let removal = NotificationRetraction(service: peer, target: target)
+                        recordRetraction(target, conversation: peer, version: event.version, in: realm)
+                        removal.apply(in: realm)
+                        notificationRemoval = removal
+                        affected.insert(ArchiveConversationKey(owner: owner, jid: peer, conversationType: .notifications))
+                        applied = true
+                        break
+                    }
                     var keys = archiveKeys(archive, peer: peer, type: type, in: realm)
                     if keys.isEmpty {
                         let fallback: ConversationType = event.replacement.map(SCEReceivePolicy.hasOMEMO2) == true
@@ -310,6 +326,9 @@ class MessageDeleteManager: AbstractXMPPManager {
                 if replays[archive] == nil { checkpoint.cursor = event.version }
             }
             if applied {
+                if let notificationRemoval {
+                    NotificationRetractionRequests.shared.committed(notificationRemoval)
+                }
                 replays[archive]?.lastEventVersion = event.version
                 invalidatePreviews(for: affected.union(refill))
                 publishHistoryChange(affected: affected.union(refill), invalidated: refill)
@@ -765,6 +784,20 @@ class MessageDeleteManager: AbstractXMPPManager {
         pendingMutations.removeAll()
         mutationLock.unlock()
         abandoned.forEach { $0.callback?(Self.rewriteUnavailable, false) }
+    }
+
+    func retractNotification(_ operation: NotificationRetraction, stream: XMPPStream,
+                             completion: @escaping (Bool) -> Void) {
+        guard operation.target.by == owner, isAvailable else { completion(false); return }
+        sendMutation(operation.payload, to: owner, stream: stream) { [weak self, weak stream] _, accepted in
+            completion(accepted)
+            guard accepted, let self, let stream else { return }
+            self.correctionLock.lock()
+            defer { self.correctionLock.unlock() }
+            guard let realm = try? WRealm.safe(),
+                  !Self.hasRetraction(conversation: operation.service, target: operation.target, in: realm) else { return }
+            _ = self.startReplay(for: self.owner, on: stream, maxItems: nil)
+        }
     }
 
     private func sendMutation(_ payload: DDXMLElement, to archive: String, stream: XMPPStream,

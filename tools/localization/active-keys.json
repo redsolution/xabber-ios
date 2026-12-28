@@ -5730,7 +5730,7 @@
           "argumentCount": 0,
           "fallback": "Read",
           "formatSignature": [],
-          "line": 2768,
+          "line": 2769,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -28302,7 +28302,7 @@
           "argumentCount": 0,
           "fallback": "Calendar",
           "formatSignature": [],
-          "line": 2843,
+          "line": 2844,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -33083,13 +33083,13 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 3058,
+          "line": 3084,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "copyTargets",
+          "symbol": "showDeletionChoices",
           "typeSafety": "typed"
         },
         {
@@ -33097,7 +33097,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 3101,
+          "line": 3139,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -33111,7 +33111,7 @@
           "argumentCount": 0,
           "fallback": "Cancel",
           "formatSignature": [],
-          "line": 3246,
+          "line": 3288,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -33717,7 +33717,7 @@
           "argumentCount": 0,
           "fallback": "Copy",
           "formatSignature": [],
-          "line": 2914,
+          "line": 2915,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -34083,27 +34083,13 @@
           "argumentCount": 0,
           "fallback": "Delete",
           "formatSignature": [],
-          "line": 2916,
+          "line": 2917,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
             "app"
           ],
           "symbol": "updateSelectionControls",
-          "typeSafety": "typed"
-        },
-        {
-          "api": "text",
-          "argumentCount": 0,
-          "fallback": "Delete",
-          "formatSignature": [],
-          "line": 3059,
-          "origin": "sourceLiteral",
-          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
-          "surfaces": [
-            "app"
-          ],
-          "symbol": "copyTargets",
           "typeSafety": "typed"
         },
         {
@@ -35099,7 +35085,7 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 3102,
+          "line": 3140,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -35113,7 +35099,7 @@
           "argumentCount": 0,
           "fallback": "Retry",
           "formatSignature": [],
-          "line": 3247,
+          "line": 3289,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -35581,7 +35567,7 @@
           "argumentCount": 0,
           "fallback": "Text was copied to clipboard",
           "formatSignature": [],
-          "line": 2961,
+          "line": 2962,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -61733,7 +61719,7 @@
           "argumentCount": 0,
           "fallback": "Remote server timeout",
           "formatSignature": [],
-          "line": 706,
+          "line": 725,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -62057,7 +62043,7 @@
           "argumentCount": 0,
           "fallback": "message not found",
           "formatSignature": [],
-          "line": 704,
+          "line": 723,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -62093,7 +62079,7 @@
           "argumentCount": 0,
           "fallback": "Message was encrypted by OMEMO",
           "formatSignature": [],
-          "line": 1230,
+          "line": 1263,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -64568,7 +64554,7 @@
           "argumentCount": 0,
           "fallback": "not acceptable",
           "formatSignature": [],
-          "line": 702,
+          "line": 721,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -64604,7 +64590,7 @@
           "argumentCount": 0,
           "fallback": "not allowed",
           "formatSignature": [],
-          "line": 700,
+          "line": 719,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -64839,6 +64825,196 @@
       ],
       "formatSignature": [],
       "key": "notification_settings__title__subscription_requests",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Delete on my devices",
+          "formatSignature": [],
+          "line": 3086,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showDeletionChoices",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Delete on my devices"
+      },
+      "fallbacks": [
+        "Delete on my devices"
+      ],
+      "formatSignature": [],
+      "key": "notifications__archive_all_devices",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "format"
+      ],
+      "callsites": [
+        {
+          "api": "format",
+          "argumentCount": 1,
+          "fallback": "Remove notifications (%@)? Chat messages will stay.",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
+          "line": 3078,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showDeletionChoices",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Remove notifications (%@)? Chat messages will stay."
+      },
+      "fallbacks": [
+        "Remove notifications (%@)? Chat messages will stay."
+      ],
+      "formatSignature": [
+        {
+          "argument": 1,
+          "conversion": "@",
+          "flags": "",
+          "precision": null,
+          "width": null
+        }
+      ],
+      "key": "notifications__archive_choice",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "text"
+      ],
+      "callsites": [
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Delete on this device only",
+          "formatSignature": [],
+          "line": 3091,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showDeletionChoices",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Delete on this device only",
+          "formatSignature": [],
+          "line": 3145,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRemovalFailures",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Delete on this device only"
+      },
+      "fallbacks": [
+        "Delete on this device only"
+      ],
+      "formatSignature": [],
+      "key": "notifications__archive_local",
+      "origins": [
+        "sourceLiteral"
+      ],
+      "surfaces": [
+        "app"
+      ]
+    },
+    {
+      "apis": [
+        "format"
+      ],
+      "callsites": [
+        {
+          "api": "format",
+          "argumentCount": 1,
+          "fallback": "Deletion on your devices was not confirmed (%@).",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "@",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
+          "line": 3133,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "showRemovalFailures",
+          "typeSafety": "typed"
+        }
+      ],
+      "english": {
+        "fallbackStatus": "consistent",
+        "value": "Deletion on your devices was not confirmed (%@)."
+      },
+      "fallbacks": [
+        "Deletion on your devices was not confirmed (%@)."
+      ],
+      "formatSignature": [
+        {
+          "argument": 1,
+          "conversion": "@",
+          "flags": "",
+          "precision": null,
+          "width": null
+        }
+      ],
+      "key": "notifications__archive_unconfirmed",
       "origins": [
         "sourceLiteral"
       ],
@@ -65199,7 +65375,7 @@
           "argumentCount": 0,
           "fallback": "Text changed or is unavailable. Select it again.",
           "formatSignature": [],
-          "line": 2962,
+          "line": 2963,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65279,7 +65455,7 @@
               "width": null
             }
           ],
-          "line": 3097,
+          "line": 3135,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -65331,13 +65507,13 @@
               "width": null
             }
           ],
-          "line": 3054,
+          "line": 3080,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
             "app"
           ],
-          "symbol": "copyTargets",
+          "symbol": "showDeletionChoices",
           "typeSafety": "typed"
         }
       ],
@@ -65879,7 +66055,7 @@
           "argumentCount": 0,
           "fallback": "Message not loaded yet",
           "formatSignature": [],
-          "line": 145,
+          "line": 147,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/GlobalNotificationSearch.swift",
           "surfaces": [
@@ -66167,7 +66343,7 @@
           "argumentCount": 0,
           "fallback": "Notifications",
           "formatSignature": [],
-          "line": 144,
+          "line": 146,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/GlobalNotificationSearch.swift",
           "surfaces": [
@@ -66259,7 +66435,7 @@
           "argumentCount": 0,
           "fallback": "Couldn’t load the notification. Check your connection and try again.",
           "formatSignature": [],
-          "line": 3244,
+          "line": 3286,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66323,7 +66499,7 @@
           "argumentCount": 0,
           "fallback": "Notification unavailable",
           "formatSignature": [],
-          "line": 3240,
+          "line": 3282,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -66367,7 +66543,7 @@
               "width": null
             }
           ],
-          "line": 2912,
+          "line": 2913,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/notifications/NotificationsListViewController.swift",
           "surfaces": [
@@ -91321,7 +91497,7 @@
           "argumentCount": 0,
           "fallback": "unexpected error",
           "formatSignature": [],
-          "line": 687,
+          "line": 706,
           "origin": "sourceLiteral",
           "path": "xabber/xmpp/XEP-0RRR/MessageDeleteManager.swift",
           "surfaces": [
@@ -105201,9 +105377,9 @@
   "schemaVersion": 1,
   "sourceLanguage": "en",
   "summary": {
-    "activeKeys": 2050,
+    "activeKeys": 2054,
     "activeWithoutEnglish": 0,
-    "catalogKeys": 3607,
+    "catalogKeys": 3611,
     "catalogOnlyKeys": 1557,
     "computedFallbacks": 13,
     "directLookups": 0,

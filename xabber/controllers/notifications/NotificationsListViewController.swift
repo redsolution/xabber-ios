@@ -2761,7 +2761,8 @@ extension NotificationsListViewController {
         let deleteAction = UIContextualAction(style: .destructive,
             title: L10n.text("common__action__delete", fallback: "Delete")) { [weak self] _, _, handler in
             guard let self else { handler(false); return }
-            self.removeNotifications([key], completion: handler)
+            handler(false)
+            self.presentDeletionChoices([key])
         }
 
         let readAction = UIContextualAction(style: .destructive,
@@ -3049,35 +3050,59 @@ extension NotificationsListViewController {
     }
 
     @objc private func confirmNotificationDeletion() {
-        let keys = orderedNotificationSelection
-        guard !keys.isEmpty, !deletingNotifications else { return }
-        let title = L10n.format("notifications__delete_selection_local",
-            fallback: "Remove selected notifications (%@) from this device only? Chat messages will stay.",
-            arguments: [String(keys.count)])
-        let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
-        alert.addAction(UIAlertAction(title: L10n.text("common__action__delete", fallback: "Delete"),
-            style: .destructive) { [weak self] _ in
-            guard let self, self.isSelectingNotifications else { return }
-            self.removeNotifications(keys.filter(self.selectedNotificationKeys.contains))
-        })
-        present(alert, animated: true)
+        presentDeletionChoices(orderedNotificationSelection)
     }
 
-    private func removeNotifications(_ keys: [NotificationSelectionKey], completion: ((Bool) -> Void)? = nil) {
-        guard !keys.isEmpty, !deletingNotifications else { completion?(false); return }
+    private func presentDeletionChoices(_ keys: [NotificationSelectionKey]) {
+        guard !keys.isEmpty, !deletingNotifications else { return }
+        let owners = Set(keys.map(\.owner))
+        guard keys.allSatisfy({ $0.service != nil }), owners.allSatisfy(MessageDeleteManager.availability) else {
+            showDeletionChoices(keys, canRetract: false)
+            return
+        }
+        let selecting = isSelectingNotifications
+        datasourceQueue.async { [weak self] in
+            let canRetract = (try? WRealm.safe()).map { realm in
+                keys.allSatisfy { NotificationRetraction($0, in: realm) != nil }
+            } ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.viewIfLoaded?.window != nil, !self.deletingNotifications,
+                      self.presentedViewController == nil, self.isSelectingNotifications == selecting else { return }
+                self.showDeletionChoices(keys, canRetract: canRetract)
+            }
+        }
+    }
+
+    private func showDeletionChoices(_ keys: [NotificationSelectionKey], canRetract: Bool) {
+        let title = canRetract
+            ? L10n.format("notifications__archive_choice",
+                fallback: "Remove notifications (%@)? Chat messages will stay.", arguments: [String(keys.count)])
+            : L10n.format("notifications__delete_selection_local",
+                fallback: "Remove selected notifications (%@) from this device only? Chat messages will stay.",
+                arguments: [String(keys.count)])
+        let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
+        if canRetract {
+            alert.addAction(UIAlertAction(title: L10n.text("notifications__archive_all_devices",
+                fallback: "Delete on my devices"), style: .destructive) { [weak self] _ in
+                self?.removeNotifications(keys, fromArchive: true)
+            })
+        }
+        alert.addAction(UIAlertAction(title: L10n.text("notifications__archive_local",
+            fallback: "Delete on this device only"), style: .destructive) { [weak self] _ in
+            self?.removeNotifications(keys, fromArchive: false)
+        })
+        self.present(alert, animated: true)
+    }
+
+    private func removeNotifications(_ requested: [NotificationSelectionKey], fromArchive: Bool) {
+        let visible = Set(datasource.flatMap { $0.childs.compactMap(\.notificationKey) })
+        let keys = requested.filter { visible.contains($0) && (!isSelectingNotifications || selectedNotificationKeys.contains($0)) }
+        guard !keys.isEmpty, !deletingNotifications else { return }
         deletingNotifications = true
         updateSelectionControls()
-        datasourceQueue.async { [weak self] in
-            let failures: [NotificationSelectionKey]
-            if let realm = try? WRealm.safe() {
-                let owners = Set(Self.enabledOwnerJids(in: realm))
-                failures = NotificationSelectionActions.delete(keys.filter { owners.contains($0.owner) }, in: realm)
-            } else {
-                failures = keys
-            }
+        let finish: ([NotificationSelectionKey]) -> Void = { [weak self] failures in
             DispatchQueue.main.async { [weak self] in
-                completion?(failures.isEmpty)
                 guard let self else { return }
                 self.deletingNotifications = false
                 self.scheduleDatasourceReload()
@@ -3088,23 +3113,40 @@ extension NotificationsListViewController {
                     else { self.updateSelectionControls(); self.tableView.reloadData() }
                 }
                 guard !failures.isEmpty, self.viewIfLoaded?.window != nil else { return }
-                self.showRemovalFailures(failures)
+                self.showRemovalFailures(failures, fromArchive: fromArchive)
+            }
+        }
+        datasourceQueue.async {
+            guard let realm = try? WRealm.safe() else { finish(keys); return }
+            let owners = Set(Self.enabledOwnerJids(in: realm))
+            let active = keys.filter { owners.contains($0.owner) }
+            if fromArchive {
+                NotificationSelectionActions.deleteFromArchive(active, in: realm, completion: finish)
+            } else {
+                finish(NotificationSelectionActions.delete(active, in: realm))
             }
         }
     }
 
-    private func showRemovalFailures(_ failures: [NotificationSelectionKey]) {
-        let title = L10n.format("notifications__delete_selection_failed",
-            fallback: "Couldn’t remove notifications (%@). Try again when online.",
-            arguments: [String(failures.count)])
+    private func showRemovalFailures(_ failures: [NotificationSelectionKey], fromArchive: Bool) {
+        let title = fromArchive
+            ? L10n.format("notifications__archive_unconfirmed",
+                fallback: "Deletion on your devices was not confirmed (%@).", arguments: [String(failures.count)])
+            : L10n.format("notifications__delete_selection_failed",
+                fallback: "Couldn’t remove notifications (%@). Try again when online.",
+                arguments: [String(failures.count)])
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: L10n.text("common__action__cancel", fallback: "Cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: L10n.text("common__action__retry", fallback: "Retry"),
             style: .default) { [weak self] _ in
-            guard let self else { return }
-            let visible = Set(self.datasource.flatMap { $0.childs.compactMap(\.notificationKey) })
-            self.removeNotifications(failures.filter(visible.contains))
+            self?.removeNotifications(failures, fromArchive: fromArchive)
         })
+        if fromArchive {
+            alert.addAction(UIAlertAction(title: L10n.text("notifications__archive_local",
+                fallback: "Delete on this device only"), style: .destructive) { [weak self] _ in
+                self?.removeNotifications(failures, fromArchive: false)
+            })
+        }
         present(alert, animated: true)
     }
 }
