@@ -87421,6 +87421,48 @@
         }
       }
     },
+    "notifications__mention__incomplete": {
+      "comment": "Notice below a truncated mention awaiting the original.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا يتوفر سوى جزء من هذه الرسالة"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only part of this message is available"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo está disponible una parte de este mensaje"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seule une partie de ce message est disponible"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Доступна только часть сообщения"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅可查看此消息的部分内容"
+          }
+        }
+      }
+    },
     "notifications__mention__not_loaded": {
       "comment": "A mention without a local or forwarded message.",
       "extractionState": "manual",

@@ -559,6 +559,7 @@
 		4E31000A2F69000000ABC001 /* CallsListCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */; };
 		4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */; };
 		4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */; };
+		A9CBBED45DC84132A13B267D /* MentionNotificationExpansionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800C11E38F0D43638AE9413E /* MentionNotificationExpansionTests.swift */; };
 		0FE211A6609744A68B79F0C0 /* NotificationsAdaptiveSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E95A04CA76BF4F51872C407C /* NotificationsAdaptiveSearchTests.swift */; };
 		97181658FCCD4B7AA75917DC /* GlobalNotificationRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56DE1105B3704C61947EFAE2 /* GlobalNotificationRouteTests.swift */; };
 		CD95485D182B4D219BC7CF17 /* GlobalNotificationSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FB404A2DEBC4A9FA47CB769 /* GlobalNotificationSearchTests.swift */; };
@@ -1948,6 +1949,7 @@
 		4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallsListCoordinatorTests.swift; sourceTree = "<group>"; };
 		4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsListAppearanceTests.swift; sourceTree = "<group>"; };
 		4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsListAppearanceTests.swift; sourceTree = "<group>"; };
+		800C11E38F0D43638AE9413E /* MentionNotificationExpansionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionNotificationExpansionTests.swift; sourceTree = "<group>"; };
 		E95A04CA76BF4F51872C407C /* NotificationsAdaptiveSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsAdaptiveSearchTests.swift; sourceTree = "<group>"; };
 		56DE1105B3704C61947EFAE2 /* GlobalNotificationRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalNotificationRouteTests.swift; sourceTree = "<group>"; };
 		4FB404A2DEBC4A9FA47CB769 /* GlobalNotificationSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalNotificationSearchTests.swift; sourceTree = "<group>"; };
@@ -5044,6 +5046,7 @@
 				4E3100092F69000000ABC001 /* CallsListCoordinatorTests.swift */,
 				4E3200012F6A000000ABC001 /* ContactsListAppearanceTests.swift */,
 				4E3300012F6A100000ABC001 /* NotificationsListAppearanceTests.swift */,
+				800C11E38F0D43638AE9413E /* MentionNotificationExpansionTests.swift */,
 				E95A04CA76BF4F51872C407C /* NotificationsAdaptiveSearchTests.swift */,
 				56DE1105B3704C61947EFAE2 /* GlobalNotificationRouteTests.swift */,
 				4FB404A2DEBC4A9FA47CB769 /* GlobalNotificationSearchTests.swift */,
@@ -7699,6 +7702,7 @@
 				4E31000A2F69000000ABC001 /* CallsListCoordinatorTests.swift in Sources */,
 				4E3200022F6A000000ABC001 /* ContactsListAppearanceTests.swift in Sources */,
 				4E3300022F6A100000ABC001 /* NotificationsListAppearanceTests.swift in Sources */,
+				A9CBBED45DC84132A13B267D /* MentionNotificationExpansionTests.swift in Sources */,
 				0FE211A6609744A68B79F0C0 /* NotificationsAdaptiveSearchTests.swift in Sources */,
 				97181658FCCD4B7AA75917DC /* GlobalNotificationRouteTests.swift in Sources */,
 				CD95485D182B4D219BC7CF17 /* GlobalNotificationSearchTests.swift in Sources */,

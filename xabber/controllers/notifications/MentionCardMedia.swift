@@ -164,6 +164,33 @@ final class MentionMediaStrip: UIStackView {
     }
 }
 
+/// Prepared only for a visible, expanded row. Mask the complete original
+/// before cutting a page so a spoiler crossing either limit stays concealed.
+struct MentionExpandedBody {
+    static let pageSize = 8192
+    let text: String
+    let runs: [MentionNotificationPreview.Run]
+    let hasMore: Bool
+
+    init(_ message: MessageStorageItem, limit: Int) {
+        let body = message.previewBody
+        var end = body.endIndex
+        if body.utf16.count > limit {
+            end = body.startIndex
+            var length = 0
+            while end < body.endIndex {
+                let next = body.index(after: end)
+                length += body[end..<next].utf16.count
+                if length > limit && end != body.startIndex { break }
+                end = next
+            }
+        }
+        hasMore = end < body.endIndex
+        text = String(body[..<end])
+        runs = MentionNotificationPreview.displayRuns(in: message, length: text.utf16.count)
+    }
+}
+
 /// Resolve large, short-lived details only for rows that are on screen.
 /// Realm owns the observation and delivers detached values to the cell.
 struct MentionCardDetails {
@@ -173,7 +200,10 @@ struct MentionCardDetails {
     let media: [MentionCardMedia]
     let forwards: [MentionForwardBlock]
 
-    init(message: MessageStorageItem, source: MentionCardSource) {
+    var expandedBody: MentionExpandedBody?
+
+    init(message: MessageStorageItem, source: MentionCardSource, expandedLimit: Int? = nil) {
+        expandedBody = expandedLimit.map { MentionExpandedBody(message, limit: $0) }
         primary = message.primary
         editDate = message.editDate
         let ttl = message.effectiveAutoDeleteExpiresAt
@@ -184,7 +214,7 @@ struct MentionCardDetails {
 
     private static let queue = DispatchQueue(label: "xabber.mentions.visible", qos: .userInitiated)
 
-    static func observe(_ source: MentionCardSource,
+    static func observe(_ source: MentionCardSource, expandedLimit: Int? = nil,
                         receive: @escaping (Self?, Bool) -> Void) -> NotificationToken? {
         guard let realm = try? WRealm.safe() else { return nil }
         return source.matches(in: realm).observe(on: queue) { change in
@@ -196,7 +226,7 @@ struct MentionCardDetails {
             case .error: return
             }
             let details = rows.realm.flatMap { source.current(in: $0) }
-                .map { Self(message: $0, source: source) }
+                .map { Self(message: $0, source: source, expandedLimit: expandedLimit) }
             DispatchQueue.main.async { receive(details, changed) }
         }
     }

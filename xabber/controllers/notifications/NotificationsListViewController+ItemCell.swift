@@ -22,6 +22,8 @@ struct MentionNotificationCard: Equatable {
     let body: String
     let runs: [MentionNotificationPreview.Run]
     var source: MentionCardSource? = nil
+    var isTruncated = false
+    var supplement = ""
 
     func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
         NSAttributedString(string: title, attributes: [
@@ -30,10 +32,17 @@ struct MentionNotificationCard: Equatable {
         ])
     }
 
-    func formattedBody(for traits: UITraitCollection? = nil) -> NSAttributedString {
-        ChatAttributedBodyFormatter.format(
-            body: body,
-            references: runs.map { run in
+    func formattedBody(for traits: UITraitCollection? = nil, expanded: MentionExpandedBody? = nil,
+                       showIncomplete: Bool = false) -> NSAttributedString {
+        var rendered = body
+        if let expanded {
+            rendered = [expanded.text, supplement].filter { !$0.isEmpty }.joined(separator: "\n")
+        } else if showIncomplete && isTruncated {
+            rendered += "\n" + L10n.text("notifications__mention__incomplete", fallback: "Only part of this message is available")
+        }
+        return ChatAttributedBodyFormatter.format(
+            body: rendered,
+            references: (expanded?.runs ?? runs).map { run in
                 run.mention
                     ? .mention(begin: run.begin, end: run.end, destination: nil, color: .systemBlue)
                     : .markup(begin: run.begin, end: run.end, styles: run.styles,
@@ -124,9 +133,15 @@ extension NotificationsListViewController {
         private var details: MentionCardDetails?
         private var observation: NotificationToken?
         private var expiry: DispatchWorkItem?
+        private var resize: ((Bool) -> Void)?
+        private var expandedLimit = MentionExpandedBody.pageSize
+        let moreTextButton = UIButton(type: .system)
         private var observationID = UUID()
 
         func stopMentionDetails() {
+            resize = nil
+            moreTextButton.isHidden = true
+            if details?.expandedBody != nil { messageLabel.attributedText = nil }
             observationID = UUID()
             observation?.invalidate()
             observation = nil
@@ -139,13 +154,28 @@ extension NotificationsListViewController {
 
         func observeMentionDetails(resize: @escaping (Bool) -> Void) {
             stopMentionDetails()
-            guard let source = mentionCard?.source else { return }
+            self.resize = resize
+            observeBody()
+        }
+
+        private func observeBody() {
+            guard let source = mentionCard?.source, let resize else { return }
+            observation?.invalidate()
+            observationID = UUID()
             let id = observationID
-            observation = MentionCardDetails.observe(source) { [weak self] value, changed in
+            let limit = isExpanded ? expandedLimit : nil
+            observation = MentionCardDetails.observe(source, expandedLimit: limit) { [weak self] value, changed in
                 guard let self, self.observationID == id else { return }
                 self.expiry?.cancel()
                 let hadMedia = !self.mediaStrip.isHidden || !self.forwardStack.isHidden
+                let hadSource = self.details != nil
                 self.details = value?.valid(for: source) == true ? value : nil
+                if self.details == nil && (changed || hadSource || value != nil) {
+                    self.messageLabel.attributedText = nil
+                    self.moreTextButton.isHidden = true
+                } else {
+                    self.renderBody()
+                }
                 self.updateDetails()
                 if let expires = self.details?.expires, expires.isFinite {
                     let expire = DispatchWorkItem { [weak self] in
@@ -157,8 +187,23 @@ extension NotificationsListViewController {
                     self.expiry = expire
                     DispatchQueue.main.asyncAfter(deadline: .now() + max(0, expires - Date().timeIntervalSince1970), execute: expire)
                 }
-                if changed || hadMedia || !self.mediaStrip.isHidden || !self.forwardStack.isHidden { resize(changed) }
+                if changed || self.isExpanded || hadMedia || !self.mediaStrip.isHidden || !self.forwardStack.isHidden { resize(changed) }
             }
+        }
+
+        private func renderBody() {
+            guard let card = mentionCard else { return }
+            let body = isExpanded ? details?.expandedBody : nil
+            messageLabel.attributedText = card.formattedBody(for: traitCollection, expanded: body,
+                                                              showIncomplete: isExpanded && body == nil)
+            moreTextButton.isHidden = body?.hasMore != true
+        }
+
+        @objc private func showMoreText() {
+            guard isExpanded, let body = details?.expandedBody, body.hasMore else { return }
+            expandedLimit = body.text.utf16.count + MentionExpandedBody.pageSize
+            moreTextButton.isHidden = true
+            observeBody()
         }
 
         private func updateDetails() {
@@ -197,14 +242,15 @@ extension NotificationsListViewController {
             stopMentionDetails()
             self.mentionCard = mentionCard
             self.isExpanded = isExpanded
+            expandedLimit = MentionExpandedBody.pageSize
             self.didToggle = mentionCard == nil ? nil : didToggle
             measuredWidth = 0
             let largeText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             titleStack.axis = largeText ? .vertical : .horizontal
             titleStack.alignment = largeText ? .leading : .firstBaseline
             titleLabel.attributedText = mentionCard?.formattedTitle(for: traitCollection) ?? title
-            messageLabel.attributedText = mentionCard?.formattedBody(for: traitCollection) ?? message
-            messageLabel.isHidden = message == nil
+            if mentionCard != nil { renderBody() } else { messageLabel.attributedText = message }
+            messageLabel.isHidden = message == nil && mentionCard == nil
             dateLabel.text = Self.dateFormatter.string(from: date)
             applyExpansion()
             updateExpansionVisibility(width: contentView.bounds.width - 100)
@@ -274,6 +320,10 @@ extension NotificationsListViewController {
             guard mentionCard != nil, width > 0, width != measuredWidth,
                   let text = messageLabel.attributedText else { return }
             measuredWidth = width
+            if isExpanded || mentionCard?.isTruncated == true {
+                if mentionExpansionButton.isHidden { applyExpansion() }
+                return
+            }
             // Count actual typeset lines, including mixed font runs, instead
             // of estimating from a fixed character count or one font height.
             let storage = NSTextStorage(attributedString: text)
@@ -309,6 +359,10 @@ extension NotificationsListViewController {
         @objc private func toggleMentionExpansion() {
             guard mentionCard != nil, !mentionExpansionButton.isHidden else { return }
             isExpanded.toggle()
+            expandedLimit = MentionExpandedBody.pageSize
+            if !isExpanded { details?.expandedBody = nil }
+            renderBody()
+            observeBody()
             applyExpansion()
             updateDetails()
             didToggle?(isExpanded)
@@ -411,6 +465,18 @@ extension NotificationsListViewController {
             titleStack.addArrangedSubview(dateLabel)
             textStack.addArrangedSubview(titleStack)
             textStack.addArrangedSubview(messageLabel)
+            moreTextButton.accessibilityIdentifier = "notifications.mention.moreText"
+            moreTextButton.setTitle(L10n.text("notifications__mention__expand", fallback: "Show more"), for: .normal)
+            moreTextButton.contentHorizontalAlignment = .leading
+            moreTextButton.titleLabel?.font = .preferredFont(forTextStyle: .callout)
+            moreTextButton.titleLabel?.adjustsFontForContentSizeCategory = true
+            moreTextButton.titleLabel?.numberOfLines = 0
+            moreTextButton.addTarget(self, action: #selector(showMoreText), for: .touchUpInside)
+            moreTextButton.isHidden = true
+            textStack.addArrangedSubview(moreTextButton)
+            let moreHeight = moreTextButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            moreHeight.priority = .defaultHigh
+            moreHeight.isActive = true
             mediaStrip.isHidden = true
             textStack.addArrangedSubview(mediaStrip)
             forwardStack.isHidden = true

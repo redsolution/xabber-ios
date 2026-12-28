@@ -411,6 +411,11 @@ struct MentionNotificationPreview: Codable, Equatable {
     let hasLocation: Bool
     let hasSticker: Bool
 
+    // A compact snapshot may have been produced by an older client. Keep
+    // its original wire shape and use the truncation mark as a hint only.
+    var localTruncation: Bool? = nil
+    var isTruncated: Bool { localTruncation ?? (body.hasSuffix("…") && body.utf8.count >= 4000) }
+
     static func bounded(_ value: String, bytes: Int = 4096) -> String {
         guard value.utf8.count > bytes else { return value }
         var result = ""
@@ -464,13 +469,18 @@ struct MentionNotificationPreview: Codable, Equatable {
             message.localReportPlaceholderText != nil || (expiry > 0 && expiry <= Date().timeIntervalSince1970)
     }
 
-    static func local(_ message: MessageStorageItem) -> Self {
-        let text = bounded(message.previewBody)
-        let refs = message.references.filter { !$0.isLocallyHiddenByReport }
-        let runs = refs.compactMap { ref -> Run? in
-            guard [.markup, .mention, .quote].contains(ref.kind) else { return nil }
-            return Run(.init(storageReference: ref, mentionColor: nil), length: text.utf16.count)
+    static func displayRuns(in message: MessageStorageItem, length: Int) -> [Run] {
+        message.references.compactMap { ref -> Run? in
+            guard !ref.isLocallyHiddenByReport, [.markup, .mention, .quote].contains(ref.kind) else { return nil }
+            return Run(.init(storageReference: ref, mentionColor: nil), length: length)
         }
+    }
+
+    static func local(_ message: MessageStorageItem) -> Self {
+        let full = message.previewBody
+        let text = bounded(full)
+        let refs = message.references.filter { !$0.isLocallyHiddenByReport }
+        let runs = displayRuns(in: message, length: text.utf16.count)
         let attachments = refs.compactMap {
             LastChatAttachmentPreviewFormatter.kind(referenceKindRaw: $0.kind.rawValue,
                 mimeType: $0.mimeType, mediaType: $0.metadata?["media-type"] as? String)
@@ -482,7 +492,7 @@ struct MentionNotificationPreview: Codable, Equatable {
             body: text, runs: Array(runs.prefix(48)), attachments: Array(attachments.prefix(16)),
             hasForward: !message.inlineForwards.isEmpty || refs.contains { $0.kind == .forward },
             hasContact: refs.contains { $0.kind == .contact }, hasLocation: refs.contains { $0.kind == .geoloc },
-            hasSticker: refs.contains { $0.kind == .sticker }
+            hasSticker: refs.contains { $0.kind == .sticker }, localTruncation: full.utf8.count > 4096
         )
     }
 

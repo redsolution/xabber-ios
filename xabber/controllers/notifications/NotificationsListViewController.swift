@@ -724,7 +724,6 @@ extension MentionNotificationCard {
                                   arguments: [author, groupName])
                 var parts: [String] = []
                 if let preview {
-                    if preview.body.isNotEmpty { parts.append(preview.body) }
                     if let attachments = LastChatAttachmentPreviewFormatter.text(for: preview.attachments) {
                         parts.append(attachments)
                     }
@@ -736,13 +735,17 @@ extension MentionNotificationCard {
                           let fallback = MentionNotificationPreview.safeFallback(item.text ?? item.fallbackText) {
                     parts.append(fallback)
                 }
+                let supplement = parts.joined(separator: "\n")
+                if let preview, !preview.body.isEmpty { parts.insert(preview.body, at: 0) }
                 if parts.isEmpty {
                     parts.append(L10n.text("notifications__mention__not_loaded", fallback: "Message not loaded yet"))
                 }
                 cards[item.primary] = Self(
                     group: group.isEmpty ? nil : group, participantID: memberID,
                     avatar: preview?.avatar ?? MentionNotificationPreview.safeAvatar(member?.avatarURL),
-                    title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? [], source: source
+                    title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? [], source: source,
+                    isTruncated: preview?.isTruncated ?? ((item.text ?? item.fallbackText)?.utf8.count ?? 0 > 4096),
+                    supplement: preview == nil ? "" : supplement
                 )
             }
         }
@@ -1778,6 +1781,14 @@ class NotificationsListViewController: SimpleBaseViewController {
         return (datasource[path.section].childs[path.row].primary, tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
     }
 
+    private func resizeMentionRow() {
+        let anchor = visibleNotificationAnchor()
+        UIView.performWithoutAnimation {
+            tableView.performBatchUpdates(nil)
+            restoreNotificationAnchor(anchor)
+        }
+    }
+
     private func reloadNotifications(preserving anchor: (String, CGFloat)?) {
         tableView.reloadData()
         restoreNotificationAnchor(anchor)
@@ -2196,7 +2207,7 @@ extension NotificationsListViewController: UITableViewDataSource {
                         if expanded { self.expandedMentionPrimaries.insert(primary) }
                         else { self.expandedMentionPrimaries.remove(primary) }
                         guard let cell, self.tableView.indexPath(for: cell) != nil else { return }
-                        self.tableView.performBatchUpdates(nil)
+                        self.resizeMentionRow()
                     }
                 )
                 
@@ -2226,7 +2237,7 @@ extension NotificationsListViewController: UITableViewDelegate {
         row.observeMentionDetails { [weak self, weak row] changed in
             guard let self, let row, self.tableView.indexPath(for: row) != nil else { return }
             if changed { self.scheduleDatasourceReload() }
-            self.tableView.performBatchUpdates(nil)
+            self.resizeMentionRow()
         }
     }
 
