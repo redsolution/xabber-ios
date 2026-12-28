@@ -219,6 +219,21 @@ struct ChatSearchCalendarModel: Equatable {
         )
     }
 
+    /// These are projections of the same selection and activity buckets.
+    /// Navigating the temporary value never moves the single-month viewport.
+    var notificationMonths: [Snapshot] {
+        guard isNotificationCalendar else { return [] }
+        var adjacent = self
+        if adjacent.navigateMonth(.previous) { return [adjacent.snapshot, snapshot] }
+        if adjacent.navigateMonth(.next) { return [snapshot, adjacent.snapshot] }
+        return [snapshot]
+    }
+
+    mutating func revealSelectedNotificationMonth() {
+        guard isNotificationCalendar, isSelectable(selectedDate) else { return }
+        setVisibleMonth(selectedDate)
+    }
+
     var cancelEvent: ChatSearchPresentationState.Event {
         .cancelCalendar
     }
@@ -231,13 +246,15 @@ struct ChatSearchCalendarModel: Equatable {
     }
 
     mutating func selectDay(id: DaySlot.ID) -> Bool {
-        guard let slot = snapshot.daySlots.first(where: { $0.id == id }),
+        let months = isNotificationCalendar ? notificationMonths : [snapshot]
+        guard let slot = months.lazy.compactMap({ $0.daySlots.first { $0.id == id } }).first,
               slot.isInteractive,
               let date = slot.date,
               isSelectable(date) else {
             return false
         }
         selectedDate = date
+        revealSelectedNotificationMonth()
         return true
     }
 
@@ -425,7 +442,7 @@ struct ChatSearchCalendarModel: Equatable {
         formatting.weekdaySymbols()
     }
 
-    private var formatting: ChatSearchFormatting {
+    var formatting: ChatSearchFormatting {
         ChatSearchFormatting(
             locale: locale,
             calendar: calendar,

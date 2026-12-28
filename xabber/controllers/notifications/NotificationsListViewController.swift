@@ -1998,6 +1998,8 @@ class NotificationsListViewController: SimpleBaseViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(notificationDayChanged),
             name: UIApplication.significantTimeChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(notificationDayChanged),
+            name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(notificationDayChanged),
             name: .NSSystemTimeZoneDidChange, object: nil)
         self.tabBarController?.tabBar.isHidden = false
         self.tabBarController?.tabBar.layoutIfNeeded()

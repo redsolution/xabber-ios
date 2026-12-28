@@ -156,7 +156,8 @@ final class ChatSearchCalendarViewController: UIViewController {
             frame: .zero,
             snapshot: model.snapshot,
             animationSpec: animationSpec,
-            prefersNativeGlass: prefersNativeGlass
+            prefersNativeGlass: prefersNativeGlass,
+            accessibilityFormatting: model.isNotificationCalendar ? model.formatting : nil
         )
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overCurrentContext
@@ -203,6 +204,9 @@ final class ChatSearchCalendarViewController: UIViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         dimView.frame = view.bounds
+        if model.isNotificationCalendar, showsNotificationMonths != (calendarView.previousMonthSnapshot != nil) {
+            renderCalendar(animated: false)
+        }
         let snapshot = model.snapshot
         let frames = ChatSearchCalendarLayout.frames(
             in: CGRect(
@@ -575,6 +579,7 @@ final class ChatSearchCalendarViewController: UIViewController {
         calendarView.onSelectDay = { [weak self] id in
             guard let self, model.selectDay(id: id) else { return }
             if model.isNotificationCalendar {
+                renderModel(animated: false)
                 onComplete?(model.selectedDate)
                 return
             }
@@ -630,15 +635,30 @@ final class ChatSearchCalendarViewController: UIViewController {
         renderModel(animated: true, monthDirection: transition.monthDirection)
     }
 
+    private var showsNotificationMonths: Bool {
+        model.isNotificationCalendar && !model.snapshot.isMonthYearPickerPresented &&
+            ChatSearchCalendarLayout.fitsNotificationMonths(in: view.bounds.size, safeAreaInsets: view.safeAreaInsets,
+                contentSizeCategory: calendarView.adaptiveEnvironment.contentSizeCategory)
+    }
+
+    private func renderCalendar(animated: Bool, monthDirection: ChatSearchCalendarModel.MonthDirection? = nil) {
+        if model.isNotificationCalendar { calendarView.accessibilityFormatting = model.formatting }
+        if showsNotificationMonths {
+            let pair = model.notificationMonths
+            if pair.count == 2 {
+                calendarView.render(snapshot: pair[1], animated: false, previousMonth: pair[0])
+                return
+            }
+        }
+        if calendarView.previousMonthSnapshot != nil { model.revealSelectedNotificationMonth() }
+        calendarView.render(snapshot: model.snapshot, animated: animated, monthDirection: monthDirection)
+    }
+
     private func renderModel(
         animated: Bool,
         monthDirection: ChatSearchCalendarModel.MonthDirection? = nil
     ) {
-        calendarView.render(
-            snapshot: model.snapshot,
-            animated: animated,
-            monthDirection: monthDirection
-        )
+        renderCalendar(animated: animated, monthDirection: monthDirection)
         view.setNeedsLayout()
         view.layoutIfNeeded()
     }
