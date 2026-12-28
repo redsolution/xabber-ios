@@ -15273,6 +15273,12 @@ final class NotificationsFeatureTests: XCTestCase {
         let row = try insertMentionNotification()
         try realm.write { row.text = "Public hidden@example.test █████" }
         let key = NotificationSelectionKey(row, in: realm)
+        // An archive may outlive its owner. Only an enabled account can export it.
+        XCTAssertEqual(NotificationSelectionActions.copyText([key], in: realm), "")
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.enabled = true
+        try realm.write { realm.add(account) }
         let copied = NotificationSelectionActions.copyText([key], in: realm)
         XCTAssertTrue(copied.contains("Public"))
         XCTAssertTrue(copied.contains("█████"))

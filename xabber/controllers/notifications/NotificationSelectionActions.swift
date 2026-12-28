@@ -36,24 +36,10 @@ struct NotificationSelectionKey: Hashable, Sendable {
 enum NotificationSelectionActions {
     typealias ReadConfirmation = (NotificationSelectionKey, String?) -> Bool
 
-    /// Regenerate the same masked preview used in the feed at copy time.
-    /// No title, link metadata, nested content or cached cell text is exported.
-    static func copyText(_ keys: [NotificationSelectionKey], in realm: Realm) -> String {
-        let items = keys.compactMap { $0.visibleRow(in: realm) }
-        let roster = NotificationsSupport.rosterMap(in: realm, for: items)
-        let cards = MentionNotificationCard.resolve(items, in: realm, rosterMap: roster)
-        return items.compactMap { item -> String? in
-            if !item.isMentionNotification {
-                return NotificationsSupport.messageText(for: item)
-            }
-            guard let card = cards[item.primary] else { return nil }
-            let text = card.formattedBody().string
-            // A legacy or evicted group can no longer prove that addresses are public.
-            if let group = card.group, let snapshot = realm.object(ofType: GroupSnapshotStorageItem.self,
-                forPrimaryKey: GroupStorageKey.groupPrimary(owner: item.owner, groupJID: group)),
-               snapshot.privacyRaw == GroupPrivacy.publicGroup.rawValue { return text }
-            return NotificationsSupport.maskAddresses(text)
-        }.filter { !$0.isEmpty }.joined(separator: "\n")
+    static func copyText(_ keys: [NotificationSelectionKey], in realm: Realm,
+                         expandedPrimaries: Set<String> = []) -> String {
+        NotificationCopySnapshot.resolve(keys, in: realm, expandedPrimaries: expandedPrimaries)
+            .map(\.text).joined(separator: "\n")
     }
 
     /// The existing read path confirms a durable local transition for the

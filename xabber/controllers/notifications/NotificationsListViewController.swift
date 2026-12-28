@@ -404,7 +404,9 @@ enum NotificationsMentionOpenRouter {
 }
 
 enum NotificationSearchMatch {
-    private static let address = try? NSRegularExpression(pattern: #"[^\s@]+@[^\s@]+"#)
+    // Start only at a token boundary. Retrying at every character of a long
+    // unbroken message makes masking and highlighting quadratic.
+    fileprivate static let address = try? NSRegularExpression(pattern: #"(?<![^\s@])[^\s@]+@[^\s@]+"#)
 
     static func ranges(in text: String, query: String, maskAddresses: Bool = false,
                        firstOnly: Bool = false) -> [NSRange] {
@@ -582,7 +584,9 @@ enum NotificationsSupport {
     }
 
     static func maskAddresses(_ text: String) -> String {
-        text.replacingOccurrences(of: #"[^\s@]+@[^\s@]+"#, with: "…", options: .regularExpression)
+        guard text.contains("@") else { return text }
+        return NotificationSearchMatch.address?.stringByReplacingMatches(in: text,
+            range: NSRange(location: 0, length: text.utf16.count), withTemplate: "…") ?? "…"
     }
 
     static func searchFields(for row: NotificationStorageItem, rosterMap: [String: RosterStorageItem],
@@ -811,6 +815,7 @@ extension MentionNotificationCard {
                 }
                 let supplement = parts.joined(separator: "\n")
                 if let preview, !preview.body.isEmpty { parts.insert(preview.body, at: 0) }
+                let hasCopyableBody = !parts.isEmpty
                 if parts.isEmpty {
                     parts.append(L10n.text("notifications__mention__not_loaded", fallback: "Message not loaded yet"))
                 }
@@ -820,7 +825,7 @@ extension MentionNotificationCard {
                     title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? [], source: source,
                     isTruncated: preview?.isTruncated ?? ((item.text ?? item.fallbackText)?.utf8.count ?? 0 > 4096),
                     supplement: preview == nil ? "" : supplement,
-                    hasLocalOriginal: !matches.isEmpty,
+                    original: matches.first.map(MentionOriginalRevision.init), hasCopyableBody: hasCopyableBody,
                     maskSearchAddresses: snapshot?.privacyRaw != GroupPrivacy.publicGroup.rawValue
                 )
             }
@@ -909,6 +914,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         var mentionCard: MentionNotificationCard?
         var searchQuery = ""
         var notificationKey: NotificationSelectionKey?
+        var copyTarget: NotificationCopyTarget?
         
         init(primary: String, category: XMPPNotificationsManager.Category, owner: String, jid: String, title: NSAttributedString, message: NSAttributedString? = nil, key: String? = nil, date: Date, avatarUrl: String? = nil, badgeIcon: String, isRead: Bool, isHeader: Bool) {
             self.primary = primary
@@ -928,6 +934,10 @@ class NotificationsListViewController: SimpleBaseViewController {
     
     var datasource: [Datasource] = [] {
         didSet {
+            if let target = contextCopyTarget, !displaysCopyTarget(target) { dismissCopyMenu() }
+            if let target = textSelection?.snapshot?.target, !displaysCopyTarget(target) {
+                finishTextSelection(success: false)
+            }
             notificationCalendar?.updateNotificationDates(notificationDates)
             if isSelectingNotifications {
                 selectedNotificationKeys.formIntersection(datasource.flatMap { $0.childs.compactMap(\.notificationKey) })
@@ -939,6 +949,11 @@ class NotificationsListViewController: SimpleBaseViewController {
     private(set) var isSelectingNotifications = false
     private var deletingNotifications = false
     private(set) var notificationCalendar: ChatSearchCalendarViewController?
+    lazy var notificationPasteboard = UIPasteboard.general
+    private var contextCopyWatch: NotificationCopyWatch?
+    private var contextCopyID: UUID?
+    var contextCopyTarget: NotificationCopyTarget? { contextCopyWatch?.target }
+    private weak var textSelection: NotificationTextSelectionViewController?
     private var expandedMentionPrimaries = Set<String>()
     private var searchRoute: NotificationSearchRoute?
     private var destinationKey: NotificationSelectionKey?
@@ -953,7 +968,6 @@ class NotificationsListViewController: SimpleBaseViewController {
         super.setupSubviews()
         self.view.addSubview(self.tableView)
         self.tableView.fillSuperviewWithOffset(top: 0, bottom: 0, left: 0, right: 0)
-        
         self.emptyView.isHidden = !self.emptyScreenShowObserver.value
         self.view.addSubview(self.emptyView)
         self.emptyView.fillSuperview()
@@ -1750,7 +1764,9 @@ class NotificationsListViewController: SimpleBaseViewController {
             }
 
             child.searchQuery = searchQuery ?? ""
-            child.notificationKey = NotificationSelectionKey(item, service: services[item.owner] ?? nil)
+            let key = NotificationSelectionKey(item, service: services[item.owner] ?? nil)
+            child.notificationKey = key
+            child.copyTarget = NotificationCopyTarget(item, key: key, card: card, body: child.message?.string)
             if newDate != currentDate {
                 currentDate = newDate
                 out.append(
@@ -1799,6 +1815,7 @@ class NotificationsListViewController: SimpleBaseViewController {
 
     private func childNeedsReload(old: DatasourceChild, new: DatasourceChild) -> Bool {
         old.primary != new.primary ||
+        old.copyTarget != new.copyTarget ||
         old.notificationKey != new.notificationKey ||
         old.category != new.category ||
         old.owner != new.owner ||
@@ -2101,6 +2118,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         super.viewDidDisappear(animated)
         // The next appearance subscribes again with a fresh Realm snapshot.
         datasourceGeneration += 1
+        dismissCopyMenu()
         listDidAppear = false
         cancelSearchRoute()
         notificationCalendar?.reset()
@@ -2138,6 +2156,8 @@ class NotificationsListViewController: SimpleBaseViewController {
                 .merge([
                     Observable.collection(from: accountsObserver).map { _ in () },
                     Observable.collection(from: realm.objects(XMPPNotificationsManagerStorageItem.self), keyPaths: ["node"]).map { _ in () },
+                    // Privacy controls the row's copy target, search results and spoken text.
+                    Observable.collection(from: realm.objects(GroupSnapshotStorageItem.self), keyPaths: ["privacyRaw"]).map { _ in () },
                     Observable.collection(from: notificationObserver).map { _ in () }
                 ])
                 .debounce(.milliseconds(200), scheduler: MainScheduler.asyncInstance)
@@ -2156,8 +2176,6 @@ class NotificationsListViewController: SimpleBaseViewController {
             Observable.merge([
                 Observable.collection(from: realm.objects(GroupMemberStorageItem.self),
                     keyPaths: ["memberID", "jid", "groupJID", "owner"]).skip(1).map { _ in () },
-                Observable.collection(from: realm.objects(GroupSnapshotStorageItem.self),
-                    keyPaths: ["privacyRaw"]).skip(1).map { _ in () },
                 Observable.collection(from: realm.objects(GroupSelfMembershipStorageItem.self),
                     keyPaths: ["memberID"]).skip(1).map { _ in () }
             ])
@@ -2336,6 +2354,38 @@ extension NotificationsListViewController: UITableViewDataSource {
 }
 
 extension NotificationsListViewController: UITableViewDelegate {
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        guard !isSelectingNotifications, !deletingNotifications,
+              let item = datasource[safe: indexPath.section]?.childs[safe: indexPath.row],
+              !item.isHeader, let target = item.copyTarget, let realm = try? WRealm.safe(),
+              target.isCurrent(in: realm) else { return nil }
+        let id = UUID()
+        contextCopyID = id
+        contextCopyWatch = NotificationCopyWatch(target) { [weak self] in
+            guard self?.contextCopyID == id else { return }
+            self?.dismissCopyMenu()
+        }
+        return UIContextMenuConfiguration(identifier: id as NSUUID, previewProvider: { [weak self] in
+            guard self?.contextCopyID == id else { return nil }
+            return NotificationCopyAction.preview(target)
+        }) { [weak self] _ in
+            guard self?.contextCopyID == id else { return nil }
+            return UIMenu(children: NotificationCopyAction.allCases.map { action in
+                UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { [weak self] _ in
+                    self?.performCopyAction(action, target: target)
+                }
+            })
+        }
+    }
+
+    func tableView(_ tableView: UITableView, willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
+                   animator: UIContextMenuInteractionAnimating?) {
+        guard configuration.identifier as? UUID == contextCopyID else { return }
+        contextCopyID = nil
+        contextCopyWatch = nil
+    }
+
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
         return UITableView.automaticDimension
     }
@@ -2814,13 +2864,14 @@ extension NotificationsListViewController {
 }
 
 extension NotificationsListViewController {
-    var orderedNotificationSelection: [NotificationSelectionKey] {
+    private var selectedRowsInOrder: [DatasourceChild] {
         datasource.filter { $0.key == "notifications" }.flatMap { section in
-            section.childs.compactMap { item in
-                guard let key = item.notificationKey, selectedNotificationKeys.contains(key) else { return nil }
-                return key
-            }
+            section.childs.filter { $0.notificationKey.map(selectedNotificationKeys.contains) == true }
         }
+    }
+
+    var orderedNotificationSelection: [NotificationSelectionKey] {
+        selectedRowsInOrder.compactMap(\.notificationKey)
     }
 
     func beginNotificationSelection() {
@@ -2829,6 +2880,7 @@ extension NotificationsListViewController {
         view.endEditing(true)
         notificationCalendar?.reset()
         notificationCalendar = nil
+        dismissCopyMenu()
         isSelectingNotifications = true
         configureNotificationsBottomSearchIfNeeded()
         selectedNotificationKeys.removeAll()
@@ -2877,20 +2929,121 @@ extension NotificationsListViewController {
         if selected { cell.accessibilityTraits.insert(.selected) }
         else { cell.accessibilityTraits.remove(.selected) }
         cell.mentionExpansionButton.isUserInteractionEnabled = !isSelectingNotifications
+        cell.moreTextButton.isUserInteractionEnabled = !isSelectingNotifications
+        guard !isSelectingNotifications, !deletingNotifications, !item.isHeader, let target = item.copyTarget else {
+            cell.copyActions = []
+            return
+        }
+        cell.copyActions = NotificationCopyAction.allCases.map { action in
+            UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
+                guard let self else { return false }
+                self.performCopyAction(action, target: target)
+                return true
+            }
+        }
+    }
+
+    private func displaysCopyTarget(_ target: NotificationCopyTarget) -> Bool {
+        guard let path = searchIndexPath(target.key) else { return false }
+        let row = datasource[path.section].childs[path.row]
+        return !row.isHeader && row.copyTarget == target
+    }
+
+    private func dismissCopyMenu() {
+        guard contextCopyID != nil else { return }
+        contextCopyID = nil
+        contextCopyWatch = nil
+        tableView.contextMenuInteraction?.dismissMenu()
+    }
+
+    private func showCopyResult(_ success: Bool) {
+        let text = success
+            ? L10n.text("common__toast__text_copied", fallback: "Text was copied to clipboard")
+            : L10n.text("notifications__copy__changed", fallback: "Text changed or is unavailable. Select it again.")
+        view.makeToast(text)
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+
+    private func performCopyAction(_ action: NotificationCopyAction, target: NotificationCopyTarget) {
+        guard !isSelectingNotifications, !deletingNotifications, displaysCopyTarget(target) else {
+            showCopyResult(false)
+            return
+        }
+        if action == .copy {
+            copyTargets([target])
+            return
+        }
+        let expanded = expandedMentionPrimaries
+        datasourceQueue.async { [weak self] in
+            let snapshot = (try? WRealm.safe()).flatMap {
+                NotificationCopySnapshot.resolve([target.key], in: $0, expandedPrimaries: expanded).first
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.viewIfLoaded?.window != nil, self.presentedViewController == nil,
+                      !self.isSelectingNotifications, !self.deletingNotifications else { return }
+                guard let snapshot, target == snapshot.target, self.displaysCopyTarget(target),
+                      let realm = try? WRealm.safe(), target.isCurrent(in: realm) else {
+                    self.showCopyResult(false)
+                    return
+                }
+                let reader = NotificationTextSelectionViewController(snapshot: snapshot)
+                self.textSelection = reader
+                reader.onCopy = { [weak self, weak reader] ranges in
+                    guard let self, let reader, self.textSelection === reader else { return }
+                    self.copyTargets([target], selection: (snapshot, ranges))
+                }
+                reader.onInvalidated = { [weak self] in self?.finishTextSelection(success: false) }
+                let navigation = UINavigationController(rootViewController: reader)
+                navigation.modalPresentationStyle = .formSheet
+                self.present(navigation, animated: true)
+            }
+        }
+    }
+
+    private func finishTextSelection(success: Bool) {
+        guard let reader = textSelection else { return }
+        textSelection = nil
+        reader.invalidate()
+        reader.dismiss(animated: true) { [weak self] in self?.showCopyResult(success) }
     }
 
     @objc private func copyNotifications() {
-        let keys = orderedNotificationSelection
-        guard !keys.isEmpty, !deletingNotifications else { return }
-        datasourceQueue.async { [weak self] in
-            guard let realm = try? WRealm.safe() else { return }
-            let owners = Set(Self.enabledOwnerJids(in: realm))
-            let text = NotificationSelectionActions.copyText(keys.filter { owners.contains($0.owner) }, in: realm)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.isSelectingNotifications, !self.deletingNotifications,
-                      self.orderedNotificationSelection == keys, !text.isEmpty else { return }
-                UIPasteboard.general.string = text
-                self.cancelNotificationSelection()
+        guard isSelectingNotifications, !deletingNotifications else { return }
+        let rows = selectedRowsInOrder
+        let targets = rows.compactMap(\.copyTarget)
+        guard !targets.isEmpty else { showCopyResult(false); return }
+        copyTargets(targets, selectedKeys: rows.compactMap(\.notificationKey))
+    }
+
+    private func copyTargets(_ targets: [NotificationCopyTarget], selectedKeys: [NotificationSelectionKey]? = nil,
+                             selection: (NotificationCopySnapshot, [NSRange])? = nil) {
+        let expanded = expandedMentionPrimaries
+        let reader = textSelection
+        datasourceQueue.async { [weak self, weak reader] in
+            let payload = (try? WRealm.safe()).flatMap {
+                NotificationCopyPayload.prepare(targets, in: $0, expandedPrimaries: expanded, selection: selection)
+            }
+            DispatchQueue.main.async { [weak self, weak reader] in
+                guard let self, !self.deletingNotifications, self.isSelectingNotifications == (selectedKeys != nil) else { return }
+                let visible: Bool
+                if let selectedKeys {
+                    let rows = self.selectedRowsInOrder
+                    guard rows.compactMap(\.notificationKey) == selectedKeys else { return }
+                    visible = rows.compactMap(\.copyTarget) == targets
+                } else {
+                    visible = targets.allSatisfy(self.displaysCopyTarget)
+                }
+                if selection != nil {
+                    guard let reader, self.textSelection === reader, reader.snapshot != nil else { return }
+                } else if self.viewIfLoaded?.window == nil { return }
+                let success = visible &&
+                    (try? WRealm.safe()).map { payload?.write(to: self.notificationPasteboard, in: $0) == true } == true
+                if selection != nil {
+                    self.finishTextSelection(success: success)
+                } else {
+                    if success && selectedKeys != nil { self.cancelNotificationSelection() }
+                    self.showCopyResult(success)
+                }
             }
         }
     }

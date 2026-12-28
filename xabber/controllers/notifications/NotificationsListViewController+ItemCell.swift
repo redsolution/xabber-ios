@@ -24,7 +24,9 @@ struct MentionNotificationCard: Equatable {
     var source: MentionCardSource? = nil
     var isTruncated = false
     var supplement = ""
-    var hasLocalOriginal = false
+    var original: MentionOriginalRevision?
+    var hasLocalOriginal: Bool { original != nil }
+    var hasCopyableBody = true
     var maskSearchAddresses = false
 
     func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
@@ -144,6 +146,16 @@ extension NotificationsListViewController {
         private var mentionCard: MentionNotificationCard?
         private var searchQuery = ""
         private var isExpanded = false
+        var copyActions: [UIAccessibilityCustomAction] = [] {
+            didSet { updateAccessibleActions() }
+        }
+        private var expansionAction: UIAccessibilityCustomAction?
+
+        private func updateAccessibleActions() {
+            let actions = [expansionAction].compactMap { $0 } + copyActions
+            accessibilityCustomActions = actions.isEmpty ? nil : actions
+        }
+
         private var didToggle: ((Bool) -> Void)?
         private var measuredWidth: CGFloat = 0
         private let mediaStrip = MentionMediaStrip()
@@ -159,7 +171,10 @@ extension NotificationsListViewController {
         func stopMentionDetails() {
             resize = nil
             moreTextButton.isHidden = true
-            if details?.expandedBody != nil { messageLabel.attributedText = nil }
+            if details?.expandedBody != nil {
+                messageLabel.attributedText = nil
+                messageLabel.accessibilityLabel = nil
+            }
             observationID = UUID()
             observation?.invalidate()
             observation = nil
@@ -221,7 +236,9 @@ extension NotificationsListViewController {
             messageLabel.attributedText = nil
             mentionExpansionButton.isHidden = true
             moreTextButton.isHidden = true
-            accessibilityCustomActions = nil
+            messageLabel.accessibilityLabel = nil
+            expansionAction = nil
+            copyActions = []
         }
 
         private func renderBody() {
@@ -231,6 +248,7 @@ extension NotificationsListViewController {
                 showIncomplete: isExpanded && body == nil, tints: details?.tints ?? [:])
             messageLabel.attributedText = NotificationSearchMatch.highlighted(
                 text, query: searchQuery, maskAddresses: card.maskSearchAddresses)
+            messageLabel.accessibilityLabel = card.maskSearchAddresses ? NotificationsSupport.maskAddresses(text.string) : nil
             moreTextButton.isHidden = body?.hasMore != true
         }
 
@@ -275,6 +293,10 @@ extension NotificationsListViewController {
                        mentionCard: MentionNotificationCard? = nil, isExpanded: Bool = false,
                        searchQuery: String = "", didToggle: ((Bool) -> Void)? = nil) {
             stopMentionDetails()
+            copyActions = []
+            messageLabel.accessibilityLabel = nil
+            titleLabel.accessibilityLabel = mentionCard?.maskSearchAddresses == true
+                ? NotificationsSupport.maskAddresses(title.string) : nil
             self.mentionCard = mentionCard
             self.searchQuery = searchQuery
             self.isExpanded = isExpanded
@@ -345,17 +367,18 @@ extension NotificationsListViewController {
         private func applyExpansion() {
             messageLabel.numberOfLines = mentionCard != nil && !isExpanded ? 4 : 0
             mentionExpansionButton.isHidden = mentionCard == nil
-            accessibilityCustomActions = nil
+            expansionAction = nil
+            defer { updateAccessibleActions() }
             guard mentionCard != nil else { return }
             let text = isExpanded
                 ? L10n.text("notifications__mention__collapse", fallback: "Show less")
                 : L10n.text("notifications__mention__expand", fallback: "Show more")
             mentionExpansionButton.setTitle(text, for: .normal)
-            accessibilityCustomActions = [UIAccessibilityCustomAction(name: text) { [weak self] _ in
+            expansionAction = UIAccessibilityCustomAction(name: text) { [weak self] _ in
                 guard let self, !self.mentionExpansionButton.isHidden else { return false }
                 self.toggleMentionExpansion()
                 return true
-            }]
+            }
         }
 
         private func updateExpansionVisibility(width: CGFloat) {
@@ -380,7 +403,8 @@ extension NotificationsListViewController {
             if overflows && mentionExpansionButton.isHidden { applyExpansion() }
             if !overflows {
                 mentionExpansionButton.isHidden = true
-                accessibilityCustomActions = nil
+                expansionAction = nil
+                updateAccessibleActions()
             }
         }
 
@@ -443,7 +467,10 @@ extension NotificationsListViewController {
             appliedAvatarRequestKey = nil
             mentionAvatarLoad?.cancel()
             mentionAvatarLoad = nil
-            accessibilityCustomActions = nil
+            expansionAction = nil
+            copyActions = []
+            titleLabel.accessibilityLabel = nil
+            messageLabel.accessibilityLabel = nil
             searchQuery = ""
             mentionCard = nil
             didToggle = nil
