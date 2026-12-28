@@ -80,7 +80,7 @@ final class MentionLinkStack: UIStackView {
     }
 
     func show(_ cards: [ChatLinkPreview], owner: String, expanded: Bool, maskAddresses: Bool = false,
-              valid: @escaping () -> Bool, resize: (() -> Void)? = nil) {
+              searchQuery: String = "", valid: @escaping () -> Bool, resize: (() -> Void)? = nil) {
         reset()
         guard !cards.isEmpty, valid() else { return }
         axis = .vertical
@@ -112,6 +112,13 @@ final class MentionLinkStack: UIStackView {
             view.resume()
         }
         measure()
+        if !searchQuery.isEmpty {
+            for entry in entries {
+                entry.view.formatPreviewLabels {
+                    NotificationSearchMatch.apply(to: $0, query: searchQuery, maskAddresses: maskAddresses)
+                }
+            }
+        }
     }
 
     override func layoutSubviews() {

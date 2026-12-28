@@ -39,7 +39,9 @@ struct ChatLinkPreview: Equatable {
         self.url = url
         func field(_ key: String, limit: Int) -> String {
             let raw = (metadata[key] as? String) ?? ""
-            return raw.prefix(limit).components(separatedBy: .controlCharacters)
+            // Keep the joiner inside composed emoji in display text only.
+            let controls = CharacterSet.controlCharacters.subtracting(CharacterSet(charactersIn: "\u{200D}"))
+            return raw.prefix(limit).components(separatedBy: controls)
                 .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         title = field(Self.titleKey, limit: 256)

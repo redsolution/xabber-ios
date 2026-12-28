@@ -80,7 +80,8 @@ final class MentionForwardStack: UIStackView {
     private var links = [MentionLinkStack]()
     var resize: (() -> Void)?
 
-    func show(_ blocks: [MentionForwardBlock], expanded: Bool, valid: @escaping () -> Bool) {
+    func show(_ blocks: [MentionForwardBlock], expanded: Bool, searchQuery: String = "",
+              valid: @escaping () -> Bool) {
         avatars.forEach { $0.cancel() }
         avatars.removeAll()
         strips.forEach { $0.reset() }
@@ -101,6 +102,7 @@ final class MentionForwardStack: UIStackView {
         let visible = blocks.prefix(expanded ? blocks.count : 1)
         var previous: MentionForwardBlock?
         for block in visible {
+            let mask = block.attribution.privacy != .publicGroup
             let group = UIStackView()
             group.axis = .vertical
             group.alignment = .fill
@@ -113,7 +115,7 @@ final class MentionForwardStack: UIStackView {
                block.attribution.sharesHeader(with: previous.attribution, calendar: calendar) {
                 group.directionalLayoutMargins.top = 4
             } else {
-                group.addArrangedSubview(header(for: block, valid: valid))
+                group.addArrangedSubview(header(for: block, query: searchQuery, valid: valid))
             }
             previous = block
             if !block.body.isEmpty {
@@ -125,30 +127,31 @@ final class MentionForwardStack: UIStackView {
                     title: "", body: block.body, runs: block.runs).displayBody(
                         for: traitCollection, tints: block.tints, markup: block.markup)
                 text.numberOfLines = expanded ? 0 : 4
+                NotificationSearchMatch.apply(to: text, query: searchQuery, maskAddresses: mask)
                 group.addArrangedSubview(text)
             }
             if !block.attachments.isEmpty {
                 let strip = MentionAttachmentStack()
                 strip.show(block.attachments, owner: block.owner, message: UUID().uuidString,
-                           expanded: expanded, valid: valid)
+                           expanded: expanded, searchQuery: searchQuery, valid: valid)
                 strips.append(strip)
                 group.addArrangedSubview(strip)
             }
             let previews = block.markup.cards(through: block.body.utf16.count)
             if !previews.isEmpty {
                 let stack = MentionLinkStack()
-                stack.show(previews, owner: block.owner, expanded: expanded, maskAddresses: true,
-                           valid: valid, resize: resize)
+                stack.show(previews, owner: block.owner, expanded: expanded, maskAddresses: mask,
+                           searchQuery: searchQuery, valid: valid, resize: resize)
                 links.append(stack)
                 group.addArrangedSubview(stack)
             }
             if block.nestedCount > 0 {
                 let text = forwardedCount(block.nestedCount)
-                group.addArrangedSubview(label(text, style: .caption1, color: .secondaryLabel))
+                group.addArrangedSubview(label(text, style: .caption1, color: .secondaryLabel, query: searchQuery))
             }
             if let date = block.attribution.date {
                 let formatter = calendar.isDateInToday(date) ? today : older
-                let time = label(formatter.string(from: date), style: .caption2, color: .secondaryLabel)
+                let time = label(formatter.string(from: date), style: .caption2, color: .secondaryLabel, query: searchQuery)
                 time.accessibilityIdentifier = "notifications.mention.forward.time"
                 group.addArrangedSubview(time)
             }
@@ -157,7 +160,7 @@ final class MentionForwardStack: UIStackView {
         let remaining = blocks.count - visible.count + (blocks.last?.remaining ?? 0)
         if remaining > 0 {
             let count = L10n.formatters.numberFormatter(style: .decimal).string(from: NSNumber(value: remaining))
-            let more = label("+" + (count ?? String(remaining)), style: .caption1, color: .secondaryLabel)
+            let more = label("+" + (count ?? String(remaining)), style: .caption1, color: .secondaryLabel, query: searchQuery)
             more.accessibilityLabel = forwardedCount(remaining)
             addArrangedSubview(more)
         }
@@ -170,8 +173,8 @@ final class MentionForwardStack: UIStackView {
                           arguments: [String(count)])
     }
 
-    private func header(for block: MentionForwardBlock, valid: @escaping () -> Bool) -> UIView {
-        let author = label(block.author, style: .footnote, color: .label)
+    private func header(for block: MentionForwardBlock, query: String, valid: @escaping () -> Bool) -> UIView {
+        let author = label(block.author, style: .footnote, color: .label, query: query)
         let avatar = UIImageView()
         avatar.contentMode = .scaleAspectFill
         avatar.clipsToBounds = true
@@ -192,7 +195,7 @@ final class MentionForwardStack: UIStackView {
         identity.axis = .vertical
         identity.spacing = 2
         if let source = block.attribution.sourceTitle {
-            let title = label(source, style: .caption1, color: .secondaryLabel)
+            let title = label(source, style: .caption1, color: .secondaryLabel, query: query)
             title.accessibilityIdentifier = "notifications.mention.forward.source"
             identity.addArrangedSubview(title)
         }
@@ -202,13 +205,14 @@ final class MentionForwardStack: UIStackView {
         return header
     }
 
-    private func label(_ text: String, style: UIFont.TextStyle, color: UIColor) -> UILabel {
+    private func label(_ text: String, style: UIFont.TextStyle, color: UIColor, query: String) -> UILabel {
         let label = UILabel()
         label.numberOfLines = 0
         label.text = text
         label.textColor = color
         label.font = .preferredFont(forTextStyle: style)
         label.adjustsFontForContentSizeCategory = true
+        NotificationSearchMatch.apply(to: label, query: query, maskAddresses: true)
         return label
     }
 }

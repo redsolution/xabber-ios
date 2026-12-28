@@ -363,19 +363,22 @@ extension NotificationsListViewController {
 
         private func updateDetails() {
             let items = details?.attachments ?? []
+            let revision = observationID
             let valid: () -> Bool = { [weak self] in
-                guard let self, let source = self.mentionCard?.source else { return false }
+                guard let self, self.observationID == revision,
+                      let source = self.mentionCard?.source else { return false }
                 return self.details?.valid(for: source) == true
             }
             mediaStrip.show(items, owner: mentionCard?.source?.key.owner ?? "", message: details?.primary ?? "",
-                            expanded: isExpanded, valid: valid)
+                            expanded: isExpanded, searchQuery: searchQuery, valid: valid)
             let length = mentionCard?.textLength(isExpanded ? details?.expandedBody : nil) ?? 0
             let previews = details?.markup.cards(through: length) ?? []
             let resized: () -> Void = { [weak self] in self?.resize?(false) }
             links.show(previews, owner: mentionCard?.source?.key.owner ?? "", expanded: isExpanded,
-                       maskAddresses: mentionCard?.maskSearchAddresses == true, valid: valid, resize: resized)
+                       maskAddresses: mentionCard?.maskSearchAddresses == true,
+                       searchQuery: searchQuery, valid: valid, resize: resized)
             forwardStack.resize = resized
-            forwardStack.show(details?.forwards ?? [], expanded: isExpanded, valid: valid)
+            forwardStack.show(details?.forwards ?? [], expanded: isExpanded, searchQuery: searchQuery, valid: valid)
             measuredWidth = 0
             updateExpansionVisibility(width: messageLabel.bounds.width)
         }
@@ -425,6 +428,7 @@ extension NotificationsListViewController {
             }
             messageLabel.isHidden = message == nil && mentionCard == nil
             dateLabel.text = Self.dateFormatter.string(from: date)
+            NotificationSearchMatch.apply(to: dateLabel, query: searchQuery)
             applyExpansion()
             updateExpansionVisibility(width: contentView.bounds.width - 100)
 

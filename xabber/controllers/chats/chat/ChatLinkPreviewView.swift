@@ -115,6 +115,10 @@ final class ChatLinkPreviewView: UIView {
         accessibilityLabel = accessibilityLabel.map(transform)
     }
 
+    func formatPreviewLabels(_ format: (UILabel) -> Void) {
+        [title, detail, domain].forEach(format)
+    }
+
     func apply(_ layout: ChatLinkPreviewLayout) {
         title.font = layout.titleFont
         detail.font = layout.descriptionFont

@@ -111,7 +111,7 @@ final class MentionAttachmentStack: UIStackView {
     }
 
     func show(_ items: [MentionAttachment], owner: String, message: String, expanded: Bool,
-              valid: @escaping () -> Bool) {
+              searchQuery: String = "", valid: @escaping () -> Bool) {
         reset()
         guard !items.isEmpty else { return }
         isHidden = false
@@ -136,16 +136,16 @@ final class MentionAttachmentStack: UIStackView {
             switch item {
             case .visual: break
             case .caption(let text):
-                _ = line(text, icon: "paperclip", expanded: expanded)
+                _ = line(text, icon: "paperclip", expanded: expanded, query: searchQuery)
             case let .file(name, size, symbol):
                 let fallback = LastChatAttachmentPreviewFormatter.text(for: [.file])
                 let sizeText = size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
                 _ = line([name ?? fallback, sizeText].compactMap { $0 }.joined(separator: " · "),
-                         icon: symbol, expanded: expanded)
+                         icon: symbol, expanded: expanded, query: searchQuery)
             case .voice(let duration, let levels):
                 let text = [LastChatAttachmentPreviewFormatter.text(for: [.voice]),
                             duration.map { TimeInterval($0).minuteFormatedString }].compactMap { $0 }.joined(separator: " · ")
-                let row = line(text, icon: "mic.fill", expanded: expanded)
+                let row = line(text, icon: "mic.fill", expanded: expanded, query: searchQuery)
                 if !levels.isEmpty {
                     let waveform = MentionVoiceWaveform()
                     waveform.levels = levels
@@ -154,7 +154,7 @@ final class MentionAttachmentStack: UIStackView {
             case .sticker(let data, let url):
                 let text = L10n.text("chat_message_sticker", fallback: "Sticker")
                 guard data != nil || url != nil else {
-                    _ = line(text, icon: "face.smiling", expanded: expanded)
+                    _ = line(text, icon: "face.smiling", expanded: expanded, query: searchQuery)
                     continue
                 }
                 let view = imageView(label: text, height: expanded ? 124 : 84)
@@ -181,13 +181,14 @@ final class MentionAttachmentStack: UIStackView {
                     placeholder.font = .preferredFont(forTextStyle: .footnote)
                     placeholder.adjustsFontForContentSizeCategory = true
                     placeholder.textColor = .secondaryLabel
+                    NotificationSearchMatch.apply(to: placeholder, query: searchQuery)
                     placeholder.frame = view.bounds
                     placeholder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                     view.addSubview(placeholder)
                 }
             case .location(let lat, let lon):
                 let text = String(format: "%.6f, %.6f", locale: Locale.current, lat, lon)
-                _ = line(text, icon: "mappin", expanded: expanded)
+                _ = line(text, icon: "mappin", expanded: expanded, query: searchQuery)
                 guard allowsMap(owner) else { continue }
                 let view = imageView(label: nil, height: expanded ? 128 : 76)
                 let request = ChatLocationSnapshotRequest(latitude: lat, longitude: lon,
@@ -226,7 +227,7 @@ final class MentionAttachmentStack: UIStackView {
         return view
     }
 
-    private func line(_ text: String, icon: String, expanded: Bool) -> UIStackView {
+    private func line(_ text: String, icon: String, expanded: Bool, query: String) -> UIStackView {
         let glyph = UIImageView(image: UIImage(systemName: icon))
         glyph.tintColor = .secondaryLabel
         glyph.contentMode = .scaleAspectFit
@@ -237,6 +238,7 @@ final class MentionAttachmentStack: UIStackView {
         label.font = .preferredFont(forTextStyle: .footnote)
         label.adjustsFontForContentSizeCategory = true
         label.numberOfLines = expanded ? 0 : 2
+        NotificationSearchMatch.apply(to: label, query: query, maskAddresses: true)
         let row = UIStackView(arrangedSubviews: [glyph, label])
         row.alignment = .center
         row.spacing = 6

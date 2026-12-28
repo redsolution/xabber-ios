@@ -441,8 +441,30 @@ enum NotificationSearchMatch {
         let color = UIColor { traits in
             UIColor.systemYellow.withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.28 : 0.42)
         }
-        for range in ranges { result.addAttribute(.backgroundColor, value: color, range: range) }
+        for range in ranges {
+            // Concealment placeholders are not part of the sender's visible text.
+            let match = (text.string as NSString).substring(with: range)
+            guard !match.contains("█"), !(maskAddresses && match.contains("…")) else { continue }
+            text.enumerateAttribute(.backgroundColor, in: range) { background, part, _ in
+                if background != nil {
+                    // Keep the participant's contrast-tested foreground and fill,
+                    // and preserve the original background of code blocks.
+                    result.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue, range: part)
+                } else {
+                    result.addAttribute(.backgroundColor, value: color, range: part)
+                }
+            }
+        }
         return result
+    }
+
+    /// Called only on freshly bound, visible labels. Accessibility and copy use
+    /// the original text, and the query never feeds back into row selection.
+    @MainActor
+    static func apply(to label: UILabel, query: String, maskAddresses: Bool = false) {
+        guard !query.isEmpty, let text = label.attributedText, text.length > 0 else { return }
+        let value = highlighted(text, query: query, maskAddresses: maskAddresses)
+        if value !== text { label.attributedText = value }
     }
 }
 
