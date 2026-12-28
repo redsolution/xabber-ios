@@ -2184,7 +2184,9 @@ class NotificationsListViewController: SimpleBaseViewController {
                 Observable.collection(from: realm.objects(GroupMemberStorageItem.self),
                     keyPaths: ["memberID", "jid", "groupJID", "owner"]).skip(1).map { _ in () },
                 Observable.collection(from: realm.objects(GroupSelfMembershipStorageItem.self),
-                    keyPaths: ["memberID"]).skip(1).map { _ in () }
+                    keyPaths: ["memberID", "stateRaw"]).skip(1).map { _ in () },
+                Observable.collection(from: realm.objects(GroupSnapshotStorageItem.self),
+                    keyPaths: ["name", "privacyRaw", "lifecycleStateRaw", "parentJID"]).skip(1).map { _ in () }
             ])
             .debounce(.milliseconds(150), scheduler: MainScheduler.asyncInstance)
             .subscribe(onNext: { [weak self] in

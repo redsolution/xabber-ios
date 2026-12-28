@@ -64,9 +64,9 @@ struct MentionNotificationCopy {
             let scratch = MessageStorageItem()
             scratch.owner = owner
             scratch.opponent = group
-            scratch.inlineForwards.append(objectsIn: parseInlineMessages(message,
-                parentId: temporaryID, jid: group, owner: owner).prefix(16))
-            self.forwards = MentionForwardBlock.blocks(in: scratch, fromCopy: true)
+            let forwards = parseInlineMessages(message, parentId: temporaryID, jid: group, owner: owner)
+            scratch.inlineForwards.append(objectsIn: forwards.prefix(16))
+            self.forwards = MentionForwardBlock.blocks(in: scratch, fromCopy: true, total: forwards.count)
         } else {
             self.forwards = []
         }

@@ -309,7 +309,7 @@ struct MentionCardDetails {
         copyID = id
         markup = copy.markup
         attachments = copy.attachments
-        forwards = copy.forwards
+        forwards = copy.forwards.map { $0.resolved(in: realm) }
         tints = MentionCardTint.resolve(copy.targets, owner: source.key.owner, groupID: source.group,
                                         in: realm, fromCopy: true)
         expandedBody = expandedLimit.map { limit in

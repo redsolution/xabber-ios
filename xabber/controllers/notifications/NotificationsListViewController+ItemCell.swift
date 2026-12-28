@@ -36,13 +36,16 @@ struct MentionNotificationCard: Equatable {
     /// Replace only the attachment labels that received their own view.
     /// Search and clipboard still use the original compact projection.
     func displayingAttachments(_ available: Bool, forwards: Bool = false) -> Self {
-        guard available, let caption else { return self }
+        guard available || (hasForward && forwards), let caption else { return self }
         var card = self
+        let forward = L10n.text("chat_message_forwarded_message", fallback: "Forwarded message")
         var labels = [String]()
-        if hasForward && !forwards {
-            labels.append(L10n.text("chat_message_forwarded_message", fallback: "Forwarded message"))
+        if available {
+            if hasForward && !forwards { labels.append(forward) }
+            if hasContact { labels.append(L10n.text("chat_attachment_source_contact", fallback: "Contact")) }
+        } else {
+            labels = supplement.components(separatedBy: "\n").filter { $0 != forward }
         }
-        if hasContact { labels.append(L10n.text("chat_attachment_source_contact", fallback: "Contact")) }
         card.supplement = labels.joined(separator: "\n")
         card.body = [caption, card.supplement].filter { !$0.isEmpty }.joined(separator: "\n")
         return card

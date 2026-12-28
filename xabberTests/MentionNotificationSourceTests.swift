@@ -416,3 +416,110 @@ extension MentionNotificationSourceTests {
         XCTAssertFalse(source.canLoadOriginal(in: realm))
     }
 }
+
+extension MentionNotificationSourceTests {
+    func testLongRichMentionKeepsDetailsFromCopyToHistoryWithoutExportingThem() throws {
+        let sources = ["garden@groups.example.test", "sailing@groups.example.test"]
+        let titles = ["Garden", "Sailing"]
+        try realm.write {
+            for (index, jid) in sources.enumerated() {
+                let snapshot = GroupSnapshotStorageItem()
+                snapshot.primary = GroupStorageKey.groupPrimary(owner: owner, groupJID: jid)
+                snapshot.owner = owner
+                snapshot.groupJID = jid
+                snapshot.name = titles[index]
+                snapshot.privacyRaw = GroupPrivacy.publicGroup.rawValue
+                realm.add(snapshot)
+            }
+        }
+        let markup = "https://xabber.com/protocol/markup"
+        var raw = ""
+        var refs = ""
+        func add(_ fallback: String, _ element: String, decoration: Bool = false) {
+            let start = raw.unicodeScalars.count
+            raw += fallback
+            refs += """
+            <reference xmlns='https://xabber.com/protocol/references' type='\(decoration ? "decoration" : "mutable")'
+                       begin='\(start)' end='\(raw.unicodeScalars.count)'>\(element)</reference>
+            """
+        }
+        for (index, jid) in sources.enumerated() {
+            add("fallback\(index)", """
+            <forwarded xmlns='urn:xmpp:forward:0'>
+              <delay xmlns='urn:xmpp:delay' stamp='2023-11-14T22:1\(index):20Z'/>
+              <message xmlns='jabber:client' from='\(jid)' to='\(owner)' type='chat' id='inner\(index)'>
+                <body>Nested \(index) hidden</body>
+                <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='9' end='15'>
+                  <spoiler xmlns='https://xabber.com/protocol/markup'/>
+                </reference>
+                <x xmlns='https://xabber.com/protocol/groups'><user id='a'><nickname>Leaf</nickname></user></x>
+              </message>
+            </forwarded>
+            """)
+        }
+        for mime in ["image/jpeg", "audio/ogg", "application/pdf"] {
+            let url = "https://private.test/\(mime)"
+            let file = """
+            <file-sharing xmlns='https://xabber.com/protocol/files'>
+              <file><media-type>\(mime)</media-type><name>Test</name><size>400</size><duration>3</duration></file>
+              <sources><uri>\(url)</uri></sources>
+            </file-sharing>
+            """
+            add(url, mime == "audio/ogg"
+                ? "<voice-message xmlns='https://xabber.com/protocol/voice-messages'>\(file)</voice-message>"
+                : file)
+        }
+        add("@One", "<link xmlns='\(markup)'>xmpp:\(group)?members;id=one</link>", decoration: true)
+        raw += " "
+        add("@Two", "<link xmlns='\(markup)'>xmpp:\(group)?members;id=two</link>", decoration: true)
+        raw += " https://trail.example/path " + String(repeating: "д", count: 2500)
+        refs += """
+        <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='0'>
+          <ogp xmlns='https://xabber.com/protocol/ogp' url='https://trail.example/path'>
+            <meta property='og:title' content='Sent title'/>
+          </ogp>
+        </reference>
+        """
+        let content = "<body>\(raw)</body>" + refs
+        let row = try receive(content)
+        let first = try XCTUnwrap(details(row))
+        XCTAssertNotNil(first.copyID)
+        XCTAssertFalse(row.metadata_?.contains("Nested") ?? true)
+        XCTAssertFalse(row.metadata_?.contains("private.test") ?? true)
+        XCTAssertFalse(row.metadata_?.contains("Sent title") ?? true)
+        let message = try XMPPMessage(xmlString: """
+        <message xmlns='jabber:client' from='\(group)' to='\(owner)' type='chat' id='inner'>\(content)</message>
+        """)
+        let original = MessageStorageItem()
+        original.owner = owner
+        original.primary = "original"
+        original.opponent = group
+        original.archivedId = "target"
+        original.conversationType = .group
+        let elements = SCEReceivePolicy.children(of: message, named: "reference", xmlns: "https://xabber.com/protocol/references")
+        original.body = raw.excludeFromBody(elements, groupchat: nil)
+        original.references.append(objectsIn: parseReferences(message, primary: original.primary, jid: group, owner: owner))
+        original.inlineForwards.append(objectsIn: parseInlineMessages(message, parentId: original.primary, jid: group, owner: owner))
+        try realm.write {
+            realm.add(original)
+            _ = MentionNotificationSync.reconcile(notification: row, in: realm)
+        }
+        let second = try XCTUnwrap(details(row))
+        XCTAssertNil(second.copyID)
+        for card in [first, second] {
+            let text = try XCTUnwrap(card.expandedBody)
+            XCTAssertGreaterThan(text.text.utf8.count, 4096)
+            XCTAssertEqual(text.runs.filter(\.mention).count, 2)
+            XCTAssertEqual(card.attachments.count, 3)
+            XCTAssertEqual(card.media.count, 1)
+            XCTAssertEqual(card.markup.cards(through: text.text.utf16.count).first?.title, "Sent title")
+            XCTAssertEqual(card.forwards.map(\.body), ["Nested 0 ██████", "Nested 1 ██████"])
+            XCTAssertEqual(card.forwards.map(\.author), ["Leaf", "Leaf"])
+            XCTAssertEqual(card.forwards.compactMap { $0.attribution.sourceTitle }, titles)
+            XCTAssertEqual(card.forwards.compactMap { $0.attribution.date }.count, 2)
+        }
+        XCTAssertEqual(first.expandedBody?.text, second.expandedBody?.text)
+        XCTAssertEqual(first.forwards.map { $0.attribution.date }, second.forwards.map { $0.attribution.date })
+        XCTAssertFalse(row.isRead)
+    }
+}
