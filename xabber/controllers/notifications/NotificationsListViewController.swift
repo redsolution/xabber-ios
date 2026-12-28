@@ -399,6 +399,47 @@ enum NotificationsMentionOpenRouter {
     }
 }
 
+enum NotificationSearchMatch {
+    private static let address = try? NSRegularExpression(pattern: #"[^\s@]+@[^\s@]+"#)
+
+    static func ranges(in text: String, query: String, maskAddresses: Bool = false,
+                       firstOnly: Bool = false) -> [NSRange] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty, !text.isEmpty else { return [] }
+        let source = text as NSString
+        var remaining = NSRange(location: 0, length: source.length)
+        let hidden = maskAddresses ? address?.matches(in: text, range: remaining).map(\.range) ?? [] : []
+        var result: [NSRange] = []
+        while remaining.length > 0 {
+            let raw = source.range(of: term, options: [.caseInsensitive, .diacriticInsensitive],
+                                   range: remaining, locale: .current)
+            guard raw.location != NSNotFound, raw.length > 0 else { break }
+            let match = source.rangeOfComposedCharacterSequences(for: raw)
+            if !hidden.contains(where: { NSIntersectionRange($0, match).length > 0 }) {
+                result.append(match)
+                if firstOnly { break }
+            }
+            remaining = NSRange(location: NSMaxRange(match), length: source.length - NSMaxRange(match))
+        }
+        return result
+    }
+
+    static func contains(_ text: String, query: String) -> Bool {
+        !ranges(in: text, query: query, firstOnly: true).isEmpty
+    }
+
+    static func highlighted(_ text: NSAttributedString, query: String, maskAddresses: Bool = false) -> NSAttributedString {
+        let ranges = ranges(in: text.string, query: query, maskAddresses: maskAddresses)
+        guard !ranges.isEmpty else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        let color = UIColor { traits in
+            UIColor.systemYellow.withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.28 : 0.42)
+        }
+        for range in ranges { result.addAttribute(.backgroundColor, value: color, range: range) }
+        return result
+    }
+}
+
 enum NotificationsSupport {
     private static func makeSectionTitleFormatter() -> DateFormatter {
         let formatter = L10n.formatters.dateFormatter(
@@ -558,7 +599,7 @@ enum NotificationsSupport {
         ]
 
         return values.contains {
-            ($0 ?? "").localizedCaseInsensitiveContains(normalizedQuery)
+            NotificationSearchMatch.contains($0 ?? "", query: normalizedQuery)
         }
     }
 
@@ -745,7 +786,8 @@ extension MentionNotificationCard {
                     avatar: preview?.avatar ?? MentionNotificationPreview.safeAvatar(member?.avatarURL),
                     title: title, body: parts.joined(separator: "\n"), runs: preview?.runs ?? [], source: source,
                     isTruncated: preview?.isTruncated ?? ((item.text ?? item.fallbackText)?.utf8.count ?? 0 > 4096),
-                    supplement: preview == nil ? "" : supplement
+                    supplement: preview == nil ? "" : supplement,
+                    maskSearchAddresses: snapshot?.privacyRaw != GroupPrivacy.publicGroup.rawValue
                 )
             }
         }
@@ -831,6 +873,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         var isRead: Bool
         var isHeader: Bool
         var mentionCard: MentionNotificationCard?
+        var searchQuery = ""
         var notificationKey: NotificationSelectionKey?
         
         init(primary: String, category: XMPPNotificationsManager.Category, owner: String, jid: String, title: NSAttributedString, message: NSAttributedString? = nil, key: String? = nil, date: Date, avatarUrl: String? = nil, badgeIcon: String, isRead: Bool, isHeader: Bool) {
@@ -1667,6 +1710,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                 return
             }
 
+            child.searchQuery = searchQuery ?? ""
             child.notificationKey = NotificationSelectionKey(item, service: services[item.owner] ?? nil)
             if newDate != currentDate {
                 currentDate = newDate
@@ -1719,6 +1763,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         old.jid != new.jid ||
         old.title.string != new.title.string ||
         old.message?.string != new.message?.string ||
+        old.searchQuery != new.searchQuery ||
         old.mentionCard != new.mentionCard ||
         old.key != new.key ||
         old.date != new.date ||
@@ -2216,6 +2261,7 @@ extension NotificationsListViewController: UITableViewDataSource {
                     isRead: item.isRead,
                     mentionCard: item.mentionCard,
                     isExpanded: expandedMentionPrimaries.contains(item.primary),
+                    searchQuery: item.searchQuery,
                     didToggle: { [weak self, weak cell, primary = item.primary] expanded in
                         guard let self else { return }
                         if expanded { self.expandedMentionPrimaries.insert(primary) }

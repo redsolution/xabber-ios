@@ -24,6 +24,7 @@ struct MentionNotificationCard: Equatable {
     var source: MentionCardSource? = nil
     var isTruncated = false
     var supplement = ""
+    var maskSearchAddresses = false
 
     func formattedTitle(for traits: UITraitCollection? = nil) -> NSAttributedString {
         NSAttributedString(string: title, attributes: [
@@ -140,6 +141,7 @@ extension NotificationsListViewController {
 
         let mentionExpansionButton = UIButton(type: .system)
         private var mentionCard: MentionNotificationCard?
+        private var searchQuery = ""
         private var isExpanded = false
         private var didToggle: ((Bool) -> Void)?
         private var measuredWidth: CGFloat = 0
@@ -214,8 +216,10 @@ extension NotificationsListViewController {
         private func renderBody() {
             guard let card = mentionCard else { return }
             let body = isExpanded ? details?.expandedBody : nil
-            messageLabel.attributedText = card.displayBody(for: traitCollection, expanded: body,
+            let text = card.displayBody(for: traitCollection, expanded: body,
                 showIncomplete: isExpanded && body == nil, tints: details?.tints ?? [:])
+            messageLabel.attributedText = NotificationSearchMatch.highlighted(
+                text, query: searchQuery, maskAddresses: card.maskSearchAddresses)
             moreTextButton.isHidden = body?.hasMore != true
         }
 
@@ -258,9 +262,10 @@ extension NotificationsListViewController {
         func configure(jid: String, owner: String, avatarUrl: String?, icon: String, title: NSAttributedString,
                        message: NSAttributedString?, date: Date, isRead: Bool,
                        mentionCard: MentionNotificationCard? = nil, isExpanded: Bool = false,
-                       didToggle: ((Bool) -> Void)? = nil) {
+                       searchQuery: String = "", didToggle: ((Bool) -> Void)? = nil) {
             stopMentionDetails()
             self.mentionCard = mentionCard
+            self.searchQuery = searchQuery
             self.isExpanded = isExpanded
             expandedLimit = MentionExpandedBody.pageSize
             self.didToggle = mentionCard == nil ? nil : didToggle
@@ -268,8 +273,14 @@ extension NotificationsListViewController {
             let largeText = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             titleStack.axis = largeText ? .vertical : .horizontal
             titleStack.alignment = largeText ? .leading : .firstBaseline
-            titleLabel.attributedText = mentionCard?.formattedTitle(for: traitCollection) ?? title
-            if mentionCard != nil { renderBody() } else { messageLabel.attributedText = message }
+            titleLabel.attributedText = NotificationSearchMatch.highlighted(
+                mentionCard?.formattedTitle(for: traitCollection) ?? title, query: searchQuery,
+                maskAddresses: mentionCard?.maskSearchAddresses == true)
+            if mentionCard != nil {
+                renderBody()
+            } else {
+                messageLabel.attributedText = message.map { NotificationSearchMatch.highlighted($0, query: searchQuery) }
+            }
             messageLabel.isHidden = message == nil && mentionCard == nil
             dateLabel.text = Self.dateFormatter.string(from: date)
             applyExpansion()
@@ -422,6 +433,7 @@ extension NotificationsListViewController {
             mentionAvatarLoad?.cancel()
             mentionAvatarLoad = nil
             accessibilityCustomActions = nil
+            searchQuery = ""
             mentionCard = nil
             didToggle = nil
             isExpanded = false

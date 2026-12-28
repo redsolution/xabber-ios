@@ -38,6 +38,7 @@ struct NotificationSearchHit: Equatable, Sendable {
     let title: String
     let body: String
     let date: Date
+    var searchQuery = ""
 
     var projection: LastChatsSearchItem {
         let id = target.stableID
@@ -84,10 +85,10 @@ enum GlobalNotificationSearch {
                                 in realm: Realm) -> NotificationSearchHit? {
         guard row.shouldShow, row.category != .contact, !row.isMentionNotification || card != nil else { return nil }
         let fields = NotificationsSupport.searchFields(for: row, rosterMap: roster, card: card, in: realm)
-        guard fields.title.localizedCaseInsensitiveContains(query)
-                || fields.body.localizedCaseInsensitiveContains(query) else { return nil }
+        guard NotificationSearchMatch.contains(fields.title, query: query)
+                || NotificationSearchMatch.contains(fields.body, query: query) else { return nil }
         return .init(target: .local(NotificationSelectionKey(row, in: realm)), generation: generation,
-                     category: row.category, title: fields.title, body: fields.body, date: row.date)
+                     category: row.category, title: fields.title, body: fields.body, date: row.date, searchQuery: query)
     }
 
     enum Match {
@@ -138,7 +139,7 @@ enum GlobalNotificationSearch {
             // A server can match a hidden range or a nested forward. Never present
             // that text, even when a valid receipt contains no searchable preview.
             if let text = identity.visibleText, !text.isEmpty,
-               !NotificationsSupport.maskAddresses(text).localizedCaseInsensitiveContains(query) { return nil }
+               !NotificationSearchMatch.contains(NotificationsSupport.maskAddresses(text), query: query) { return nil }
             return NotificationSearchHit(target: target, generation: request.generation, category: category,
                 title: L10n.text("notifications__screen__title", fallback: "Notifications"),
                 body: L10n.text("notifications__mention__not_loaded", fallback: "Message not loaded yet"),

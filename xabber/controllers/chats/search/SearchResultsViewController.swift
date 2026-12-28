@@ -1508,6 +1508,10 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             verAction: item.isVerificationActionRequired
         )
         if let hit = item.notification {
+            for label in [cell.usernameLabel, cell.messageLabel] {
+                guard let text = label.attributedText else { continue }
+                label.attributedText = NotificationSearchMatch.highlighted(text, query: hit.searchQuery)
+            }
             let symbol: String
             switch hit.category {
             case .mention: symbol = "at"
