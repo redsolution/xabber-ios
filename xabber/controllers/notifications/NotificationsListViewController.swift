@@ -40,10 +40,15 @@ struct NotificationsListCoordinator {
         filterAccount: String?,
         unreadOnly: Bool = false,
         searchQuery: String? = nil,
+        incoming: NotificationsSupport.IncomingCounts? = nil,
         headerBuilder: (NotificationsListViewController.Filter) -> NotificationsListViewController.Datasource?,
         listMapper: ([NotificationStorageItem], [String: RosterStorageItem]) -> [NotificationsListViewController.Datasource]
     ) -> DerivedState {
-        let selectedOwners = filterAccount.map { [$0] } ?? owners
+        // An explicitly requested archive can be restored before its account
+        // is available. An explicitly disabled account must stay out of view.
+        let selectedOwners = filterAccount.map { owner in
+            realm.object(ofType: AccountStorageItem.self, forPrimaryKey: owner)?.enabled == false ? [] : [owner]
+        } ?? owners
         let allNotifications = NotificationsSupport.notifications(
             in: realm,
             owners: selectedOwners,
@@ -60,9 +65,8 @@ struct NotificationsListCoordinator {
 
         let counters = NotificationsSupport.unreadCounters(in: realm, owners: owners)
         let visibleCounters = NotificationsSupport.visibleCounters(in: realm, owners: owners)
-        let mentionCount = NotificationsSupport.incomingUnreadMentionCount(
-            in: realm, owners: owners, filterAccount: filterAccount
-        )
+        let mentionCount = incoming?.mentionCount(for: filterAccount)
+            ?? NotificationsSupport.incomingUnreadMentionCount(in: realm, owners: owners, filterAccount: filterAccount)
         let categoriesDatasource = [
             [CategoryItem(title: L10n.text("notifications__screen__title", fallback: "Notifications"), icon: "bell.fill", key: "all", subtitle: L10n.text("notifications__overview__description", fallback: "Manage security alerts, information updates, mentions, and other notifications."), color: .tintColor, isHeader: true, isSelectable: false)],
             [CategoryItem(title: L10n.text("notifications__screen__title", fallback: "Notifications"), icon: "bell", key: "all", subtitle: "\(visibleCounters.total)", color: .tintColor, isHeader: false, isSelectable: true)],
@@ -511,15 +515,44 @@ enum NotificationsSupport {
         )
     }
 
-    /// Incoming mentions are admitted only from the owner's XEN service.
-    /// Older rows may instead store a sender address. Exclude self-sent rows
-    /// without changing the general badge, the archive or other categories.
-    static func incomingUnreadMentionCount(in realm: Realm, owners: [String], filterAccount: String?) -> Int {
-        let scope = Set(owners).filter { filterAccount == nil || $0 == filterAccount }
-        return scope.reduce(0) { count, owner in
-            count + notifications(in: realm, owners: [owner], filter: .mentions, unreadOnly: true)
-                .filter("jid != %@ AND (originalSenderJid == nil OR originalSenderJid != %@)", owner, owner).count
+    struct IncomingCounts {
+        var total: [String: Int]
+        var mentions: [String: Int] = [:]
+
+        func mentionCount(for account: String?) -> Int {
+            if let account { return mentions[account] ?? 0 }
+            return mentions.values.reduce(0, +)
         }
+    }
+
+    /// Counts are computed from the current local snapshot, never by adding
+    /// pages. The service stanza ID is scoped to the enabled owner.
+    static func accountUnreadCounts(in realm: Realm, owners: [String],
+                                    filter: NotificationsListViewController.Filter = .all) -> IncomingCounts {
+        let enabled = Set(owners)
+        var counts = IncomingCounts(total: Dictionary(uniqueKeysWithValues: enabled.map { ($0, 0) }))
+        let services = Dictionary(uniqueKeysWithValues: enabled.compactMap { owner in
+            NotificationSelectionKey.service(owner: owner, in: realm).map { (owner, $0) }
+        })
+        var seen = [String: Set<String>]()
+        for row in notifications(in: realm, owners: owners, filter: filter, unreadOnly: true) {
+            let owner = row.owner
+            let metadata = row.metadata
+            if let source = metadata?["xenService"] as? String, source != services[owner] { continue }
+            // M22 and legacy records only carry sender addresses. A new
+            // security event can describe the owner while arriving from XEN.
+            let incoming = row.isMentionNotification ? nil : metadata?["xenIncoming"] as? Bool
+            guard incoming ?? (row.jid != owner && row.originalSenderJid != owner) else { continue }
+            if !row.stanzaId.isEmpty, !seen[owner, default: []].insert(row.stanzaId).inserted { continue }
+            counts.total[owner, default: 0] += 1
+            if row.isMentionNotification { counts.mentions[owner, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    static func incomingUnreadMentionCount(in realm: Realm, owners: [String], filterAccount: String?) -> Int {
+        let scope = owners.filter { filterAccount == nil || $0 == filterAccount }
+        return accountUnreadCounts(in: realm, owners: scope, filter: .mentions).mentionCount(for: filterAccount)
     }
 
     static func visibleCounters(in realm: Realm, owners: [String]) -> Counters {
@@ -1024,6 +1057,7 @@ class NotificationsListViewController: SimpleBaseViewController {
     private let datasourceQueue = DispatchQueue(label: "com.xabber.notifications.datasource", qos: .userInitiated)
     private var datasourceGeneration: Int = 0
     private(set) var notificationSearchQuery: String = ""
+    private var unreadByAccount: [String: Int] = [:]
     private var lastConfiguredBarsState: (filter: Filter, account: String?, unreadOnly: Bool)?
     private var claimedMentionOpenNotificationPrimaries: Set<String> = []
 
@@ -1091,6 +1125,7 @@ class NotificationsListViewController: SimpleBaseViewController {
     struct DatasourceSnapshot {
         let datasource: [Datasource]
         let hasResolvedSnapshot: Bool
+        var unreadByAccount: [String: Int] = [:]
     }
 
     internal static func enabledOwnerJids(in realm: Realm) -> [String] {
@@ -1386,6 +1421,20 @@ class NotificationsListViewController: SimpleBaseViewController {
         markMatchingUnreadNotificationsRead()
     }
     
+    func accountAction(owner: String, name: String, unread: Int) -> UIAction {
+        let count = NumberFormatter.localizedString(from: NSNumber(value: unread), number: .decimal)
+        let title = unread == 0 ? name : L10n.format("notifications__filter__account_count",
+            fallback: "%1$@ (%2$@)", arguments: [name, count])
+        let action = UIAction(title: title, image: imageLiteral("person.crop.circle"),
+                              state: filterAccount.value == owner ? .on : .off) { [weak self] _ in
+            self?.shouldFilterBy(account: owner)
+        }
+        action.accessibilityLabel = name
+        action.accessibilityValue = L10n.format("notifications__filter__account_unread",
+            fallback: "Unread notifications (%@)", arguments: [count])
+        return action
+    }
+
     func configureBars(animated: Bool = false) {
         if isSelectingNotifications {
             updateSelectionControls()
@@ -1456,20 +1505,9 @@ class NotificationsListViewController: SimpleBaseViewController {
                 .objects(AccountStorageItem.self)
                 .filter("enabled == true")
                 .toArray()
-                .compactMap ({
-                    item in
-                    return UIAction(
-                        title: item.username,
-                        image: imageLiteral("person.crop.circle"),
-                        identifier: .none,
-                        discoverabilityTitle: nil,
-                        attributes: [],
-                        state: self.filterAccount.value == item.jid ? .on : .off,
-                        handler: { action in
-                            self.shouldFilterBy(account: item.jid)
-                        }
-                    )
-                })
+                .map { item in
+                    accountAction(owner: item.jid, name: item.username, unread: unreadByAccount[item.jid] ?? 0)
+                }
 
             if accountActions.count > 1 {
                 childs.append(
@@ -1738,6 +1776,7 @@ class NotificationsListViewController: SimpleBaseViewController {
         do {
             let realm = try WRealm.safe()
             let owners = Self.enabledOwnerJids(in: realm)
+            let counts = NotificationsSupport.accountUnreadCounts(in: realm, owners: owners)
             let datasource = NotificationsListCoordinator.deriveState(
                 realm: realm,
                 owners: owners,
@@ -1745,10 +1784,12 @@ class NotificationsListViewController: SimpleBaseViewController {
                 filterAccount: filterAccount,
                 unreadOnly: unreadOnly,
                 searchQuery: searchQuery,
+                incoming: counts,
                 headerBuilder: self.headerSection(for:),
                 listMapper: { self.mapResultByDate($0, rosterMap: $1, in: realm, searchQuery: searchQuery) }
             ).listDatasource
-            return DatasourceSnapshot(datasource: datasource, hasResolvedSnapshot: filterAccount != nil || owners.isNotEmpty)
+            return DatasourceSnapshot(datasource: datasource, hasResolvedSnapshot: filterAccount != nil || owners.isNotEmpty,
+                                      unreadByAccount: counts.total)
         } catch {
             DDLogDebug("NotificationsListViewController: \(#function). \(error.localizedDescription)")
             return DatasourceSnapshot(datasource: [], hasResolvedSnapshot: false)
@@ -1805,13 +1846,14 @@ class NotificationsListViewController: SimpleBaseViewController {
         return (changedSections, changedRows)
     }
 
-    private func updateBarsIfNeeded(filter: Filter, filterAccount: String?, unreadOnly: Bool) {
+    private func updateBarsIfNeeded(filter: Filter, filterAccount: String?, unreadOnly: Bool, counts: [String: Int]) {
         let state = (filter: filter, account: filterAccount, unreadOnly: unreadOnly)
-        guard lastConfiguredBarsState?.filter != state.filter ||
+        guard unreadByAccount != counts || lastConfiguredBarsState?.filter != state.filter ||
             lastConfiguredBarsState?.account != state.account ||
             lastConfiguredBarsState?.unreadOnly != state.unreadOnly else {
             return
         }
+        unreadByAccount = counts
         lastConfiguredBarsState = state
         configureBars(animated: false)
     }
@@ -1895,7 +1937,8 @@ class NotificationsListViewController: SimpleBaseViewController {
                 let shouldShowEmptyState = descriptor != nil
                 self.emptyScreenShowObserver.accept(shouldShowEmptyState)
                 self.emptyView.isHidden = !shouldShowEmptyState
-                self.updateBarsIfNeeded(filter: filter, filterAccount: filterAccount, unreadOnly: unreadOnly)
+                self.updateBarsIfNeeded(filter: filter, filterAccount: filterAccount, unreadOnly: unreadOnly,
+                                        counts: snapshot.unreadByAccount)
                 self.updateNotificationsCompactBottomBarState()
                 guard isCompatible else { return }
 
@@ -2091,6 +2134,7 @@ class NotificationsListViewController: SimpleBaseViewController {
             Observable
                 .merge([
                     Observable.collection(from: accountsObserver).map { _ in () },
+                    Observable.collection(from: realm.objects(XMPPNotificationsManagerStorageItem.self), keyPaths: ["node"]).map { _ in () },
                     Observable.collection(from: notificationObserver).map { _ in () }
                 ])
                 .debounce(.milliseconds(200), scheduler: MainScheduler.asyncInstance)

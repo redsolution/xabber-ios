@@ -79,6 +79,7 @@ class NotificationsCategoriesViewController: BaseViewController {
                 ?? Observable<String?>.just(nil)
             Observable.combineLatest(
                 Observable.collection(from: accounts),
+                Observable.collection(from: realm.objects(XMPPNotificationsManagerStorageItem.self), keyPaths: ["node"]),
                 Observable.collection(from: notifications),
                 account.distinctUntilChanged()
             )

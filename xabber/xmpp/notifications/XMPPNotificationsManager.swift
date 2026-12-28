@@ -782,6 +782,19 @@ class XMPPNotificationsManager: AbstractXMPPManager {
             .stringValue?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // The unwrapped XEN envelope establishes direction. The actor in
+        // ofrom or in a forwarded security event can be the account itself.
+        func eventMetadata(_ fields: [String: String]?) -> [String: Any]? {
+            var result: [String: Any] = fields ?? [:]
+            if bareMessage.from?.bare == owner {
+                result["xenIncoming"] = false
+            } else if let sender = bareMessage.from, bareMessage.to?.bare == owner {
+                result["xenIncoming"] = true
+                if sender.full == notificationService { result["xenService"] = sender.full }
+            }
+            return result.isEmpty ? nil : result
+        }
+
         switch category {
         case .device:
             let deviceId = forwardedMessage?
@@ -796,7 +809,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 fallbackText: fallbackText,
                 forwardedMessage: forwardedMessage,
                 text: forwardedBody ?? fallbackText,
-                metadata: deviceMetadata,
+                metadata: eventMetadata(deviceMetadata),
                 displayNick: displayNick,
                 shouldShow: notificationType != "system",
                 date: date
@@ -813,9 +826,10 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                   bareMessage.to?.bare == owner, bareMessage.type == "chat",
                   message.to?.bare == owner,
                   message.from?.full == owner || message.from?.full == service else { return nil }
-            let metadata = MentionNotificationSync.mentionMetadata(
+            var metadata = MentionNotificationSync.mentionMetadata(
                 from: notification, envelope: bareMessage, owner: owner
             )
+            metadata?["xenService"] = service
             let sourceChat = metadata?["sourceChatJid"] as? String
             let hasTrustedCopy = sourceChat != nil && forwardedMessage != nil
             let preview = metadata?["mentionPreview"] as? [String: Any]
@@ -859,7 +873,7 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                 fallbackText: fallbackText,
                 forwardedMessage: forwardedMessage,
                 text: forwardedBody ?? infoText ?? fallbackText,
-                metadata: infoText.map { ["text": $0] },
+                metadata: eventMetadata(infoText.map { ["text": $0] }),
                 displayNick: displayNick,
                 shouldShow: notificationType != "system",
                 date: date
@@ -1304,12 +1318,12 @@ class XMPPNotificationsManager: AbstractXMPPManager {
                             ofType: DeviceStorageItem.self,
                             forPrimaryKey: DeviceStorageItem.genPrimary(uid: deviceId, owner: self.owner)
                        ) {
-                        instance.metadata = [
-                            "deviceId": deviceId,
-                            "ip": deviceInstance.ip,
-                            "client": deviceInstance.client,
-                            "device": deviceInstance.device,
-                        ]
+                        var metadata = instance.metadata ?? [:]
+                        metadata["deviceId"] = deviceId
+                        metadata["ip"] = deviceInstance.ip
+                        metadata["client"] = deviceInstance.client
+                        metadata["device"] = deviceInstance.device
+                        instance.metadata = metadata
                     }
 
                     if pending.category == .mention {
