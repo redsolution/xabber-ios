@@ -4131,6 +4131,7 @@ extension ChatViewController {
            self.isUnreadMentionNavigationInFlight {
             // Supersession and disappearance intentionally suppress callbacks.
             // The cancelled button request must not lock a later presentation.
+            self.unreadMentionsNavigatorView.loading.cancel()
             self.isUnreadMentionNavigationInFlight = false
             self.claimedUnreadMentionBadgeNotificationPrimary = nil
             self.pendingUnreadMentionNavigationRequest = nil
@@ -5460,6 +5461,7 @@ extension ChatViewController {
             return
         }
 
+        let loadingID = self.unreadMentionsNavigatorView.loading.begin()
         self.isUnreadMentionNavigationInFlight = true
         self.pendingUnreadMentionNavigationRequest = nil
         self.currentUnreadMentionNotificationPrimary = target.notificationPrimary
@@ -5469,9 +5471,7 @@ extension ChatViewController {
         FeedbackManager.shared.generate(feedback: .success)
 
         let finishNavigation: () -> Void = { [weak self] in
-            guard let self else {
-                return
-            }
+            guard let self, self.unreadMentionsNavigatorView.loading.finish(loadingID) else { return }
             self.isUnreadMentionNavigationInFlight = false
             self.refreshUnreadMentionsNavigatorState(animated: true)
             if let pendingRequest = self.pendingUnreadMentionNavigationRequest {
@@ -5485,6 +5485,7 @@ extension ChatViewController {
         // Release the original button claim if the replacement cannot open.
         let claimedPrimary = self.claimedUnreadMentionBadgeNotificationPrimary
         let failNavigation: () -> Void = { [weak self] in
+            guard self?.unreadMentionsNavigatorView.loading.request == loadingID else { return }
             if self?.claimedUnreadMentionBadgeNotificationPrimary == claimedPrimary {
                 self?.claimedUnreadMentionBadgeNotificationPrimary = nil
             }

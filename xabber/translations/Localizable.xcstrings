@@ -24966,6 +24966,48 @@
         }
       }
     },
+    "chat__accessibility__loading_mention": {
+      "comment": "Spoken once when the jump to an unread mention takes time.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ تحميل الإشارة"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading mention"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cargando mención"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chargement de la mention"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка упоминания"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载提及"
+          }
+        }
+      }
+    },
     "chat__accessibility__unread_mentions": {
       "comment": "Chat / accessibility: VoiceOver label.",
       "extractionState": "manual",

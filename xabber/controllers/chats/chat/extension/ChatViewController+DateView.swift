@@ -9,6 +9,59 @@
 import Foundation
 import UIKit
 
+/// Owns only the delayed presentation. The anchor transaction continues to
+/// own history requests, timeout, positioning and read candidates.
+@MainActor
+final class MentionButtonLoading {
+    typealias Schedule = (TimeInterval, @escaping () -> Void) -> Void
+    private let schedule: Schedule
+    private let changed: (Bool) -> Void
+    private var delayID: UUID?
+    private(set) var request: UUID?
+    private var visible = false
+
+    init(schedule: @escaping Schedule = { delay, show in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: show)
+    }, changed: @escaping (Bool) -> Void) {
+        self.schedule = schedule
+        self.changed = changed
+    }
+
+    func begin() -> UUID {
+        let id = UUID()
+        request = id
+        guard delayID == nil else { return id }
+        delayID = id
+        schedule(0.15) { [weak self] in
+            guard let self, self.delayID == id, !self.visible else { return }
+            self.visible = true
+            self.changed(true)
+        }
+        return id
+    }
+
+    func finish(_ id: UUID) -> Bool {
+        guard request == id else { return false }
+        cancel()
+        return true
+    }
+
+    func cancel() {
+        request = nil
+        hideIndicator()
+    }
+
+    // Losing the last target hides feedback without superseding the
+    // transaction. Its positioning/failure hook must still release the claim.
+    func hideIndicator() {
+        delayID = nil
+        if visible {
+            visible = false
+            changed(false)
+        }
+    }
+}
+
 extension ChatViewController {
     class FloatDateView: UIView {
         var primary: String = ""
@@ -135,6 +188,36 @@ extension ChatViewController {
             static let countBadgeBorderColor = UIColor.systemBackground.withAlphaComponent(0.88)
         }
 
+        let loadingRing = CAShapeLayer()
+        lazy var loading = MentionButtonLoading { [weak self] active in
+            self?.setLoading(active, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            if active, UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .announcement,
+                    argument: L10n.text("chat__accessibility__loading_mention", fallback: "Loading mention"))
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            loadingRing.frame = bounds
+            loadingRing.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 2, dy: 2)).cgPath
+        }
+
+        @objc private func motionPreferenceChanged() {
+            setLoading(!loadingRing.isHidden, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        }
+
+        func setLoading(_ active: Bool, reduceMotion: Bool) {
+            loadingRing.removeAllAnimations()
+            loadingRing.isHidden = !active
+            guard active, !reduceMotion else { return }
+            let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
+            rotation.toValue = 2 * CGFloat.pi
+            rotation.duration = 0.9
+            rotation.repeatCount = .infinity
+            loadingRing.add(rotation, forKey: "mention.loading")
+        }
+
         var onBadgeTap: (() -> Void)?
 
         private(set) var preferredSize = CGSize(square: Metrics.size)
@@ -187,6 +270,15 @@ extension ChatViewController {
             self.badgeButton.accessibilityIdentifier = "chat-unread-mentions-button"
 
             self.addSubview(self.badgeButton)
+            loadingRing.isHidden = true
+            loadingRing.fillColor = nil
+            loadingRing.strokeColor = UIColor.systemBlue.cgColor
+            loadingRing.lineWidth = 2
+            loadingRing.strokeEnd = 0.72
+            loadingRing.lineCap = .round
+            badgeButton.layer.addSublayer(loadingRing)
+            NotificationCenter.default.addObserver(self, selector: #selector(motionPreferenceChanged),
+                name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
             self.badgeButton.addSubview(self.countBadgeLabel)
 
             self.countBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -220,6 +312,8 @@ extension ChatViewController {
             accentColor: UIColor
         ) {
             self.mode = mode
+            if mode == .hidden || unreadCount == 0 { loading.hideIndicator() }
+            loadingRing.strokeColor = accentColor.resolvedColor(with: traitCollection).cgColor
             self.badgeButton.tintColor = accentColor
             NativeGlassBarStyle.applyDetachedIconButtonStyle(
                 to: self.badgeButton,

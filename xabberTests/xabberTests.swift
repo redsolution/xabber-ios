@@ -39829,8 +39829,14 @@ final class ChatUnreadMentionsTests: XCTestCase {
             controller.loadedAnchorPositioningDriverForTests = { _ in }
             fixture.badgeButton.sendActions(for: .touchUpInside)
             XCTAssertTrue(controller.isUnreadMentionNavigationInFlight)
+            let loading = controller.unreadMentionsNavigatorView.loading
+            let first = try XCTUnwrap(loading.request)
+            fixture.badgeButton.sendActions(for: .touchUpInside)
+            XCTAssertEqual(loading.request, first)
+            XCTAssertEqual(requests.count, 1)
             controller.cancelActiveAnchorExecutionForLifecycle()
 
+            XCTAssertNil(loading.request)
             XCTAssertFalse(controller.isUnreadMentionNavigationInFlight)
             XCTAssertNil(controller.claimedUnreadMentionBadgeNotificationPrimary)
             XCTAssertFalse(try deletedMentionBadgeNotificationState(primary: target).isRead)

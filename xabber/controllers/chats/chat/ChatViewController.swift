@@ -6607,6 +6607,7 @@ class ChatViewController: MessagesViewController {
             self.unreadMessagePositionId = nil
             self.unreadMentionItems = []
             self.unreadMentionsState = .empty
+            self.unreadMentionsNavigatorView.loading.cancel()
             self.isUnreadMentionNavigationInFlight = false
             self.pendingUnreadMentionNavigationRequest = nil
             self.currentUnreadMentionNotificationPrimary = nil
@@ -9654,6 +9655,9 @@ class ChatViewController: MessagesViewController {
         self.archiveUnavailableTargetFirstFrameContext = nil
         self.initialTargetFirstFrameContext = nil
         self.ordinaryStackedFirstFramePreparation = nil
+        self.unreadMentionsNavigatorView.loading.cancel()
+        self.isUnreadMentionNavigationInFlight = false
+        self.pendingUnreadMentionNavigationRequest = nil
         self.claimedUnreadMentionBadgeNotificationPrimary = nil
 #if DEBUG || CHAT_PERFORMANCE_LAB
         self.unreadMentionBadgeOpenResolutionObserverForTests = nil
