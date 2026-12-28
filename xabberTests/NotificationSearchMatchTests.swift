@@ -46,6 +46,24 @@ final class NotificationSearchMatchTests: XCTestCase {
         XCTAssertEqual(card.body, text.string)
     }
 
+    func testGlobalCellHighlightsOnlyTheSanitizedResultAndClearsOnReuse() throws {
+        let row = NotificationStorageItem()
+        row.primary = "local"
+        row.owner = "a@example.test"
+        let key = NotificationSelectionKey(row, service: "service.example.test")
+        var hit = NotificationSearchHit(target: .local(key), generation: 1, category: .mention,
+            title: "Café", body: "cafe\u{301} ███", date: Date(), searchQuery: "cafe")
+        let controller = ChatSearchResultsController()
+        let cell = ChatListTableViewCell(style: .default, reuseIdentifier: nil)
+        controller.configureSearchResultCell(cell, with: .notificationRow(hit))
+        XCTAssertNotNil(cell.usernameLabel.attributedText?.attribute(.backgroundColor, at: 0, effectiveRange: nil))
+        XCTAssertNotNil(cell.messageLabel.attributedText?.attribute(.backgroundColor, at: 4, effectiveRange: nil))
+        hit.searchQuery = ""
+        controller.configureSearchResultCell(cell, with: .notificationRow(hit))
+        XCTAssertNil(cell.messageLabel.attributedText?.attribute(.backgroundColor, at: 0, effectiveRange: nil))
+        XCTAssertEqual(cell.messageLabel.text, hit.body)
+    }
+
     func testCategoryOnlyCanMatchButSpoilersAndPrivateAddressesCannotBeHighlighted() throws {
         let message = MessageStorageItem()
         message.body = "secret Ana"

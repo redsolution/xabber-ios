@@ -1508,8 +1508,12 @@ final class ChatSearchResultsController: NSObject, UISearchResultsUpdating {
             verAction: item.isVerificationActionRequired
         )
         if let hit = item.notification {
-            for label in [cell.usernameLabel, cell.messageLabel] {
-                guard let text = label.attributedText else { continue }
+            // The chat list uses plain UILabel.text for unstyled fields. Build
+            // each result from the sanitized hit, including on query changes.
+            for (label, field) in [(cell.usernameLabel, hit.title), (cell.messageLabel, hit.body)] {
+                let text = NSAttributedString(string: field, attributes: [
+                    .font: label.font as Any, .foregroundColor: label.textColor as Any
+                ])
                 label.attributedText = NotificationSearchMatch.highlighted(text, query: hit.searchQuery)
             }
             let symbol: String
