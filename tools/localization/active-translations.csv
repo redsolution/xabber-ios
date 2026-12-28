@@ -371,6 +371,7 @@ Los servidores de terceros pueden tener requisitos de complejidad diferentes.","
 
 第三方服务器可能有不同的密码复杂度要求。"
 channel_group_chat_title,Groups,Группы,Groupes,Grupos,مجموعة الدردشة,群组聊天
+chat__accessibility__loading_mention,Loading mention,Загрузка упоминания,Chargement de la mention,Cargando mención,جارٍ تحميل الإشارة,正在加载提及
 chat__accessibility__unread_mentions,Unread mentions,Непрочитанные упоминания,Mentions non lues,Menciones no leídas,الإشارات غير المقروءة,未读提及
 chat__attachment__fallback_file,file,файл,fichier,archivo,ملف,文件
 chat__body__forward_content_unavailable,[Forward content unavailable],[Содержимое пересылки недоступно],[Contenu transféré indisponible],[Contenido reenviado no disponible],[محتوى إعادة التوجيه غير متاح],[转发内容不可用]
@@ -3855,6 +3856,7 @@ notification_settings__title__messages,Messages,Сообщения,Messages,Mens
 notification_settings__title__open_ios_notification_settings,Open iOS Notification Settings,Открыть настройки уведомлений iOS,Ouvrir les réglages de notifications iOS,Abrir los ajustes de notificaciones de iOS,فتح إعدادات إشعارات iOS,打开 iOS 通知设置
 notification_settings__title__show_banners_in_chats,Show Banners in Chats,Показывать баннеры в чатах,Bannières dans les chats,Mostrar banners en los chats,إظهار اللافتات في الدردشات,在聊天中显示横幅
 notification_settings__title__subscription_requests,Subscription Requests,Запросы на подписку,Demandes d’abonnement,Solicitudes de suscripción,طلبات الاشتراك,订阅请求
+notifications__calendar__count,"{""one"":""%lld notification"",""other"":""%lld notifications""}","{""few"":""%lld уведомления"",""many"":""%lld уведомлений"",""one"":""%lld уведомление"",""other"":""%lld уведомления""}","{""one"":""%lld notification"",""other"":""%lld notifications""}","{""one"":""%lld notificación"",""other"":""%lld notificaciones""}","{""few"":""%lld إشعارات"",""many"":""%lld إشعارًا"",""one"":""%lld إشعار"",""other"":""%lld إشعار"",""two"":""%lld إشعاران"",""zero"":""%lld إشعارات""}","{""other"":""%lld 条通知""}"
 notifications__category__information,Information,Информация,Informations,Información,المعلومات,信息
 notifications__category__information_description,"Updates, tips, and system messages from server operators and various contacts to keep you informed about features, maintenance, and app-related news.","Обновления, советы и системные сообщения от операторов серверов и контактов о функциях, обслуживании и новостях приложения.","Mises à jour, conseils et messages système des opérateurs de serveur et de différents contacts concernant les fonctionnalités, la maintenance et l’actualité de l’application.","Actualizaciones, consejos y mensajes del sistema de operadores del servidor y distintos contactos sobre funciones, mantenimiento y novedades de la app.",تحديثات ونصائح ورسائل نظام من مشغلي الخوادم وجهات اتصال مختلفة لإبقائك على اطلاع بالميزات والصيانة وأخبار التطبيق.,来自服务器运营方和各个联系人的更新、提示及系统消息，让你及时了解功能、维护和应用相关新闻。
 notifications__category__mentions,Mentions,Упоминания,Mentions,Menciones,الإشارات,提及
@@ -3863,6 +3865,8 @@ notifications__category__security,Security,Безопасность,Sécurité,S
 notifications__category__security_description,"Notifications about new logins, device changes, and activity on your account.","Уведомления о новых входах, изменениях устройств и активности вашей учётной записи.","Notifications concernant les nouvelles connexions, les changements d’appareil et l’activité de votre compte.","Notificaciones sobre nuevos inicios de sesión, cambios de dispositivos y actividad en tu cuenta.",إشعارات بشأن عمليات تسجيل الدخول الجديدة وتغييرات الأجهزة والنشاط في حسابك.,有关新登录、设备变更和账户活动的通知。
 notifications__delete_selection_failed,Couldn’t remove notifications (%@). Try again when online.,Не удалось удалить уведомления (%@). Проверьте подключение и повторите попытку.,Échec de la suppression des notifications (%@). Réessayez en ligne.,No se pudieron eliminar notificaciones (%@). Reintenta con conexión.,تعذّر حذف إشعارات (%@). أعد المحاولة عند الاتصال بالإنترنت.,未能删除通知（%@）。请联网后重试。
 notifications__delete_selection_local,Remove selected notifications (%@) from this device only? Chat messages will stay.,Удалить выбранные уведомления (%@) только с этого устройства? Сообщения в чатах сохранятся.,Supprimer les notifications sélectionnées (%@) sur cet appareil uniquement ? Les messages resteront.,¿Eliminar las notificaciones seleccionadas (%@) solo de este dispositivo? Los mensajes se conservarán.,هل تريد حذف الإشعارات المحددة (%@) من هذا الجهاز فقط؟ ستبقى رسائل الدردشة.,仅从此设备删除所选通知（%@）？聊天消息将保留。
+notifications__filter__account_count,%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@),%1$@ (%2$@)
+notifications__filter__account_unread,Unread notifications (%@),Непрочитанные уведомления (%@),Notifications non lues (%@),Notificaciones sin leer (%@),الإشعارات غير المقروءة (%@),未读通知 (%@)
 notifications__filter__accounts,Accounts,Учётные записи,Comptes,Cuentas,الحسابات,账户
 notifications__filter__all,All,Все,Tout,Todo,الكل,全部
 notifications__filter__unread_accessibility_label,Unread notifications filter,Фильтр непрочитанных уведомлений,Filtre des notifications non lues,Filtro de notificaciones no leídas,عامل تصفية الإشعارات غير المقروءة,未读通知筛选器
@@ -3871,6 +3875,7 @@ notifications__item__mentioned_you_format,%@ mentioned you,%@ упоминает
 notifications__item__new_login_format,New login to server %@,Новый вход на сервер %@,Nouvelle connexion au serveur %@,Nuevo inicio de sesión en el servidor %@,تسجيل دخول جديد إلى الخادم %@,新登录到服务器 %@
 notifications__mention__collapse,Show less,Свернуть,Afficher moins,Ver menos,عرض أقل,收起
 notifications__mention__expand,Show more,Развернуть,Afficher plus,Ver más,عرض المزيد,展开
+notifications__mention__incomplete,Only part of this message is available,Доступна только часть сообщения,Seule une partie de ce message est disponible,Solo está disponible una parte de este mensaje,لا يتوفر سوى جزء من هذه الرسالة,仅可查看此消息的部分内容
 notifications__mention__not_loaded,Message not loaded yet,Сообщение ещё не загружено,Message pas encore chargé,Mensaje aún sin cargar,لم تُحمّل الرسالة بعد,消息尚未加载
 notifications__mention__title_format,%1$@ mentioned you in %2$@,%1$@ упоминает вас в группе «%2$@»,%1$@ vous a mentionné dans %2$@,%1$@ te mencionó en %2$@,أشار إليك %1$@ في %2$@,%1$@ 在 %2$@ 中提到了你
 notifications__mention__unavailable_toast,Original mention is unavailable,Исходное упоминание недоступно,La mention d’origine est indisponible,La mención original no está disponible,الإشارة الأصلية غير متاحة,原始提及不可用

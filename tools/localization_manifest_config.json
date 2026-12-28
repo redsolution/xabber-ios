@@ -252,6 +252,10 @@
       "expression": "titles.randomElement()",
       "reason": "The fallback is the runtime-selected English title while catalog English stores the canonical title corpus."
     },
+    "notifications__calendar__count": {
+      "expression": "count == 1 ? %lld notification : %lld notifications",
+      "reason": "The day cell uses singular or plural English when the localized notification count is unavailable."
+    },
     "octagon_mask_name": {
       "expression": "mask",
       "reason": "The surrounding switch constrains the runtime mask label to Octagon."
