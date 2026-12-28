@@ -12,9 +12,9 @@ final class OMEMO2StateStorageTests: XCTestCase {
         for key in environment.keys {
             var partial = environment
             partial.removeValue(forKey: key)
-            XCTAssertTrue(CredentialsManager.omemo2KeychainUsesAccessGroup(environment: partial))
+            XCTAssertTrue(CredentialsManager.omemo2KeychainUsesAccessGroup(environment: partial, identity: .application))
         }
-        XCTAssertTrue(CredentialsManager.omemo2KeychainUsesAccessGroup(environment: [:]))
+        XCTAssertTrue(CredentialsManager.omemo2KeychainUsesAccessGroup(environment: [:], identity: .application))
     }
 
     func testRealKeychainRoundTripIsDeviceOnlyAndPreservesLegacyCredentials() throws {

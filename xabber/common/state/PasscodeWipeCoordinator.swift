@@ -314,6 +314,9 @@ final class PasscodeWipeCoordinator {
             try removeContents(of: root, protecting: protectedRealmURLs.union([appEnrollmentDirectory].compactMap { $0 }))
         }
 
+        // Hosted defaults are local to the sandbox. Never sweep a shared group
+        // directory during a test reset, including an ordinary cold launch.
+        guard !HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment) else { return }
         let groupID = CredentialsManager.uniqueAccessGroup()
         if !groupID.isEmpty,
            let groupRoot = fileManager.containerURL(forSecurityApplicationGroupIdentifier: groupID) {

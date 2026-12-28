@@ -7,8 +7,8 @@ final class PushExtensionDiagnosticsTests: XCTestCase {
         let environment = ["XABBER_PUSH_DIAGNOSTICS_OFFLINE": "1"]
 
         XCTAssertTrue(PushExtensionDiagnostics.isOfflineHostRun(environment: environment))
-        XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(isPushKit: false, environment: environment))
-        XCTAssertNil(AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(environment: environment))
+        XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(isPushKit: false, identity: .application, environment: environment))
+        XCTAssertNil(AppLaunchEnvironmentPolicy.isolatedStorageDescriptor(identity: .application, environment: environment))
         XCTAssertFalse(PushExtensionDiagnostics.isOfflineHostRun(environment: [:]))
         XCTAssertFalse(PushExtensionDiagnostics.isOfflineHostRun(environment: ["XABBER_PUSH_DIAGNOSTICS_OFFLINE": "0"]))
     }

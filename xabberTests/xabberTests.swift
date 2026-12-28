@@ -212,7 +212,7 @@ final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testHostedXCTestCanDisableAccountAutoconnect() {
         XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.hostedXCTestEnvironmentKey: "/tmp/test.xctestconfiguration",
                 AppLaunchEnvironmentPolicy.disableAccountAutoconnectEnvironmentKey: "1"
             ]
@@ -222,7 +222,7 @@ final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testXcodebuildPrefixIsNotPartOfTestRunnerRuntimeFlag() {
         XCTAssertTrue(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.hostedXCTestEnvironmentKey: "/tmp/test.xctestconfiguration",
                 "TEST_RUNNER_XABBER_DISABLE_ACCOUNT_AUTOCONNECT": "1"
             ]
@@ -232,21 +232,21 @@ final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testNormalLaunchKeepsAccountAutoconnectEnabled() {
         XCTAssertTrue(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [:]
+            identity: .application, environment: [:]
         ))
     }
 
     func testPushKitLaunchKeepsAccountAutoconnectDisabled() {
         XCTAssertFalse(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: true,
-            environment: [:]
+            identity: .application, environment: [:]
         ))
     }
 
     func testHostedXCTestWithoutDisableFlagKeepsAccountAutoconnectEnabled() {
         XCTAssertTrue(AppLaunchEnvironmentPolicy.shouldAutoconnectAccounts(
             isPushKit: false,
-            environment: [
+            identity: .application, environment: [
                 AppLaunchEnvironmentPolicy.hostedXCTestEnvironmentKey: "/tmp/test.xctestconfiguration",
                 AppLaunchEnvironmentPolicy.isolatedStorageEnvironmentKey: "1"
             ]

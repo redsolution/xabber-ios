@@ -384,6 +384,32 @@ final class PasscodeCredentialStoreTests: XCTestCase {
         }
     }
 
+    func testIsolatedPasscodeRemovalPreservesPrimaryVerifierInSameGroup() throws {
+        let base = CredentialsManager.CredentialsStore(
+            uniqueServiceName: "xabber.pin.qa.\(UUID().uuidString)", uniqueAccessGroup: "qa"
+        )
+        let group = CredentialsManager.uniqueKeychainAccessGroup()
+        func store(_ identity: StorageIdentity) -> PasscodeCredentialStore {
+            let service = CredentialsManager.resolvedCredentialsStore(
+                base: base, identity: identity, environment: [:], arguments: []
+            ).uniqueServiceName
+            return PasscodeCredentialStore(
+                secrets: PasscodeKeychainStorage(service: service, accessGroup: group),
+                marker: MemoryMarker(), legacyAttemptLimit: { 5 }
+            )
+        }
+        let primary = store(.application)
+        let host = store(.testHost(StorageIdentity.defaultTestHost))
+        defer { try? primary.clear(); try? host.clear() }
+        try primary.enroll("123456", attempts: 5)
+        try host.enroll("456789", attempts: 5)
+        try host.clear()
+        XCTAssertEqual(try host.enrollmentState(), .notEnrolled)
+        XCTAssertEqual(try primary.verify("123456"), .matched)
+        try primary.clear()
+        XCTAssertEqual(try primary.enrollmentState(), .notEnrolled)
+    }
+
     func testDeviceOnlyAccessibilityInIsolatedHostedKeychain() throws {
         guard HostedXCTestIsolationPolicy.isEnabled(environment: ProcessInfo.processInfo.environment) else {
             throw XCTSkip("Hosted Keychain isolation is required")

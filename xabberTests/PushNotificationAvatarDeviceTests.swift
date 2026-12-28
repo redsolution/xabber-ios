@@ -23,16 +23,21 @@ final class PushNotificationAvatarDeviceTests: XCTestCase {
         ))
         XCTAssertTrue(HostedXCTestIsolationPolicy.isEnabled(environment: environment),
                       "The hosted probe must isolate Realm and the keychain service")
-        XCTAssertEqual(CredentialsManager.uniqueAccessGroup(), "group.xabber.ios",
-                       "Hosted isolation must retain the real shared metadata container")
+        // This explicitly opted-in probe only reads the real avatar and contact metadata.
+        // Never switch the whole process back to production defaults or credentials.
+        let metadataSuite = "group.xabber.ios"
+        XCTAssertNotEqual(CredentialsManager.uniqueAccessGroup(), metadataSuite)
+        let snapshots = PushNotificationAvatarStore(rootURL: try XCTUnwrap(
+            PushNotificationAvatarStore.defaultRootURL(groupID: metadataSuite)
+        ))
 
         let owner = try XCTUnwrap(environment["XABBER_PUSH_AVATAR_OWNER"])
         let sender = try XCTUnwrap(environment["XABBER_PUSH_AVATAR_SENDER"])
         let identity = PushNotificationAvatarIdentity(owner: owner, contactJid: sender)
-        XCTAssertNil(PushNotificationAvatarStore.shared.imageData(for: identity),
+        XCTAssertNil(snapshots.imageData(for: identity),
                      "This probe requires the observed real cache miss; never remove a snapshot to force it")
 
-        let metadata = CommonContactsMetadataManager.shared.getItem(owner: owner, jid: sender)
+        let metadata = CommonContactsMetadataManager.shared.getItem(owner: owner, jid: sender, suite: metadataSuite)
         let avatarURL = try XCTUnwrap(metadata.avatarUrl)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertFalse(avatarURL.isEmpty)
@@ -51,7 +56,7 @@ final class PushNotificationAvatarDeviceTests: XCTestCase {
         )
 
         let resolver = PushNotificationAvatarResolver.live(
-            owner: owner,
+            owner: owner, snapshots: snapshots, metadataSuite: metadataSuite,
             diagnostics: PushExtensionDiagnostics.sink
         )
         let imageData = await resolver.imageData(
@@ -106,7 +111,7 @@ final class PushNotificationAvatarDeviceTests: XCTestCase {
         let updatedContent = try content.updating(from: intent)
         XCTAssertEqual(updatedContent.body, content.body)
 
-        XCTAssertNil(PushNotificationAvatarStore.shared.imageData(for: identity),
+        XCTAssertNil(snapshots.imageData(for: identity),
                      "The read-only fallback must leave the live shared snapshot unchanged")
         let elapsedMilliseconds = Int(
             (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000
