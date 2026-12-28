@@ -2699,8 +2699,20 @@ extension NotificationsListViewController {
 extension NotificationsListViewController {
     // Sections are already filtered and ordered. Use the actual timestamps,
     // never the localized section title or a fixed 24-hour duration.
-    private var notificationDates: [Date] {
-        datasource.filter { $0.key == "notifications" }.flatMap { $0.childs.map(\.date) }
+    var notificationDates: [Date] {
+        enum Row: Hashable {
+            case notification(NotificationSelectionKey)
+            case local(owner: String, primary: String)
+        }
+        var seen = Set<Row>()
+        var dates: [Date] = []
+        for section in datasource where section.key == "notifications" {
+            for item in section.childs where !item.isHeader {
+                let key = item.notificationKey.map(Row.notification) ?? .local(owner: item.owner, primary: item.primary)
+                if seen.insert(key).inserted { dates.append(item.date) }
+            }
+        }
+        return dates
     }
 
     func notificationIndexPath(for date: Date, calendar: Calendar = .current) -> IndexPath? {

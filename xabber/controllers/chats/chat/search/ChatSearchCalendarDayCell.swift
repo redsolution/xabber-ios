@@ -48,6 +48,9 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
     private(set) var adaptiveEnvironment = ChatSearchAdaptiveEnvironment.standard
     private(set) var visualCue: VisualCue = .none
 
+    let activityMark = UIView()
+    private var activityLevel = 0
+
     let selectionCircleView: UIView = {
         let view = UIView()
         view.isUserInteractionEnabled = false
@@ -70,6 +73,9 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
         isAccessibilityElement = true
         contentView.addSubview(selectionCircleView)
         contentView.addSubview(dayLabel)
+        activityMark.isHidden = true
+        activityMark.isUserInteractionEnabled = false
+        contentView.addSubview(activityMark)
         applyAdaptiveEnvironment(.current(for: self))
     }
 
@@ -78,6 +84,9 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
         isAccessibilityElement = true
         contentView.addSubview(selectionCircleView)
         contentView.addSubview(dayLabel)
+        activityMark.isHidden = true
+        activityMark.isUserInteractionEnabled = false
+        contentView.addSubview(activityMark)
         applyAdaptiveEnvironment(.current(for: self))
     }
 
@@ -95,6 +104,10 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
         )
         selectionCircleView.layer.cornerRadius = diameter / 2
         selectionCircleView.layer.cornerCurve = .continuous
+        let width = min(diameter * 0.7, CGFloat(activityLevel) * 4)
+        activityMark.frame = CGRect(x: contentView.bounds.midX - width / 2, y: contentView.bounds.maxY - 3,
+                                    width: width, height: 2)
+        activityMark.layer.cornerRadius = 1
         dayLabel.frame = contentView.bounds.insetBy(dx: 2, dy: 2)
         updateChatSearchAccessibilityFrame()
     }
@@ -115,6 +128,7 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
     }
 
     func applyAdaptiveEnvironment(_ environment: ChatSearchAdaptiveEnvironment) {
+        activityMark.isHidden = !environment.differentiateWithoutColor || activityLevel == 0
         adaptiveEnvironment = environment
         semanticContentAttribute = environment.layoutDirection == .rightToLeft
             ? .forceRightToLeft
@@ -158,6 +172,13 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
         }
 
         var valueComponents: [String] = []
+        if let count = slot.notificationCount {
+            valueComponents.append(L10n.plural("notifications__calendar__count", count: count,
+                fallback: count == 1 ? "%lld notification" : "%lld notifications"))
+            activityLevel = slot.activityLevel
+            activityMark.isHidden = !adaptiveEnvironment.differentiateWithoutColor || activityLevel == 0
+            activityMark.backgroundColor = .label
+        }
         if slot.isSelected {
             accessibilityTraits.insert(.selected)
             valueComponents.append(localization.text(.selected))
@@ -170,7 +191,7 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
         }
         accessibilityValue = valueComponents.isEmpty ? nil : valueComponents.joined(separator: ", ")
 
-        selectionCircleView.isHidden = !slot.isSelected && !slot.isToday
+        selectionCircleView.isHidden = !slot.isSelected && !slot.isToday && activityLevel == 0
         if slot.isSelected {
             visualCue = adaptiveEnvironment.differentiateWithoutColor ||
                 adaptiveEnvironment.accessibilityContrast == .high
@@ -192,7 +213,11 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
             selectionCircleView.layer.borderWidth = 0
             selectionCircleView.layer.borderColor = nil
         }
-        selectionCircleView.backgroundColor = slot.isSelected ? Colors.selectedFill : .clear
+        if slot.isSelected {
+            selectionCircleView.backgroundColor = Colors.selectedFill
+        } else if activityLevel > 0 {
+            selectionCircleView.backgroundColor = Colors.selectedFill.withAlphaComponent(0.08 * CGFloat(activityLevel))
+        }
 
         if slot.isSelected {
             dayLabel.textColor = selectedTextColor
@@ -200,7 +225,7 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
             dayLabel.textColor = adaptiveEnvironment.accessibilityContrast == .high
                 ? .secondaryLabel
                 : Colors.disabled
-        } else if slot.isToday {
+        } else if slot.isToday && activityLevel == 0 {
             dayLabel.textColor = Colors.today
         } else {
             dayLabel.textColor = Colors.day
@@ -217,6 +242,8 @@ final class ChatSearchCalendarDayCell: UICollectionViewCell {
     }
 
     private func resetState() {
+        activityLevel = 0
+        activityMark.isHidden = true
         dayLabel.text = nil
         dayLabel.textColor = Colors.day
         selectionCircleView.isHidden = true

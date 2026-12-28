@@ -552,7 +552,7 @@ final class ChatSearchCalendarViewController: UIViewController {
     func updateNotificationDates(_ dates: [Date], resetCalendar: Bool = false) {
         guard model.isNotificationCalendar else { return }
         if resetCalendar {
-            model = .notifications(calendar: .current, locale: .current, now: Date(), dates: dates)
+            model.resetNotificationCalendar(calendar: .current, locale: .current, now: Date(), dates: dates)
         } else {
             model.updateNotificationDates(dates)
         }
