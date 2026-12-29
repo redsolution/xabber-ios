@@ -9,7 +9,12 @@ final class AccountMissingCredentialPolicyTests: XCTestCase {
 
         XCTAssertEqual(disposition, .reauthenticationRequired(kind: .password))
         XCTAssertFalse(disposition.authorizesAccountDeletion)
-        XCTAssertEqual(disposition.userMessage, "Sign in again to restore account access. Your local data was kept.")
+        let expected = L10n.text(
+            "xmppauthentication_failure__user_message__sign_in_again_to_restore_account_access_your_local_data_was_kept",
+            fallback: "Sign in again to restore account access. Your local data was kept."
+        )
+        XCTAssertFalse(disposition.userMessage.isEmpty)
+        XCTAssertEqual(disposition.userMessage, expected)
     }
 
     func testMissingTokenAndSecretRemainNonDestructive() {

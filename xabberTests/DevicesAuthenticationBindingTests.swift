@@ -6,7 +6,7 @@ import XMPPFramework
 /// Executes real primary authentication selection and current-session proof
 /// boundaries without opening sockets or modifying a real account.
 final class DevicesAuthenticationBindingTests: XCTestCase {
-    private final class Stream: XMPPStream {
+    fileprivate final class Stream: XMPPStream {
         var mechanisms: Set<String> = []
         var authenticated = true
         var disconnected = false
@@ -251,6 +251,34 @@ final class DevicesAuthenticationBindingTests: XCTestCase {
         XCTAssertNil(manager.registeredDeviceID(on: wire))
     }
 
+    func testMissingStoredSecretKeepsHistoryWithoutReservationOrRevocation() throws {
+        let wire = stream()
+        wire.mechanisms = ["DEVICES-OCRA"]
+        let storage = CredentialsManager.Storage(jid: owner)
+        storage.updateKind(to: .secret)
+        let tracker = XMPPAuthenticationCounterTracker()
+        let before = storage.currentCounter()
+        let message = MessageStorageItem()
+        message.primary = owner
+        message.owner = owner
+        message.body = "history"
+        try keeper.write { keeper.add(message) }
+
+        let result = try XMPPStoredCredentialAuthenticator.authenticate(
+            stream: wire, storage: storage, ownerJID: owner, counterTracker: tracker
+        )
+        XCTAssertEqual(result, .missingCredential)
+        XCTAssertEqual(wire.authenticationCalls, 0)
+        XCTAssertNil(tracker.pendingDevicesDeviceID)
+        XCTAssertEqual(storage.currentCounter(), before)
+        XCTAssertEqual(CredentialsManager.Storage(jid: owner).currentCounter(), before)
+        let policy = AccountAuthenticationSafetyPolicy.disposition(for: .missingLocalCredential(kind: .secret))
+        XCTAssertEqual(policy, .reauthenticationRequired(kind: .secret))
+        XCTAssertFalse(policy.authorizesAccountDeletion)
+        XCTAssertNotNil(keeper.object(ofType: AccountStorageItem.self, forPrimaryKey: owner))
+        XCTAssertEqual(keeper.object(ofType: MessageStorageItem.self, forPrimaryKey: owner)?.body, "history")
+    }
+
     func testOCRASelectionCapturesActualDeviceUUIDUntilSuccessThenClearsIt() throws {
         let wire = stream()
         wire.mechanisms = ["DEVICES-OCRA"]
@@ -476,3 +504,92 @@ final class DevicesAuthenticationBindingTests: XCTestCase {
         return try XMPPIQ(xmlString: "<iq type='\(type)' id='\(id)'\(sender)><device xmlns='https://xabber.com/protocol/devices' id='registered-device'><secret>Zml4dHVyZS1zZWNyZXQ=</secret><validation-key>Zml4dHVyZS12YWxpZGF0aW9u</validation-key><expire>2000000000</expire></device></iq>")
     }
 }
+
+#if targetEnvironment(simulator)
+/// Opt-in only. Run seed and verify as separate app processes on a new disposable simulator.
+/// A disabled fixture account keeps the real transport offline across ordinary cold launches.
+final class DisposableSessionRecoveryTests: XCTestCase {
+    private let owner = "isolated-cold-start@example.invalid"
+    private let node = "isolated-session-qa"
+
+    override func setUpWithError() throws {
+        let env = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(env["XABBER_QA_DISPOSABLE_UDID"]?.isEmpty == false)
+        guard env["XABBER_QA_DISPOSABLE_UDID"] == env["SIMULATOR_UDID"],
+              env["SIMULATOR_DEVICE_NAME"]?.hasPrefix("Xabber QA isolated ") == true,
+              StorageIdentity.current == .application,
+              !HostedXCTestIsolationPolicy.isEnabled(environment: env),
+              Realm.Configuration.defaultConfiguration.inMemoryIdentifier == nil else {
+            throw NSError(domain: "Unexpected QA destination", code: 1)
+        }
+    }
+
+    func testSeedEmptyPrimaryApp() throws {
+        let realm = try WRealm.safe()
+        let credentials = CredentialsManager.shared
+        guard realm.objects(AccountStorageItem.self).isEmpty,
+              realm.objects(MessageStorageItem.self).isEmpty,
+              try PasscodeCredentialStore.shared.enrollmentState() == .notEnrolled,
+              credentials.getItem(for: owner).getSecret() == nil else {
+            return XCTFail("Disposable simulator must be empty")
+        }
+        let account = AccountStorageItem()
+        account.jid = owner
+        account.username = "isolated-cold-start"
+        account.enabled = false
+        account.deviceUuid = "fixture-device"
+        let message = MessageStorageItem()
+        message.primary = node
+        message.owner = owner
+        message.opponent = "fixture@example.invalid"
+        message.body = "before restart"
+        message.isRead = true
+        try realm.write {
+            realm.add(account)
+            realm.add(message)
+        }
+        credentials.setItem(for: owner, validationKey: UUID().uuidString, secret: UUID().uuidString)
+        credentials.getItem(for: owner).incrementCounter()
+        UserDefaults.standard.set(2, forKey: node)
+        credentials.setXabberDeviceId(for: owner, deviceId: account.deviceUuid)
+        try credentials.storePushCredentials(node: node, jid: owner, host: "example.invalid",
+                                             secret: UUID().uuidString, service: "qa", jwt: UUID().uuidString)
+        try PasscodeCredentialStore.shared.enroll("682593", attempts: 5)
+        try verifyStorage(realm)
+    }
+
+    func testVerifyAfterRestart() throws {
+        let realm = try WRealm.safe()
+        try verifyStorage(realm)
+        let wire = DevicesAuthenticationBindingTests.Stream()
+        wire.myJID = XMPPJID(string: owner + "/test")
+        wire.mechanisms = ["DEVICES-OCRA"]
+        let storage = CredentialsManager.Storage(jid: owner)
+        let tracker = XMPPAuthenticationCounterTracker()
+        XCTAssertEqual(try XMPPStoredCredentialAuthenticator.authenticate(
+            stream: wire, storage: storage, ownerJID: owner, counterTracker: tracker
+        ), .started)
+        XCTAssertEqual(wire.authenticationCalls, 1)
+        XCTAssertEqual(wire.passwordCalls, 0)
+        XCTAssertEqual(tracker.pendingDevicesDeviceID, "fixture-device")
+        tracker.authenticationDidSucceed(using: storage)
+        XCTAssertEqual(Int(storage.currentCounter()), UserDefaults.standard.integer(forKey: node) + 1)
+        UserDefaults.standard.set(Int(storage.currentCounter()), forKey: node)
+        XCTAssertEqual(CredentialsManager.Storage(jid: owner).currentCounter(), storage.currentCounter())
+    }
+
+    private func verifyStorage(_ realm: Realm) throws {
+        let storage = CredentialsManager.Storage(jid: owner)
+        XCTAssertTrue(storage.kind == .secret && storage.getSecret()?.isEmpty == false)
+        XCTAssertFalse(storage.validationKey?.isEmpty ?? true)
+        let expected = UserDefaults.standard.integer(forKey: node)
+        XCTAssertGreaterThanOrEqual(expected, 2)
+        XCTAssertEqual(Int(storage.currentCounter()), expected)
+        XCTAssertEqual(CredentialsManager.getXabberDeviceId(for: owner), "fixture-device")
+        XCTAssertTrue(try CredentialsManager.staticGetPushCredentials(for: node).secret.isEmpty == false)
+        XCTAssertTrue(CredentialsManager.shared.validatePincode("682593"))
+        XCTAssertEqual(realm.object(ofType: AccountStorageItem.self, forPrimaryKey: owner)?.enabled, false)
+        XCTAssertEqual(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: node)?.body, "before restart")
+    }
+}
+#endif
