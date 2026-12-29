@@ -11,6 +11,25 @@ final class ChatFileAttachmentPipelineTests: XCTestCase {
             size: 4_096,
             mimeType: "application/pdf"
         )
+        let expectedSize = ByteCountFormatter.string(fromByteCount: 4_096, countStyle: .binary)
+        let processLanguage = Locale.preferredLanguages.first ?? "und"
+        let uiLanguage = Bundle.main.preferredLocalizations.first ?? "und"
+        let locale = Locale.current
+        print("Attachment metadata processLanguage=\(processLanguage) uiLanguage=\(uiLanguage) locale=\(locale.identifier) size=\(expectedSize)")
+        let environment = ProcessInfo.processInfo.environment
+        if let identifier = environment["XABBER_TEST_EXPECTED_LOCALE"] {
+            let expected = Locale(identifier: identifier)
+            XCTAssertEqual(locale.languageCode, expected.languageCode)
+            XCTAssertEqual(locale.regionCode, expected.regionCode)
+        }
+        if let language = environment["XABBER_TEST_EXPECTED_LANGUAGE"] {
+            XCTAssertEqual(Locale(identifier: processLanguage).languageCode, language)
+        }
+        XCTAssertEqual(attachment.presentation.displayName, "performance-report.pdf")
+        XCTAssertEqual(attachment.presentation.mimeType, "application/pdf")
+        XCTAssertEqual(attachment.presentation.formattedSize, expectedSize)
+        XCTAssertEqual(attachment.presentation.icon, .pdf)
+
         let serving = RecordingFileTransferServing()
         let grid = makeGrid(serving: serving)
 
@@ -18,9 +37,6 @@ final class ChatFileAttachmentPipelineTests: XCTestCase {
         let view = try XCTUnwrap(grid.views.first)
         let initialFrame = view.frame
 
-        XCTAssertEqual(attachment.presentation.displayName, "performance-report.pdf")
-        XCTAssertEqual(attachment.presentation.formattedSize, "4 KB")
-        XCTAssertEqual(attachment.presentation.icon, .pdf)
         XCTAssertEqual(view.metadataBindCount, 1)
         XCTAssertEqual(serving.requests.count, 1)
 
@@ -29,6 +45,19 @@ final class ChatFileAttachmentPipelineTests: XCTestCase {
         XCTAssertEqual(view.metadataBindCount, 1)
         XCTAssertEqual(serving.requests.count, 1)
         XCTAssertEqual(view.frame, initialFrame)
+    }
+
+    func testFileSizeUsesLocalizedBinaryUnitsAtZeroAndUnitBoundaries() {
+        let byteCounts: [Int64] = [
+            0, 1, 1_023, 1_024, 1_025,
+            1_048_575, 1_048_576, 1_048_577,
+            1_073_741_823, 1_073_741_824, 1_073_741_825
+        ]
+        for count in byteCounts {
+            let attachment = file(primary: "document", size: Double(count))
+            let expected = ByteCountFormatter.string(fromByteCount: count, countStyle: .binary)
+            XCTAssertEqual(attachment.presentation.formattedSize, expected, "Size in bytes: \(count)")
+        }
     }
 
     func testDelayedProgressAndCompletionFromOldAttachmentCannotMutateReusedView() throws {
