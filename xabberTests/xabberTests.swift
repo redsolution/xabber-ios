@@ -29417,55 +29417,50 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
     }
 
     func testLastChatsViewControllerMapsUnreadMentionFlagFromStorage() throws {
+        let realm = try WRealm.safe()
+        defer { withExtendedLifetime(realm) {} }
         try insertLastChat(
             jid: "group@example.com",
             conversationType: .group,
             mentionId: "mention-1"
         )
+        try insertLastChat(jid: "romeo@example.com", conversationType: .regular, mentionId: "mention-1")
 
         let controller = LastChatsViewController()
+        defer { controller.unsubscribe() }
         controller.loadViewIfNeeded()
         controller.enabledAccounts.accept(Set([owner]))
         controller.updateDatasource(.chats)
         controller.showSkeleton.accept(false)
 
         waitFor {
-            controller.datasource.contains {
-                $0.jid == "group@example.com" && $0.owner == self.owner && $0.hasUnreadMention
-            }
+            let rows = controller.datasource.filter { $0.owner == self.owner }
+            return rows.contains { $0.jid == "group@example.com" && $0.hasUnreadMention }
+                && rows.contains { $0.jid == "romeo@example.com" && !$0.hasUnreadMention }
         }
 
-        XCTAssertTrue(
-            controller.datasource.contains {
-                $0.jid == "group@example.com" && $0.owner == self.owner && $0.hasUnreadMention
-            }
-        )
+        let rows = controller.datasource.filter { $0.owner == owner }
+        XCTAssertTrue(try XCTUnwrap(rows.first { $0.jid == "group@example.com" }).hasUnreadMention)
+        XCTAssertFalse(try XCTUnwrap(rows.first { $0.jid == "romeo@example.com" }).hasUnreadMention)
     }
 
     func testLastChatsViewControllerDoesNotMapDirectChatMentionIdToUnreadMentionFlag() throws {
-        try insertLastChat(
-            jid: "romeo@example.com",
-            conversationType: .regular,
-            mentionId: "mention-1"
-        )
+        // Check the mapper against a pinned fixture. The adjacent integration test
+        // checks both types in the same asynchronous datasource update.
+        let realm = try WRealm.safe()
+        let jid = "romeo@example.com"
+        try insertLastChat(jid: jid, conversationType: .regular, mentionId: "mention-1")
+        let primary = LastChatsStorageItem.genPrimary(jid: jid, owner: owner, conversationType: .regular)
+        let stored = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(stored.mentionId, "mention-1")
 
         let controller = LastChatsViewController()
-        controller.loadViewIfNeeded()
         controller.enabledAccounts.accept(Set([owner]))
-        controller.updateDatasource(.chats)
-        controller.showSkeleton.accept(false)
-
-        waitFor {
-            controller.datasource.contains {
-                $0.jid == "romeo@example.com" && $0.owner == self.owner
-            }
-        }
-
-        XCTAssertTrue(
-            controller.datasource.contains {
-                $0.jid == "romeo@example.com" && $0.owner == self.owner && !$0.hasUnreadMention
-            }
+        let rows = controller.mapDataset(
+            in: realm, showsSpecialMessageBanners: false, dismissedInvitePrimaries: [], showsSkeleton: false
         )
+        let direct = try XCTUnwrap(rows.first { $0.jid == jid && $0.owner == owner && $0.conversationType == .regular })
+        XCTAssertFalse(direct.hasUnreadMention)
     }
 
     func testLastChatsViewControllerRefreshesMentionFlagWhenMentionIdChanges() throws {
