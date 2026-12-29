@@ -81,8 +81,11 @@ fileprivate final class RichNotificationAttachmentDirectoryRegistry {
         }
     }
 
-    private func canonicalPath(_ directory: URL) -> String {
-        directory.standardizedFileURL.resolvingSymlinksInPath().path
+    func canonicalPath(_ directory: URL) -> String {
+        // Acquisition precedes mkdir. Resolving the non-existent leaf can leave
+        // aliases in the path that disappear when a sweep visits the same URL.
+        directory.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+            .appendingPathComponent(directory.lastPathComponent, isDirectory: true).path
     }
 }
 
@@ -1258,6 +1261,8 @@ final class RichNotificationAttachmentLoader {
         }
 
         let now = Date()
+        // Each request registers a fresh UUID before creating its directory.
+        // Snapshot after enumeration so all visible active requests are covered.
         let protectedPaths = directoryRegistry.protectedPaths(at: now)
         let cutoff = now.addingTimeInterval(-limits.staleDirectoryAge)
         var retained: [DirectoryInfo] = []
@@ -1266,9 +1271,7 @@ final class RichNotificationAttachmentLoader {
                   values.isDirectory == true else {
                 continue
             }
-            let isProtected = protectedPaths.contains(
-                directory.standardizedFileURL.resolvingSymlinksInPath().path
-            )
+            let isProtected = protectedPaths.contains(directoryRegistry.canonicalPath(directory))
             let modified = values.contentModificationDate ?? .distantPast
             if !isProtected,
                modified < cutoff,

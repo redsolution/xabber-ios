@@ -241,11 +241,7 @@ final class LocalNotificationRichContentTests: XCTestCase {
     }
 
     func testDisabledTypePreferencesKeepLocalNotificationsButRemoveSound() async throws {
-        let added = expectation(description: "muted notifications added")
-        added.expectedFulfillmentCount = 3
-        let center = LocalNotificationCenterSpy {
-            added.fulfill()
-        }
+        let center = LocalNotificationCenterSpy()
         let preferences = NotificationSoundPreferences { _ in false }
         let scheduler = LocalRichNotificationScheduler(
             center: center,
@@ -293,8 +289,8 @@ final class LocalNotificationRichContentTests: XCTestCase {
             )
         ]
 
-        for testCase in cases {
-            scheduler.schedule(
+        let deliveries = try cases.map { testCase in
+            try XCTUnwrap(scheduler.schedule(
                 LocalRichNotificationRequest(
                     identifier: testCase.identifier,
                     preview: preview(
@@ -304,11 +300,11 @@ final class LocalNotificationRichContentTests: XCTestCase {
                     categoryIdentifier: testCase.category,
                     sound: .default
                 )
-            )
+            ))
         }
 
-        await fulfillment(of: [added], timeout: 1)
-        XCTAssertEqual(center.addedRequests.count, 3)
+        for delivery in deliveries { await delivery.value }
+        XCTAssertEqual(center.addedRequests.map(\.identifier).sorted(), cases.map(\.identifier).sorted())
         XCTAssertTrue(center.addedRequests.allSatisfy { $0.content.sound == nil })
     }
 
@@ -505,12 +501,25 @@ final class LocalNotificationRichContentTests: XCTestCase {
     }
 
     func testConcurrentAttachmentSweepDoesNotDeleteAnotherActiveRequestDirectory() async throws {
+        try await checkOverlappingAttachmentRequests()
+    }
+
+    func testTwentyOverlappingAttachmentSweepsAcrossSymlinkPreserveBothRequests() async throws {
+        for _ in 0..<20 {
+            try await checkOverlappingAttachmentRequests(useAlias: true)
+        }
+    }
+
+    private func checkOverlappingAttachmentRequests(useAlias: Bool = false) async throws {
         let fileManager = FileManager.default
-        let rootDirectory = fileManager.temporaryDirectory.appendingPathComponent(
-            "LocalNotificationConcurrentLoaderTests-\(UUID().uuidString)",
-            isDirectory: true
-        )
-        defer { try? fileManager.removeItem(at: rootDirectory) }
+        let sandbox = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fileManager.removeItem(at: sandbox) }
+        let rootDirectory = sandbox.appendingPathComponent("requests", isDirectory: true)
+        try fileManager.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        let firstRoot = useAlias ? sandbox.appendingPathComponent("alias", isDirectory: true) : rootDirectory
+        if useAlias {
+            try fileManager.createSymbolicLink(at: firstRoot, withDestinationURL: rootDirectory)
+        }
 
         let firstRequestStarted = expectation(description: "first attachment request started")
         let firstURL = try XCTUnwrap(URL(string: "https://cdn.example.com/first.png"))
@@ -530,12 +539,16 @@ final class LocalNotificationRichContentTests: XCTestCase {
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [RichNotificationLoaderURLProtocol.self]
+        let limits = RichNotificationAttachmentLoader.Limits(staleDirectoryAge: 0)
+        let wroteFile = expectation(description: "HTTP transfer wrote its complete staged file")
         let loader = RichNotificationAttachmentLoader(
             configuration: configuration,
-            rootDirectory: rootDirectory,
-            limits: RichNotificationAttachmentLoader.Limits(
-                staleDirectoryAge: 0
-            )
+            rootDirectory: firstRoot,
+            limits: limits,
+            diagnostics: { event in
+                guard event.hasPrefix("http_transfer_complete "), event.hasSuffix("accepted=true") else { return }
+                wroteFile.fulfill()
+            }
         )
         let firstTask = Task {
             await loader.attachments(
@@ -549,10 +562,16 @@ final class LocalNotificationRichContentTests: XCTestCase {
                 ]
             )
         }
+        defer { firstTask.cancel() }
         await fulfillment(of: [firstRequestStarted], timeout: 1)
+        let requests = try fileManager.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(requests.count, 1)
+        let activeDirectory = try XCTUnwrap(requests.first)
+        try fileManager.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: activeDirectory.path)
 
         let inlineSource = "data:image/png;base64,\(firstImage.base64EncodedString())"
-        let secondAttachments = await loader.attachments(
+        let concurrentLoader = RichNotificationAttachmentLoader(rootDirectory: rootDirectory, limits: limits)
+        let secondAttachments = await concurrentLoader.attachments(
             for: [
                 RichNotificationAttachmentCandidate(
                     kind: .image,
@@ -563,6 +582,7 @@ final class LocalNotificationRichContentTests: XCTestCase {
             ]
         )
 
+        XCTAssertTrue(fileManager.fileExists(atPath: activeDirectory.path), "Sweep deleted the active request before the response")
         let firstProtocol = try XCTUnwrap(heldProtocol.load())
         firstProtocol.succeed(
             data: firstImage,
@@ -571,12 +591,103 @@ final class LocalNotificationRichContentTests: XCTestCase {
         )
         let firstAttachments = await firstTask.value
 
+        await fulfillment(of: [wroteFile], timeout: 1)
         XCTAssertEqual(secondAttachments.count, 1)
-        XCTAssertEqual(
-            firstAttachments.count,
-            1,
-            "A concurrent sweep must hold a lease on every active request directory"
+        XCTAssertEqual(firstAttachments.count, 1)
+        let firstURLOnDisk = try XCTUnwrap(firstAttachments.first?.url)
+        let secondURLOnDisk = try XCTUnwrap(secondAttachments.first?.url)
+        XCTAssertEqual(firstURLOnDisk.deletingLastPathComponent().lastPathComponent, activeDirectory.lastPathComponent)
+        XCTAssertNotEqual(firstURLOnDisk.deletingLastPathComponent().lastPathComponent,
+                          secondURLOnDisk.deletingLastPathComponent().lastPathComponent)
+        XCTAssertTrue(fileManager.fileExists(atPath: firstURLOnDisk.path))
+        XCTAssertTrue(fileManager.fileExists(atPath: secondURLOnDisk.path))
+    }
+
+    private func inlineAttachmentCandidate() -> RichNotificationAttachmentCandidate {
+        let image = PushNotificationInitialsRenderer.imageData(displayName: "Juliet", jid: "juliet@example.com")
+        return RichNotificationAttachmentCandidate(
+            kind: .image, sourceURL: "data:image/png;base64,\(image.base64EncodedString())",
+            filename: "inline.png", mediaType: "image/png"
         )
+    }
+
+    func testAgeSweepRespectsCompatibilityRetentionAfterReturn() async throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let candidate = inlineAttachmentCandidate()
+        let retained = RichNotificationAttachmentLoader(rootDirectory: root)
+        let released = RichNotificationAttachmentLoader(rootDirectory: root, limits: .init(compatibilityRetentionAfterReturn: 0))
+        let protectedFiles = await retained.attachments(for: [candidate])
+        let expiredFiles = await released.attachments(for: [candidate])
+        let protectedURL = try XCTUnwrap(protectedFiles.first?.url)
+        let expiredURL = try XCTUnwrap(expiredFiles.first?.url)
+        for file in [protectedURL, expiredURL] {
+            try fileManager.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)],
+                                          ofItemAtPath: file.deletingLastPathComponent().path)
+        }
+
+        let next = await retained.attachmentLease(for: [candidate])
+        defer { next.release() }
+        XCTAssertEqual(next.attachments.count, 1)
+        XCTAssertTrue(fileManager.fileExists(atPath: protectedURL.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: expiredURL.deletingLastPathComponent().path))
+    }
+
+    func testSizeSweepRetainsLeasedFilesAndReclaimsThemAfterRepeatedRelease() async throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let candidate = inlineAttachmentCandidate()
+        let loader = RichNotificationAttachmentLoader(rootDirectory: root, limits: .init(maximumAllocatedBytes: 0))
+        let first = await loader.attachmentLease(for: [candidate])
+        let firstURL = try XCTUnwrap(first.attachments.first?.url)
+        let second = await loader.attachmentLease(for: [candidate])
+        defer { second.release() }
+        let secondURL = try XCTUnwrap(second.attachments.first?.url)
+        XCTAssertTrue(fileManager.fileExists(atPath: firstURL.path))
+
+        first.release()
+        first.release()
+        let third = await loader.attachmentLease(for: [candidate])
+        defer { third.release() }
+        XCTAssertEqual(third.attachments.count, 1)
+        XCTAssertFalse(fileManager.fileExists(atPath: firstURL.deletingLastPathComponent().path))
+        XCTAssertTrue(fileManager.fileExists(atPath: secondURL.path))
+        XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: root.path).count, 2)
+    }
+
+    func testCancellationAndTransferFailureLeaveNoRequestDirectory() async throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RichNotificationLoaderURLProtocol.self]
+        let loader = RichNotificationAttachmentLoader(configuration: configuration, rootDirectory: root)
+        let candidate = RichNotificationAttachmentCandidate(
+            kind: .image, sourceURL: "https://cdn.example.com/photo.png", filename: "photo.png", mediaType: "image/png"
+        )
+        for cancel in [true, false] {
+            let started = expectation(description: "Remote request started")
+            let held = LockedLoaderProtocolReference()
+            RichNotificationLoaderURLProtocol.install { _, transport in
+                held.store(transport)
+                started.fulfill()
+            }
+            let task = Task { await loader.attachmentLease(for: [candidate]) }
+            defer { task.cancel() }
+            await fulfillment(of: [started], timeout: 1)
+            let transport = try XCTUnwrap(held.load())
+            XCTAssertEqual(try fileManager.contentsOfDirectory(atPath: root.path).count, 1)
+            if cancel {
+                task.cancel()
+            } else {
+                transport.fail(URLError(.networkConnectionLost))
+            }
+            let lease = await task.value
+            XCTAssertTrue(lease.attachments.isEmpty)
+            XCTAssertTrue(try fileManager.contentsOfDirectory(atPath: root.path).isEmpty)
+        }
     }
 
     func testOversizedContentLengthIsRejectedBeforeResponseBodyDownload() async throws {
@@ -869,12 +980,7 @@ final class LocalNotificationRichContentTests: XCTestCase {
 
 private final class LocalNotificationCenterSpy: LocalNotificationCenterScheduling {
     private let lock = NSLock()
-    private let onAdd: () -> Void
     private var requests: [UNNotificationRequest] = []
-
-    init(onAdd: @escaping () -> Void) {
-        self.onAdd = onAdd
-    }
 
     var addedRequests: [UNNotificationRequest] {
         lock.withLock { requests }
@@ -892,7 +998,6 @@ private final class LocalNotificationCenterSpy: LocalNotificationCenterSchedulin
         lock.withLock {
             requests.append(request)
         }
-        onAdd()
     }
 }
 
