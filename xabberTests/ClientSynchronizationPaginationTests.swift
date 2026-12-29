@@ -2349,6 +2349,186 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
         XCTAssertEqual(manager.version, "all-version")
     }
 
+    private func groupPreview(_ payload: String, type: String = "chat") throws -> LastChatListSyncPreviewProjection {
+        let message = try makeElement("""
+        <message xmlns='jabber:client' from='room@example.com' to='\(owner)' type='\(type)' id='group-preview'>
+          \(payload)
+        </message>
+        """)
+        return try XCTUnwrap(LastChatListSyncPreviewParser.projection(
+            owner: owner, conversationPrimary: "group", lastMessageID: "group-preview", messageElement: message
+        ))
+    }
+
+    func testGroupPreviewRecognizesOnlyCanonicalArchivedEvents() throws {
+        let groups = GroupProtocolNamespace.groups
+        for type in ["join", "create"] {
+            let preview = try groupPreview("""
+            <body>Group event</body>
+            <x xmlns='\(groups)'><system-message type='\(type)'>
+              <user id='a'><nickname>Alice</nickname></user>
+            </system-message></x>
+            """)
+            XCTAssertTrue(preview.isSystemMessage, type)
+            XCTAssertNil(preview.groupchatNickname)
+            XCTAssertFalse(preview.isAttachment)
+            XCTAssertEqual(preview.text, "Group event")
+        }
+        let event = "<x xmlns='\(groups)'><system-message type='join'/></x>"
+        for payload in [
+            "<x xmlns='\(groups)'><system-message type='unknown'/></x>",
+            "<x xmlns='\(groups)'><system-message type='join'/><user id='a'/></x>",
+            event + event
+        ] {
+            XCTAssertFalse(try groupPreview(payload).isSystemMessage, payload)
+        }
+        XCTAssertFalse(try groupPreview(event, type: "groupchat").isSystemMessage)
+    }
+
+    func testGroupPreviewForeignSystemMarkupCannotHideAuthorMentionOrAttachment() throws {
+        let groups = GroupProtocolNamespace.groups
+        let message = """
+        <body>Hi Bob</body>
+        <x xmlns='\(groups)'><user id='a'><nickname>Alice</nickname></user></x>
+        <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='3' end='6'>
+          <mention xmlns='https://xabber.com/protocol/markup'>xmpp:room@example.com?members;id=b</mention>
+        </reference>
+        <reference xmlns='urn:xmpp:reference:0' type='data'><file-sharing xmlns='urn:xmpp:sfs:0'/></reference>
+        """
+        let original = try groupPreview(message)
+        XCTAssertFalse(original.isSystemMessage)
+        XCTAssertEqual(original.groupchatNickname, "Alice")
+        XCTAssertEqual(original.groupchatAuthorColorKey, "a")
+        XCTAssertTrue(original.isAttachment)
+        XCTAssertEqual(original.text, "Hi Bob")
+        for extra in [
+            "<system-message xmlns='\(groups)#system-message' type='join'/>",
+            "<system-message xmlns='urn:unknown' type='join'/>",
+            "<system-message xmlns='\(groups)' type='join'/>",
+            "<x xmlns='urn:unknown'><system-message xmlns='\(groups)' type='join'/></x>",
+            "<reference xmlns='urn:xmpp:reference:0'><x xmlns='\(groups)'><system-message type='join'/></x></reference>"
+        ] {
+            XCTAssertEqual(try groupPreview(message + extra), original, extra)
+        }
+    }
+
+    func testGroupPreviewPreservesInvitationsAndIndependentSystemFormats() throws {
+        let groups = GroupProtocolNamespace.groups
+        for payload in [
+            "<invite xmlns='\(groups)' jid='room@example.com'/>",
+            "<event xmlns='\(groups)'/>",
+            "<system-message xmlns='https://xabber.com/protocol/system-message'/>",
+            "<apply-to xmlns='urn:xmpp:fasten:0' id='message'/>"
+        ] {
+            let preview = try groupPreview("<body>Notice</body>" + payload)
+            XCTAssertTrue(preview.isSystemMessage, payload)
+            XCTAssertEqual(preview.text, "Notice")
+        }
+        XCTAssertFalse(try groupPreview("<invite xmlns='\(groups)'><jid>bob@example.com</jid></invite>").isSystemMessage)
+    }
+
+    func testGroupPreviewMatchesMaterializedMessageAcrossSnapshotAndReplay() throws {
+        prepareManagedAccount()
+        let requests = ClientSyncRequestRecorder()
+        let manager = makeManager(recording: requests)
+        let request = try startTrackedSnapshot(with: manager, recording: requests)
+        let group = "room@example.com"
+        let primary = LastChatsStorageItem.genPrimary(jid: group, owner: owner, conversationType: .group)
+        let conversation = """
+        <conversation jid='\(group)' type='\(GroupProtocolNamespace.groups)' stamp='1776840442469439' status='active'>
+          <metadata node='https://xabber.com/protocol/synchronization'>
+            <unread count='0'/><last-message>
+              <message xmlns='jabber:client' from='\(group)' to='\(owner)' type='chat' id='sync-room'>
+                <stanza-id xmlns='urn:xmpp:sid:0' by='\(group)' id='9000001'/>
+                <body>Alice joined</body>
+                <x xmlns='\(GroupProtocolNamespace.groups)'><system-message type='join'/></x>
+              </message>
+            </last-message>
+          </metadata>
+        </conversation>
+        """
+        XCTAssertTrue(manager.read(withIQ: try snapshotIQ(id: request.id, conversations: [conversation], rsmCount: 1)))
+        try waitUntil("initial group preview") { try self.lastChatCount() == 1 }
+        manager.waitForPendingSnapshotApplies()
+        let store = LastChatListSyncPreviewStore.shared
+        let preview = try XCTUnwrap(store.projection(owner: owner, conversationPrimary: primary, expectedLastMessageID: "sync-room"))
+        let realm = try WRealm.safe()
+        let message = try XCTUnwrap(realm.object(ofType: LastChatsStorageItem.self, forPrimaryKey: primary)?.lastMessage)
+        XCTAssertEqual(message.displayAs, .system)
+        XCTAssertTrue(preview.isSystemMessage)
+        XCTAssertEqual(preview.text, message.body)
+        let revision = store.revision(for: owner)
+        XCTAssertTrue(manager.read(withIQ: try makeIQ("""
+        <iq type='set' id='repeat'>
+          <synchronization xmlns='https://xabber.com/protocol/synchronization' stamp='1776840442469440'>
+            \(conversation)
+          </synchronization>
+        </iq>
+        """)))
+        XCTAssertEqual(store.revision(for: owner), revision)
+        XCTAssertEqual(store.projection(owner: owner, conversationPrimary: primary, expectedLastMessageID: "sync-room"), preview)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).filter("owner == %@", owner).count, 1)
+    }
+
+    func testGroupPreviewMatchesMessageMaterializedFromMAMPage() throws {
+        let group = "room@example.com"
+        let groups = GroupProtocolNamespace.groups
+        let event = """
+        <body>Group created</body>
+        <x xmlns='\(groups)'><system-message type='create'/></x>
+        """
+        let caption = """
+        <body>Hi Bob</body>
+        <x xmlns='\(groups)'><user id='a'><nickname>Alice</nickname></user></x>
+        <system-message xmlns='\(groups)#system-message' type='join'/>
+        <reference xmlns='https://xabber.com/protocol/references' type='decoration' begin='3' end='6'>
+          <mention xmlns='https://xabber.com/protocol/markup'>xmpp:room@example.com?members;id=b</mention>
+        </reference>
+        <reference xmlns='https://xabber.com/protocol/references' type='mutable' begin='0' end='0'>
+          <file-sharing xmlns='https://xabber.com/protocol/files'>
+            <file><media-type>image/jpeg</media-type><name>photo.jpg</name><size>3072</size></file>
+            <sources><uri>https://example.com/photo.jpg</uri></sources>
+          </file-sharing>
+        </reference>
+        """
+        let receiver = MessageManager(withOwner: owner, activeStream: false)
+        receiver.unsubscribeReceiver()
+        receiver.beginArchiveQueryBatch(queryId: "group-history", priority: .interactive)
+        for (index, payload) in [event, caption].enumerated() {
+            receiver.receiveArchived(try XMPPMessage(xmlString: """
+            <message xmlns='jabber:client' from='\(group)' to='\(owner)/ios'>
+              <result xmlns='urn:xmpp:mam:2' queryid='group-history' id='cursor-\(index)'>
+                <forwarded xmlns='urn:xmpp:forward:0'>
+                  <delay xmlns='urn:xmpp:delay' stamp='2026-03-24T12:34:5\(index)Z'/>
+                  <message xmlns='jabber:client' from='\(group)' to='\(owner)' type='chat' id='row-\(index)'>
+                    <stanza-id xmlns='urn:xmpp:sid:0' by='\(group)' id='archive-\(index)'/>
+                    <origin-id xmlns='urn:xmpp:sid:0' id='row-\(index)'/>
+                    \(payload)
+                  </message>
+                </forwarded>
+              </result>
+            </message>
+            """))
+        }
+        let queued = receiver.performMessageQueueSync { receiver.queuedMessages }
+        var batch: MessageManager.ProcessedQueueBatch?
+        receiver.processQueue(queued) { batch = $0 }
+        let rows = try XCTUnwrap(batch?.messages)
+        XCTAssertEqual(rows.count, 2)
+        for (index, payload) in [event, caption].enumerated() {
+            let row = try XCTUnwrap(rows.first { $0.mamArchiveId == "cursor-\(index)" })
+            let preview = try groupPreview(payload)
+            XCTAssertEqual(row.conversationType, .group)
+            XCTAssertEqual(row.displayAs == .system, index == 0)
+            XCTAssertEqual(preview.isSystemMessage, row.displayAs == .system)
+            XCTAssertEqual(preview.text, row.body)
+            XCTAssertEqual(preview.groupchatNickname, row.groupchatAuthorNickname)
+            XCTAssertEqual(preview.groupchatAuthorColorKey, row.groupchatAuthorId)
+            XCTAssertEqual(row.references.contains { $0.kind == .mention }, index == 1)
+            XCTAssertEqual(preview.isAttachment, row.references.contains { $0.kind == .media })
+        }
+    }
+
     func testListOnlyPreviewParserUsesSafeAttachmentAndSystemFallbacks() throws {
         let attachmentMessage = try makeElement("""
         <message xmlns='jabber:client' id='sync-file'>
@@ -2385,7 +2565,7 @@ final class ClientSynchronizationPaginationTests: XCTestCase {
                 messageElement: systemMessage
             )
         )
-        XCTAssertEqual(system.text, "System message")
+        XCTAssertEqual(system.text, L10n.text("chat_list__preview__system_message", fallback: "System message"))
         XCTAssertFalse(system.isAttachment)
         XCTAssertTrue(system.isSystemMessage)
     }

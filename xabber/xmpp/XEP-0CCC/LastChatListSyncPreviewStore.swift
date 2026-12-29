@@ -560,12 +560,13 @@ enum LastChatListSyncPreviewParser {
                     $0, name: "voice-message", namespace: "https://xabber.com/protocol/voice-messages"
                 )
             }
-        let isSystemMessage = presentationRoots.containsElement {
-            isSystemPayload($0)
-        }
-        let groupAuthor = isSystemMessage
-            ? nil
-            : groupAuthorProjection(in: messageElement)
+        // A group event belongs to the message, never to a reference or attachment.
+        // Match the archived event policy used when sync materializes the same row.
+        let message = XMPPMessage(from: messageElement)
+        let isSystemMessage = parseSystemMessageMetadata(message, source: .mam) != nil ||
+            hasGroupInvitation(in: message) ||
+            presentationRoots.containsElement(matching: isSystemPayload)
+        let groupAuthor = isSystemMessage ? nil : groupAuthorProjection(in: message)
 
         let wireBody = SCEReceivePolicy.children(
             of: messageElement, named: "body", xmlns: "jabber:client"
@@ -659,23 +660,21 @@ enum LastChatListSyncPreviewParser {
             SCEReceivePolicy.matches(element, name: "media-sharing", namespace: "urn:xmpp:sims:1")
     }
 
+    private static func hasGroupInvitation(in message: XMPPMessage) -> Bool {
+        let invites = SCEReceivePolicy.children(of: message, named: "invite", xmlns: GroupProtocolNamespace.groups)
+        guard invites.count == 1, let invite = try? GroupProtocolCodec.decodeInvite(invites[0]),
+              case .message = invite else { return false }
+        return true
+    }
+
     private static func isSystemPayload(_ element: DDXMLElement) -> Bool {
-        let pairs = [
-            ("event", "https://xabber.com/protocol/groups"),
-            ("invite", "https://xabber.com/protocol/groups"),
-            ("system-message", "https://xabber.com/protocol/groups"),
-            ("system-message", "https://xabber.com/protocol/groups#system-message"),
-            ("system-message", "https://xabber.com/protocol/system-message"),
-            ("apply-to", "urn:xmpp:fasten:0")
-        ]
-        return pairs.contains { name, namespace in
-            SCEReceivePolicy.matches(element, name: name, namespace: namespace)
-        }
+        SCEReceivePolicy.matches(element, name: "event", namespace: GroupProtocolNamespace.groups) ||
+            SCEReceivePolicy.matches(element, name: "system-message", namespace: "https://xabber.com/protocol/system-message") ||
+            SCEReceivePolicy.matches(element, name: "apply-to", namespace: "urn:xmpp:fasten:0")
     }
 
     private static func isPresentationPayload(_ element: DDXMLElement) -> Bool {
         isFilePayload(element) || isSystemPayload(element) ||
-            SCEReceivePolicy.matches(element, name: "x", namespace: "https://xabber.com/protocol/groups") ||
             SCEReceivePolicy.matches(element, name: "voice-message", namespace: "https://xabber.com/protocol/voice-messages") ||
             SCEReceivePolicy.matches(element, name: "geoloc", namespace: "http://jabber.org/protocol/geoloc") ||
             SCEReceivePolicy.matches(element, name: "contact", namespace: "https://xabber.com/protocol/contact-sharing")
@@ -686,10 +685,7 @@ enum LastChatListSyncPreviewParser {
         let colorKey: String
     }
 
-    private static func groupAuthorProjection(
-        in messageElement: DDXMLElement
-    ) -> GroupAuthorProjection? {
-        let message = XMPPMessage(from: messageElement)
+    private static func groupAuthorProjection(in message: XMPPMessage) -> GroupAuthorProjection? {
         guard let user = groupchatUserElement(from: message) else {
             return nil
         }
