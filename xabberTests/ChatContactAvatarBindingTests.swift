@@ -16,6 +16,14 @@ final class ChatContactAvatarBindingTests: XCTestCase {
         XCTAssertEqual(cell.avatarView.contentMode, .center)
         let symbol = try XCTUnwrap(cell.avatarView.image)
         XCTAssertLessThanOrEqual(max(symbol.size.width, symbol.size.height), cell.avatarView.bounds.width * 0.75)
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let tint = try XCTUnwrap(cell.avatarView.tintColor).resolvedColor(with: traits)
+            XCTAssertEqual(tint.cgColor.alpha, 1)
+            XCTAssertTrue(ChatSearchContrastPolicy.passesBodyText(
+                foreground: tint, background: try XCTUnwrap(cell.avatarView.backgroundColor), compatibleWith: traits
+            ))
+        }
         let snapshot = ComposerMentionSnapshot(owner: "me@example.test", groupJID: "room@example.test",
             selfMemberID: "self", senderRole: .member, members: [GroupMember(id: "m", nickname: "Alex Doe")])
         cell.configure(with: try XCTUnwrap(snapshot.candidate(memberID: "m")))

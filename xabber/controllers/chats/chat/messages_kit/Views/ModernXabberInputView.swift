@@ -1375,7 +1375,7 @@ class ModernXabberInputView: UIView {
             override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
                 super.init(style: style, reuseIdentifier: reuseIdentifier)
                 selectionStyle = .none
-                tintColor = .secondaryLabel
+                tintColor = .label
                 backgroundColor = .clear
                 contentView.backgroundColor = .clear
                 isAccessibilityElement = true
@@ -1538,7 +1538,8 @@ class ModernXabberInputView: UIView {
             clipsToBounds = false
             backgroundColor = .clear
             addSubview(blurView)
-            blurView.contentView.addSubview(tableView)
+            // Inside the glass effect UIKit tints the avatar masks as solid symbols.
+            addSubview(tableView)
             blurView.contentView.addSubview(emptyLabel)
             blurView.contentView.addSubview(activityIndicator)
 
@@ -1552,10 +1553,10 @@ class ModernXabberInputView: UIView {
                 blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
                 blurView.topAnchor.constraint(equalTo: topAnchor),
                 blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
-                tableView.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor),
-                tableView.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor),
-                tableView.topAnchor.constraint(equalTo: blurView.contentView.topAnchor, constant: 6),
-                tableView.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor, constant: -6),
+                tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                tableView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+                tableView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
                 emptyLabel.centerXAnchor.constraint(equalTo: blurView.contentView.centerXAnchor),
                 emptyLabel.centerYAnchor.constraint(equalTo: blurView.contentView.centerYAnchor),
                 activityIndicator.centerXAnchor.constraint(equalTo: blurView.contentView.centerXAnchor),
