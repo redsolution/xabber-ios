@@ -507,6 +507,21 @@ final class NotificationsListAppearanceTests: XCTestCase {
         XCTAssertEqual(controller.navigationItem.rightBarButtonItems?.first?.accessibilityIdentifier, "notifications_actions_menu_button")
     }
 
+    func testMentionFeedHeaderUsesPlainAtAndOpaqueSystemBackground() throws {
+        let controller = NotificationsListViewController()
+        controller.loadViewIfNeeded()
+        controller.datasource = controller.buildDatasourceSnapshot(filter: .mentions, filterAccount: nil).datasource
+        let header = try XCTUnwrap(controller.datasource.first?.childs.first)
+        XCTAssertTrue(header.isHeader)
+        XCTAssertEqual(header.badgeIcon, "at")
+        let cell = try XCTUnwrap(controller.tableView(controller.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+            as? MenuItemHeaderTableCell)
+        XCTAssertNotNil(cell.iconView.configuration?.image)
+        XCTAssertEqual(cell.backgroundColor, .systemBackground)
+        XCTAssertNil(cell.backgroundConfiguration?.visualEffect)
+        assertInformationalHeaderDoesNotAcceptSelectionFeedback(cell)
+    }
+
     func testNotificationsCategoryIntroCardUsesSystemBackground() {
         let controller = NotificationsCategoriesViewController()
         controller.loadViewIfNeeded()

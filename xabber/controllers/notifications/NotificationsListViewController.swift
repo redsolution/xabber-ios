@@ -1717,7 +1717,7 @@ class NotificationsListViewController: SimpleBaseViewController {
                     key: nil,
                     date: Date(),
                     avatarUrl: nil,
-                    badgeIcon: "custom.at.square.fill",
+                    badgeIcon: NotificationsSupport.badgeIcon(for: .mention),
                     isRead: true,
                     isHeader: true
                 )
@@ -2320,8 +2320,8 @@ extension NotificationsListViewController: UITableViewDataSource {
             
             cell.configure(title: item.title.string, subtitle: item.message?.string ?? "", icon: item.badgeIcon, color: .tintColor)
 
-            cell.selectionStyle = .none
-            cell.applyContinuousSplitGlassBackground()
+            cell.configureAsInformationalHeader()
+            cell.applyPlainGroupedSystemBackground(selectedColor: nil)
 
             return cell
         }
