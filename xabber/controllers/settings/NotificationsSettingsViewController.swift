@@ -332,6 +332,7 @@ private final class NotificationsSettingsIconToggleCell: UITableViewCell {
         selectionStyle = .none
         textLabel?.font = .preferredFont(forTextStyle: .body)
         textLabel?.adjustsFontForContentSizeCategory = true
+        textLabel?.numberOfLines = 0
         imageView?.isAccessibilityElement = false
         textLabel?.isAccessibilityElement = false
         isAccessibilityElement = false
@@ -392,6 +393,9 @@ private final class NotificationsSettingsToggleCell: UITableViewCell {
         titleLabel.font = .preferredFont(forTextStyle: .body)
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.numberOfLines = 0
+        isAccessibilityElement = false
+        titleLabel.isAccessibilityElement = false
+        toggle.isAccessibilityElement = true
         toggle.translatesAutoresizingMaskIntoConstraints = false
         toggle.addTarget(self, action: #selector(valueChanged), for: .valueChanged)
         contentView.addSubview(titleLabel)
