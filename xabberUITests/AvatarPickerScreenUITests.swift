@@ -37,7 +37,7 @@ final class AvatarPickerScreenUITests: XCTestCase {
         let purple = app.buttons[AccessibilityID.purple]
         XCTAssertTrue(purple.exists)
         purple.tap()
-        XCTAssertEqual(purple.value as? String, "selected")
+        XCTAssertTrue(purple.isSelected)
 
         app.buttons[AccessibilityID.edit].tap()
         XCTAssertTrue(
@@ -58,5 +58,15 @@ final class AvatarPickerScreenUITests: XCTestCase {
             selectedEmoji
         )
         XCTAssertTrue(save.isEnabled)
+    }
+}
+
+/// Exercise the automation service before any feature test opens the target app.
+final class XabberAutomationPreflightTests: XCTestCase {
+    @MainActor
+    func testAutomationAvailable() {
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCTAssertNotEqual(home.state, .unknown)
+        XCTAssertNotEqual(home.state, .notRunning)
     }
 }
