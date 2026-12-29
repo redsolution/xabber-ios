@@ -119,6 +119,7 @@ extension ChatViewController {
     }
 
     internal func currentOmemoSendAvailability() -> OmemoSendAvailabilityPolicy.Availability {
+        guard conversationType != .regular else { return .canSend }
         do {
             let realm = try WRealm.safe()
             return OmemoSendAvailabilityPolicy.evaluate(
@@ -137,7 +138,8 @@ extension ChatViewController {
         onUpdateOmemoSendAvailability(currentOmemoSendAvailability())
     }
 
-    internal func onUpdateOmemoSendAvailability(_ availability: OmemoSendAvailabilityPolicy.Availability) {
+    internal func onUpdateOmemoSendAvailability(_ reportedAvailability: OmemoSendAvailabilityPolicy.Availability) {
+        let availability: OmemoSendAvailabilityPolicy.Availability = conversationType == .regular ? .canSend : reportedAvailability
         switch availability {
         case .blockedByPendingOptOut:
             if !self.isTimeSignatureBlockingPanelopen {
@@ -172,7 +174,7 @@ extension ChatViewController {
     }
 
     internal func presentOMEMO2OptOutDecisionPrompt() {
-        guard !isOMEMO2OptOutDecisionInFlight, presentedViewController == nil else { return }
+        guard conversationType != .regular, !isOMEMO2OptOutDecisionInFlight, presentedViewController == nil else { return }
         do {
             let realm = try WRealm.safe()
             guard OMEMO2OptOutPolicy.projectedDecision(owner: owner, jid: jid, realm: realm) == .pending else { return }
@@ -202,7 +204,8 @@ extension ChatViewController {
     }
 
     internal func performOMEMO2OptOutDecision(_ decision: OMEMO2OptOutPolicy.Decision) {
-        guard decision == .plaintext || decision == .omemo, !isOMEMO2OptOutDecisionInFlight else { return }
+        guard conversationType != .regular, decision == .plaintext || decision == .omemo,
+              !isOMEMO2OptOutDecisionInFlight else { return }
         do {
             guard OMEMO2OptOutPolicy.projectedDecision(owner: owner, jid: jid, realm: try WRealm.safe()) == .pending else { return }
         } catch {
@@ -211,13 +214,14 @@ extension ChatViewController {
         }
         let capturedOwner = owner
         let capturedPeer = jid
+        let capturedType = conversationType
         isOMEMO2OptOutDecisionInFlight = true
         xabberInputView.stateButton.isEnabled = false
         let completion: (Result<Void, Error>) -> Void = { [weak self] result in
             let apply = { [weak self] in
                 guard let self else { return }
                 self.isOMEMO2OptOutDecisionInFlight = false
-                guard self.owner == capturedOwner, self.jid == capturedPeer else { return }
+                guard self.owner == capturedOwner, self.jid == capturedPeer, self.conversationType == capturedType else { return }
                 self.xabberInputView.stateButton.isEnabled = true
                 self.refreshOmemoSendAvailability()
                 switch result {

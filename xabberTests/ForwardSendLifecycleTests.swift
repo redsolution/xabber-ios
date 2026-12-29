@@ -307,15 +307,14 @@ final class ForwardSendLifecycleTests: XCTestCase {
         XCTAssertEqual(outgoingRows().count, 1)
     }
 
-    func testGateClosingAfterPreparationLeavesAllCarriersRecoverableWithoutReadmission() throws {
+    func testRegularForwardAndRetryRemainQueuedWhenProtectedStateBecomesUnavailable() throws {
         let selected = try donatedSource(id: "selected", body: "original", at: 1, ownText: "existing comment")
         let memory = Memory()
         let manager = try makeManager(memory: memory)
         var admissions: [ChatTimelineLocalOutgoingAdmission] = []
         manager.localOutgoingAdmissionPublisher = { admission in
             admissions.append(admission)
-            // A protected-state read failure uses the real fail-closed gate.
-            // It begins after the atomic local preparation, before transport.
+            // Lose access after local preparation, before transport and retry.
             memory.failReads = true
         }
 
@@ -324,25 +323,51 @@ final class ForwardSendLifecycleTests: XCTestCase {
 
         let rows = try admittedRows(admissions)
         guard case let .admitted(admission, submission) = result else {
-            return XCTFail("Preparation completed before the gate closed")
+            return XCTFail("Expected regular forwarding admission")
         }
         XCTAssertEqual(rows.count, 2)
-        let first = try XCTUnwrap(rows.first)
-        let second = try XCTUnwrap(rows.dropFirst().first)
         XCTAssertEqual(admission.messageIDs.last, rows.last?.messageId)
-        XCTAssertEqual(submission.units.map(\.state), [.blocked, .unsubmitted])
-        XCTAssertTrue(submission.handedOffPrimaryIDs.isEmpty)
-        XCTAssertEqual(submission.blockedPrimaryIDs, [first.primary])
-        XCTAssertEqual(submission.unsubmittedPrimaryIDs, [second.primary])
+        XCTAssertEqual(submission.units.map(\.state), [.queued, .queued])
+        XCTAssertEqual(submission.handedOffPrimaryIDs, rows.map(\.primary))
+        XCTAssertTrue(submission.blockedPrimaryIDs.isEmpty)
+        XCTAssertTrue(submission.unsubmittedPrimaryIDs.isEmpty)
         let frozen = try rows.map { contentSignature(try XCTUnwrap(MessageManager.preparedForwardingContent(for: $0, in: realm))) }
-        XCTAssertTrue(realm.objects(OutgoingMessageQueueItem.self).isEmpty, "Blocked content must not reach transport admission")
-        memory.failReads = false
+        XCTAssertEqual(realm.objects(OutgoingMessageQueueItem.self).count, 2)
         rows.forEach { manager.retrySending(item: $0.primary) }
         XCTAssertEqual(try rows.map { contentSignature(try XCTUnwrap(MessageManager.preparedForwardingContent(for: $0, in: realm))) }, frozen)
         XCTAssertEqual(admissions.count, 2)
         XCTAssertEqual(outgoingRows().count, 2)
+        XCTAssertEqual(realm.objects(OutgoingMessageQueueItem.self).count, 2)
         XCTAssertEqual(Set(realm.objects(OutgoingMessageQueueItem.self).map(\.messagePrimary)), Set(rows.map(\.primary)),
                        "Every text carrier reuses the existing regular text queue policy")
+    }
+
+    func testEncryptedForwardStopsBeforeTransportWhenProtectedStateBecomesUnavailable() throws {
+        let selected = try donatedSource(id: "selected", body: "original", at: 1, ownText: "existing comment")
+        let memory = Memory()
+        let manager = try makeManager(memory: memory)
+        var admissions: [ChatTimelineLocalOutgoingAdmission] = []
+        manager.localOutgoingAdmissionPublisher = { admission in
+            admissions.append(admission)
+            memory.failReads = true
+        }
+
+        let result = manager.sendForwardingMessage("typed comment", to: peer,
+            forwarded: [selected], conversationType: .omemo)
+
+        guard case let .admitted(_, submission) = result else {
+            return XCTFail("Expected local preparation before the protected state became unavailable")
+        }
+        let rows = try admittedRows(admissions)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(submission.units.map(\.state), [.blocked, .unsubmitted])
+        XCTAssertTrue(submission.handedOffPrimaryIDs.isEmpty)
+        XCTAssertEqual(submission.blockedPrimaryIDs, [try XCTUnwrap(rows.first).primary])
+        XCTAssertEqual(submission.unsubmittedPrimaryIDs, [try XCTUnwrap(rows.last).primary])
+        rows.forEach { manager.retrySending(item: $0.primary) }
+        XCTAssertTrue(realm.objects(OutgoingMessageQueueItem.self).isEmpty)
+        XCTAssertTrue(rows.allSatisfy { $0.conversationType == .omemo })
+        XCTAssertEqual(admissions.count, 2)
     }
 
     func testEncryptedFinalCarrierAndRetryProtectForwardedContentWithActualOMEMO2Provider() throws {

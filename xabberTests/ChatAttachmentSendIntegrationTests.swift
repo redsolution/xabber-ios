@@ -549,6 +549,75 @@ final class ChatAttachmentSendIntegrationTests: XCTestCase {
         )
     }
 
+    func testSingleGalleryPhotoWithoutCaptionCreatesUploadingRowOnWorkerQueue() throws {
+        let realm = try WRealm.safe()
+        let context = ChatAttachmentFlowContext(owner: Self.context.owner, jid: Self.context.jid,
+                                                conversationType: .regular, forwardedMessageIds: [])
+        let sender = FakeTask18MediaMessageSender()
+        let photo = preparedDraft(id: "asset:photo", filename: "photo.jpg")
+        makePipeline(sender: sender).send(drafts: [photo], captionState: .init(), context: context) { _ in }
+        let request = try XCTUnwrap(sender.requests.first)
+        XCTAssertTrue(request.requiresUpload)
+        XCTAssertEqual(request.groupMentionIntent, .absent)
+        let saved = expectation(description: "Local photo admission")
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let manager = MessageManager(withOwner: request.context.owner, activeStream: false)
+            let primary = manager.willSendMediaMessage(
+                request.references, to: request.context.jid, forwarded: request.context.forwardedMessageIds,
+                conversationType: request.context.conversationType, body: request.body, legacyBody: request.legacyBody,
+                forwardIntent: request.context.forwardIntent, groupMentionIntent: request.groupMentionIntent,
+                groupMentionSenderRole: request.groupMentionSenderRole
+            )
+            XCTAssertNotNil(primary)
+            saved.fulfill()
+        }
+        wait(for: [saved], timeout: 5)
+
+        realm.refresh()
+        let message = try XCTUnwrap(realm.objects(MessageStorageItem.self).first)
+        XCTAssertEqual(message.state, .uploading)
+        XCTAssertEqual(message.body, "")
+        XCTAssertEqual(message.references.count, 1)
+        XCTAssertEqual(message.references.first?.localFileUrl, URL(fileURLWithPath: "/tmp/photo.jpg"))
+    }
+
+    func testRegularPhotoAndTextWorkWithMissingPreparedProfileWithoutUnlockingEncryptedChat() throws {
+        let owner = "missing-profile-\(UUID().uuidString.lowercased())@example.test"
+        let peer = Self.context.jid
+        let realm = try WRealm.safe()
+        let marker = SignalIdentityStorageItem()
+        marker.owner = owner
+        marker.jid = owner
+        marker.deviceId = 42
+        marker.primary = SignalIdentityStorageItem.genRpimary(owner: owner, jid: owner, deviceId: marker.deviceId)
+        marker.cryptoBackend = XabberOMEMO2Storage.backend
+        let manager = MessageManager(withOwner: owner, activeStream: false)
+        XCTAssertTrue(OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: peer))
+        try realm.write { realm.add(marker) }
+
+        XCTAssertThrowsError(try OMEMO2OptOutPolicy.requireAllowedMessage(owner: owner, jid: peer)) { error in
+            guard case OMEMO2StorageError.stateUnavailable = error else { return XCTFail("Expected missing profile") }
+        }
+        let photoID = manager.willSendMediaMessage(
+            [mediaReference(filename: "photo.jpg")], to: peer, forwarded: [], conversationType: .regular,
+            body: "", legacyBody: ""
+        )
+        let textID = manager.sendSimpleMessage("Text", to: peer, forwarded: [], conversationType: .regular)
+
+        let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: XCTUnwrap(photoID)))
+        XCTAssertEqual(row.conversationType, .regular)
+        XCTAssertEqual(row.state, .uploading)
+        XCTAssertEqual(row.body, "")
+        XCTAssertEqual(row.references.count, 1)
+        XCTAssertFalse(textID.isEmpty)
+        XCTAssertNil(manager.willSendMediaMessage([mediaReference(filename: "private.jpg")], to: peer,
+                                                  forwarded: [], conversationType: .omemo))
+        XCTAssertTrue(manager.sendSimpleMessage("Private", to: peer, forwarded: [], conversationType: .omemo).isEmpty)
+        XCTAssertEqual(realm.objects(MessageStorageItem.self).count, 2)
+        XCTAssertFalse(OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: peer))
+    }
+
     func testWillSendMediaMessageWithCaptionCreatesUploadingRowBeforeUploadContinuation() throws {
         let manager = MessageManager(withOwner: Self.context.owner, activeStream: false)
         let reference = mediaReference(filename: "image.jpg")

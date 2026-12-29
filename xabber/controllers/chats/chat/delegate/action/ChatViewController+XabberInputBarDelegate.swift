@@ -1335,7 +1335,8 @@ extension ChatViewController: XabberInputBarDelegate {
         }
         let send = {
             account.action { user, _ in
-                guard OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
+                guard conversationType == .regular ||
+                        OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: user.omemo.omemo2Storage) else {
                     completion("")
                     return
                 }

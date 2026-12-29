@@ -102,6 +102,7 @@ struct OmemoSendAvailabilityPolicy {
         conversationType: ClientSynchronizationManager.ConversationType,
         realm: Realm
     ) -> Availability {
+        guard conversationType != .regular else { return .canSend }
         if OMEMO2OptOutPolicy.projectedDecision(owner: owner, jid: jid, realm: realm) == .pending {
             return .blockedByPendingOptOut
         }

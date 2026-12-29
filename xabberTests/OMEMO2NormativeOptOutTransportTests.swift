@@ -5,11 +5,11 @@ import XMPPFramework
 @testable import xabber
 
 /// Queue-level coverage complements authenticated opt-out receive fixtures.
-/// The permission closure models the protected decision changing at each seam.
+/// An injected permission closure can suspend delivery independently of OMEMO.
 final class OMEMO2NormativeOptOutTransportTests: XCTestCase {
     private var previousRealm: Realm.Configuration!
     private var keeper: Realm!
-    private let owner = "n08-transport-owner@example.test"
+    private let owner = "n08-transport-\(UUID().uuidString.lowercased())@example.test"
     private let peer = "n08-transport-peer@example.test"
 
     override func setUpWithError() throws {
@@ -24,7 +24,71 @@ final class OMEMO2NormativeOptOutTransportTests: XCTestCase {
         super.tearDown()
     }
 
-    func testPendingPeerDoesNotReserveQueuedMessageOrArmReceiptTimeout() throws {
+    func testRegularQueueWithMissingPreparedProfileAuthorizesOnlyTheDecoratedMessageForItsPeer() throws {
+        let marker = SignalIdentityStorageItem()
+        marker.owner = owner
+        marker.jid = owner
+        marker.deviceId = 42
+        marker.primary = SignalIdentityStorageItem.genRpimary(owner: owner, jid: owner, deviceId: marker.deviceId)
+        marker.cryptoBackend = XabberOMEMO2Storage.backend
+        try keeper.write { keeper.add(marker) }
+        XCTAssertThrowsError(try OMEMO2OptOutPolicy.requireAllowedMessage(owner: owner, jid: peer)) { error in
+            guard case OMEMO2StorageError.stateUnavailable = error else { return XCTFail("Expected missing state") }
+        }
+        var sent: [XMPPMessage] = []
+        let coordinator = makeCoordinator(scheduler: Scheduler(), send: { sent.append($0) })
+
+        XCTAssertTrue(try coordinator.enqueueRegularMessage(request()))
+
+        XCTAssertEqual(sent.count, 1)
+        let message = try XCTUnwrap(sent.first)
+        XCTAssertEqual(try queued().state, .awaitingReceipt)
+        XCTAssertTrue(OMEMO2OptOutPolicy.allowsOutgoing(message, owner: owner))
+        let reparsed = try XMPPMessage(xmlString: message.xmlString)
+        XCTAssertFalse(OMEMO2OptOutPolicy.allowsOutgoing(reparsed, owner: owner))
+        let startup = AccountPrimaryStreamBootstrapSendGate()
+        _ = startup.prepareForSend(message, replayPolicy: .notReplayable, isBootstrapActive: true)
+        let restored = try XCTUnwrap(startup.drainQueuedStanzas().first?.makeElement())
+        XCTAssertTrue(OMEMO2OptOutPolicy.allowsOutgoing(restored, owner: owner))
+        let encrypted = DDXMLElement(name: "encrypted", xmlns: "urn:xmpp:omemo:2")
+        restored.addChild(encrypted)
+        XCTAssertFalse(OMEMO2OptOutPolicy.allowsOutgoing(restored, owner: owner))
+        message.removeAttribute(forName: "to")
+        message.addAttribute(withName: "to", stringValue: "another-peer@example.test")
+        XCTAssertFalse(OMEMO2OptOutPolicy.allowsOutgoing(message, owner: owner))
+    }
+
+    func testUnknownStoredQueueTypeDoesNotBecomeARegularRoute() throws {
+        XCTAssertTrue(try AccountSendCoordinator.persistRegularMessage(request()))
+        let item = try queued()
+        try keeper.write { item.conversationType_ = "unknown-conversation" }
+        let scheduler = Scheduler()
+        let coordinator = makeCoordinator(scheduler: scheduler, send: { _ in XCTFail("Unexpected delivery") })
+
+        coordinator.drainReadyQueue()
+
+        XCTAssertEqual(item.state, .queued)
+        XCTAssertEqual(item.attemptCount, 0)
+        XCTAssertEqual(scheduler.activeCount, 0)
+    }
+
+    func testUnknownSourceTypeDoesNotAuthorizeOrBlockTheNextRegularMessage() throws {
+        let original = try persistBubble(id: "queued-n08", owner: owner, outgoing: true, state: .sending)
+        try keeper.write { original.conversationType_ = "unknown-conversation" }
+        XCTAssertTrue(try AccountSendCoordinator.persistRegularMessage(request()))
+        let invalid = try queued()
+        XCTAssertTrue(try AccountSendCoordinator.persistRegularMessage(request(id: "next", createdAt: 2)))
+        var sent: [String] = []
+        let coordinator = makeCoordinator(scheduler: Scheduler(), send: { sent.append($0.elementID ?? "") })
+
+        coordinator.drainReadyQueue()
+
+        XCTAssertEqual(sent, ["next"])
+        XCTAssertEqual(invalid.state, .terminalFailed)
+        XCTAssertEqual(original.conversationType_, "unknown-conversation")
+    }
+
+    func testInjectedDenialDoesNotReserveQueuedMessageOrArmReceiptTimeout() throws {
         let scheduler = Scheduler()
         var sent = 0
         let coordinator = makeCoordinator(scheduler: scheduler, allows: { _ in false }, send: { _ in sent += 1 })
@@ -88,7 +152,7 @@ final class OMEMO2NormativeOptOutTransportTests: XCTestCase {
         XCTAssertEqual(item.state, .queued)
     }
 
-    func testExplicitResolutionCanResumeSuspendedQueueAsFirstActualAttempt() throws {
+    func testLiftingInjectedDenialResumesSuspendedQueueAsFirstActualAttempt() throws {
         let scheduler = Scheduler()
         var allowed = false
         var sent = 0
@@ -194,18 +258,18 @@ final class OMEMO2NormativeOptOutTransportTests: XCTestCase {
         return bubble
     }
 
-    private func request(replay: Bool = false) -> AccountQueuedMessageSendRequest {
+    private func request(replay: Bool = false, id: String = "queued-n08", createdAt: TimeInterval = 1) -> AccountQueuedMessageSendRequest {
         .init(owner: owner, conversationJid: peer, conversationType: .regular,
-              messagePrimary: MessageStorageItem.genPrimary(messageId: "queued-n08", owner: owner),
-              originId: "queued-n08", stanzaXML: "<message xmlns='jabber:client' to='\(peer)' id='queued-n08'><body>Unsent content</body></message>",
-              createdAt: Date(timeIntervalSince1970: 1), replayRequired: replay)
+              messagePrimary: MessageStorageItem.genPrimary(messageId: id, owner: owner),
+              originId: id, stanzaXML: "<message xmlns='jabber:client' type='chat' from='\(owner)' to='\(peer)' id='\(id)'><body>Unsent content</body></message>",
+              createdAt: Date(timeIntervalSince1970: createdAt), replayRequired: replay)
     }
 
     private func queued() throws -> OutgoingMessageQueueItem {
         try XCTUnwrap(keeper.objects(OutgoingMessageQueueItem.self).filter("owner == %@", owner).first)
     }
 
-    private func makeCoordinator(scheduler: Scheduler, allows: @escaping (String) -> Bool,
+    private func makeCoordinator(scheduler: Scheduler, allows: ((String) -> Bool)? = nil,
                                  decorate: @escaping (XMPPMessage) -> XMPPMessage = { $0 },
                                  send: @escaping (XMPPMessage) -> Void) -> AccountSendCoordinator {
         AccountSendCoordinator(environment: .init(owner: owner, isSendReady: { true },

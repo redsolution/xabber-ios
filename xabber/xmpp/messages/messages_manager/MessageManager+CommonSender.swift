@@ -244,7 +244,7 @@ extension MessageManager {
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                guard optOutAllowsOutgoing(to: instance.opponent) else { return }
+                guard optOutAllowsOutgoing(instance) else { return }
                 guard try validateOutgoingMention(instance, in: realm) else { return }
                 guard preparedBatchPredecessorsAllowed(for: instance, in: realm) else { return }
                 let requiresMediaUpload = Self.retryRequiresMediaUpload(instance)
@@ -321,7 +321,7 @@ extension MessageManager {
             guard let item = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) else {
                 return false
             }
-            guard optOutAllowsOutgoing(to: item.opponent) else { return false }
+            guard optOutAllowsOutgoing(item) else { return false }
             guard preparedBatchPredecessorsAllowed(for: item, in: realm) else { return false }
             guard item.systemMetadata?["forwardUploadPending"] as? Bool != true else { return false }
             if let groupMentionIntent {
@@ -574,7 +574,7 @@ extension MessageManager {
             let deferredMessageId = item.messageId
             let deferredConversationType = item.conversationType.rawValue
             sendingAccount.unsafeAction({ (user, stream) in
-                guard self.optOutAllowsOutgoing(to: conversationJID) else {
+                guard self.optOutAllowsOutgoing(to: conversationJID, conversationType: conversationType) else {
                     user.outgoingStanzaWasBlocked(stanza)
                     return
                 }
@@ -595,9 +595,12 @@ extension MessageManager {
                     return
                 }
                 user.action { _, stream in
-                    guard self.optOutAllowsOutgoing(to: conversationJID) else {
+                    guard self.optOutAllowsOutgoing(to: conversationJID, conversationType: conversationType) else {
                         user.outgoingStanzaWasBlocked(stanzaToSend)
                         return
+                    }
+                    if conversationType == .regular {
+                        OMEMO2OptOutPolicy.bindRegularRoute(to: stanzaToSend, owner: self.owner, peer: conversationJID)
                     }
                     if stream === user.xmppStream {
                         user.sendPrimaryStanza(stanzaToSend, replayPolicy: .notReplayable)
@@ -860,7 +863,7 @@ extension MessageManager {
             let realm = try WRealm.safe()
             guard let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
                   instance.owner == self.owner, instance.outgoing, !instance.isDeleted,
-                  instance.displayAs != .sticker, optOutAllowsOutgoing(to: instance.opponent),
+                  instance.displayAs != .sticker, optOutAllowsOutgoing(instance),
                   let original = try Self.originalMessageForEdit(instance, in: realm),
                   let archive = MessageDeleteManager.archiveJID(for: instance),
                   RewriteV3.target(in: original, by: archive) != nil else { return false }
@@ -1275,7 +1278,7 @@ extension MessageManager {
         groupMentionSenderRole: GroupMemberRole? = nil,
         groupMentionAllCapabilityGranted: Bool = false
     ) -> ForwardBatchSendResult {
-        guard optOutAllowsOutgoing(to: jid) else {
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else {
             return .rejected(ForwardOutgoingAdmissionError.gateClosed)
         }
         do {
@@ -1308,7 +1311,7 @@ extension MessageManager {
         botKeyboardAdmission: BotKeyboardReplyAdmission? = nil,
         botWebAppAdmission: BotWebAppCommandAdmission? = nil
     ) -> String {
-        guard optOutAllowsOutgoing(to: jid) else { return "" }
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else { return "" }
         if let botStartIsCurrent {
             guard botStartIsCurrent(), body == BotStartReceipt.commandText, conversationType == .regular,
                   forwarded.isEmpty, references.isEmpty, !isReport else { return "" }
@@ -1622,7 +1625,7 @@ extension MessageManager {
     ) -> Bool {
         let bodyElementName = "body"
         guard [.regular, .group, .saved, .omemo].contains(conversationType),
-              !SCEReceivePolicy.containsOMEMO2(payload), optOutAllowsOutgoing(to: jid),
+              !SCEReceivePolicy.containsOMEMO2(payload), optOutAllowsOutgoing(to: jid, conversationType: conversationType),
               let destination = Self.outboundDestinationJID(for: jid, conversationType: conversationType, resource: nil),
               let body = SCEReceivePolicy.children(of: payload, named: bodyElementName, xmlns: SCEReceivePolicy.client).first?.stringValue
         else { return false }
@@ -1683,7 +1686,7 @@ extension MessageManager {
     }
     
     public func sendSystemMessage(_ body: String, attachments: [MessageReferenceStorageItem], to jid: String, childs: [DDXMLElement] = [], conversationType: ClientSynchronizationManager.ConversationType) {
-        guard optOutAllowsOutgoing(to: jid) else { return }
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else { return }
         do {
             let realm = try  WRealm.safe()
             let conversationJID = Self.canonicalOutgoingConversationJID(for: jid, conversationType: conversationType)
@@ -1739,7 +1742,7 @@ extension MessageManager {
         groupMentionSenderRole: GroupMemberRole? = nil,
         groupMentionAllCapabilityGranted: Bool = false
     ) -> String? {
-        guard optOutAllowsOutgoing(to: jid) else { return nil }
+        guard optOutAllowsOutgoing(to: jid, conversationType: conversationType) else { return nil }
         if attachments.isEmpty { return nil }
         if !forwarded.isEmpty {
             do {
@@ -1925,7 +1928,7 @@ extension MessageManager {
         do {
             let realm = try WRealm.safe()
             if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                guard optOutAllowsOutgoing(to: instance.opponent) else { return }
+                guard optOutAllowsOutgoing(instance) else { return }
                 guard preparedBatchPredecessorsAllowed(for: instance, in: realm) else { return }
                 let opponent = instance.opponent
                 let conversationType = instance.conversationType
@@ -1967,7 +1970,7 @@ extension MessageManager {
         account.unsafeAction({ user, stream in
             guard let realm = try? WRealm.safe(),
                   let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) else { return }
-            guard self.optOutAllowsOutgoing(to: instance.opponent) else {
+            guard self.optOutAllowsOutgoing(instance) else {
                 self.suspendDeferredUploadForOptOut(primary: primary)
                 return
             }
@@ -1975,7 +1978,7 @@ extension MessageManager {
                 do {
                     let realm = try  WRealm.safe()
                     if let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary) {
-                        guard self.optOutAllowsOutgoing(to: instance.opponent) else {
+                        guard self.optOutAllowsOutgoing(instance) else {
                             self.suspendDeferredUploadForOptOut(primary: primary)
                             return
                         }
@@ -2039,8 +2042,14 @@ extension MessageManager {
         })
     }
 
-    private func optOutAllowsOutgoing(to jid: String) -> Bool {
-        OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, storage: omemo2OptOutStorage)
+    private func optOutAllowsOutgoing(_ item: MessageStorageItem) -> Bool {
+        guard item.owner == owner,
+              let type = ClientSynchronizationManager.ConversationType(rawValue: item.conversationType_) else { return false }
+        return optOutAllowsOutgoing(to: item.opponent, conversationType: type)
+    }
+
+    private func optOutAllowsOutgoing(to jid: String, conversationType: ClientSynchronizationManager.ConversationType) -> Bool {
+        OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: jid, conversationType: conversationType, storage: omemo2OptOutStorage)
     }
 
     internal func suspendDeferredUploadForOptOut(primary: String) {

@@ -25,7 +25,8 @@ final class OMEMO2NormativeOptOutUITests: XCTestCase {
 
     func testPendingOptOutShowsReviewActionAndBlocksEncryptedComposer() throws {
         try withController(type: .omemo) { controller, _ in
-            controller.onUpdateOmemoSendAvailability(.blockedByPendingOptOut)
+            controller.refreshOmemoSendAvailability()
+            XCTAssertEqual(controller.currentOmemoSendAvailability(), .blockedByPendingOptOut)
             XCTAssertEqual(controller.xabberInputView.state, .pendingOptOut)
             XCTAssertEqual(controller.xabberInputView.stateButton.accessibilityIdentifier, "omemo.optout.review")
             XCTAssertFalse(controller.xabberInputView.stateButton.isHidden)
@@ -36,14 +37,29 @@ final class OMEMO2NormativeOptOutUITests: XCTestCase {
         }
     }
 
-    func testPendingOptOutBlocksRegularComposerAndReadinessRefresh() throws {
+    func testPendingOptOutLeavesRegularComposerAvailableWithoutResolvingRequest() throws {
         try withController(type: .regular) { controller, _ in
-            controller.onUpdateOmemoSendAvailability(.blockedByPendingOptOut)
-            XCTAssertEqual(controller.currentOmemoSendAvailability(), .blockedByPendingOptOut)
+            controller.refreshOmemoSendAvailability()
+            XCTAssertEqual(controller.currentOmemoSendAvailability(), .canSend)
             controller.applyBaseSendButtonReadiness(isSkeletonVisible: false,
                 isAccountConnecting: false, hasPendingOrFailedMessage: false)
-            XCTAssertFalse(controller.xabberInputView.isSendButtonEnabled)
-            XCTAssertEqual(controller.xabberInputView.state, .pendingOptOut)
+            XCTAssertTrue(controller.xabberInputView.isSendButtonEnabled)
+            XCTAssertFalse(controller.xabberInputView.textField.isHidden)
+            XCTAssertFalse(controller.xabberInputView.attachButton.isHidden)
+            XCTAssertEqual(controller.makeAttachmentFlowContext().conversationType, .regular)
+
+            var admitted: [String] = []
+            controller.omemoComposerSendAdmissionExecutor = { payload, _, completion in
+                admitted.append(payload.body)
+                completion("regular-message")
+            }
+            controller.xabberInputView.setComposerText("Regular message")
+            prepareLoadedComposerSendFixture(controller)
+            controller.sendButtonTouchUp(with: "Regular message")
+
+            XCTAssertEqual(admitted, ["Regular message"])
+            XCTAssertEqual(controller.conversationType, .regular)
+            XCTAssertEqual(try projectedDecision(), .pending)
         }
     }
 
@@ -88,7 +104,7 @@ final class OMEMO2NormativeOptOutUITests: XCTestCase {
     }
 
     func testDismissingPromptLeavesPendingGateAndComposerBlocked() throws {
-        try withController(type: .regular) { controller, _ in
+        try withController(type: .omemo) { controller, _ in
             var resolutions = 0
             controller.omemoOptOutDecisionExecutor = { _, _ in resolutions += 1 }
             controller.onUpdateOmemoSendAvailability(.blockedByPendingOptOut)
@@ -165,23 +181,20 @@ final class OMEMO2NormativeOptOutUITests: XCTestCase {
         }
     }
 
-    func testExplicitKeepEncryptionFromRegularChatRoutesNewOMEMOController() throws {
+    func testStaleOptOutReviewCannotBlockOrRerouteRegularChat() throws {
         try withController(type: .regular) { controller, navigation in
-            controller.omemoOptOutDecisionExecutor = { decision, completion in
-                do {
-                    try self.setProjectedDecision(decision)
-                    completion(.success(()))
-                } catch { completion(.failure(error)) }
-            }
+            var decisions: [OMEMO2OptOutPolicy.Decision] = []
+            controller.omemoOptOutDecisionExecutor = { decision, _ in decisions.append(decision) }
             controller.onUpdateOmemoSendAvailability(.blockedByPendingOptOut)
+            controller.presentOMEMO2OptOutDecisionPrompt()
             controller.performOMEMO2OptOutDecision(.omemo)
-            let encrypted = try XCTUnwrap(navigation.topViewController as? ChatViewController)
-            XCTAssertFalse(encrypted === controller)
-            XCTAssertEqual(encrypted.owner, owner)
-            XCTAssertEqual(encrypted.jid, peer)
-            XCTAssertEqual(encrypted.conversationType, .omemo)
+
+            XCTAssertEqual(controller.xabberInputView.state, .normal)
+            XCTAssertNil(controller.presentedViewController)
+            XCTAssertTrue(decisions.isEmpty)
+            XCTAssertTrue(navigation.topViewController === controller)
             XCTAssertEqual(controller.conversationType, .regular)
-            XCTAssertEqual(try projectedDecision(), .omemo)
+            XCTAssertEqual(try projectedDecision(), .pending)
         }
     }
 
@@ -207,8 +220,9 @@ final class OMEMO2NormativeOptOutUITests: XCTestCase {
     func testProjectionIsScopedToPeerAndAccount() throws {
         try installPending(peer: "other@example.test", account: owner)
         try installPending(peer: peer, account: "other-owner@example.test")
+        try installTrustedSendProjection()
         let controller = ChatViewController()
-        controller.owner = owner; controller.jid = peer; controller.conversationType = .regular
+        controller.owner = owner; controller.jid = peer; controller.conversationType = .omemo
         XCTAssertEqual(controller.currentOmemoSendAvailability(), .canSend)
     }
 
@@ -238,7 +252,7 @@ final class OMEMO2NormativeOptOutUITests: XCTestCase {
                 XCTAssertEqual(controller.xabberInputView.textField.text, "Unsent draft", type.rawValue)
                 XCTAssertEqual(controller.draftMessageText.value, "Unsent draft", type.rawValue)
                 XCTAssertEqual(controller.attachedMessagesIds.value, ["held-forward"], type.rawValue)
-                XCTAssertEqual(controller.xabberInputView.state, .pendingOptOut, type.rawValue)
+                XCTAssertEqual(controller.xabberInputView.state, type == .regular ? .normal : .pendingOptOut, type.rawValue)
                 XCTAssertNil(controller.pendingOutgoingAutoScrollRequest, type.rawValue)
             }
         }

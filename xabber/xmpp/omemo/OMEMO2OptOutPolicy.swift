@@ -9,6 +9,27 @@ enum OMEMO2OptOutPolicy {
         case none, pending, plaintext, omemo
     }
 
+    // The local sender knows which chat was selected. A bare JID or a plaintext
+    // stanza alone cannot distinguish that choice from an untyped send.
+    struct RegularRoute: Equatable {
+        let owner: String
+        let peer: String
+        let stanzaID: String
+    }
+
+    private static var regularRouteKey: UInt8 = 0
+
+    static func bindRegularRoute(to stanza: XMPPElement, owner: String, peer: String) {
+        guard let id = stanza.elementID, !id.isEmpty,
+              let owner = try? bareJID(owner), let peer = try? bareJID(peer) else { return }
+        let route = RegularRoute(owner: owner, peer: peer, stanzaID: id)
+        objc_setAssociatedObject(stanza, &regularRouteKey, route, .OBJC_ASSOCIATION_RETAIN)
+    }
+
+    static func regularRoute(of stanza: DDXMLElement) -> RegularRoute? {
+        objc_getAssociatedObject(stanza, &regularRouteKey) as? RegularRoute
+    }
+
     static func decision(owner: String, jid: String, realm: Realm,
                          storage: XabberOMEMO2Storage? = nil) throws -> Decision {
         let owner = try bareJID(owner)
@@ -42,13 +63,22 @@ enum OMEMO2OptOutPolicy {
     static func allowsOutgoing(_ stanza: DDXMLElement, owner: String,
                                storage: XabberOMEMO2Storage? = nil) -> Bool {
         guard let recipients = outgoingRecipients(stanza) else { return false }
+        if let route = regularRoute(of: stanza) {
+            return (try? bareJID(owner)) == route.owner
+                && stanza.attributeStringValue(forName: "id") == route.stanzaID
+                && !recipients.isEmpty
+                && recipients.allSatisfy { (try? bareJID($0)) == route.peer }
+                && !SCEReceivePolicy.containsOMEMO2(stanza)
+        }
         return recipients.allSatisfy { allowsMessage(owner: owner, jid: $0, storage: storage) }
     }
 
     static func allowsMessage(owner: String, jid: String,
+                              conversationType: ClientSynchronizationManager.ConversationType? = nil,
                               storage: XabberOMEMO2Storage? = nil) -> Bool {
         do {
             let owner = try bareJID(owner), peer = try bareJID(jid)
+            if conversationType == .regular { return true }
             if let storage, storage.owner != owner { throw OMEMO2StorageError.invalidState }
             if peer == owner { return true }
             return try source(owner: owner, storage: storage).optOutDecision(jid: peer) != .pending

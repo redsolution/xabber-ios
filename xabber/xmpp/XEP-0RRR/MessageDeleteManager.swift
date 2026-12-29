@@ -801,7 +801,8 @@ class MessageDeleteManager: AbstractXMPPManager {
     }
 
     private func sendMutation(_ payload: DDXMLElement, to archive: String, stream: XMPPStream,
-                              primary: String? = nil, callback: ((String?, Bool) -> Void)?) {
+                              primary: String? = nil, regularEditPeer: String? = nil,
+                              callback: ((String?, Bool) -> Void)?) {
         guard stream.isAuthenticated, let boundJID = stream.myJID, boundJID.bare == owner,
               let jid = XMPPJID(string: archive), jid.bare == archive else {
             callback?(Self.rewriteUnavailable, false)
@@ -810,6 +811,9 @@ class MessageDeleteManager: AbstractXMPPManager {
         let elementID = "RRR: \(UUID().uuidString)"
         let iq = XMPPIQ(iqType: .set, to: jid, elementID: elementID, child: payload)
         iq.addAttribute(withName: "from", stringValue: boundJID.full)
+        if let regularEditPeer {
+            OMEMO2OptOutPolicy.bindRegularRoute(to: iq, owner: owner, peer: regularEditPeer)
+        }
         guard OMEMO2OptOutPolicy.allowsOutgoing(iq, owner: owner, storage: omemo2OptOutStorage) else {
             callback?(Self.rewriteUnavailable, false)
             return
@@ -1198,11 +1202,13 @@ class MessageDeleteManager: AbstractXMPPManager {
             let realm = try WRealm.safe()
             guard let instance = realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary),
                   instance.owner == owner, instance.outgoing, !instance.isDeleted,
+                  instance.conversationType_ == conversationType.rawValue,
                   let archive = Self.archiveJID(for: instance),
                   let original = Self.originalForRewrite(instance, in: realm),
                   let target = RewriteV3.target(in: original, by: archive),
                   let peer = XMPPJID(string: instance.opponent)?.bare,
-                  OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: peer, storage: omemo2OptOutStorage),
+                  OMEMO2OptOutPolicy.allowsMessage(owner: owner, jid: peer, conversationType: conversationType,
+                                                   storage: omemo2OptOutStorage),
                   Self.hasSameRewriteIdentity(editedMessage, original: original) else {
                 callback?(Self.rewriteUnavailable, false)
                 return
@@ -1215,7 +1221,8 @@ class MessageDeleteManager: AbstractXMPPManager {
             let replacement = try prepareEditedMessage(draft, for: instance)
             let payload = RewriteV3.replace(conversation: peer, target: target, origin: RewriteV3.origin(in: original),
                                              message: replacement)
-            sendMutation(payload, to: archive, stream: xmppStream, callback: callback)
+            sendMutation(payload, to: archive, stream: xmppStream,
+                         regularEditPeer: conversationType == .regular ? peer : nil, callback: callback)
         } catch {
             callback?(Self.rewriteUnavailable, false)
             DDLogDebug("Rewrite failed to prepare edited payload: \(error.localizedDescription)")

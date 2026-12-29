@@ -129,16 +129,18 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(f.receiver.omemo2Storage).sessionMetadata(jid: f.sender.owner, deviceID: f.senderID)?.sendCounter, 0, "The pending gate runs before control ratchet mutation")
     }
 
-    func testPendingBlocksBothRegularAndEncryptedSendAvailability() throws {
+    func testPendingLeavesRegularAvailableAndBlocksEncryptedSendAvailability() throws {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let realm = try WRealm.safe()
-        for type in [ClientSynchronizationManager.ConversationType.regular, .omemo, .omemo1, .axolotl] {
+        XCTAssertTrue(OmemoSendAvailabilityPolicy.evaluate(owner: f.receiver.owner, jid: f.sender.owner,
+                                                           conversationType: .regular, realm: realm).canSend)
+        for type in [ClientSynchronizationManager.ConversationType.omemo, .omemo1, .axolotl, .group] {
             XCTAssertFalse(OmemoSendAvailabilityPolicy.evaluate(owner: f.receiver.owner, jid: f.sender.owner, conversationType: type, realm: realm).canSend, type.rawValue)
         }
     }
 
-    func testPendingBlocksAllPeerMessagesIncludingPlaintextExtensionsAndEncryptedControls() throws {
+    func testPendingBlocksUntypedPeerMessagesIncludingPlaintextExtensionsAndEncryptedControls() throws {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let extensions = [
@@ -375,7 +377,37 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         XCTAssertEqual(try OMEMO2OptOutPolicy.decision(owner: f.receiver.owner, jid: otherPeer, realm: WRealm.safe(), storage: f.receiver.omemo2Storage), .none)
     }
 
-    func testPendingStopsTextSystemAndMediaAdmissionBeforeCreatingBubbles() throws {
+    func testExplicitRegularTextPhotoAndUploadRetryLeavePendingDecisionIntact() throws {
+        let f = try fixture()
+        _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
+        let realm = try WRealm.safe()
+        let sender = MessageManager(withOwner: f.receiver.owner, activeStream: false)
+        sender.omemo2OptOutStorage = f.receiver.omemo2Storage
+        let photo = MessageReferenceStorageItem()
+        photo.kind = .media
+        photo.url = "/tmp/n08-regular-photo.jpg"
+        let protectedBefore = f.receiverMemory.records[f.receiver.owner]
+
+        let textID = sender.sendSimpleMessage("Regular", to: f.sender.owner, forwarded: [], conversationType: .regular)
+        XCTAssertFalse(textID.isEmpty)
+        let primary = try XCTUnwrap(sender.willSendMediaMessage(
+            [photo], to: f.sender.owner, forwarded: [], conversationType: .regular, body: "", legacyBody: ""))
+        let row = try XCTUnwrap(realm.object(ofType: MessageStorageItem.self, forPrimaryKey: primary))
+        XCTAssertEqual(row.state, .uploading)
+        try realm.write {
+            row.state = .error
+            row.references.first?.hasError = true
+        }
+
+        sender.retrySending(item: primary)
+
+        XCTAssertEqual(row.state, .uploading)
+        XCTAssertEqual(row.references.first?.hasError, false)
+        XCTAssertEqual(f.receiverMemory.records[f.receiver.owner], protectedBefore)
+        XCTAssertEqual(try decision(f), .pending)
+    }
+
+    func testPendingStopsEncryptedTextSystemAndMediaAdmissionBeforeCreatingBubbles() throws {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let sender = MessageManager(withOwner: f.receiver.owner, activeStream: false)
@@ -383,9 +415,9 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         let media = MessageReferenceStorageItem()
         media.kind = .media; media.url = "/tmp/n08-local-image.jpg"
 
-        let textID = sender.sendSimpleMessage("Blocked text", to: f.sender.owner, forwarded: [], conversationType: .regular)
-        sender.sendSystemMessage("Blocked system content", attachments: [], to: f.sender.owner, conversationType: .regular)
-        let mediaID = sender.willSendMediaMessage([media], to: f.sender.owner, forwarded: [], conversationType: .regular)
+        let textID = sender.sendSimpleMessage("Blocked text", to: f.sender.owner, forwarded: [], conversationType: .omemo)
+        sender.sendSystemMessage("Blocked system content", attachments: [], to: f.sender.owner, conversationType: .omemo)
+        let mediaID = sender.willSendMediaMessage([media], to: f.sender.owner, forwarded: [], conversationType: .omemo)
 
         XCTAssertTrue(textID.isEmpty)
         XCTAssertNil(mediaID)
@@ -395,7 +427,7 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         }
     }
 
-    func testPendingStopsRetryAndUploadBeforeChangingStateOrReferences() throws {
+    func testPendingStopsEncryptedRetryAndUploadBeforeChangingStateOrReferences() throws {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let sender = MessageManager(withOwner: f.receiver.owner, activeStream: false)
@@ -405,7 +437,7 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         reference.primary = "reference-\(UUID())"; reference.kind = .media
         reference.url = "/tmp/n08-upload-retry.jpg"; reference.isUploaded = true; reference.hasError = true
         let realm = try WRealm.safe()
-        try realm.write { item.references.append(reference) }
+        try realm.write { item.conversationType = .omemo; item.references.append(reference) }
 
         sender.retrySending(item: item.primary)
         sender.uploadMedia(for: item.primary)
@@ -416,40 +448,57 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         XCTAssertTrue(reference.hasError)
     }
 
-    func testPendingStopsLocalAndWireEditsBeforeChangingBodyOrRegisteringIQ() throws {
+    func testPendingStopsLocalAndWireEditsForEncryptedOrUnknownStoredType() throws {
+        try checkPendingEdit(storedType: ClientSynchronizationManager.ConversationType.omemo.rawValue, allowed: false)
+        try checkPendingEdit(storedType: "unknown-conversation", allowed: false)
+    }
+
+    func testPendingAllowsExplicitRegularEditWithoutResolvingRequest() throws {
+        try checkPendingEdit(storedType: ClientSynchronizationManager.ConversationType.regular.rawValue, allowed: true)
+    }
+
+    private func checkPendingEdit(storedType: String, allowed: Bool) throws {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let item = try storedOutgoing(f)
         let original = MessageStanzaStorageItem()
         original.set(item.messageId, for: item.owner, with: """
-        <message xmlns='jabber:client' from='\(item.owner)' to='\(item.opponent)' id='\(item.messageId)'>
+        <message xmlns='jabber:client' type='chat' from='\(item.owner)' to='\(item.opponent)' id='\(item.messageId)'>
           <body>Original body</body>
           <stanza-id xmlns='urn:xmpp:sid:0' by='\(item.owner)' id='\(item.archivedId)'/>
         </message>
         """, at: item.date, primary: item.primary)
         let realm = try WRealm.safe()
         try realm.write {
+            item.conversationType_ = storedType
             item.outgoing = true
             realm.add(original)
         }
-        let sender = MessageManager(withOwner: f.receiver.owner, activeStream: false)
-        sender.omemo2OptOutStorage = f.receiver.omemo2Storage
         let manager = MessageDeleteManager(withOwner: f.receiver.owner)
         manager.omemo2OptOutStorage = f.receiver.omemo2Storage
-        let stream = CapturingStream()
+        let stream = RoutedIQStream()
         stream.myJID = XMPPJID(string: item.owner + "/test")
-        let edit = try XMPPMessage(xmlString: "<message xmlns='jabber:client' from='\(item.owner)' to='\(item.opponent)' id='\(item.messageId)'><body>Changed draft</body></message>")
+        let edit = try XMPPMessage(xmlString: "<message xmlns='jabber:client' type='chat' from='\(item.owner)' to='\(item.opponent)' id='\(item.messageId)'><body>Changed draft</body></message>")
 
-        sender.editSimpleMessage("Changed local body", primary: item.primary)
+        if !allowed {
+            let sender = MessageManager(withOwner: f.receiver.owner, activeStream: false)
+            sender.omemo2OptOutStorage = f.receiver.omemo2Storage
+            XCTAssertFalse(sender.editSimpleMessage("Changed local body", primary: item.primary))
+        }
+        // A caller-supplied regular route must not override a different stored type.
         manager.editMessage(stream, primary: item.primary, editedMessage: edit, conversationType: .regular)
 
         XCTAssertEqual(item.body, "Original body")
         XCTAssertNil(item.editDate)
-        XCTAssertTrue(stream.elements.isEmpty)
-        XCTAssertTrue(manager.queryIds.isEmpty)
+        XCTAssertEqual(try decision(f), .pending)
+        XCTAssertEqual(stream.elements.count, allowed ? 1 : 0)
+        if allowed {
+            try assertLocalRegularIQ(stream, fixture: f)
+            manager.failAllPendingRewriteIQs()
+        }
     }
 
-    func testPendingStopsScheduledCreationBeforeRequestRegistrationAndCallsRejection() throws {
+    func testPendingStopsScheduledCreationForProtectedRoutesBeforeRegistration() throws {
         let f = try fixture()
         _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
         let manager = XMPPMessageScheduleManager(withOwner: f.receiver.owner)
@@ -459,15 +508,52 @@ final class OMEMO2NormativeOptOutTests: XCTestCase {
         let payload = try XMPPMessage(xmlString: "<message xmlns='jabber:client' to='\(f.sender.owner)'><body>Scheduled</body></message>")
         var rejection: XMPPMessageScheduleManager.ScheduleError?
 
-        let id = manager.scheduleMessage(stream, conversation: f.sender.owner, conversationType: .regular,
-            deliverAt: Date().addingTimeInterval(3600), payload: payload) { result in
-                if case .failure(let error) = result { rejection = error }
-            }
+        for type in [ClientSynchronizationManager.ConversationType.omemo, .group] {
+            rejection = nil
+            let id = manager.scheduleMessage(stream, conversation: f.sender.owner, conversationType: type,
+                deliverAt: Date().addingTimeInterval(3600), payload: payload) { result in
+                    if case .failure(let error) = result { rejection = error }
+                }
+            XCTAssertNil(id)
+            XCTAssertEqual(rejection, .sendRejected)
+        }
 
-        XCTAssertNil(id)
-        XCTAssertEqual(rejection, .sendRejected)
         XCTAssertTrue(stream.elements.isEmpty)
         XCTAssertTrue(manager.queryIds.isEmpty)
+        XCTAssertEqual(try decision(f), .pending)
+    }
+
+    func testPendingAllowsExplicitRegularScheduleWithoutResolvingRequest() throws {
+        let f = try fixture()
+        _ = f.receiver.prepareIncoming(try message(f, content: "<opt-out xmlns='urn:xmpp:omemo:2'/>"))
+        let manager = XMPPMessageScheduleManager(withOwner: f.receiver.owner)
+        manager.omemo2OptOutStorage = f.receiver.omemo2Storage
+        manager.isAvailable = true
+        defer { manager.clearSession() }
+        let stream = RoutedIQStream()
+        stream.myJID = XMPPJID(string: f.receiver.owner + "/test")
+        let payload = manager.makePlaintextMessagePayload(to: f.sender.owner, body: "Scheduled", conversationType: .regular)
+
+        let id = try XCTUnwrap(manager.scheduleMessage(stream, conversation: f.sender.owner, conversationType: .regular,
+            deliverAt: Date().addingTimeInterval(3600), payload: payload))
+
+        XCTAssertTrue(manager.queryIds.contains(id))
+        XCTAssertEqual(stream.elements.count, 1)
+        try assertLocalRegularIQ(stream, fixture: f)
+        XCTAssertEqual(try decision(f), .pending)
+    }
+
+    private func assertLocalRegularIQ(_ stream: RoutedIQStream, fixture f: Fixture) throws {
+        let iq = try XCTUnwrap(stream.elements.first as? XMPPIQ)
+        XCTAssertTrue(OMEMO2OptOutPolicy.allowsOutgoing(iq, owner: f.receiver.owner, storage: f.receiver.omemo2Storage))
+        let untyped = try DDXMLElement(xmlString: iq.xmlString)
+        XCTAssertFalse(OMEMO2OptOutPolicy.allowsOutgoing(untyped, owner: f.receiver.owner, storage: f.receiver.omemo2Storage))
+    }
+
+    private final class RoutedIQStream: XMPPStream {
+        var elements: [DDXMLElement] = []
+        override var isAuthenticated: Bool { true }
+        override func send(_ element: DDXMLElement) { elements.append(element) }
     }
 
     func testDeferredUploadBlockedAfterAdmissionBecomesRetryableAndKeepsUploadedReferences() throws {

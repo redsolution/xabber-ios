@@ -518,7 +518,7 @@ final class AccountChatScheduledMessageService: ChatScheduledMessageServicing {
     ) -> XMPPMessageScheduleManager.ScheduleError? {
         guard !conversationType.isEncrypted else { return .forbidden }
         guard OMEMO2OptOutPolicy.allowsMessage(
-            owner: user.jid, jid: conversation, storage: user.omemo.omemo2Storage
+            owner: user.jid, jid: conversation, conversationType: conversationType, storage: user.omemo.omemo2Storage
         ) else { return .forbidden }
         if conversationType == .group {
             guard let realm = try? WRealm.safe(),
