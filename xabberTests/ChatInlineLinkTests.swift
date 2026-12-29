@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class ChatInlineLinkTests: XCTestCase {
-    func testMemberColorsMatchInPickerComposerAuthorAndInlineLinkWithoutUsingHiddenJID() throws {
+    func testPickerIsNeutralAndMemberColorsMatchInComposerAuthorAndInlineLinkWithoutUsingHiddenJID() throws {
         let chat = groupChat()
         let member = GroupMember(id: "m", jid: "Alex@example.org/desktop", role: .member, nickname: "Alex")
         let input = ModernXabberInputView(frame: .zero)
@@ -39,7 +39,7 @@ final class ChatInlineLinkTests: XCTestCase {
             for style in [UIUserInterfaceStyle.light, .dark] {
                 let traits = UITraitCollection(userInterfaceStyle: style)
                 let color = link.text.resolvedColor(with: traits)
-                XCTAssertEqual(panelCell.nicknameLabel.textColor.resolvedColor(with: traits), color)
+                XCTAssertEqual(panelCell.nicknameLabel.textColor.resolvedColor(with: traits), UIColor.label.resolvedColor(with: traits))
                 XCTAssertEqual((token[.foregroundColor] as? UIColor)?.resolvedColor(with: traits), color)
                 XCTAssertEqual(authorColor.resolvedColor(with: traits), color)
                 XCTAssertTrue(ChatSearchContrastPolicy.passesBodyText(

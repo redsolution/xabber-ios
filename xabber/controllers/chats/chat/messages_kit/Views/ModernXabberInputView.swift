@@ -186,47 +186,15 @@ class ModernXabberInputView: UIView {
         static let animationDuration: TimeInterval = 0.08
     }
 
-    private static func makeGlassEffect(
-        role: XabberGlassStyle.SurfaceRole = .bar,
-        interactive: Bool = false,
-        prefersNativeGlass: Bool = true,
-        nativeGlassStyle: XabberGlassStyle.GlassEffectStyle? = nil
-    ) -> UIVisualEffect {
-        XabberGlassStyle.makeEffect(
-            role: role,
-            interactive: interactive,
-            prefersNativeGlass: prefersNativeGlass,
-            nativeGlassStyle: nativeGlassStyle
-        )
-    }
-
-    private static func makeGlassEffectView(
-        role: XabberGlassStyle.SurfaceRole = .bar,
-        interactive: Bool = false,
-        prefersNativeGlass: Bool = true,
-        nativeGlassStyle: XabberGlassStyle.GlassEffectStyle? = nil
-    ) -> UIVisualEffectView {
-        let view = UIVisualEffectView(
-            effect: makeGlassEffect(
-                role: role,
-                interactive: interactive,
-                prefersNativeGlass: prefersNativeGlass,
-                nativeGlassStyle: nativeGlassStyle
-            )
-        )
-        view.isUserInteractionEnabled = interactive
-        view.contentView.isUserInteractionEnabled = interactive
-        view.clipsToBounds = true
-        return view
-    }
-
-    private static func applyToolbarGlassLayer(to view: UIVisualEffectView) {
+    private static func makeComposerGlassView() -> UIVisualEffectView {
+        let view = UIVisualEffectView(effect: nil)
         XabberGlassStyle.applySurface(
             to: view,
             role: .clearInputSurface,
             cornerStyle: .fixed(LiquidGlassMetrics.composerCornerRadius),
             interactive: true
         )
+        return view
     }
 
     private static func removeChrome(from button: UIButton) {
@@ -1348,6 +1316,7 @@ class ModernXabberInputView: UIView {
         final class SuggestionCell: UITableViewCell {
 
             static let reuseIdentifier = "MentionSuggestionCell"
+            private static let avatarSize = ChatMessageBubbleGeometry.avatarSize
 
             var avatarPipeline: ChatAvatarServing = ChatAvatarPipeline.shared
             private var avatarSubscription: ChatAvatarSubscription?
@@ -1355,7 +1324,7 @@ class ModernXabberInputView: UIView {
             private var deliveryToken: UUID?
 
             let avatarView: AvatarView = {
-                let view = AvatarView(frame: CGRect(x: 0, y: 0, width: 32, height: 32))
+                let view = AvatarView(frame: CGRect(origin: .zero, size: SuggestionCell.avatarSize))
                 view.backgroundColor = .systemGray5
                 return view
             }()
@@ -1392,7 +1361,7 @@ class ModernXabberInputView: UIView {
             static func rowHeight(for traits: UITraitCollection) -> CGFloat {
                 let name = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
                 let detail = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-                return max(52, ceil(name.lineHeight + detail.lineHeight + 18))
+                return max(avatarSize.height + 8, ceil(name.lineHeight + detail.lineHeight + 18))
             }
 
             private let labelsStack: UIStackView = {
@@ -1405,7 +1374,8 @@ class ModernXabberInputView: UIView {
 
             override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
                 super.init(style: style, reuseIdentifier: reuseIdentifier)
-                selectionStyle = .default
+                selectionStyle = .none
+                tintColor = .secondaryLabel
                 backgroundColor = .clear
                 contentView.backgroundColor = .clear
                 isAccessibilityElement = true
@@ -1422,8 +1392,8 @@ class ModernXabberInputView: UIView {
                 NSLayoutConstraint.activate([
                     avatarView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
                     avatarView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-                    avatarView.widthAnchor.constraint(equalToConstant: 32),
-                    avatarView.heightAnchor.constraint(equalToConstant: 32),
+                    avatarView.widthAnchor.constraint(equalToConstant: Self.avatarSize.width),
+                    avatarView.heightAnchor.constraint(equalToConstant: Self.avatarSize.height),
                     badgeLabel.widthAnchor.constraint(lessThanOrEqualTo: heading.widthAnchor, multiplier: 0.4),
                     labelsStack.leadingAnchor.constraint(equalTo: avatarView.trailingAnchor, constant: 12),
                     labelsStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
@@ -1436,27 +1406,33 @@ class ModernXabberInputView: UIView {
                 fatalError("init(coder:) has not been implemented")
             }
 
+            override func setSelected(_ selected: Bool, animated: Bool) {
+                super.setSelected(selected, animated: animated)
+                accessoryType = selected ? .checkmark : .none
+            }
+
             func configure(with item: ComposerMentionCandidate) {
                 cancelAvatar()
-                let colors = item.memberColorKey.map { GroupMentionAppearance.colors(key: $0) }
                 nicknameLabel.text = item.displayName
-                nicknameLabel.textColor = colors?.text ?? .label
                 let detail = item.jid.map(GroupStorageKey.bareJID) ?? item.secondaryText
                 secondaryLabel.text = detail
                 let badge = item.badge?.isEmpty == false ? item.badge : nil
                 badgeLabel.text = badge.map { "  " + $0 + "  " }
                 badgeLabel.isHidden = badge == nil
-                badgeLabel.textColor = colors?.text ?? .label
-                badgeLabel.backgroundColor = colors?.fill ?? .systemGray5
+                badgeLabel.textColor = .label
+                badgeLabel.backgroundColor = .systemGray5
                 accessibilityLabel = [item.displayName, badge, detail]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
                 avatarView.initials = nil
+                let colors = item.memberColorKey.map { GroupMentionAppearance.colors(key: $0) }
                 avatarView.backgroundColor = colors?.fill ?? .systemGray5
                 avatarView.placeholderTextColor = colors?.text ?? .label
                 if item.isMentionAll {
-                    avatarView.image = UIImage(systemName: "person.2.fill")
+                    avatarView.contentMode = .center
+                    avatarView.image = imageLiteral("person.2.fill", dimension: 17)?.withAlignmentRectInsets(.zero)
                     return
                 }
+                avatarView.contentMode = .scaleAspectFill
                 avatarView.initials = item.avatarInitials
                 guard let group = item.groupPrimary, let owner = item.avatarOwner,
                       let url = item.avatarURL, let scheme = url.scheme?.lowercased(),
@@ -1469,7 +1445,7 @@ class ModernXabberInputView: UIView {
                 let request = ChatAvatarRequest(
                     entityIdentity: identity, remoteURL: url, displayName: item.displayName,
                     colorKey: item.memberColorKey ?? item.memberId,
-                    displaySize: ChatCollectionPrefetchSize(width: 32, height: 32),
+                    displaySize: ChatCollectionPrefetchSize(width: Self.avatarSize.width, height: Self.avatarSize.height),
                     scale: Double(window?.screen.scale ?? UIScreen.main.scale),
                     traitStyle: ChatThumbnailTraitStyle(traitCollection.userInterfaceStyle), owner: owner
                 )
@@ -1514,14 +1490,7 @@ class ModernXabberInputView: UIView {
             case results
         }
 
-        private let blurView: UIVisualEffectView = {
-            let effect = UIBlurEffect(style: .systemMaterial)
-            let view = UIVisualEffectView(effect: effect)
-            view.clipsToBounds = true
-            view.layer.cornerRadius = 18
-            view.layer.cornerCurve = .continuous
-            return view
-        }()
+        private let blurView = ModernXabberInputView.makeComposerGlassView()
 
         private let tableView: UITableView = {
             let tableView = UITableView(frame: .zero, style: .plain)
@@ -1551,6 +1520,7 @@ class ModernXabberInputView: UIView {
         private var state: State = .empty
         private(set) var items: [ComposerMentionCandidate] = []
         private(set) var highlightedIndex: Int?
+        private var showsKeyboardSelection = false
         var onSelect: ((ComposerMentionCandidate) -> Void)?
 
         override init(frame: CGRect) {
@@ -1567,11 +1537,6 @@ class ModernXabberInputView: UIView {
             isHidden = true
             clipsToBounds = false
             backgroundColor = .clear
-            layer.shadowColor = UIColor.black.withAlphaComponent(0.22).cgColor
-            layer.shadowOpacity = 1
-            layer.shadowRadius = 18
-            layer.shadowOffset = CGSize(width: 0, height: 8)
-
             addSubview(blurView)
             blurView.contentView.addSubview(tableView)
             blurView.contentView.addSubview(emptyLabel)
@@ -1615,11 +1580,6 @@ class ModernXabberInputView: UIView {
             (cell as? SuggestionCell)?.cancelAvatar()
         }
 
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 18).cgPath
-        }
-
         func update(items: [ComposerMentionCandidate], isLoading: Bool, preservingSelection: Bool) {
             let wasLoading = state == .loading
             let previous = highlightedIndex.map { self.items[$0] }
@@ -1642,6 +1602,7 @@ class ModernXabberInputView: UIView {
                 }
             } else {
                 highlightedIndex = items.indices.first
+                showsKeyboardSelection = false
             }
             applyState()
         }
@@ -1650,6 +1611,7 @@ class ModernXabberInputView: UIView {
             for case let cell as SuggestionCell in tableView.visibleCells { cell.cancelAvatar() }
             items = []
             highlightedIndex = nil
+            showsKeyboardSelection = false
             activityIndicator.stopAnimating()
             isHidden = true
             tableView.reloadData()
@@ -1668,6 +1630,7 @@ class ModernXabberInputView: UIView {
 
         func moveSelection(offset: Int) {
             guard !items.isEmpty else { return }
+            showsKeyboardSelection = true
             highlightedIndex = highlightedIndex.map { ($0 + offset % items.count + items.count) % items.count }
                 ?? (offset < 0 ? items.count - 1 : 0)
             refreshSelection(animated: true)
@@ -1705,7 +1668,8 @@ class ModernXabberInputView: UIView {
 
         private func refreshSelection(animated: Bool) {
             let indexPath = highlightedIndex.map { IndexPath(row: $0, section: 0) }
-            tableView.selectRow(at: indexPath, animated: animated, scrollPosition: .none)
+            // Return can accept the first result before any keyboard navigation.
+            tableView.selectRow(at: showsKeyboardSelection ? indexPath : nil, animated: animated, scrollPosition: .none)
             if let indexPath, tableView.window != nil {
                 tableView.scrollToRow(at: indexPath, at: .none, animated: false)
             }
@@ -2579,14 +2543,7 @@ class ModernXabberInputView: UIView {
 
     var composerPillWidth: CGFloat { mainInputGlassView.bounds.width }
 
-    private let mainInputGlassView: UIVisualEffectView = {
-        let view = ModernXabberInputView.makeGlassEffectView(
-            role: .clearInputSurface,
-            interactive: true
-        )
-        ModernXabberInputView.applyToolbarGlassLayer(to: view)
-        return view
-    }()
+    private let mainInputGlassView = ModernXabberInputView.makeComposerGlassView()
 
     let textField: InputTextView = {
         let field = InputTextView(frame: .zero)
@@ -4416,6 +4373,7 @@ class ModernXabberInputView: UIView {
         super.layoutSubviews()
         self.synchronizeSearchPanelInteractivity()
         self.layoutLiquidGlassAppearance()
+        self.layoutMentionPanel()
         self.layoutStickerSuggestions()
         self.layoutBotCommands()
         self.layoutBotReplyPanel()
@@ -4898,16 +4856,16 @@ class ModernXabberInputView: UIView {
         guard !self.mentionPanel.isHidden else { return }
         self.attachMentionPanelIfNeeded()
         guard let superview = self.superview else { return }
-        let maxHeight = min(260, UIScreen.main.bounds.height * 0.34)
+        // The glass fills this container, but UIKit may lay out its contents one pass later.
+        let field = mainInputShadowView.convert(mainInputShadowView.bounds, to: superview)
+        let maxHeight = min(260, (window?.bounds.height ?? UIScreen.main.bounds.height) * 0.34)
         let height = self.mentionPanel.preferredHeight(maxHeight: maxHeight)
-        let width = max(220, self.bounds.width - 84)
-        let localFrame = CGRect(
-            x: 40,
-            y: -(height + 8),
-            width: width,
+        self.mentionPanel.frame = CGRect(
+            x: field.minX,
+            y: field.minY - height - LiquidGlassMetrics.buttonSpacing,
+            width: field.width,
             height: height
         )
-        self.mentionPanel.frame = self.convert(localFrame, to: superview)
     }
 
     func hideMentionSuggestions() {

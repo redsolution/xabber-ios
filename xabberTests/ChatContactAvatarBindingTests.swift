@@ -4,6 +4,26 @@ import MaterialComponents.MDCPalettes
 
 @MainActor
 final class ChatContactAvatarBindingTests: XCTestCase {
+    func testMentionAllSymbolFitsChatAvatarAndResetsWhenReusedForAPerson() throws {
+        let cell = ModernXabberInputView.MentionSuggestionsPanel.SuggestionCell(style: .default, reuseIdentifier: nil)
+        cell.frame = CGRect(x: 0, y: 0, width: 300, height: 60)
+        cell.configure(with: .mentionAll(groupJID: "room@example.test"))
+        cell.setSelected(true, animated: false)
+        cell.layoutIfNeeded()
+
+        XCTAssertEqual(cell.selectionStyle, .none)
+        XCTAssertEqual(cell.avatarView.bounds.size, ChatMessageBubbleGeometry.avatarSize)
+        XCTAssertEqual(cell.avatarView.contentMode, .center)
+        let symbol = try XCTUnwrap(cell.avatarView.image)
+        XCTAssertLessThanOrEqual(max(symbol.size.width, symbol.size.height), cell.avatarView.bounds.width * 0.75)
+        let snapshot = ComposerMentionSnapshot(owner: "me@example.test", groupJID: "room@example.test",
+            selfMemberID: "self", senderRole: .member, members: [GroupMember(id: "m", nickname: "Alex Doe")])
+        cell.configure(with: try XCTUnwrap(snapshot.candidate(memberID: "m")))
+        XCTAssertEqual(cell.avatarView.contentMode, .scaleAspectFill)
+        XCTAssertEqual(cell.avatarView.initials, "AD")
+        XCTAssertFalse(cell.avatarView.image === symbol)
+    }
+
     func testMentionSuggestionCancelsOldAvatarAndNeverExposesIncognitoAddress() throws {
         let members = [
             GroupMember(id: "a", jid: "secret-a@example.com", role: .member, nickname: "Alex",
@@ -28,6 +48,7 @@ final class ChatContactAvatarBindingTests: XCTestCase {
         XCTAssertFalse(cell.badgeLabel.isHidden)
         XCTAssertEqual(cell.secondaryLabel.text, "a")
         let request = try XCTUnwrap(pipeline.requests.first)
+        XCTAssertEqual(request.displaySize.cgSize, ChatMessageBubbleGeometry.avatarSize)
         XCTAssertEqual(request.owner, "owner@example.com")
         XCTAssertEqual(request.thumbnailRequest?.owner, "owner@example.com")
         XCTAssertEqual(request.thumbnailRequest?.allowsImageConsent, false)
