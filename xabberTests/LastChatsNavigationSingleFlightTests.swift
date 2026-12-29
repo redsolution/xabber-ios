@@ -465,6 +465,13 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
                 releaseForegroundNavigationHost(host)
             }
 
+            // The first appearance may already have scheduled an asynchronous wake.
+            // Observe cancellation only after the initial list has finished appearing.
+            XCTAssertTrue(waitUntil {
+                controller.appearanceCount == 1 &&
+                    host.navigationController.transitionCoordinator == nil &&
+                    !controller.isPendingMessageNotificationRetryScheduled
+            })
             controller.unsubscribe()
             controller.compactChatDestinationFactory = {
                 destinationFactoryCount += 1
@@ -2596,11 +2603,11 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
 
     @MainActor
     func testPhoneHostPassesOneInjectedSplitRouteThroughLeftMenuAndProductionShowStacked() throws {
-        XCTAssertEqual(
-            UIDevice.current.userInterfaceIdiom,
-            .phone,
-            "the fixed C302 integration host is intentionally a phone"
-        )
+        try withInterfaceType(.split) { try verifyInjectedSplitRoute() }
+    }
+
+    @MainActor
+    private func verifyInjectedSplitRoute() throws {
         let host = try makeForegroundExpandedSplitHost(currentTarget: romeo)
         defer { releaseForegroundExpandedSplitHost(host) }
         let controlledDestination = ControlledExpandedSplitChatViewController()
@@ -2637,11 +2644,10 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
             return accepted
         }
 
-        XCTAssertEqual(
-            stackedNavigationRoute(for: host.controller),
-            .currentNavigationPush,
-            "the device policy remains compact on phone; only the transaction decision is injected"
-        )
+        let compactPolicy = UIDevice.current.userInterfaceIdiom == .phone ||
+            host.window.traitCollection.horizontalSizeClass == .compact
+        XCTAssertEqual(stackedNavigationRoute(for: host.controller),
+                       compactPolicy ? .currentNavigationPush : .splitDetailReplacement)
         XCTAssertEqual(
             host.controller.chatNavigationRouteResolver(host.controller),
             .splitDetailReplacement
@@ -2684,6 +2690,12 @@ final class LastChatsNavigationSingleFlightTests: XCTestCase {
                 as? UINavigationController)?.topViewController
                 as? ChatViewController
         )
+        XCTAssertTrue(waitUntil {
+            destination.viewIfLoaded?.window === host.window &&
+                host.splitViewController.transitionCoordinator == nil &&
+                host.controller.navigationController?.transitionCoordinator == nil &&
+                destination.navigationController?.transitionCoordinator == nil
+        })
         simulateCommittedStableChatOpenPresentation(on: destination)
         try XCTUnwrap(scheduled.first)()
         XCTAssertTrue(waitUntil { stableAcknowledgementCount == 1 })
@@ -5149,9 +5161,11 @@ private struct NavigationReturnDatasourceSectionIdentity: Equatable {
 private final class NavigationAppearanceProbeLastChatsViewController:
     LastChatsViewController {
     var didAppearAfterSuper: (() -> Void)?
+    private(set) var appearanceCount = 0
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        appearanceCount += 1
         didAppearAfterSuper?()
     }
 }

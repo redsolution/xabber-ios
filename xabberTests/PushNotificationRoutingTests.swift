@@ -506,7 +506,7 @@ final class PushNotificationRoutingTests: XCTestCase {
             senderJid: "juliet@example.com", senderNickname: nil, senderUserId: nil,
             encryption: .authenticatedSCE(profile: .omemo2), verifiedStanza: try XCTUnwrap(document.rootElement())
         )
-        XCTAssertEqual(preview.body, "Image")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_image", fallback: "Image"))
         XCTAssertEqual(preview.mediaItems.first?.url, "https://example.com/verified.jpg")
     }
 
@@ -531,7 +531,7 @@ final class PushNotificationRoutingTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(preview.body, "Image")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_image", fallback: "Image"))
         XCTAssertEqual(preview.mediaItems.first?.kind, .image)
         XCTAssertEqual(preview.mediaItems.first?.url, "https://example.com/balcony.jpg")
     }
@@ -560,7 +560,10 @@ final class PushNotificationRoutingTests: XCTestCase {
         let expectedSize = L10n.formatters
             .byteCountFormatter(countStyle: .file)
             .string(fromByteCount: 3_072)
-        XCTAssertEqual(preview.body, "file: report.pdf, \(expectedSize)")
+        XCTAssertEqual(preview.body, L10n.format(
+            "push__attachment__file_with_size_format", fallback: "file: %1$@, %2$@",
+            arguments: ["report.pdf", expectedSize]
+        ))
         XCTAssertEqual(preview.mediaItems.first?.kind, .file)
         XCTAssertEqual(preview.mediaItems.first?.filename, "report.pdf")
     }
@@ -620,7 +623,9 @@ final class PushNotificationRoutingTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(preview.body, "Voice message, 0:10s")
+        XCTAssertEqual(preview.body, L10n.format(
+            "chat_message_voice_duration", fallback: "Voice message, %@", arguments: ["0:10s"]
+        ))
         XCTAssertEqual(preview.mediaItems.first?.kind, .voice)
         XCTAssertEqual(preview.mediaItems.first?.duration, 10)
     }
@@ -1477,6 +1482,24 @@ final class PushNotificationRoutingTests: XCTestCase {
 
     @MainActor
     func testCompactSplitNotificationOpensOneChatAndConsumesThePendingRoute() throws {
+        try verifySplitPush(layout: .compact)
+    }
+
+    @MainActor
+    func testSplitNotificationUsesTheCurrentSystemWindowAndSurvivesDuplicateTaps() throws {
+        try verifySplitPush(layout: .system)
+    }
+
+    @MainActor
+    func testSplitNotificationKeepsItsExactTargetWhenTheWindowNarrowsDuringPreparation() throws {
+        // Only a tablet starts with a secondary column. On a phone exercise
+        // narrowing within the compact size class, with the same held frame.
+        try verifySplitPush(layout: UIDevice.current.userInterfaceIdiom == .pad ? .wide : .system,
+                            narrowWhilePreparing: true)
+    }
+
+    @MainActor
+    private func verifySplitPush(layout: ProductionPushSplitLayout, narrowWhilePreparing: Bool = false) throws {
         let conversation = ProductionPushConversationSeed(
             owner: "compact-owner-\(UUID().uuidString)@example.com",
             jid: "compact-peer@example.com",
@@ -1487,43 +1510,60 @@ final class PushNotificationRoutingTests: XCTestCase {
             targetIndex: 7,
             targetIsUnread: true
         )
-        let harness = try ProductionPushRouteHarness(
-            conversations: [conversation],
-            interfaceType: .split
-        )
+        let harness = try ProductionPushRouteHarness(conversations: [conversation], splitLayout: layout)
         defer { harness.tearDown() }
+        let split = try XCTUnwrap(harness.coordinator.splitController)
+        let compact = layout == .compact || (layout == .system &&
+            (harness.window.traitCollection.horizontalSizeClass == .compact || UIDevice.current.userInterfaceIdiom == .phone))
+        try harness.assertSplitLayout(compact: compact, layout: layout)
         let destination = ProductionHeldChatViewController()
-        destination.readVisiblePresentationSnapshotProvider = {
-            .blockedForProductionPushTest
-        }
+        destination.readVisiblePresentationSnapshotProvider = { .blockedForProductionPushTest }
         harness.track(destination)
-        var destinationCount = 0
+        var openings: [StackedNavigationRoute] = []
         harness.lastChats.compactChatDestinationFactory = {
-            destinationCount += 1
+            openings.append(.currentNavigationPush)
             return destination
         }
-
-        XCTAssertTrue(NotifyManager.shared.onTouchNotificationRequest(
-            conversation.notificationRequest(identifier: "compact-push-tap"),
-            actionIdentifier: UNNotificationDefaultActionIdentifier,
-            atStart: false,
-            handler: nil
-        ))
-        XCTAssertTrue(productionPushWaitUntil(timeout: 5) {
-            destination.hasPreparedProductionFirstFrame
-        })
+        harness.lastChats.expandedSplitChatDestinationFactory = {
+            openings.append(.splitDetailReplacement)
+            return destination
+        }
+        let request = conversation.notificationRequest(identifier: "split-push-tap")
+        for _ in 0..<2 {
+            XCTAssertTrue(harness.coordinator.routeNotificationRequest(
+                request, actionIdentifier: UNNotificationDefaultActionIdentifier, atStart: false
+            ))
+        }
+        guard productionPushWaitUntil(timeout: 5, condition: { destination.hasPreparedProductionFirstFrame }) else {
+            return XCTFail("No preparation in expected split column. Openings \(openings)")
+        }
+        XCTAssertEqual(openings, [compact ? .currentNavigationPush : .splitDetailReplacement])
+        if narrowWhilePreparing {
+            harness.applyCompactLayout()
+            try harness.assertSplitLayout(compact: true, layout: .compact)
+        }
+        let pending = try XCTUnwrap(NotifyManager.shared.performancePendingMessageNotificationChatRoute)
+        XCTAssertEqual(pending.owner, conversation.owner)
+        XCTAssertEqual(pending.jid, conversation.jid)
+        XCTAssertEqual(pending.openMessageRequest, conversation.expectedOpenRequest)
         XCTAssertEqual(destination.productionOwnedOpenMessageRequest, conversation.expectedOpenRequest)
-        XCTAssertNotNil(NotifyManager.shared.performancePendingMessageNotificationChatRoute)
+        XCTAssertFalse(try conversation.readState().targetIsRead)
         destination.releaseProductionFirstFrame()
 
+        let list = harness.navigationController
+        let usesStack = compact || narrowWhilePreparing
         XCTAssertTrue(productionPushWaitUntil(timeout: 5) {
-            harness.navigationController.topViewController === destination &&
-                destination.hasStableChatOpenAcknowledgement(for: conversation.expectedOpenRequest) &&
+            destination.hasStableChatOpenAcknowledgement(for: conversation.expectedOpenRequest) &&
                 NotifyManager.shared.performancePendingMessageNotificationChatRoute == nil
-        }, "a compact split push must remain on the same chat and acknowledge its stable frame")
-        XCTAssertEqual(destinationCount, 1)
-        XCTAssertEqual(harness.navigationController.viewControllers.count, 2)
-        XCTAssertTrue(harness.navigationController.topViewController === destination)
+        }, "The route must be acknowledged by the stable frame in the destination column")
+        let detail = split.viewController(for: .secondary) as? UINavigationController
+        XCTAssertEqual(openings.count, 1)
+        XCTAssertTrue((usesStack ? list : detail)?.topViewController === destination)
+        XCTAssertEqual(list.viewControllers.count, usesStack ? 2 : 1)
+        XCTAssertEqual(destination.owner, conversation.owner)
+        XCTAssertEqual(destination.jid, conversation.jid)
+        XCTAssertFalse(try conversation.readState().targetIsRead)
+        XCTAssertFalse(harness.coordinator.retryPendingMessageNotificationChatRouteIfPossible())
     }
 
     @MainActor
@@ -2338,7 +2378,7 @@ final class PushNotificationSceneRoutingTests: XCTestCase {
 
     @MainActor
     func testDisconnectedSplitSceneReleasesItsFallbackDelegateWithoutClearingAnotherScene() throws {
-        let harness = try ProductionPushRouteHarness(conversations: [sceneLaunchConversation()], interfaceType: .split)
+        let harness = try ProductionPushRouteHarness(conversations: [sceneLaunchConversation()], splitLayout: .system)
         defer { harness.tearDown() }
         XCTAssertNotNil(NotifyManager.shared.leftMenuDelegate)
         harness.disconnectScene()
@@ -3084,6 +3124,10 @@ private final class ProductionPushRealmMutationAudit {
     }
 }
 
+private enum ProductionPushSplitLayout {
+    case compact, wide, system
+}
+
 @MainActor
 private final class ProductionPushRouteHarness {
     let coordinator: AppRootCoordinator
@@ -3107,8 +3151,9 @@ private final class ProductionPushRouteHarness {
 
     init(
         conversations: [ProductionPushConversationSeed],
-        interfaceType: CommonConfigManager.InterfaceType = .tabs
+        splitLayout: ProductionPushSplitLayout? = nil
     ) throws {
+        let interfaceType: CommonConfigManager.InterfaceType = splitLayout == nil ? .tabs : .split
         let savedRealmConfiguration = Realm.Configuration.defaultConfiguration
         let savedActiveCoordinator = AppRootCoordinator.active
         let savedInterfaceType =
@@ -3213,6 +3258,9 @@ private final class ProductionPushRouteHarness {
 
         window = UIWindow(windowScene: windowScene)
         window.frame = windowScene.coordinateSpace.bounds
+        if let splitLayout, splitLayout != .system {
+            Self.configureWindow(window, compact: splitLayout == .compact)
+        }
         coordinator = AppRootCoordinator(window: window, appDelegate: nil)
         coordinator.rebuildRoot(userInfo: nil)
         window.makeKeyAndVisible()
@@ -3248,6 +3296,35 @@ private final class ProductionPushRouteHarness {
             self.lastChats.isAppeared && self.window.isKeyWindow
         }
         didCompleteInitialization = true
+    }
+
+    private static func configureWindow(_ window: UIWindow, compact: Bool) {
+        window.frame.size.width = compact ? 350 : 1100
+        if #available(iOS 17.0, *) {
+            window.traitOverrides.horizontalSizeClass = compact ? .compact : .regular
+        }
+        window.layoutIfNeeded()
+    }
+
+    func applyCompactLayout() {
+        Self.configureWindow(window, compact: true)
+    }
+
+    func assertSplitLayout(compact: Bool, layout: ProductionPushSplitLayout) throws {
+        let split = try XCTUnwrap(coordinator.splitController)
+        XCTAssertTrue(productionPushWaitUntil(timeout: 3) {
+            split.isCollapsed == compact && split.transitionCoordinator == nil
+        })
+        let sizeClass: UIUserInterfaceSizeClass = compact ? .compact : .regular
+        let width = split.view.bounds.width
+        print("Push split layout=\(layout) width=\(width) compact=\(split.isCollapsed) locale=\(Locale.current.identifier)")
+        XCTAssertEqual(width, window.bounds.width, accuracy: 0.5)
+        if layout != .system { XCTAssertEqual(width, compact ? 350 : 1100, accuracy: 0.5) }
+        XCTAssertEqual(window.traitCollection.horizontalSizeClass, sizeClass)
+        XCTAssertEqual(split.traitCollection.horizontalSizeClass, sizeClass)
+        XCTAssertTrue(split.viewController(for: .supplementary) === navigationController)
+        XCTAssertTrue(navigationController.topViewController === lastChats)
+        XCTAssertEqual(stackedNavigationRoute(for: lastChats), compact ? .currentNavigationPush : .splitDetailReplacement)
     }
 
     func track(_ chat: ChatViewController) {

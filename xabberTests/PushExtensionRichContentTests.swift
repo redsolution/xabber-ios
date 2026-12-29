@@ -70,7 +70,7 @@ final class PushExtensionRichContentTests: XCTestCase {
         )
 
         XCTAssertEqual(preview.mediaItems.first?.kind, .video)
-        XCTAssertEqual(preview.body, "Video, 0:12s")
+        XCTAssertEqual(preview.body, L10n.format("chat_message_video_count", fallback: "Video, %@", arguments: ["0:12s"]))
         XCTAssertEqual(preview.imageURLs, ["https://cdn.example.com/balcony-preview.jpg"])
         assertExactMessageRoute(preview, archivedId: "video-archive-1", messageId: "video-message-1")
     }
@@ -95,7 +95,7 @@ final class PushExtensionRichContentTests: XCTestCase {
         )
 
         XCTAssertEqual(preview.mediaItems.first?.kind, .sticker)
-        XCTAssertEqual(preview.body, "Sticker")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_sticker", fallback: "Sticker"))
         XCTAssertEqual(preview.imageURLs, ["https://cdn.example.com/memoji.png"])
         assertExactMessageRoute(preview, archivedId: "sticker-archive-1", messageId: "sticker-message-1")
     }
@@ -115,7 +115,7 @@ final class PushExtensionRichContentTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(preview.body, "Image")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_image", fallback: "Image"))
         XCTAssertEqual(preview.mediaItems.count, 1)
         XCTAssertEqual(preview.mediaItems.first?.kind, .image)
         XCTAssertNil(preview.mediaItems.first?.url)
@@ -145,7 +145,7 @@ final class PushExtensionRichContentTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(preview.body, "Image")
+        XCTAssertEqual(preview.body, L10n.text("chat_message_image", fallback: "Image"))
         XCTAssertEqual(preview.mediaItems.count, 1)
         XCTAssertEqual(preview.mediaItems.first?.kind, .image)
         XCTAssertNil(preview.mediaItems.first?.url)
@@ -516,21 +516,41 @@ final class PushExtensionRichContentTests: XCTestCase {
         XCTAssertEqual(spy.openChatCount, 0)
     }
 
+    @MainActor
     func testCompactLeftMenuKeepsIncomingRequestCategoriesAfterRootReset() throws {
+        // An unattached menu uses the device idiom, so it never exercises the compact iPad path.
+        let host = UIViewController()
+        host.view.frame = CGRect(x: 0, y: 0, width: 350, height: 780)
+        let split = UISplitViewController(style: .tripleColumn)
+        host.addChild(split)
+        if #available(iOS 17.0, *) {
+            split.traitOverrides.horizontalSizeClass = .compact
+        } else {
+            host.setOverrideTraitCollection(UITraitCollection(horizontalSizeClass: .compact), forChild: split)
+        }
         let menu = LeftMenuViewController()
         menu.previousSelectedKey = nil
+        split.setViewController(menu, for: .primary)
+        split.setViewController(UINavigationController(), for: .supplementary)
+        split.setViewController(UIViewController(), for: .secondary)
+        split.view.frame = host.view.bounds
+        host.view.addSubview(split.view)
+        split.didMove(toParent: host)
+        host.view.layoutIfNeeded()
+        XCTAssertTrue(menu.splitViewController === split)
+        XCTAssertEqual(split.traitCollection.horizontalSizeClass, .compact)
+        XCTAssertEqual(split.view.bounds.width, 350, accuracy: 0.5)
 
-        menu.didSelectRootScreenBy(
-            key: "contacts",
-            category: "show_all_contacts"
-        )
-        menu.didSelectRootScreenBy(
-            key: "groups",
-            category: "show_all_invites"
-        )
+        XCTAssertTrue(menu.didSelectRootScreenBy(key: "contacts", category: "show_all_contacts"))
+        let contacts = try XCTUnwrap(menu.contactsVc)
+        XCTAssertTrue((split.viewController(for: .supplementary) as? UINavigationController)?.topViewController === contacts)
+        XCTAssertEqual(contacts.category, "subscribtions")
 
-        XCTAssertEqual(try XCTUnwrap(menu.contactsVc).category, "subscribtions")
-        XCTAssertEqual(try XCTUnwrap(menu.groupsVc).category, "invitations")
+        XCTAssertTrue(menu.didSelectRootScreenBy(key: "groups", category: "show_all_invites"))
+        let groups = try XCTUnwrap(menu.groupsVc)
+        XCTAssertTrue((split.viewController(for: .supplementary) as? UINavigationController)?.topViewController === groups)
+        XCTAssertEqual(groups.category, "invitations")
+        XCTAssertEqual(contacts.category, "subscribtions")
     }
 
     @MainActor
