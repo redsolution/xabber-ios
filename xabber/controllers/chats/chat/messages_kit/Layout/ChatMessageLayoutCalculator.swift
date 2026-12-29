@@ -190,6 +190,13 @@ enum ChatMessageLayoutCalculator {
                     messageContainerPadding.bottom + messageContainerMargin.bottom +
                     (timeMarkerWithBackplate ? 7 : 2)
             )
+            // Apply body padding after deciding whether the time fits on the same line.
+            var bodyInsets = messageLabelInsets
+            if labelSize != .zero {
+                bodyInsets.top += 2
+                bodyInsets.bottom += 2
+                container.height += bodyInsets.vertical - messageLabelInsets.vertical
+            }
             let keyboardSize: CGSize
             if let font = keyboardFont {
                 let keyboardWidth = max(0, container.width - ChatMessageBubbleGeometry.tailPadding)
@@ -219,7 +226,7 @@ enum ChatMessageLayoutCalculator {
             layout.messageContainerSize = container
             layout.messageContainerMargin = messageContainerMargin
             layout.messageContainerPadding = messageContainerPadding
-            layout.messageLabelInsets = messageLabelInsets
+            layout.messageLabelInsets = bodyInsets
             layout.forwardsContainerViewSize = forwardsContainer
             layout.forwardsInlineViewSize = forwards
             layout.audioInlineViewSize = audioSize

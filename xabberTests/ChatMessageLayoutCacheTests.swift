@@ -467,6 +467,46 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
         XCTAssertEqual(ChatMessageLayoutCalculator.measure(message, layoutContext).cellSize, before.cellSize)
     }
 
+    @MainActor
+    func testSingleLineTextHasExtraVerticalPaddingWithoutWrappingTime() {
+        var message = makeDatasource()
+        message.kind = .attributedText(NSAttributedString(
+            string: "Hi", attributes: [.font: UIFont.systemFont(ofSize: 17)]
+        ))
+
+        let layout = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        layout.apply(to: attributes)
+        let cell = TextMessageCell(frame: attributes.frame)
+        cell.layoutLabelView(with: attributes)
+
+        let outerHeight = layout.messageContainerPadding.vertical + layout.messageContainerMargin.vertical
+        XCTAssertEqual(cell.messageLabel.frame.minY, 2)
+        XCTAssertEqual(cell.labelContainer.bounds.maxY - cell.messageLabel.frame.maxY, 4)
+        XCTAssertEqual(cell.messageLabel.frame.minX, 6)
+        XCTAssertEqual(layout.cellSize.height, layout.textInlineViewSize.height + 6 + outerHeight)
+    }
+
+    func testCaptionPaddingDoesNotChangeAuthorOrImageOnlyLayout() {
+        var message = makeDatasource(text: "")
+        let author = NSAttributedString(string: "Romeo", attributes: [.font: UIFont.systemFont(ofSize: 14)])
+        message.withAuthor = true
+        message.attributedAuthor = author
+        message.images = [ImageAttachment(primary: "photo", url: nil, size: CGSize(square: 300))]
+
+        let photo = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+        message.kind = .attributedText(NSAttributedString(string: "First\nSecond"))
+        let captioned = ChatMessageLayoutCalculator.measure(message, context(width: 390))
+
+        let outerHeight = photo.messageContainerPadding.vertical + photo.messageContainerMargin.vertical
+        XCTAssertEqual(photo.authorInlineSize.height, ceil(author.size().height) + 2)
+        XCTAssertEqual(photo.messageLabelInsets, UIEdgeInsets(top: 0, left: 6, bottom: 2, right: 6))
+        XCTAssertEqual(photo.cellSize.height, photo.authorInlineSize.height + photo.imagesInlineViewSize.height + outerHeight)
+        XCTAssertEqual(captioned.authorInlineSize, photo.authorInlineSize)
+        XCTAssertEqual(captioned.imagesInlineViewSize, photo.imagesInlineViewSize)
+        XCTAssertEqual(captioned.cellSize.height, photo.cellSize.height + captioned.textInlineViewSize.height + 6)
+    }
+
     func testEmptyHistoricalTextKeepsTimeMarkerInsideMessageContainer() {
         let message = makeDatasource(primary: "empty-historical", text: "")
         let layout = ChatMessageLayoutCalculator.measure(
