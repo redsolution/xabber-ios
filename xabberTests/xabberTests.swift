@@ -13118,47 +13118,71 @@ final class PushNotificationHardeningTests: XCTestCase {
     func testPushEnablePreservesEncryptionKeyWithoutWritingGeneratedSecretToStandardOutput() throws {
         let owner = "privacy@example.invalid"
         let node = "push-node-\(UUID().uuidString)"
+        let namespace = "https://xabber.com/protocol/push"
         let manager = PushNotificationsManager(withOwner: owner)
         manager.node = node
         manager.service = "push.example.invalid"
-
+        manager.payloadModeProvider = { .full }
+        var diagnostics: [String] = []
+        manager.diagnostics = PushRegistrationDiagnosticLogger { diagnostics.append($0.diagnosticLine) }
         let stream = PushCapturingXMPPStream()
         stream.myJID = XMPPJID(string: "\(owner)/ios")
-        var callbackResults: [Bool] = []
         defer {
-            CredentialsManager.shared.removePushCredentials(for: node)
+            manager.clearSession()
             PushNotificationsManager.removeDefaultsForPush(target: node, jid: owner)
         }
 
-        let output = try captureStandardOutput {
-            manager.enable(xmppStream: stream) { callbackResults.append($0) }
+        // Capture the first generated key before re-registering the same node in a new session.
+        var savedKey: Data?
+        for attempt in 1...2 {
+            var callbackResults: [Bool] = []
+            let output = try captureStandardOutput {
+                manager.enable(xmppStream: stream) { callbackResults.append($0) }
+            }
+            XCTAssertEqual(stream.sentElements.count, attempt)
+            let iq = try XCTUnwrap(stream.sentElements.last)
+            let id = try XCTUnwrap(iq.attributeStringValue(forName: "id"))
+            XCTAssertEqual(manager.enableState, .pending(queryId: id))
+            XCTAssertTrue(callbackResults.isEmpty)
+            let enable = try XCTUnwrap(iq.element(forName: "enable", xmlns: namespace))
+            XCTAssertEqual(enable.attributeStringValue(forName: "node"), node)
+            XCTAssertEqual(enable.childCount, 1)
+            XCTAssertTrue(enable.element(forName: "security") == nil)
+            let encryption = try XCTUnwrap(enable.element(forName: "encryption", xmlns: namespace))
+            XCTAssertEqual(encryption.attributeStringValue(forName: "algorithm"), "urn:xmpp:ciphers:aes-256-cbc")
+            XCTAssertEqual(encryption.childCount, 1)
+            XCTAssertTrue(encryption.element(forName: "encryption-key") == nil)
+            let encoded = try XCTUnwrap(encryption.element(forName: "key", xmlns: namespace)?.stringValue)
+
+            let credentials = try CredentialsManager.shared.getPushCredentials(for: node)
+            XCTAssertTrue(credentials.jid == owner)
+            let key = Data(try XCTUnwrap(credentials.keyBytes))
+            XCTAssertEqual(key.count, 32)
+            if let savedKey {
+                XCTAssertTrue(key == savedKey, "Re-registration must preserve the owner's stored key")
+            } else {
+                savedKey = key
+            }
+            // Boolean assertions keep XCTest from printing either credential on a mismatch.
+            XCTAssertTrue(Data(base64Encoded: encoded) == key)
+            XCTAssertTrue(encoded == key.base64EncodedString())
+            let defaults = PushNotificationsManager.getDefaultsForPush(for: node)
+            XCTAssertTrue(defaults["secret"] == nil)
+            XCTAssertFalse(output.contains("secret key:") || output.contains("set user defaults for secret"))
+            XCTAssertTrue(manager.read(withIQ: try makeIQ(xml: "<iq type='result' id='\(id)'/>")))
+            XCTAssertEqual(callbackResults, [true])
+            XCTAssertFalse(diagnostics.isEmpty)
+            let streamLog = ConnectionDiagnosticsLogger.line(
+                event: "stanza_send_iq", stream: .primary, jid: owner, rawXML: iq.xmlString, includeRawXML: true
+            )
+            for value in [credentials.secret, credentials.secret.toBase64(), encoded] {
+                XCTAssertFalse(streamLog.contains(value))
+                XCTAssertFalse(output.contains(value))
+                XCTAssertFalse(defaults.values.contains(where: { $0.contains(value) }))
+                XCTAssertFalse(diagnostics.contains(where: { $0.contains(value) }))
+            }
+            manager.clearSession()
         }
-
-        let credentials = try CredentialsManager.shared.getPushCredentials(for: node)
-        let sentIQ = try XCTUnwrap(stream.sentElements.first)
-        let sentKey = try XCTUnwrap(
-            sentIQ.element(forName: "enable")?
-                .element(forName: "security")?
-                .element(forName: "encryption-key")?
-                .stringValue
-        )
-
-        XCTAssertTrue(Data(base64Encoded: sentKey) == credentials.keyBytes.map { Data($0) })
-        XCTAssertNil(PushNotificationsManager.getDefaultsForPush(for: node)["secret"])
-        XCTAssertEqual(manager.enableState, .pending(queryId: try XCTUnwrap(manager.queryIds.first)))
-        XCTAssertTrue(callbackResults.isEmpty)
-        XCTAssertFalse(
-            output.contains(credentials.secret),
-            "Push enable diagnostics must not expose the generated secret"
-        )
-        XCTAssertFalse(
-            output.contains(credentials.secret.toBase64()),
-            "Push enable diagnostics must not expose the encoded encryption key"
-        )
-        XCTAssertFalse(
-            output.contains("secret key:") || output.contains("set user defaults for secret"),
-            "Push enable diagnostics must not expose secret-bearing labels"
-        )
     }
 
     func testPushSecretDefaultsUpdatePersistsValueWithoutWritingItToStandardOutput() throws {

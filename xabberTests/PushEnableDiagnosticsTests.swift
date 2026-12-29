@@ -97,9 +97,10 @@ final class PushEnableDiagnosticsTests: XCTestCase {
             XCTAssertEqual(enable.attributeStringValue(forName: "mode"), mode.rawValue)
             let encryption = try XCTUnwrap(enable.element(forName: "encryption", xmlns: "https://xabber.com/protocol/push"))
             XCTAssertEqual(encryption.attributeStringValue(forName: "algorithm"), "urn:xmpp:ciphers:aes-256-cbc")
-            XCTAssertEqual(encryption.element(forName: "key", xmlns: "https://xabber.com/protocol/push")?.stringValue,
-                           Data(f.memory.record.keyBytes!).base64EncodedString())
-            XCTAssertNil(enable.element(forName: "security"))
+            let key = try XCTUnwrap(encryption.element(forName: "key", xmlns: "https://xabber.com/protocol/push")?.stringValue)
+            let stored = try XCTUnwrap(f.memory.record.keyBytes)
+            XCTAssertTrue(key == Data(stored).base64EncodedString())
+            XCTAssertTrue(enable.element(forName: "security") == nil)
         }
     }
 
