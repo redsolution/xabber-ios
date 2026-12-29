@@ -946,45 +946,7 @@ final class GroupRepositoryProjectionTests: XCTestCase {
         )
     }
 
-    func testChatUIKitReadsCanonicalGroupEntitiesOnlyThroughProjection() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let relativePaths = [
-            "xabber/controllers/chats/chat/ChatViewController.swift",
-            "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift",
-            "xabber/controllers/chats/chat/rx/ChatViewController+LowPrioritySubscribtions.swift"
-        ]
 
-        for relativePath in relativePaths {
-            let source = try String(
-                contentsOf: repositoryRoot.appendingPathComponent(relativePath),
-                encoding: .utf8
-            )
-            XCTAssertFalse(source.contains("realm.objects(GroupMemberStorageItem.self)"), relativePath)
-            XCTAssertFalse(source.contains("ofType: GroupMemberStorageItem.self"), relativePath)
-            XCTAssertFalse(source.contains("ofType: GroupSelfMembershipStorageItem.self"), relativePath)
-        }
-    }
-
-    func testChatLifecyclePublishesCanonicalXEP0085StatesThroughTypedService() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/chat/ChatViewController.swift"
-            ),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(source.contains("self.sendCanonicalGroupChatPresence(.active)"))
-        XCTAssertTrue(source.contains("self.sendCanonicalGroupChatPresence(.inactive)"))
-        XCTAssertTrue(source.contains("self.sendCanonicalGroupChatPresence(.gone)"))
-        XCTAssertTrue(source.contains("account.groupchatService.sendChatPresence"))
-        XCTAssertFalse(source.contains("#present"))
-        XCTAssertFalse(source.contains("#not-present"))
-    }
 
     func testChatProjectionKeepsComposerAndPinMutationInactiveForInactiveOrDeletedGroup() {
         let capabilities = GroupCapabilities(
@@ -1091,23 +1053,6 @@ final class GroupRepositoryProjectionTests: XCTestCase {
         )
     }
 
-    func testMigratedPinnedSubscriptionHasNoLegacyGroupStorageRead() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let sourceURL = repositoryRoot.appendingPathComponent(
-            "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift"
-        )
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        let start = try XCTUnwrap(source.range(of: "internal func observeCanonicalGroupProjection() throws"))
-        let suffix = source[start.lowerBound...]
-        let end = try XCTUnwrap(suffix.range(of: "\n    }"))
-        let migratedBlock = String(suffix[..<end.upperBound])
-
-        XCTAssertTrue(migratedBlock.contains("ChatGroupProjectionObserver"))
-        XCTAssertFalse(migratedBlock.contains("GroupChatStorageItem"))
-        XCTAssertFalse(migratedBlock.contains("realm.write"))
-    }
 
     func testChatProjectionObserverPublishesCanonicalPinUpdates() throws {
         let realm = try makeRealm()
@@ -1221,29 +1166,6 @@ final class GroupRepositoryProjectionTests: XCTestCase {
         )
     }
 
-    func testCellMenuRoutesCanonicalPinActionThroughTypedService() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let menu = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/chat/delegate/action/ChatViewController+CellDelegate.swift"
-            ),
-            encoding: .utf8
-        )
-        let mutation = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/chat/extension/ChatViewController+AdditionalNavbarPanel.swift"
-            ),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(menu.contains("pinnedMessageContextMenuItem(for: item)"))
-        XCTAssertTrue(menu.contains("groupStanzaID = item.archivedId"))
-        XCTAssertTrue(menu.contains("performPinnedMessageMutation("))
-        XCTAssertTrue(mutation.contains("account.groupchatService.pin("))
-        XCTAssertTrue(mutation.contains("account.groupchatService.unpin("))
-    }
 
     func testPinnedMessageSelectionFallsBackToCurrentPinBeforeProjectionArrives() {
         XCTAssertEqual(
@@ -1253,31 +1175,6 @@ final class GroupRepositoryProjectionTests: XCTestCase {
             ),
             ["group-stanza-current"]
         )
-    }
-
-    func testChatInputBindsMentionAllToCanonicalSelfRoleOnly() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let chat = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/chat/ChatViewController.swift"
-            ),
-            encoding: .utf8
-        )
-        let projection = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift"
-            ),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(chat.contains("mentionSnapshotProvider"))
-        XCTAssertTrue(chat.contains("self?.mentionSnapshot"))
-        XCTAssertTrue(chat.contains("groupMentionSenderRole = nil"))
-        XCTAssertTrue(chat.contains("groupMentionAllCapabilityGranted = false"))
-        XCTAssertTrue(projection.contains("groupMentionSenderRole = state.selfMember?.role"))
-        XCTAssertFalse(chat.contains("GroupMemberStorageItem"))
     }
 }
 

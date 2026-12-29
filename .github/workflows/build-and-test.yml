@@ -28,6 +28,9 @@ jobs:
   - name: Check scene notification entry point
     run: python3 -B -m unittest discover -s tools/tests -p 'test_push_scene_ingress.py'
 
+  - name: Check mention and group source contracts
+    run: tools/run_mentions_checks.sh host
+
   - name: Run localization tooling tests
     run: |
      python3 -B -m unittest discover \

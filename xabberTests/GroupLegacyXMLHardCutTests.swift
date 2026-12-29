@@ -280,21 +280,6 @@ final class GroupLegacyXMLHardCutTests: XCTestCase {
         XCTAssertTrue(mentions.elements(forName: "user").isEmpty)
     }
 
-    func testRetrySenderForwardsPersistedMentionAuthorizationSnapshot() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let sender = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/xmpp/messages/messages_manager/MessageManager+CommonSender.swift"
-            ),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(sender.contains("groupMentionIntent: instance.groupMentionIntent"))
-        XCTAssertTrue(sender.contains("groupMentionSenderRole: instance.groupMentionSenderRole"))
-        XCTAssertTrue(sender.contains("groupMentionAllCapabilityGranted: instance.groupMentionAllCapabilityGranted"))
-    }
 
     func testOutgoingMemberMentionsUseStableMemberIDsAndNeverImplyMentionAll() throws {
         let explicit = MessageReferenceStorageItem()
@@ -530,21 +515,6 @@ final class GroupLegacyXMLHardCutTests: XCTestCase {
         XCTAssertEqual(stanzaID.attributeStringValue(forName: "id"), "1770000000000001")
     }
 
-    func testPinnedPanelNeverUsesLegacyZeroIDUnpin() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/chat/extension/ChatViewController+AdditionalNavbarPanel.swift"
-            ),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(source.contains("groupchatService.unpin"))
-        XCTAssertTrue(source.contains("groupStanzaID: groupStanzaID"))
-        XCTAssertFalse(source.contains("groupchats.unpinMessage"))
-    }
 
     func testPushPreviewUsesOnlyCanonicalDirectAuthor() throws {
         let canonical = try makeMessage("""
@@ -585,140 +555,9 @@ final class GroupLegacyXMLHardCutTests: XCTestCase {
         XCTAssertNil(regularPreview.route.senderNickname)
     }
 
-    func testProductionHasNoLegacyGroupNamespaceLiteralsOrRejectionHelpers() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let productionRoot = repositoryRoot.appendingPathComponent("xabber", isDirectory: true)
-        let forbidden = [
-            "https://xabber.com/protocol/groups#",
-            "http://xabber.com/protocol/groups",
-            "http://xabber.com/protocol/groupchat",
-            "https://xabber.com/protocol/groupchat",
-            "#system-message",
-            "containsLegacyGroupNamespace",
-            "isLegacyGroupNamespace"
-        ]
-        let enumerator = try XCTUnwrap(
-            FileManager.default.enumerator(
-                at: productionRoot,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            )
-        )
-        var violations: [String] = []
 
-        for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension == "swift",
-                  let contents = try? String(contentsOf: fileURL, encoding: .utf8) else {
-                continue
-            }
-            for needle in forbidden where contents.contains(needle) {
-                violations.append("\(fileURL.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")): \(needle)")
-            }
-        }
 
-        XCTAssertEqual(violations, [], violations.joined(separator: "\n"))
-    }
 
-    func testRemovedLegacyGroupUIKitControllersDoNotReturnToProductionSources() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let productionRoot = repositoryRoot.appendingPathComponent("xabber", isDirectory: true)
-        let removedControllerNames = [
-            "GroupchatEditContactViewController",
-            "GroupchatSettingsUserPermissionsViewController",
-            "GroupchatInfoViewControllerSecondary",
-            "GroupchatDefaultRightsViewController"
-        ]
-        let enumerator = try XCTUnwrap(
-            FileManager.default.enumerator(
-                at: productionRoot,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            )
-        )
-        var violations: [String] = []
-
-        for case let fileURL as URL in enumerator {
-            guard fileURL.pathExtension == "swift",
-                  let contents = try? String(contentsOf: fileURL, encoding: .utf8) else {
-                continue
-            }
-            for controllerName in removedControllerNames where contents.contains(controllerName) {
-                violations.append(
-                    "\(fileURL.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")): \(controllerName)"
-                )
-            }
-        }
-
-        XCTAssertEqual(violations, [], violations.joined(separator: "\n"))
-    }
-
-    func testCanonicalGroupInfoAndModerationUIKitUsesTypedBoundaryOnly() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let paths = [
-            "xabber/controllers/chats/info_screens/groupchat_info/GroupchatInfoViewController.swift",
-            "xabber/controllers/chats/info_screens/groupchat_info/GroupchatInfoViewController+InfoScreenHeaderButtonDelegate.swift",
-            "xabber/controllers/chats/info_screens/groupchat_contact_info/GroupchatContactInfoViewController.swift",
-            "xabber/controllers/chats/info_screens/groupchat_contact_info/GroupchatContactInfoViewController+InfoScreenHeaderButtonDelegate.swift",
-            "xabber/controllers/chats/groupchats/blocked_list/GroupchatBlockedViewController.swift",
-            "xabber/controllers/chats/groupchats/blocked_list/GroupchatBlockAddViewController.swift",
-            "xabber/controllers/chats/groupchats/info/GroupchatMembersListViewController.swift"
-        ]
-        let forbidden = [
-            ".groupchats",
-            "session.groupchat",
-            "XMPPUIActionManager.shared.groupchat",
-            "GroupChatStorageItem",
-            "GroupchatUserStorageItem",
-            "try realm.write",
-            "user: \"0\"",
-            "userId: \"\"",
-            "GroupchatInfoViewControllerSecondary",
-            "GroupchatDefaultRightsViewController",
-            "Clear avatar"
-        ]
-        var violations: [String] = []
-
-        for path in paths {
-            let contents = try String(
-                contentsOf: repositoryRoot.appendingPathComponent(path),
-                encoding: .utf8
-            )
-            for needle in forbidden where contents.contains(needle) {
-                violations.append("\(path): \(needle)")
-            }
-        }
-
-        XCTAssertEqual(violations, [], violations.joined(separator: "\n"))
-    }
-
-    func testCanonicalGroupInfoRoutesToRetainedTypedScreens() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let headerSource = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/info_screens/groupchat_info/GroupchatInfoViewController+InfoScreenHeaderButtonDelegate.swift"
-            ),
-            encoding: .utf8
-        )
-        let settingsSource = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/groupchats/groupchat_settings/GroupchatSettingsViewControllerT.swift"
-            ),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(headerSource.contains("GroupchatSettingsViewControllerT"))
-        XCTAssertTrue(settingsSource.contains("GroupchatSettingsPermissionsViewController"))
-        XCTAssertFalse(headerSource.contains("GroupchatInfoViewControllerSecondary"))
-        XCTAssertFalse(headerSource.contains("GroupchatDefaultRightsViewController"))
-    }
 
     private func makeMessage(_ xml: String) throws -> XMPPMessage {
         let document = try DDXMLDocument(xmlString: xml, options: 0)

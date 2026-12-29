@@ -129,6 +129,21 @@ private enum HostedForegroundWindowSceneError: Error {
     case unavailable
 }
 
+/// Wait for UIKit to finish presenting the test window before measuring or dismissing it.
+@MainActor
+final class HostedTestWindowRootController: UIViewController {
+    private let appeared = XCTestExpectation(description: "Hosted test window appeared")
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared.fulfill()
+    }
+
+    func waitForAppearance(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(XCTWaiter.wait(for: [appeared], timeout: 3), .completed, file: file, line: line)
+    }
+}
+
 final class AppLaunchEnvironmentPolicyTests: XCTestCase {
     func testHostedXCTestSuppressesLastChatsNotificationAuthorizationPrompt() {
         XCTAssertFalse(
@@ -29711,33 +29726,6 @@ final class ChatListUnreadMentionBadgeTests: XCTestCase {
         XCTAssertEqual(request.anchor.messageId, "origin-target")
     }
 
-    func testLastChatsUnreadMentionResolverPredicatesAndCapsBeforeMaterialization() throws {
-        let repositoryRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "xabber/controllers/chats/last_chats_list/LastChatsViewController+UITableViewDelegate.swift"
-            ),
-            encoding: .utf8
-        )
-        let start = try XCTUnwrap(source.range(of: "internal static func unreadMentionOpenRequest("))
-        let end = try XCTUnwrap(
-            source.range(
-                of: "internal static func initialOpenRequest(",
-                range: start.upperBound..<source.endIndex
-            )
-        )
-        let resolver = String(source[start.lowerBound..<end.lowerBound])
-
-        XCTAssertTrue(resolver.contains("owner == %@"))
-        XCTAssertTrue(resolver.contains("category_ == %@"))
-        XCTAssertTrue(resolver.contains("associatedJid == %@"))
-        XCTAssertTrue(resolver.contains("metadata_ CONTAINS %@"))
-        XCTAssertTrue(resolver.contains(".filter(\"isRead == false\")"))
-        XCTAssertTrue(resolver.contains(".prefix("))
-        XCTAssertFalse(resolver.contains(".toArray()"))
-    }
 
     func testLastChatsNormalSelectionQueuesUnreadBoundaryWhenServerUnreadExists() throws {
         try insertLastChat(

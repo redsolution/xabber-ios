@@ -1,3 +1,4 @@
+import RealmSwift
 import XCTest
 @testable import xabber
 
@@ -113,7 +114,7 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
         let scene = try requireHostedForegroundWindowScene()
         let previous = scene.windows.first(where: \.isKeyWindow)
         let window = UIWindow(windowScene: scene)
-        let host = UIViewController()
+        let host = HostedTestWindowRootController()
         window.rootViewController = host
         let chat = mentionChat([GroupMember(id: "b", nickname: "Bob")])
         let input = ModernXabberInputView(frame: CGRect(x: 0, y: 240, width: 360, height: 50))
@@ -128,6 +129,7 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
             window.rootViewController = nil
             previous?.makeKey()
         }
+        host.waitForAppearance()
         input.setComposerText("@B")
         input.textViewDidChange(force: true)
         XCTAssertTrue(input.mentionPanel.isHidden)
@@ -190,73 +192,78 @@ final class GroupChatCanonicalMembersUITests: XCTestCase {
         XCTAssertEqual(input.currentPayload().groupMentionIntent, .members(["new"]))
     }
 
-    func testCommonMemberCellUsesCanonicalRoleAndHasNoLegacyRightsDelegateSurface() throws {
-        let root = repositoryRoot()
-        let cell = try source(
-            root,
-            "xabber/controllers/chats/info_screens/cells/CommonMemberTableCell.swift"
-        )
-        let legacyRights = root.appendingPathComponent(
-            "xabber/xmpp/groupchat/GroupchatRightsDelegateProtocol.swift"
-        )
+    @MainActor
+    func testMemberCellUpdatesAndClearsRoleIndicatorOnReuse() throws {
+        let cell = CommonMemberTableCell(style: .default, reuseIdentifier: nil)
+        func configure(_ role: GroupMemberRole) {
+            cell.configure(avatarUrl: "", jid: "room@example.test", owner: "me@example.test", userId: "me",
+                           title: "Alex", badge: "", isMe: true, subtitle: "", status: .online,
+                           entity: .groupchat, role: role)
+        }
 
-        XCTAssertTrue(cell.contains("role: GroupMemberRole"))
-        XCTAssertFalse(cell.contains("GroupchatUserStorageItem"))
-        XCTAssertFalse(cell.contains("GroupchatPermission"))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyRights.path))
+        configure(.owner)
+        XCTAssertEqual(cell.roleIndicator.image, try XCTUnwrap(imageLiteral("star.fill")))
+        configure(.member)
+        XCTAssertNil(cell.roleIndicator.image)
+        configure(.admin)
+        XCTAssertEqual(cell.roleIndicator.image, try XCTUnwrap(imageLiteral("star")))
+        configure(.none)
+        XCTAssertNil(cell.roleIndicator.image)
     }
 
-    func testMentionCandidatesUseCanonicalMemberStorageAndTypedRefresh() throws {
-        let root = repositoryRoot()
-        let chat = try source(
-            root,
-            "xabber/controllers/chats/chat/ChatViewController.swift"
-        )
-        let subscriptions = try source(
-            root,
-            "xabber/controllers/chats/chat/rx/ChatViewController+HighPrioritySubscribtions.swift"
-        )
-
-        XCTAssertTrue(chat.contains("let state = mentionGroupState"))
-        XCTAssertTrue(subscriptions.contains("self.canonicalGroupProjectionState = state"))
-        XCTAssertTrue(chat.contains("groupchatService.refreshMembers"))
-        XCTAssertTrue(chat.contains("repository.needsMemberRefresh"))
-        XCTAssertTrue(chat.contains("repository.replaceMembers"))
-        XCTAssertTrue(subscriptions.contains("GroupchatService.transportDidPrepare"))
-        XCTAssertFalse(chat.contains("Results<GroupchatUserStorageItem>"))
-        XCTAssertTrue(subscriptions.contains("previousState?.members != state.members"))
-        XCTAssertFalse(subscriptions.contains("groupchats.requestMyPermissions"))
-        XCTAssertFalse(subscriptions.contains("groupchats.getDefaultPermissions"))
+    @MainActor
+    func testGroupCopyPreservesMessageAuthorAfterSelfRename() throws {
+        try withRenamedGroupAuthor { chat, message in
+            let copy = try XCTUnwrap(chat.formatSelectedMessagesBodyForCopy(forwardedIdsManual: [message.primary]))
+            XCTAssertTrue(copy.contains("Former name"))
+            XCTAssertTrue(copy.contains(message.body))
+            XCTAssertFalse(copy.contains("Alex"))
+        }
     }
 
-    func testGroupCopyAndEditPresentationNeverReadsMutableLegacyMemberCards() throws {
-        let root = repositoryRoot()
-        let copy = try source(
-            root,
-            "xabber/controllers/chats/chat/extension/ChatViewController+SelectionPanel.swift"
-        )
-        let edit = try source(
-            root,
-            "xabber/controllers/chats/chat/rx/ChatViewController+LowPrioritySubscribtions.swift"
-        )
+    @MainActor
+    func testGroupEditPreviewUsesCurrentSelfNicknameAfterRename() throws {
+        try withRenamedGroupAuthor { chat, message in
+            let input = ModernXabberInputView(frame: CGRect(x: 0, y: 0, width: 360, height: 50))
+            input.changeState(to: .normal)
+            chat.xabberInputView = input
+            chat.lowPrioritySubscribtions()
+            defer { chat.bag = .init() }
+            let preview = input.contextPreviewPanel
+            let updated = expectation(for: NSPredicate(format: "text == %@", "Alex"), evaluatedWith: preview.titleLabel)
 
-        XCTAssertFalse(copy.contains("GroupchatUserStorageItem"))
-        XCTAssertTrue(copy.contains("groupchatAuthorNickname"))
-        XCTAssertFalse(edit.contains("GroupchatUserStorageItem"))
-        XCTAssertTrue(edit.contains("canonicalGroupProjectionState"))
-        XCTAssertTrue(edit.contains(".selfMember?"))
+            chat.editMessageId.accept(message.primary)
+
+            wait(for: [updated], timeout: 2)
+            XCTAssertFalse(preview.isHidden)
+            XCTAssertEqual(preview.titleLabel.text, "Alex")
+            XCTAssertEqual(input.currentPayload().body, message.body)
+        }
     }
 
-    private func repositoryRoot() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
-    private func source(_ root: URL, _ relativePath: String) throws -> String {
-        try String(
-            contentsOf: root.appendingPathComponent(relativePath),
-            encoding: .utf8
-        )
+    @MainActor
+    private func withRenamedGroupAuthor(_ check: (ChatViewController, MessageStorageItem) throws -> Void) throws {
+        let previous = Realm.Configuration.defaultConfiguration
+        Realm.Configuration.defaultConfiguration = .init(inMemoryIdentifier: UUID().uuidString)
+        defer { Realm.Configuration.defaultConfiguration = previous }
+        let realm = try WRealm.safe()
+        let chat = mentionChat([])
+        chat.ownerSender = Sender(id: chat.owner, displayName: "Account name")
+        let message = MessageStorageItem()
+        message.primary = "group-message"
+        message.owner = chat.owner
+        message.opponent = chat.jid
+        message.conversationType = .group
+        message.outgoing = true
+        message.state = .sended
+        message.body = "Group text"
+        message.legacyBody = message.body
+        let author = MessageReferenceStorageItem()
+        author.primary = "group-author"
+        author.kind = .groupchat
+        author.metadata = ["id": "me", "nickname": "Former name"]
+        message.references.append(author)
+        try realm.write { realm.add(message) }
+        try check(chat, message)
     }
 }
