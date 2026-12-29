@@ -672,6 +672,26 @@ final class PushHTTPIQProvisioningTests: XCTestCase {
         XCTAssertEqual(f.callbacks, [true, true])
     }
 
+    func testNodeReassignedToAnotherOwnerCannotReceivePendingGrantEvenWithSameKey() throws {
+        let f = fixture()
+        try acknowledgeSummary(f)
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: request(f, "endpoints"), body: endpoints())))
+        let token = try request(f, "token")
+        let replacement = "replacement@\(domain)"
+        f.record = CredentialsManager.PushSecretData(
+            host: domain, secret: f.record.secret, jid: replacement, service: "", jwt: ""
+        )
+
+        XCTAssertTrue(f.manager.read(withIQ: try reply(to: token, body: tokenResult())))
+
+        XCTAssertEqual(f.writes, 0)
+        XCTAssertTrue(f.record.jid == replacement && f.record.httpArchive == nil)
+        XCTAssertFalse(f.manager.httpPreviewReady)
+        XCTAssertTrue(f.manager.queryIds.isEmpty)
+        XCTAssertTrue(f.manager.enabled)
+        XCTAssertEqual(f.callbacks, [true])
+    }
+
     func testCredentialKeyChangeBeforeTokenResponseCannotPublishOverReplacementKey() throws {
         let f = fixture()
         try acknowledgeSummary(f)

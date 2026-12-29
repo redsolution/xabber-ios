@@ -691,6 +691,10 @@ final class PushRegistrationContractTests: XCTestCase {
     private func fixture() -> (PushNotificationsManager, CapturingStream, String) {
         let node = freshNode()
         let manager = PushNotificationsManager(withOwner: owner)
+        // A hosted test has no entitlement to the app's live invalidation directory.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        manager.tokenInvalidationStore = PushTokenInvalidationStore(directory: directory)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         manager.payloadModeProvider = { .full }
         manager.node = node
         manager.service = pushService

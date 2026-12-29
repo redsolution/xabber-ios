@@ -13286,78 +13286,64 @@ final class PushNotificationHardeningTests: XCTestCase {
     }
 
     func testPushEnableBecomesEnabledAfterSuccessfulIQResult() throws {
-        let owner = "romeo@example.com"
-        let node = "push-node-\(UUID().uuidString)"
-        let manager = PushNotificationsManager(withOwner: owner)
-        manager.node = node
-        manager.service = "pubsub.example.com"
+        try assertRegistrationAcknowledgedWithoutArchiveAccess(body: "")
+    }
 
-        let stream = XMPPStream()
-        stream.myJID = XMPPJID(string: "\(owner)/ios")
-
-        var callbackResults: [Bool] = []
-        manager.enable(xmppStream: stream) { callbackResults.append($0) }
-
-        guard let queryId = manager.queryIds.first else {
-            XCTFail("Expected pending query id")
-            return
-        }
-
-        let iq = try makeIQ(xml: """
-        <iq type='result' id='\(queryId)'>
-          <x xmlns='jabber:x:data' type='result'>
-            <field var='FORM_TYPE' type='hidden'><value>https://xabber.com/protocol/push</value></field>
-            <field var='url'><value>https://push.example.com</value></field>
-            <field var='jwt'><value>jwt-token</value></field>
-          </x>
-        </iq>
+    func testPushEnableIgnoresLegacyInlineHTTPGrant() throws {
+        try assertRegistrationAcknowledgedWithoutArchiveAccess(body: """
+        <x xmlns='jabber:x:data' type='result'>
+          <field var='FORM_TYPE' type='hidden'><value>https://xabber.com/protocol/push</value></field>
+          <field var='url'><value>https://push.example.invalid</value></field>
+          <field var='jwt'><value>jwt-token</value></field>
+        </x>
         """)
-
-        XCTAssertTrue(manager.read(withIQ: iq))
-        XCTAssertEqual(manager.enableState, .enabled)
-        XCTAssertEqual(callbackResults, [true])
-        XCTAssertFalse(manager.queryIds.contains(queryId))
-
-        let credentials = try CredentialsManager.shared.getPushCredentials(for: node)
-        XCTAssertEqual(credentials.service, "https://push.example.com")
-        XCTAssertEqual(credentials.jwt, "jwt-token")
-
-        CredentialsManager.shared.removePushCredentials(for: node)
     }
 
     func testPushEnableRemainsEnabledAfterIncompleteHTTPGrant() throws {
-        let owner = "romeo@example.com"
-        let node = "push-node-\(UUID().uuidString)"
+        try assertRegistrationAcknowledgedWithoutArchiveAccess(body: """
+        <x xmlns='jabber:x:data'>
+          <field var='url'><value>https://push.example.invalid</value></field>
+        </x>
+        """)
+    }
+
+    private func assertRegistrationAcknowledgedWithoutArchiveAccess(body: String) throws {
+        let owner = "romeo@example.invalid"
         let manager = PushNotificationsManager(withOwner: owner)
-        manager.node = node
-        manager.service = "pubsub.example.com"
-
-        let stream = XMPPStream()
+        manager.node = "push-node-\(UUID().uuidString)"
+        manager.service = "push.example.invalid"
+        manager.payloadModeProvider = { .summary }
+        defer {
+            manager.clearSession()
+            PushNotificationsManager.removeDefaultsForPush(target: manager.node, jid: owner)
+        }
+        let stream = PushCapturingXMPPStream()
         stream.myJID = XMPPJID(string: "\(owner)/ios")
-
         var callbackResults: [Bool] = []
         manager.enable(xmppStream: stream) { callbackResults.append($0) }
+        let id = try XCTUnwrap(stream.sentElements.first?.attributeStringValue(forName: "id"))
+        let result = try makeIQ(xml: "<iq type='result' id='\(id)'>\(body)</iq>")
 
-        guard let queryId = manager.queryIds.first else {
-            XCTFail("Expected pending query id")
-            return
-        }
-
-        let iq = try makeIQ(xml: """
-        <iq type='result' id='\(queryId)'>
-          <x xmlns='jabber:x:data'>
-            <field var='url'><value>https://push.example.com</value></field>
-          </x>
-        </iq>
-        """)
-
-        XCTAssertTrue(manager.read(withIQ: iq))
+        XCTAssertTrue(manager.read(withIQ: result))
+        XCTAssertFalse(manager.read(withIQ: result))
         XCTAssertEqual(manager.enableState, .enabled)
         XCTAssertEqual(callbackResults, [true])
-        XCTAssertFalse(manager.httpPreviewReady)
-        XCTAssertFalse(manager.queryIds.contains(queryId))
+        XCTAssertFalse(manager.queryIds.contains(id))
 
-        CredentialsManager.shared.removePushCredentials(for: node)
+        // Summary mode must discover the archive independently, even after a legacy inline grant.
+        XCTAssertFalse(manager.httpPreviewReady)
+        let record = try CredentialsManager.staticGetPushCredentials(for: manager.node)
+        XCTAssertTrue(record.httpArchive == nil && record.jwt.isEmpty && record.service.isEmpty)
+        XCTAssertEqual(stream.sentElements.count, 2)
+        let discovery = try XCTUnwrap(stream.sentElements.last)
+        XCTAssertNotNil(discovery.element(forName: "endpoints", xmlns: PushHTTPIQ.namespace))
+        let discoveryID = try XCTUnwrap(discovery.attributeStringValue(forName: "id"))
+        XCTAssertTrue(manager.queryIds.contains(discoveryID))
+        XCTAssertTrue(manager.read(withIQ: try makeIQ(xml: "<iq type='error' id='\(discoveryID)'/>")))
+        XCTAssertTrue(manager.queryIds.isEmpty)
+        XCTAssertFalse(manager.httpPreviewReady)
+        XCTAssertEqual(manager.enableState, .enabled)
+        XCTAssertEqual(callbackResults, [true])
     }
 }
 

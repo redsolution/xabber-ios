@@ -1,4 +1,5 @@
 import UIKit
+import UserNotifications
 import KissXML
 import XCTest
 @testable import xabber
@@ -650,6 +651,43 @@ final class PushExtensionRichContentTests: XCTestCase {
         ).isEmpty)
     }
 
+    func testSummaryFallbackExcludesUnverifiedContentWhenArchiveIsUnavailable() throws {
+        let incoming = UNMutableNotificationContent()
+        incoming.title = "Unverified sender"
+        incoming.subtitle = "Unverified message"
+        incoming.body = "Unverified body"
+        incoming.threadIdentifier = "private-thread"
+        incoming.categoryIdentifier = PushNotificationCategory.pushMessage
+        let transport = ["body": "encrypted-envelope", "target": "push-target", "target_type": "node", "node": "push-node"]
+        incoming.userInfo = transport
+        incoming.userInfo["owner"] = "other@example.invalid"
+        incoming.userInfo["jid"] = "other-chat@example.invalid"
+        let url = temporaryDirectory.appendingPathComponent("private.png")
+        try XCTUnwrap(makeImage(color: .systemPurple).pngData()).write(to: url)
+        incoming.attachments = [try UNNotificationAttachment(identifier: "private", url: url, options: nil)]
+        incoming.sound = .default
+        incoming.badge = 3
+        incoming.interruptionLevel = .passive
+        incoming.relevanceScore = 0.25
+
+        let content = RichNotificationPresentationPolicy.pushFallbackContent(
+            from: incoming, appName: "Xabber", soundEnabled: false
+        )
+
+        XCTAssertEqual(content.title, "Xabber")
+        XCTAssertEqual(content.body, PushNotificationLocalization.newMessage())
+        XCTAssertTrue(content.subtitle.isEmpty)
+        XCTAssertTrue(content.threadIdentifier.isEmpty)
+        XCTAssertTrue(content.attachments.isEmpty)
+        XCTAssertTrue(PushNotificationRoutePayload(userInfo: content.userInfo) == nil)
+        XCTAssertTrue(content.userInfo as? [String: String] == transport)
+        XCTAssertEqual(content.categoryIdentifier, PushNotificationCategory.pushMessage)
+        XCTAssertEqual(content.badge, 3)
+        XCTAssertEqual(content.interruptionLevel, .passive)
+        XCTAssertEqual(content.relevanceScore, 0.25)
+        XCTAssertNil(content.sound)
+    }
+
     func testNoBodyFallbackUsesSharedLocalizedNewMessage() throws {
         let preview = try parse(
             """
@@ -687,7 +725,7 @@ final class PushExtensionRichContentTests: XCTestCase {
             range: didReceive.lowerBound..<source.endIndex
         ))
         let firstLocalizedContent = try XCTUnwrap(source.range(
-            of: "self.bestAttemptContent.body = localizedNewMessage",
+            of: "RichNotificationPresentationPolicy.pushFallbackContent(",
             range: didReceive.lowerBound..<source.endIndex
         ))
 
