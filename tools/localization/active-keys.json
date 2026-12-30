@@ -16231,7 +16231,7 @@
           "argumentCount": 0,
           "fallback": "Contact",
           "formatSignature": [],
-          "line": 248,
+          "line": 291,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Protocols/MessageType.swift",
           "surfaces": [
@@ -16267,7 +16267,7 @@
           "argumentCount": 0,
           "fallback": "Group",
           "formatSignature": [],
-          "line": 250,
+          "line": 293,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Protocols/MessageType.swift",
           "surfaces": [
@@ -16317,7 +16317,7 @@
           "argumentCount": 0,
           "fallback": "Incognito group",
           "formatSignature": [],
-          "line": 252,
+          "line": 295,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Protocols/MessageType.swift",
           "surfaces": [
@@ -16623,7 +16623,7 @@
           "argumentCount": 0,
           "fallback": "Show information",
           "formatSignature": [],
-          "line": 387,
+          "line": 339,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineForwardsContainerView.swift",
           "surfaces": [
@@ -25065,7 +25065,7 @@
           "argumentCount": 0,
           "fallback": "Mention",
           "formatSignature": [],
-          "line": 1457,
+          "line": 1358,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/TextMessageCell.swift",
           "surfaces": [
@@ -25884,7 +25884,7 @@
           "argumentCount": 0,
           "fallback": "Incoming call",
           "formatSignature": [],
-          "line": 276,
+          "line": 291,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Layout/ChatMessageLayoutCalculator.swift",
           "surfaces": [
@@ -25948,7 +25948,7 @@
           "argumentCount": 0,
           "fallback": "Missed call",
           "formatSignature": [],
-          "line": 275,
+          "line": 290,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Layout/ChatMessageLayoutCalculator.swift",
           "surfaces": [
@@ -26012,7 +26012,7 @@
           "argumentCount": 0,
           "fallback": "Outgoing call",
           "formatSignature": [],
-          "line": 278,
+          "line": 293,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Layout/ChatMessageLayoutCalculator.swift",
           "surfaces": [
@@ -34830,6 +34830,20 @@
             "app"
           ],
           "symbol": "openExternalURL",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "text",
+          "argumentCount": 0,
+          "fallback": "Open",
+          "formatSignature": [],
+          "line": 26,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/ChatMediaOverflowViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "init",
           "typeSafety": "typed"
         },
         {
@@ -69629,6 +69643,35 @@
               "width": null
             }
           ],
+          "line": 62,
+          "origin": "sourceLiteral",
+          "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/ChatMediaOverflowViewController.swift",
+          "surfaces": [
+            "app"
+          ],
+          "symbol": "updateTitle",
+          "typeSafety": "typed"
+        },
+        {
+          "api": "format",
+          "argumentCount": 2,
+          "fallback": "%1$lld of %2$lld",
+          "formatSignature": [
+            {
+              "argument": 1,
+              "conversion": "lld",
+              "flags": "",
+              "precision": null,
+              "width": null
+            },
+            {
+              "argument": 2,
+              "conversion": "lld",
+              "flags": "",
+              "precision": null,
+              "width": null
+            }
+          ],
           "line": 321,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/image_gallery/PhotoGallery.swift",
@@ -79107,7 +79150,7 @@
           "argumentCount": 0,
           "fallback": "This media may contain sensitive content.",
           "formatSignature": [],
-          "line": 96,
+          "line": 101,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineMediaBaseView.swift",
           "surfaces": [
@@ -79171,7 +79214,7 @@
           "argumentCount": 0,
           "fallback": "Sensitive Content",
           "formatSignature": [],
-          "line": 84,
+          "line": 89,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineMediaBaseView.swift",
           "surfaces": [
@@ -79185,7 +79228,7 @@
           "argumentCount": 0,
           "fallback": "Sensitive Content",
           "formatSignature": [],
-          "line": 149,
+          "line": 158,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineMediaBaseView.swift",
           "surfaces": [
@@ -79249,7 +79292,7 @@
           "argumentCount": 0,
           "fallback": "View",
           "formatSignature": [],
-          "line": 108,
+          "line": 113,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineMediaBaseView.swift",
           "surfaces": [
@@ -79263,7 +79306,7 @@
           "argumentCount": 0,
           "fallback": "View",
           "formatSignature": [],
-          "line": 150,
+          "line": 159,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineMediaBaseView.swift",
           "surfaces": [
@@ -81004,7 +81047,7 @@
           "argumentCount": 0,
           "fallback": "Tap to download",
           "formatSignature": [],
-          "line": 173,
+          "line": 180,
           "origin": "sourceLiteral",
           "path": "xabber/controllers/chats/chat/messages_kit/Views/Cells/inline_views/InlineImagesGridView.swift",
           "surfaces": [
