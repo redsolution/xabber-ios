@@ -6594,7 +6594,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -euo pipefail\npython3 \"${SRCROOT}/tools/localization_branding.py\" \\\n  --catalog \"${SRCROOT}/xabber/translations/InfoPlist.xcstrings\" \\\n  --config \"${SRCROOT}/xabber/common_config.plist\" \\\n  --output-root \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\" \\\n  --info-plist-template \"${SRCROOT}/xabber/Info.plist\" \\\n  --info-plist-output \"${DERIVED_FILE_DIR}/ConfiguredInfo.plist\"\n/usr/bin/plutil -replace XabberPrimaryBundleIdentifier -string xabber.ios \"${DERIVED_FILE_DIR}/ConfiguredInfo.plist\"\n";
+			shellScript = "set -euo pipefail\npython3 \"${SRCROOT}/tools/localization_branding.py\" \\\n  --catalog \"${SRCROOT}/xabber/translations/InfoPlist.xcstrings\" \\\n  --config \"${SRCROOT}/xabber/common_config.plist\" \\\n  --output-root \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\" \\\n  --info-plist-template \"${SRCROOT}/xabber/Info.plist\" \\\n  --info-plist-output \"${DERIVED_FILE_DIR}/ConfiguredInfo.plist\"\n/usr/bin/plutil -replace XabberPrimaryBundleIdentifier -string xabber.ios \"${DERIVED_FILE_DIR}/ConfiguredInfo.plist\"\n/usr/bin/plutil -replace XabberKeychainAccessGroup -string '$(AppIdentifierPrefix)$(XABBER_APP_BUNDLE_IDENTIFIER)' \"${DERIVED_FILE_DIR}/ConfiguredInfo.plist\"\n/usr/bin/plutil -replace XabberApplicationGroup -string 'group.$(XABBER_APP_BUNDLE_IDENTIFIER)' \"${DERIVED_FILE_DIR}/ConfiguredInfo.plist\"\n";
 			showEnvVarsInLog = 0;
 		};
 		C9B687BEC5A32CF38B4F1BD7 /* [CP] Embed Pods Frameworks */ = {
@@ -8235,7 +8235,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
 				CLANG_USE_OPTIMIZATION_PROFILE = NO;
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
-				CODE_SIGN_ENTITLEMENTS = xabber/xabber.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(XABBER_APP_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -8285,6 +8285,7 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				XABBER_APP_BUNDLE_IDENTIFIER = xabber.ios;
+				XABBER_APP_ENTITLEMENTS = xabber/xabber.entitlements;
 			};
 			name = Debug;
 		};
@@ -8298,7 +8299,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
 				CLANG_USE_OPTIMIZATION_PROFILE = NO;
 				CLANG_WARN_DOCUMENTATION_COMMENTS = NO;
-				CODE_SIGN_ENTITLEMENTS = xabber/xabber.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(XABBER_APP_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -8346,6 +8347,7 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				XABBER_APP_BUNDLE_IDENTIFIER = xabber.ios;
+				XABBER_APP_ENTITLEMENTS = xabber/xabber.entitlements;
 			};
 			name = Release;
 		};
@@ -8389,7 +8391,8 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER = "xabber.ios.xabber-push-extension";
+				XABBER_APP_BUNDLE_IDENTIFIER = xabber.ios;
+				XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER = "$(XABBER_APP_BUNDLE_IDENTIFIER).xabber-push-extension";
 			};
 			name = Debug;
 		};
@@ -8430,7 +8433,8 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
-				XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER = "xabber.ios.xabber-push-extension";
+				XABBER_APP_BUNDLE_IDENTIFIER = xabber.ios;
+				XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER = "$(XABBER_APP_BUNDLE_IDENTIFIER).xabber-push-extension";
 			};
 			name = Release;
 		};

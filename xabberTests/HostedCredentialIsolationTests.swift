@@ -3,6 +3,20 @@ import SwiftKeychainWrapper
 @testable import xabber
 
 final class HostedCredentialIsolationTests: XCTestCase {
+    func testAppAndPushExtensionConfigureStorageGroupsForTheSelectedHost() throws {
+        let host = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let push = try XCTUnwrap(Bundle(url: plugins.appendingPathComponent("xabber-push-extension.appex")))
+        XCTAssertEqual(push.bundleIdentifier, host + StorageIdentity.extensionSuffix)
+        let group = CredentialsManager.uniqueKeychainAccessGroup()
+        let prefix = try XCTUnwrap(group.split(separator: ".").first)
+        XCTAssertEqual(group, "\(prefix).\(host)")
+        for bundle in [Bundle.main, push] {
+            XCTAssertEqual(bundle.object(forInfoDictionaryKey: CredentialsManager.keychainAccessGroupInfoKey) as? String, group)
+            XCTAssertEqual(bundle.object(forInfoDictionaryKey: "XabberApplicationGroup") as? String, "group." + host)
+        }
+    }
+
     func testDedicatedHostColdLaunchNeverSelectsApplicationCredentials() throws {
         try XCTSkipUnless(Bundle.main.bundleIdentifier == "xabber.ios.codex-hosted-tests")
         let coldLaunch = CredentialsManager.resolvedCredentialsStore(

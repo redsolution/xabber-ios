@@ -30,7 +30,6 @@ class TestGuardTests(unittest.TestCase):
         config = patch.object(guard, "STORE", self.root / "source/credential_store.plist")
         put(config.start(), **self.store)
         self.addCleanup(config.stop)
-        self.info = dict(XabberPrimaryBundleIdentifier="xabber.ios", XabberKeychainAccessGroup="TEAM.xabber.ios")
         self.identifier = guard.DEFAULT_HOST
         self.unit = dict(BlueprintName="xabberTests", IsAppHostedTestBundle=True,
                          TestHostPath="__TESTROOT__/Debug-iphoneos/xabber.app",
@@ -53,7 +52,9 @@ class TestGuardTests(unittest.TestCase):
 
     def product(self, identifier):
         for path, suffix in [(self.app, ""), (self.ext, guard.PUSH_SUFFIX)]:
-            put(path / "Info.plist", CFBundleIdentifier=identifier + suffix, **self.info)
+            put(path / "Info.plist", CFBundleIdentifier=identifier + suffix,
+                XabberPrimaryBundleIdentifier=guard.PRIMARY, XabberKeychainAccessGroup="TEAM." + identifier,
+                XabberApplicationGroup="group." + identifier)
             put(path / "credential_store.plist", **self.store)
 
     def validate(self):
@@ -76,12 +77,96 @@ class TestGuardTests(unittest.TestCase):
 
     def test_wrong_extension_or_service_or_group(self):
         for key in ["CFBundleIdentifier", "uniqueServiceName", "uniqueAccessGroup", "XabberKeychainAccessGroup",
-                    "XabberPrimaryBundleIdentifier"]:
+                    "XabberApplicationGroup", "XabberPrimaryBundleIdentifier"]:
             self.product(self.identifier)
             path = self.ext / ("credential_store.plist" if key in self.store else "Info.plist")
             put(path, **{**plistlib.loads(path.read_bytes()), key: "unexpected"})
             with self.subTest(key=key), self.assertRaises(guard.GuardError):
                 self.validate()
+
+    def test_simulator_config_checks_both_groups_without_device_signing(self):
+        for host in (guard.PRIMARY, self.identifier, "org.example.custom-qa"):
+            self.product(host)
+            guard.check_app(self.app, host, simulator=True)
+            other = guard.PRIMARY if host != guard.PRIMARY else self.identifier
+            for package in (self.app, self.ext):
+                for key, prefix in [("XabberKeychainAccessGroup", "TEAM."), ("XabberApplicationGroup", "group.")]:
+                    with self.subTest(host=host, package=package.name, key=key):
+                        self.product(host)
+                        info = package / "Info.plist"
+                        put(info, **{**plistlib.loads(info.read_bytes()), key: prefix + other})
+                        with self.assertRaises(guard.GuardError):
+                            guard.check_app(self.app, host, simulator=True)
+
+    def test_simulator_uses_embedded_entitlements_on_every_architecture(self):
+        executable = self.app / "xabber"
+        executable.touch()
+        put(self.app / "Info.plist", CFBundleExecutable=executable.name)
+        group = "TEAM." + self.identifier
+
+        def dump(width, keychain):
+            payload = plistlib.dumps({"application-identifier": group,
+                                      "keychain-access-groups": keychain,
+                                      "com.apple.security.application-groups": ["group." + self.identifier]})
+            lines = []
+            for offset in range(0, len(payload), 16):
+                row = payload[offset:offset + 16]
+                words = [row[i:i + width][::-1].hex() for i in range(0, len(row), width)]
+                lines.append(f"{offset:016x}\t" + " ".join(words))
+            return "\n".join(lines)
+
+        arm, intel = dump(4, [group]), dump(1, [group])
+        with patch("subprocess.check_output", side_effect=["arm64 x86_64", arm, intel]):
+            guard.verify_entitlements(self.app, self.identifier, group, simulator=True)
+        for stale in ("", dump(1, [group, "TEAM." + guard.PRIMARY])):
+            with patch("subprocess.check_output", side_effect=["arm64 x86_64", arm, stale]):
+                with self.assertRaises(guard.GuardError):
+                    guard.verify_entitlements(self.app, self.identifier, group, simulator=True)
+
+    def test_device_groups_are_shared_by_the_app_and_push_only_within_their_host(self):
+        for host in [guard.PRIMARY, self.identifier, "org.example.custom-qa"]:
+            for package, suffix in [(self.app, ""), (self.ext, guard.PUSH_SUFFIX)]:
+                identifier = host + suffix
+                group = "TEAM." + host
+                signed = {"application-identifier": "TEAM." + identifier,
+                          "keychain-access-groups": [group],
+                          "com.apple.security.application-groups": ["group." + host]}
+                with self.subTest(host=host, package=package.name), \
+                        patch("subprocess.check_output", return_value=plistlib.dumps(signed)):
+                    guard.verify_entitlements(package, identifier, group)
+
+    def test_signed_test_host_and_push_cannot_keep_production_or_unexpected_groups(self):
+        for package, suffix in [(self.app, ""), (self.ext, guard.PUSH_SUFFIX)]:
+            identifier = self.identifier + suffix
+            group = "TEAM." + self.identifier
+            signed = {"application-identifier": "TEAM." + identifier,
+                      "keychain-access-groups": [group],
+                      "com.apple.security.application-groups": ["group." + self.identifier]}
+            for key, prefix in [("keychain-access-groups", "TEAM."), ("com.apple.security.application-groups", "group.")]:
+                production = prefix + guard.PRIMARY
+                for values in ([], [production], [*signed[key], production], [*signed[key], prefix + "other"]):
+                    with self.subTest(package=package.name, key=key, values=values), \
+                            patch("subprocess.check_output", return_value=plistlib.dumps({**signed, key: values})):
+                        with self.assertRaises(guard.GuardError):
+                            guard.verify_entitlements(package, identifier, group)
+            # A stale Info.plist and matching stale signature must also fail together.
+            with patch("subprocess.check_output", return_value=plistlib.dumps({
+                **signed, "keychain-access-groups": ["TEAM." + guard.PRIMARY],
+                "com.apple.security.application-groups": ["group." + guard.PRIMARY]
+            })):
+                with self.assertRaises(guard.GuardError):
+                    guard.verify_entitlements(package, identifier, "TEAM." + guard.PRIMARY)
+
+    def test_ui_runner_has_no_shared_storage_entitlement(self):
+        app_id = "TEAM." + guard.RUNNER
+        signed = {"application-identifier": app_id, "keychain-access-groups": [app_id]}
+        with patch("subprocess.check_output", return_value=plistlib.dumps(signed)):
+            guard.verify_entitlements(self.runner, guard.RUNNER, None)
+        for key, extra in [("keychain-access-groups", "TEAM.xabber.ios"),
+                           ("com.apple.security.application-groups", "group.xabber.ios")]:
+            with patch("subprocess.check_output", return_value=plistlib.dumps({**signed, key: [extra]})):
+                with self.assertRaises(guard.GuardError):
+                    guard.verify_entitlements(self.runner, guard.RUNNER, None)
 
     def test_old_app_path_even_when_it_exists(self):
         (self.folder / "old.app").symlink_to(self.app)
@@ -114,11 +199,27 @@ class TestGuardTests(unittest.TestCase):
 
     def test_conflicting_build_settings(self):
         flags = {"TEST_RUNNER_" + k: "1" for k in guard.FLAGS}
-        for extra in [["XABBER_APP_BUNDLE_IDENTIFIER=xabber.ios"], ["SYMROOT=old"], ["-xctestrun", "stale"]]:
+        for extra in [["XABBER_APP_BUNDLE_IDENTIFIER=xabber.ios"], ["SYMROOT=old"], ["-xctestrun", "stale"],
+                      ["CODE_SIGN_ENTITLEMENTS=wrong.entitlements"], ["XABBER_APP_ENTITLEMENTS=wrong.entitlements"]]:
             with self.assertRaises(guard.GuardError):
                 guard.settings(flags, extra)
         with self.assertRaises(guard.GuardError):
             guard.settings({**flags, "XABBER_HOSTED_TEST_BUNDLE_IDENTIFIER": guard.PRIMARY}, [])
+
+    def test_signing_and_configuration_cannot_be_replaced_by_arguments_or_environment(self):
+        for extra in [["-xcconfig", "stale.xcconfig"], ["XCODE_XCCONFIG_FILE=stale.xcconfig"],
+                      ["INFOPLIST_FILE=stale.plist"], ["CODE_SIGN_IDENTITY=other"],
+                      ["CODE_SIGNING_ALLOWED=NO"], ["OTHER_CODE_SIGN_FLAGS=--entitlements wrong"],
+                      ["DEVELOPMENT_TEAM=other"], ["PROVISIONING_PROFILE_SPECIFIER=other"],
+                      ["CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]=wrong"], ["CODE_SIGN_ENTITLEMENTS =wrong"],
+                      ["XABBER_APP_ENTITLEMENTS+=wrong"], ["@overrides"]]:
+            with self.subTest(extra=extra), self.assertRaises(guard.GuardError):
+                guard.settings({}, extra)
+        with self.assertRaises(guard.GuardError):
+            guard.settings({"XCODE_XCCONFIG_FILE": "untrusted.xcconfig"}, [])
+        # The localization job explicitly asks for ad hoc simulator signing.
+        self.assertEqual(guard.settings({}, ["CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-"], simulator=True),
+                         (guard.PRIMARY, False))
 
     def test_ordinary_install_cannot_include_unit_tests(self):
         self.product(guard.PRIMARY)
@@ -200,8 +301,38 @@ class TestGuardTests(unittest.TestCase):
             self.assertIn("XABBER_APP_BUNDLE_IDENTIFIER=" + self.identifier, run.call_args.args[0])
             self.assertIn("XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER=" + self.identifier + guard.PUSH_SUFFIX,
                           run.call_args.args[0])
+            self.assertIn("XABBER_APP_ENTITLEMENTS=xabber/HostedTests.entitlements", run.call_args.args[0])
             with self.assertRaises(guard.GuardError):
                 guard.run_tests("test-without-building", common, [], self.root, {})
+            run.assert_called_once()
+
+    def test_custom_build_uses_test_entitlements_and_checks_the_actual_product(self):
+        common = ["-derivedDataPath", str(self.root), "-scheme", "Debug",
+                  "-destination", "platform=iOS Simulator,id=fixture"]
+        args = ["-configuration", "Release", "XABBER_APP_BUNDLE_IDENTIFIER=" + self.identifier]
+        with patch.dict(guard.os.environ, {}, clear=True), patch("subprocess.run") as run, \
+                patch.object(guard, "check_app") as check:
+            guard.run_tests("build", common, args, self.root, {})
+            run.assert_called_once()
+            command = run.call_args.args[0]
+            self.assertIn("build", command)
+            self.assertIn("XABBER_APP_ENTITLEMENTS=xabber/HostedTests.entitlements", command)
+            self.assertIn("XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER=" + self.identifier + guard.PUSH_SUFFIX, command)
+            check.assert_called_once_with(self.root / "Build/Products/Release-iphonesimulator/xabber.app",
+                                          self.identifier, True, standalone=True)
+
+    def test_primary_build_remains_transparent_to_signing_and_configuration(self):
+        common = ["-derivedDataPath", str(self.root), "-scheme", "Debug"]
+        args = ["-xcconfig", "production.xcconfig", "CODE_SIGNING_ALLOWED=NO",
+                "PROVISIONING_PROFILE_SPECIFIER=production"]
+        with patch.dict(guard.os.environ, {}, clear=True), patch("subprocess.run") as run:
+            guard.run_tests("build", common, args, self.root, {})
+            run.assert_called_once_with(["xcodebuild", *common, "build", *args], check=True)
+            for selection in ["XABBER_APP_BUNDLE_IDENTIFIER=" + self.identifier,
+                              "PRODUCT_BUNDLE_IDENTIFIER=" + self.identifier,
+                              "XABBER_APP_ENTITLEMENTS=custom.entitlements"]:
+                with self.assertRaises(guard.GuardError):
+                    guard.run_tests("build", common, [*args, selection], self.root, {})
             run.assert_called_once()
 
     def test_device_test_launch_policy_is_checked_before_install(self):

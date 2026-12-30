@@ -114,11 +114,7 @@ case "$action" in
       build_args+=(-destination "$destination")
     fi
 
-    if [[ "$action" != "build" ]]; then
-      exec /usr/bin/python3 -B "$script_dir/xcode_test_guard.py" "$action" "${build_args[@]}" -- "$@"
-    fi
-
-    xcodebuild "${build_args[@]}" "$action" "$@"
+    exec /usr/bin/python3 -B "$script_dir/xcode_test_guard.py" "$action" "${build_args[@]}" -- "$@"
     ;;
   *)
     echo "error: unsupported action '$action'" >&2

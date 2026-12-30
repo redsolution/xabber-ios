@@ -5,7 +5,9 @@
 	<key>XabberPrimaryBundleIdentifier</key>
 	<string>xabber.ios</string>
 	<key>XabberKeychainAccessGroup</key>
-	<string>$(AppIdentifierPrefix)xabber.ios</string>
+	<string>$(AppIdentifierPrefix)$(XABBER_APP_BUNDLE_IDENTIFIER)</string>
+	<key>XabberApplicationGroup</key>
+	<string>group.$(XABBER_APP_BUNDLE_IDENTIFIER)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

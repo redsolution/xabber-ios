@@ -16,6 +16,8 @@ PUSH_SUFFIX = ".xabber-push-extension"
 FLAGS = ("XABBER_DISABLE_ACCOUNT_AUTOCONNECT", "XABBER_ISOLATED_STORAGE")
 RUNNER = PRIMARY + ".xabberUITests.xctrunner"
 STORE = Path(__file__).resolve().parents[1] / "xabber/credential_store.plist"
+PRODUCT_OVERRIDES = ("XABBER_APP_BUNDLE_IDENTIFIER", "XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER",
+                     "PRODUCT_BUNDLE_IDENTIFIER", "XABBER_APP_ENTITLEMENTS")
 
 
 class GuardError(Exception):
@@ -27,7 +29,9 @@ def require(condition, reason):
         raise GuardError(reason)
 
 
-def settings(env, args):
+def settings(env, args, simulator=False):
+    require(not env.get("XCODE_XCCONFIG_FILE"), "external Xcode configuration")
+    require(not any(env.get(key) for key in PRODUCT_OVERRIDES), "pass product overrides explicitly")
     flags = [env.get("TEST_RUNNER_" + key) for key in FLAGS]
     isolated = any(value is not None for value in flags)
     require(not isolated or flags == ["1", "1"], "both test isolation flags must be 1")
@@ -35,13 +39,19 @@ def settings(env, args):
     require(isolated or "XABBER_HOSTED_TEST_BUNDLE_IDENTIFIER" not in env, "host requires both isolation flags")
     options = {}
     for arg in args:
-        key, _, value = arg.partition("=")
-        require(key not in {"SYMROOT", "CONFIGURATION_BUILD_DIR", "BUILT_PRODUCTS_DIR", "PRODUCT_BUNDLE_IDENTIFIER",
-                            "-xctestrun", "-scheme", "-workspace", "-derivedDataPath", "DSTROOT",
+        raw, _, value = arg.partition("=")
+        key = raw.partition("[")[0].strip().rstrip("+?").strip()
+        if key.startswith(("CODE_SIGN", "PROVISIONING_PROFILE", "INFOPLIST_", "OTHER_CODE_SIGN_FLAGS")):
+            require(simulator and arg in {"CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-"},
+                    "unexpected signing or Info.plist override")
+        require(not arg.startswith("@") and key not in {
+                            "SYMROOT", "CONFIGURATION_BUILD_DIR", "BUILT_PRODUCTS_DIR", "PRODUCT_BUNDLE_IDENTIFIER",
+                            "XABBER_APP_ENTITLEMENTS", "DEVELOPMENT_TEAM", "XCODE_XCCONFIG_FILE", "AppIdentifierPrefix",
+                            "-xcconfig", "-project", "-target", "-xctestrun", "-scheme", "-workspace", "-derivedDataPath", "DSTROOT",
                             "test", "test-without-building", "build-for-testing", "install", "clean"},
                 "conflicting build action, plan or product override")
         if key in {"XABBER_APP_BUNDLE_IDENTIFIER", "XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER"}:
-            require(key not in options, "duplicate bundle setting")
+            require(raw == key and key not in options, "invalid or duplicate bundle setting")
             options[key] = value
     expected = host if isolated else options.get("XABBER_APP_BUNDLE_IDENTIFIER", PRIMARY)
     require(re.fullmatch(r"[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+", expected) and not expected.endswith(PUSH_SUFFIX)
@@ -60,20 +70,43 @@ def read_plist(path):
 def check_signature(path, identifier, simulator, group=None):
     cmd = ["codesign", "--verify", "--strict", "--deep", str(path)]
     require(subprocess.run(cmd, capture_output=True).returncode == 0, "invalid signature: " + path.name)
-    if simulator:
-        return  # Ad hoc simulator signatures don't contain a device App ID.
-    verify_entitlements(path, identifier, group)
+    verify_entitlements(path, identifier, group, simulator)
 
 
-def verify_entitlements(path, identifier, group):
-    raw = subprocess.check_output(["codesign", "-d", "--entitlements", ":-", str(path)], stderr=subprocess.PIPE)
-    entitlements = plistlib.loads(raw)
+def verify_entitlements(path, identifier, group, simulator=False):
+    if not simulator:
+        raw = subprocess.check_output(["codesign", "-d", "--entitlements", ":-", str(path)], stderr=subprocess.PIPE)
+        check_groups(path, identifier, group, plistlib.loads(raw))
+        return
+    # Simulator signatures are ad hoc. Xcode embeds the simulated rights in
+    # the executable (the UI runner carries them in its test plugin).
+    bundle = path / "PlugIns/xabberUITests.xctest" if identifier == RUNNER else path
+    binary = bundle / read_plist(bundle / "Info.plist")["CFBundleExecutable"]
+    require(binary.parent == bundle and binary.is_file() and not binary.is_symlink(), "invalid simulator binary")
+    archs = subprocess.check_output(["/usr/bin/lipo", "-archs", str(binary)], text=True).split()
+    require(archs and set(archs) <= {"arm64", "x86_64"}, "unsupported simulator architecture")
+    for arch in archs:
+        dump = subprocess.check_output(["/usr/bin/otool", "-arch", arch, "-X", "-s", "__TEXT",
+                                        "__entitlements", str(binary)], text=True)
+        # otool prints an address followed by little-endian words or bytes.
+        raw = b"".join(bytes.fromhex(word)[::-1] for line in dump.splitlines() for word in line.split()[1:])
+        require(raw, "missing simulator entitlements: " + path.name)
+        check_groups(path, identifier, group, plistlib.loads(raw.rstrip(b"\0")))
+
+
+def check_groups(path, identifier, group, entitlements):
     app_id = entitlements.get("application-identifier", "")
     prefix, _, bundle_id = app_id.partition(".")
     require(prefix and bundle_id == identifier, "signed application identifier mismatch: " + path.name)
-    if group:
-        require(group == prefix + "." + PRIMARY and group in entitlements.get("keychain-access-groups", []),
-                "signed Keychain group mismatch: " + path.name)
+    keychain = entitlements.get("keychain-access-groups", [])
+    containers = entitlements.get("com.apple.security.application-groups", [])
+    if identifier == RUNNER:
+        require(keychain in ([], [app_id]) and containers == [], "UI runner has shared storage rights")
+        return
+    host = identifier.removesuffix(PUSH_SUFFIX)
+    require(group == prefix + "." + host and keychain == [group],
+            "signed Keychain group mismatch: " + path.name)
+    require(containers == ["group." + host], "signed App Group mismatch: " + path.name)
 
 
 def check_app(app, expected, simulator, standalone=False):
@@ -91,7 +124,8 @@ def check_app(app, expected, simulator, standalone=False):
         for key in ("uniqueServiceName", "uniqueAccessGroup"):
             require(store.get(key) and store[key] == base[key], "unexpected credential configuration")
         group = info.get("XabberKeychainAccessGroup", "")
-        require(re.fullmatch(r"[A-Za-z0-9]+\.xabber\.ios", group), "invalid Keychain group")
+        require(re.fullmatch(r"[A-Za-z0-9]+\." + re.escape(expected), group), "invalid Keychain group")
+        require(info.get("XabberApplicationGroup") == "group." + expected, "invalid App Group")
         groups.add(group)
         check_signature(path, identifier, simulator, group)
     require(len(groups) == 1, "app and extension Keychain groups differ")
@@ -263,14 +297,46 @@ def check_launch_policy(names, expected, isolated, simulator):
                 "device and dedicated host unit tests require both isolation flags")
 
 
+def host_build_args(args, expected):
+    if expected == PRIMARY:
+        return args
+    # The primary app uses a local, untracked entitlements file. Never
+    # inherit its permissions when building a dedicated test host.
+    args = [arg for arg in args if not arg.startswith(("XABBER_APP_BUNDLE_IDENTIFIER=",
+                                                       "XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER="))]
+    return [*args, "XABBER_APP_BUNDLE_IDENTIFIER=" + expected,
+            "XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER=" + expected + PUSH_SUFFIX,
+            "XABBER_APP_ENTITLEMENTS=xabber/HostedTests.entitlements"]
+
+
 def run_tests(action, common, args, work, status):
-    expected, isolated = settings(os.environ, args)
+    if action == "build":
+        # Ordinary app and extension builds retain their own provisioning and
+        # configuration. Any test flag or bundle override selects the guard.
+        switches = (*PRODUCT_OVERRIDES, "XABBER_HOSTED_TEST_BUNDLE_IDENTIFIER", *("TEST_RUNNER_" + k for k in FLAGS))
+        if not any(k in os.environ for k in switches) and not any(a.lstrip().startswith(PRODUCT_OVERRIDES) for a in args):
+            subprocess.run(["xcodebuild", *common, action, *args], check=True)
+            return
     destination = option(common + args, "-destination", "")
+    simulator = "platform=iOS Simulator" in destination
+    expected, isolated = settings(os.environ, args, simulator)
+    if action == "build" and expected == PRIMARY:
+        subprocess.run(["xcodebuild", *common, action, *args], check=True)
+        return
     require("platform=iOS" in destination, "set XABBER_DESTINATION to an explicit iOS destination")
     if "-destination" in args:
         common = [*common, "-destination", destination]
         args = without(args, "-destination")
-    simulator = "platform=iOS Simulator" in destination
+    if action == "build":
+        configuration = option(common + args, "-configuration", "Debug")
+        require(configuration in {"Debug", "Release"}, "unexpected host configuration")
+        if "-configuration" not in common + args:
+            common = [*common, "-configuration", configuration]
+        subprocess.run(["xcodebuild", *common, action, *host_build_args(args, expected)], check=True)
+        products = Path(option(common, "-derivedDataPath")) / "Build/Products"
+        suffix = "-iphonesimulator" if simulator else "-iphoneos"
+        check_app(products / (configuration + suffix) / "xabber.app", expected, simulator, standalone=True)
+        return
     scheme = option(common, "-scheme")
     require(Path(scheme).name == scheme and scheme not in (".", ".."), "invalid scheme")
     default_root = Path(option(common, "-derivedDataPath")) / "Build/TestProducts"
@@ -296,10 +362,7 @@ def run_locked(action, common, args, work, status, expected, isolated, root, sim
     pointer = root / (scheme + "-" + platform + ".ready")
     if action != "test-without-building":
         pointer.unlink(missing_ok=True)
-        build = without(args, "-resultBundlePath", "-resultStreamPath")
-        if isolated:
-            build += ["XABBER_APP_BUNDLE_IDENTIFIER=" + expected,
-                      "XABBER_PUSH_EXTENSION_BUNDLE_IDENTIFIER=" + expected + PUSH_SUFFIX]
+        build = host_build_args(without(args, "-resultBundlePath", "-resultStreamPath"), expected)
         for attempt in range(2):
             subprocess.run(["xcodebuild", *common, "build-for-testing", *build, "SYMROOT=" + str(root)], check=True)
             plans = [p for p in root.glob("*.xctestrun")
