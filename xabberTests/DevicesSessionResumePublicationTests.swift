@@ -158,6 +158,9 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
                 reply = try response(f, id: id, payload: "<pubsub xmlns='http://jabber.org/protocol/pubsub'><items node='\(node)'>\(child)</items></pubsub>")
             } else { reply = try response(f, id: id) }
             _ = f.account.xmppStream(f.wire, didReceive: reply)
+            // The account delegate enqueues OMEMO replies. Let this reply issue
+            // the next request before the fake server inspects the wire again.
+            f.manager.inboundQueue.sync {}
         }
     }
     private func resume(_ f: Fixture) {
@@ -185,6 +188,12 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
             }
         }
         f.account.cloudStorage.availabilityRelay.accept(.unsupported)
+        // Otherwise schedule discovery independently requests the same root disco query on resume.
+        f.account.messageSchedule.isAvailable = true
+        defer {
+            f.account.messageSchedule.clearSession()
+            XMPPMessageScheduleManager.saveAvailability(owner: f.owner, isAvailable: false)
+        }
 
         try setPolicy("never")
         resume(f)
@@ -208,9 +217,17 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         _ = f.account.xmppStream(f.wire, didReceive: stale)
         XCTAssertEqual(f.account.disco.privacyProxyDiscovery, .unknown)
 
-        let result = try XMPPIQ(xmlString: "<iq type='result' from='example.test' id='\(retry)'><query xmlns='http://jabber.org/protocol/disco#info'/></iq>")
+        let result = try XMPPIQ(xmlString: """
+        <iq type='result' from='example.test' id='\(retry)'>
+          <query xmlns='http://jabber.org/protocol/disco#info'>
+            <feature var='\(XMPPMessageScheduleManager.namespace)'/>
+          </query>
+        </iq>
+        """)
         XCTAssertTrue(f.account.xmppStream(f.wire, didReceive: result))
+        waitForAccountQueue(f.account)
         XCTAssertEqual(f.account.disco.privacyProxyDiscovery, .notAdvertised)
+        XCTAssertTrue(f.account.messageSchedule.isAvailable)
         resume(f)
         XCTAssertEqual(rootQueries().count, 2)
     }
@@ -304,19 +321,23 @@ final class DevicesSessionResumePublicationTests: XCTestCase {
         group.entity = .groupchat
         let ownResource = makeResource(jid: f.owner, owner: f.owner, resource: f.account.resource, status: .online)
         let otherOwner = makeResource(jid: contact, owner: "other@example.test", resource: "desktop", status: .away)
-        try keeper.write { keeper.add([group, ownResource, otherOwner]) }
+        let otherGroup = makeResource(jid: group.jid, owner: otherOwner.owner, resource: group.resource, status: .online)
+        otherGroup.entity = .groupchat
+        try keeper.write { keeper.add([group, ownResource, otherOwner, otherGroup]) }
         let sm = AuthenticationSM(storage: f.account.smStorage, dispatchQueue: f.account.queue)
         sm.resumeAccepted = false
         f.account.sm = sm
 
         drainStartupRealmWork()
         XCTAssertEqual(contactResources(owner: f.owner), ["current": .away, "desktop": .chat])
+        XCTAssertFalse(group.isInvalidated)
 
         f.account.xmppStreamDidAuthenticate(f.wire)
 
         XCTAssertTrue(contactResources(owner: f.owner).isEmpty, "A fresh session must clear the old contacts before new presence arrives")
         XCTAssertNil(primaryContactStatus(owner: f.owner))
-        XCTAssertFalse(group.isInvalidated)
+        XCTAssertTrue(group.isInvalidated, "A fresh session must clear its stale group presence")
+        XCTAssertFalse(otherGroup.isInvalidated, "Another account's presence in the same group must survive")
         XCTAssertFalse(ownResource.isInvalidated)
         XCTAssertEqual(contactResources(owner: otherOwner.owner), ["desktop": .away])
 
