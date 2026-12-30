@@ -25,6 +25,16 @@ enum ChatMessageBubbleGeometry {
 }
 
 enum ChatMessageLayoutCalculator {
+    private static let messageContainerMargin = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+    private static let messageContainerPadding = UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
+
+    static func mediaMaxWidth(itemWidth: CGFloat, reservesAvatarSpace: Bool) -> CGFloat {
+        let inset = reservesAvatarSpace
+            ? ChatMessageBubbleGeometry.avatarInset + ChatMessageBubbleGeometry.avatarSize.width + 28
+            : 64
+        return max(1, min(420, itemWidth - messageContainerMargin.horizontal - messageContainerPadding.horizontal - inset))
+    }
+
     static func measure(
         _ message: ChatViewController.Datasource,
         _ context: ChatMessageLayoutContext
@@ -50,18 +60,15 @@ enum ChatMessageLayoutCalculator {
 
     private struct Worker {
         private let context: ChatMessageLayoutContext
-        private let messageContainerMargin = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
-        private let messageContainerPadding = UIEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
         private let messageLabelInsets = UIEdgeInsets(top: 0, left: 6, bottom: 2, right: 6)
         private let timeMarkerInsets = UIEdgeInsets(top: 0, left: 0, bottom: 4, right: 0)
-        private let messagePadding: CGFloat
+        private let availableWidth: CGFloat
         private let inlineContainerSizePadding = UIEdgeInsets(top: 2, left: 2, bottom: 0, right: 2)
 
         init(context: ChatMessageLayoutContext, reservesAvatarSpace: Bool) {
-            // Reserve the avatar column and keep space at the opposite edge.
-            messagePadding = reservesAvatarSpace
-                ? ChatMessageBubbleGeometry.avatarInset + ChatMessageBubbleGeometry.avatarSize.width + 28
-                : 64
+            availableWidth = ChatMessageLayoutCalculator.mediaMaxWidth(
+                itemWidth: context.normalizedWidth, reservesAvatarSpace: reservesAvatarSpace
+            )
             self.context = context
         }
 
@@ -100,8 +107,8 @@ enum ChatMessageLayoutCalculator {
                 maxWidth: maxFilesWidth,
                 addsTrailingPadding: true
             )
-            let videosSize = inlineVideosSize(message.videos, maxWidth: maxWidth)
-            let imagesSize = message.images.isEmpty ? .zero : CGSize(width: maxWidth, height: maxWidth)
+            let media = mediaLayout(images: message.images, videos: message.videos, width: maxWidth - 4)
+            let mediaSize = media.size.margin(width: 4, height: 4)
             let locationsSize = ChatLocationAttachmentLayoutPolicy.inlineSize(
                 for: message.locations,
                 max: CGSize(width: maxWidth, height: maxWidth)
@@ -128,8 +135,7 @@ enum ChatMessageLayoutCalculator {
 
             let totalSizes = [
                 authorSize,
-                imagesSize,
-                videosSize,
+                mediaSize,
                 locationsSize,
                 contactsSize,
                 filesSize,
@@ -230,8 +236,13 @@ enum ChatMessageLayoutCalculator {
             layout.forwardsContainerViewSize = forwardsContainer
             layout.forwardsInlineViewSize = forwards
             layout.audioInlineViewSize = audioSize
-            layout.imagesInlineViewSize = imagesSize
-            layout.videosInlineViewSize = videosSize
+            layout.mediaGrid = media
+            // The existing vertical stack must reserve the shared block exactly once.
+            if message.images.isEmpty {
+                layout.videosInlineViewSize = mediaSize
+            } else {
+                layout.imagesInlineViewSize = mediaSize
+            }
             layout.locationsInlineViewSize = locationsSize
             layout.contactsInlineViewSize = contactsSize
             layout.filesInlineViewSize = filesSize
@@ -412,14 +423,8 @@ enum ChatMessageLayoutCalculator {
                     for: attachment.textMessage,
                     maxWidth: maxWidth
                 ).margin(width: 4, height: 0)
-                let images = attachment.images.isEmpty
-                    ? .zero
-                    : CGSize(width: maxWidth, height: maxWidth)
-                        .margin(width: 0, height: CommonMessageSizeCalculator.attachmentPadding.vertical)
-                let videos = inlineVideosSize(
-                    attachment.videos,
-                    maxWidth: maxWidth
-                ).margin(width: 0, height: CommonMessageSizeCalculator.attachmentPadding.vertical)
+                let media = mediaLayout(images: attachment.images, videos: attachment.videos, width: maxWidth)
+                let mediaSize = media.size.margin(width: 0, height: CommonMessageSizeCalculator.attachmentPadding.vertical)
                 let locations = ChatLocationAttachmentLayoutPolicy.inlineSize(
                     for: attachment.locations,
                     max: CGSize(width: maxWidth, height: maxWidth)
@@ -441,7 +446,7 @@ enum ChatMessageLayoutCalculator {
                     maxWidth: min(320, maxWidth)
                 ).margin(width: 0, height: CommonMessageSizeCalculator.attachmentPadding.vertical)
                 let paddedText = text == .zero ? .zero : text
-                let components = [author, paddedText, images, videos, locations, contacts, files, audios]
+                let components = [author, paddedText, mediaSize, locations, contacts, files, audios]
                 var container = CGSize(
                     width: components.map(\.width).max() ?? maxWidth,
                     height: components.map(\.height).reduce(0, +)
@@ -460,10 +465,12 @@ enum ChatMessageLayoutCalculator {
                 } else if audios.height == 0 && contacts.height == 0 && files.height == 0 {
                     container.height += timeMarker.height
                 }
+                container.width = max(container.width, timeMarker.width + timeMarkerInsets.right)
                 return MessageAttachmentSizes(
                     textLabelSize: text,
-                    imagesContainerSize: images,
-                    videosContainerSize: videos,
+                    mediaGrid: media,
+                    imagesContainerSize: attachment.images.isEmpty ? .zero : mediaSize,
+                    videosContainerSize: attachment.images.isEmpty ? mediaSize : .zero,
                     locationsContainerSize: locations,
                     contactsContainerSize: contacts,
                     filesContainerSize: files,
@@ -501,24 +508,12 @@ enum ChatMessageLayoutCalculator {
             )
         }
 
-        private func inlineVideosSize(_ videos: [VideoAttachment], maxWidth: CGFloat) -> CGSize {
-            guard videos.isNotEmpty else { return .zero }
-            let defaultSide = max(8, min(128, maxWidth))
-            let sizes = videos.map { video -> CGSize in
-                guard video.size.width.isFinite,
-                      video.size.height.isFinite,
-                      video.size.width > 4,
-                      video.size.height > 4 else {
-                    return CGSize(square: defaultSide)
-                }
-                return CGSize(
-                    width: min(video.size.width, maxWidth),
-                    height: min(video.size.height, maxWidth)
-                )
-            }
-            return CGSize(
-                width: sizes.map(\.width).max() ?? defaultSide,
-                height: sizes.reduce(0) { $0 + $1.height + 4 }
+        private func mediaLayout(images: [ImageAttachment], videos: [VideoAttachment], width: CGFloat) -> ChatMediaGridLayout {
+            guard !images.isEmpty || !videos.isEmpty else { return .empty }
+            let items = ChatMediaGridItem.ordered(images: images, videos: videos)
+            return ChatMediaGridLayoutCalculator.layout(
+                sizes: items.prefix(ChatMediaGridLayoutCalculator.visibleLimit).map(\.size),
+                maxWidth: max(1, width)
             )
         }
 
@@ -548,13 +543,7 @@ enum ChatMessageLayoutCalculator {
         }
 
         private func messageContainerMaxWidth(inlineLevel: Int = 0) -> CGFloat {
-            var width = context.normalizedWidth - messageContainerMargin.horizontal -
-                messageContainerPadding.horizontal - messagePadding
-            width = min(width, 420)
-            if inlineLevel > 0 {
-                width -= CGFloat(8 * inlineLevel)
-            }
-            return max(1, width)
+            max(1, availableWidth - CGFloat(8 * inlineLevel))
         }
 
         /// Rows use equal-width columns; make the bubble wide enough for the

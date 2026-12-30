@@ -67,6 +67,7 @@ struct ChatMessageLayout: Equatable {
     var forwardsContainerViewSize: CGSize
     var forwardsInlineViewSize: [MessageAttachmentSizes]
     var audioInlineViewSize: CGSize
+    var mediaGrid: ChatMediaGridLayout = .empty
     var imagesInlineViewSize: CGSize
     var videosInlineViewSize: CGSize
     var locationsInlineViewSize: CGSize
@@ -179,6 +180,7 @@ struct ChatMessageLayout: Equatable {
         self.forwardsContainerViewSize = attributes.forwardsContainerViewSize
         self.forwardsInlineViewSize = attributes.forwardsInlineViewSize
         self.audioInlineViewSize = attributes.audioInlineViewSize
+        self.mediaGrid = attributes.mediaGrid
         self.imagesInlineViewSize = attributes.imagesInlineViewSize
         self.videosInlineViewSize = attributes.videosInlineViewSize
         self.locationsInlineViewSize = attributes.locationsInlineViewSize
@@ -215,6 +217,7 @@ struct ChatMessageLayout: Equatable {
         attributes.forwardsContainerViewSize = forwardsContainerViewSize
         attributes.forwardsInlineViewSize = forwardsInlineViewSize
         attributes.audioInlineViewSize = audioInlineViewSize
+        attributes.mediaGrid = mediaGrid
         attributes.imagesInlineViewSize = imagesInlineViewSize
         attributes.videosInlineViewSize = videosInlineViewSize
         attributes.locationsInlineViewSize = locationsInlineViewSize
@@ -527,11 +530,13 @@ private enum ChatMessageLayoutRevision {
         combine(message.timeMarkerText, into: &hasher)
         message.images.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }
         message.videos.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }
@@ -584,11 +589,13 @@ private enum ChatMessageLayoutRevision {
         combine(attachment.timeMarker, into: &hasher)
         attachment.images.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }
         attachment.videos.forEach {
             hasher.combine($0.primary)
+            hasher.combine($0.mediaIndex)
             hasher.combine(Double($0.size.width))
             hasher.combine(Double($0.size.height))
         }

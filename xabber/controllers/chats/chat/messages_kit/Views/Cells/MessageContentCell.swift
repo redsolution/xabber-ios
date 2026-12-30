@@ -536,7 +536,7 @@ extension ChatMessageBubbleGeometry {
         return CGRect(origin: origin, size: size)
     }
 
-    static func radius(tail: String, cornerRadius: String, isImageMessage: Bool) -> MessageStyleConfig.MessageRadius.Radius {
+    static func style(tail: String) -> MessageStyleConfig.MessageBubble {
         let styles = CommonConfigManager.shared.messageStyleConfig.messageBubbles
         let style: MessageStyleConfig.MessageBubble
         switch MessageStyleConfig.MessageBubbleContainer.CodingKeys(rawValue: tail) {
@@ -549,6 +549,11 @@ extension ChatMessageBubbleGeometry {
         case .wedge: style = styles.wedge
         case .noTail, nil: style = styles.noTail
         }
+        return style
+    }
+
+    static func radius(tail: String, cornerRadius: String, isImageMessage: Bool) -> MessageStyleConfig.MessageRadius.Radius {
+        let style = style(tail: tail)
         let radius = (isImageMessage ? style.image.bubble : style.message.bubble).getRadiusFor(index: cornerRadius)
         return radius
     }

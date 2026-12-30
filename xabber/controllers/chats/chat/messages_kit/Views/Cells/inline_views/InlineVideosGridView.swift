@@ -315,6 +315,8 @@ class InlineVideosGridView: InlineAttachmentView {
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            let side = min(64, bounds.width, bounds.height)
+            playButton.bounds.size = CGSize(square: side)
             playButton.center = CGPoint(x: bounds.midX, y: bounds.midY)
             sensitiveOverlay?.frame = bounds
             bringSubviewToFront(playButton)
@@ -381,100 +383,16 @@ class InlineVideosGridView: InlineAttachmentView {
         grid.removeAll()
     }
 
-    public func prepareGrid(_ attachments: [VideoAttachment]) -> [CGRect] {
-        var rects: [CGRect] = []
-        let halfPadding: CGFloat = 2
-        let containerSize: CGSize = frame.size
-        switch attachments
-            .count {
-        case 0: break
-        case 1:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: containerSize.width,
-                                height: containerSize.height))
-        case 2:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: containerSize.height))
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: containerSize.height))
-        case 3:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: containerSize.height))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,//halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-        case 4:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: 0,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-        default:
-            rects.append(CGRect(x: 0,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            rects.append(CGRect(x: 0,
-                                y: (containerSize.height / 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 2) - halfPadding))
-            
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: 0,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 3) - halfPadding))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: (containerSize.height / 3) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 3) - (halfPadding * 2)))
-            
-            rects.append(CGRect(x: (containerSize.width / 2) + halfPadding,
-                                y: ((containerSize.height / 3) * 2) + halfPadding,
-                                width: (containerSize.width / 2) - halfPadding,
-                                height: (containerSize.height / 3) - halfPadding))
-        }
-        return rects
-    }
-    
     func configure(
         _ attachments: [VideoAttachment],
         representedBy containerPrimary: String = "",
-        owner: String = ""
+        owner: String = "",
+        frames: [CGRect]? = nil
     ) {
         resetState()
         mediaOwner = owner
-        prepareGrid(attachments).enumerated().forEach {
+        let rects = frames ?? InlineMediaGridView.standaloneFrames(sizes: attachments.map(\.size), bounds: bounds)
+        rects.enumerated().forEach {
             index, rect in
             let view = InlineMessageVideoView(
                 frame: rect,
@@ -488,8 +406,7 @@ class InlineVideosGridView: InlineAttachmentView {
             )
             view.previewURL = attachments[index].previewUrl
             self.contentViews.append(view)
-            view.contentMode = .scaleAspectFill
-            view.layer.cornerRadius = 7
+            view.contentMode = frames == nil && attachments.count == 1 ? .scaleAspectFit : .scaleAspectFill
             view.layer.masksToBounds = true
             if attachments[index].previewUrl == nil {
                 view.backgroundColor = .black
@@ -504,7 +421,8 @@ class InlineVideosGridView: InlineAttachmentView {
     func updateContent(
         _ attachments: [VideoAttachment],
         representedBy containerPrimary: String = "",
-        owner: String = ""
+        owner: String = "",
+        frames: [CGRect]? = nil
     ) {
         if attachments.isEmpty {
             resetState()
@@ -512,13 +430,15 @@ class InlineVideosGridView: InlineAttachmentView {
         }
 
         mediaOwner = owner
-        guard self.views.map(\.primary) == attachments.map(\.primary),
+        guard self.views.first?.representedRequest.containerPrimary == containerPrimary,
+              self.views.map(\.primary) == attachments.map(\.primary),
               self.views.count == attachments.count else {
-            configure(attachments, representedBy: containerPrimary, owner: owner)
+            configure(attachments, representedBy: containerPrimary, owner: owner, frames: frames)
             return
         }
 
-        prepareGrid(attachments).enumerated().forEach { index, rect in
+        let rects = frames ?? InlineMediaGridView.standaloneFrames(sizes: attachments.map(\.size), bounds: bounds)
+        rects.enumerated().forEach { index, rect in
             let item = attachments[index]
             let view = self.views[index]
             let request = representedRequest(
@@ -534,6 +454,11 @@ class InlineVideosGridView: InlineAttachmentView {
             view.backgroundColor = item.previewUrl == nil ? .black : .clear
         }
         refreshThumbnailBindings()
+    }
+
+    // The two renderers share a coordinate system. Never intercept a photo tap.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        views.contains { $0.frame.contains(point) }
     }
 
     private var mediaOwner = ""

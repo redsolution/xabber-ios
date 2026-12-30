@@ -387,7 +387,7 @@ final class TextMessageCellLayoutTests: XCTestCase {
         layout.apply(to: attributes)
         let cell = makeCell()
 
-        cell.layoutVideosView(with: attributes)
+        cell.layoutMediaView(with: attributes)
         cell.layoutTimeMarker(with: attributes)
 
         XCTAssertTrue(attributes.timeMarkerWithBackplate, file: file, line: line)

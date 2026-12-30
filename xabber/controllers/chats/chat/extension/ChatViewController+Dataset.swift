@@ -4256,6 +4256,12 @@ enum ChatMessageUpdateClassification: Equatable {
 }
 
 struct ChatMessageLayoutSignature: Equatable {
+    struct Media: Equatable {
+        let primary: String
+        let size: CGSize
+        let index: Int
+    }
+
     enum CellKind: Equatable {
         case text
         case system
@@ -4283,8 +4289,8 @@ struct ChatMessageLayoutSignature: Equatable {
     let tailed: Bool
     let hasIndicator: Bool
     let messageWarningText: String?
-    let images: [String]
-    let videos: [String]
+    let images: [Media]
+    let videos: [Media]
     let locations: [String]
     let contacts: [String]
     let files: [String]
@@ -4300,8 +4306,8 @@ struct ChatMessageLayoutSignature: Equatable {
     struct ForwardSignature: Equatable {
         let primary: String
         let isOutgoing: Bool
-        let images: [String]
-        let videos: [String]
+        let images: [Media]
+        let videos: [Media]
         let locations: [String]
         let contacts: [String]
         let files: [String]
@@ -4311,8 +4317,8 @@ struct ChatMessageLayoutSignature: Equatable {
         init(_ attachment: MessageAttachment) {
             self.primary = attachment.primary
             self.isOutgoing = attachment.outgoing
-            self.images = attachment.images.map(\.primary)
-            self.videos = attachment.videos.map(\.primary)
+            self.images = attachment.images.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
+            self.videos = attachment.videos.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
             self.locations = attachment.locations.map(\.primary)
             self.contacts = attachment.contacts.map(\.primary)
             self.files = attachment.files.map(\.primary)
@@ -4331,8 +4337,8 @@ struct ChatMessageLayoutSignature: Equatable {
         self.tailed = message.tailed
         self.hasIndicator = message.indicator != .none
         self.messageWarningText = message.messageWarningText
-        self.images = message.images.map(\.primary)
-        self.videos = message.videos.map(\.primary)
+        self.images = message.images.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
+        self.videos = message.videos.map { Media(primary: $0.primary, size: $0.size, index: $0.mediaIndex) }
         self.locations = message.locations.map(\.primary)
         self.contacts = message.contacts.map(\.primary)
         self.files = message.files.map(\.primary)
@@ -4501,6 +4507,7 @@ struct ChatAttachmentContentSignature: Equatable, CustomStringConvertible {
 }
 
 struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
+    let mediaIndex: Int
     let primary: String
     let url: URL?
     let previewUrl: URL?
@@ -4512,6 +4519,7 @@ struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
 
     init(_ attachment: ImageAttachment) {
         self.primary = attachment.primary
+        self.mediaIndex = attachment.mediaIndex
         self.url = attachment.url
         self.previewUrl = attachment.previewUrl
         self.size = attachment.size
@@ -4527,6 +4535,7 @@ struct ChatImageAttachmentSignature: Equatable, CustomStringConvertible {
 }
 
 struct ChatVideoAttachmentSignature: Equatable, CustomStringConvertible {
+    let mediaIndex: Int
     let primary: String
     let url: URL?
     let size: CGSize
@@ -4539,6 +4548,7 @@ struct ChatVideoAttachmentSignature: Equatable, CustomStringConvertible {
 
     init(_ attachment: VideoAttachment) {
         self.primary = attachment.primary
+        self.mediaIndex = attachment.mediaIndex
         self.url = attachment.url
         self.size = attachment.size
         self.previewUrl = attachment.previewUrl
@@ -6529,23 +6539,25 @@ extension ChatViewController {
                     primary: item.primary,
                     url: Self.imageSourceURL(for: item),
                     previewUrl: Self.localImagePreviewURL(for: item) ?? item.wireThumbnailUrl,
-                    size: item.sizeInPx ?? CGSize(square: 128),
+                    size: item.sizeInPx ?? .zero,
                     isSensitive: item.isSensitive,
                     isSensitiveRevealed: revealedSensitiveMediaPrimaries.contains(item.primary),
-                    encryptedAttachment: item.encryptedAttachment
+                    encryptedAttachment: item.encryptedAttachment,
+                    mediaIndex: images.count + videos.count
                 ))
             case .video:
                 videos.append(VideoAttachment(
                     primary: item.primary,
                     url: item.downloadUrl,
-                    size: item.sizeInPx ?? CGSize(square: 128),
+                    size: item.sizeInPx ?? .zero,
                     previewUrl: item.wireThumbnailUrl ?? item.videoPreviewUrl,
                     duration: 0,
                     downloaded: item.isDownloaded,
                     isSensitive: item.isSensitive,
                     isSensitiveRevealed: revealedSensitiveMediaPrimaries.contains(item.primary),
                     encryptedAttachment: item.encryptedAttachment,
-                    downloadDescriptor: item.downloadDescriptor
+                    downloadDescriptor: item.downloadDescriptor,
+                    mediaIndex: images.count + videos.count
                 ))
             case .unsupported:
                 if item.kindRaw == "voice" {

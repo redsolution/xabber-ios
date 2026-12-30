@@ -124,7 +124,41 @@ class CallAttachment {
     }
 }
 
+/// Only visual references participate. Equal indices keep the original array order
+/// for local previews and legacy callers that supply a single kind of attachment.
+enum ChatMediaGridItem {
+    case image(ImageAttachment)
+    case video(VideoAttachment)
+
+    var primary: String {
+        switch self {
+        case .image(let image): return image.primary
+        case .video(let video): return video.primary
+        }
+    }
+
+    var size: CGSize {
+        switch self {
+        case .image(let image): return image.size
+        case .video(let video): return video.size
+        }
+    }
+
+    private var index: Int {
+        switch self {
+        case .image(let image): return image.mediaIndex
+        case .video(let video): return video.mediaIndex
+        }
+    }
+
+    static func ordered(images: [ImageAttachment], videos: [VideoAttachment]) -> [Self] {
+        let items = images.map(Self.image) + videos.map(Self.video)
+        return images.isEmpty || videos.isEmpty ? items : items.sorted { $0.index < $1.index }
+    }
+}
+
 class ImageAttachment {
+    let mediaIndex: Int
     var primary: String
     /// Full-resolution source used for identity, gallery opening and download.
     var url: URL?
@@ -144,8 +178,10 @@ class ImageAttachment {
         isSensitive: Bool = false,
         isSensitiveRevealed: Bool = false,
         encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil,
-        inlineThumbnail: Data? = nil
+        inlineThumbnail: Data? = nil,
+        mediaIndex: Int = .max
     ) {
+        self.mediaIndex = mediaIndex
         self.primary = primary
         self.url = url
         self.previewUrl = previewUrl
@@ -159,6 +195,7 @@ class ImageAttachment {
 }
 
 class VideoAttachment {
+    let mediaIndex: Int
     var primary: String
     var url: URL?
     var size: CGSize
@@ -170,7 +207,8 @@ class VideoAttachment {
     var encryptedAttachment: ChatEncryptedAttachmentDescriptor?
     var downloadDescriptor: ChatEncryptedAttachmentDescriptor?
     
-    init(primary: String, url: URL?, size: CGSize, previewUrl: URL? = nil, duration: Double, downloaded: Bool, isSensitive: Bool = false, isSensitiveRevealed: Bool = false, encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil, downloadDescriptor: ChatEncryptedAttachmentDescriptor? = nil) {
+    init(primary: String, url: URL?, size: CGSize, previewUrl: URL? = nil, duration: Double, downloaded: Bool, isSensitive: Bool = false, isSensitiveRevealed: Bool = false, encryptedAttachment: ChatEncryptedAttachmentDescriptor? = nil, downloadDescriptor: ChatEncryptedAttachmentDescriptor? = nil, mediaIndex: Int = .max) {
+        self.mediaIndex = mediaIndex
         self.primary = primary
         self.url = url
         self.size = size

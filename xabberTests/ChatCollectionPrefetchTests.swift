@@ -51,9 +51,11 @@ final class ChatCollectionPrefetchTests: XCTestCase {
         ])
 
         let resources = prefetcher.prefetchedResources()
-        XCTAssertTrue(resources.contains(.image(identity: identity(.image, message: "m1", reference: "img1"), request: mediaRequest(url: imageURL, size: mediaSize, scale: screenScale))))
+        let pair = ChatMediaGridLayoutCalculator.layout(sizes: [.zero, .zero], maxWidth: 240)
+        let sizes = pair.frames.map { ChatCollectionPrefetchSize(width: $0.width, height: $0.height) }
+        XCTAssertTrue(resources.contains(.image(identity: identity(.image, message: "m1", reference: "img1"), request: mediaRequest(url: imageURL, size: sizes[0], scale: screenScale))))
         XCTAssertTrue(resources.contains(.image(identity: identity(.image, message: "m2", reference: "img2"), request: mediaRequest(url: imageURL, size: mediaSize, scale: screenScale))))
-        XCTAssertTrue(resources.contains(.videoPreview(identity: identity(.videoPreview, message: "m1", reference: "vid1"), request: mediaRequest(url: videoPreviewURL, size: mediaSize, scale: screenScale))))
+        XCTAssertTrue(resources.contains(.videoPreview(identity: identity(.videoPreview, message: "m1", reference: "vid1"), request: mediaRequest(url: videoPreviewURL, size: sizes[1], scale: screenScale))))
         XCTAssertTrue(resources.contains(.avatar(
             identity: identity(.avatar, message: "m1", reference: "m1"),
             request: ChatAvatarRequest(
@@ -91,6 +93,77 @@ final class ChatCollectionPrefetchTests: XCTestCase {
                 traitStyle: .unspecified
             )
         )))
+    }
+
+    func testPrefetchKeepsMixedOrderAndSkipsMissingPostersAndOverflowWithoutShiftingFrames() {
+        let portrait = CGSize(width: 900, height: 1600)
+        let wide = CGSize(width: 1600, height: 900)
+        let sizes = [portrait, wide, wide, portrait, portrait, wide, wide]
+        let images = [1, 3, 5, 6].map { index in
+            ImageAttachment(primary: "m\(index)", url: URL(fileURLWithPath: "/photo\(index)"),
+                            size: sizes[index], mediaIndex: index)
+        }
+        let videos = [0, 2, 4].map { index in
+            VideoAttachment(primary: "m\(index)", url: nil, size: sizes[index],
+                            previewUrl: index == 2 ? nil : URL(fileURLWithPath: "/poster\(index)"),
+                            duration: 1, downloaded: true, mediaIndex: index)
+        }
+        let value = ChatCollectionPrefetchItem(
+            messagePrimary: "message", owner: "owner@example.com", jid: "chat@example.com", avatarURL: nil,
+            media: ChatMediaGridItem.ordered(images: images, videos: videos), locations: [], contacts: []
+        )
+        let resources = ChatCollectionPrefetchPlanner.resources(
+            for: value, indexPath: IndexPath(item: 0, section: 0), context: .empty()
+        )
+
+        let frames = ChatMediaGridLayoutCalculator.layout(sizes: sizes, maxWidth: 220).frames
+        XCTAssertEqual(resources.count, 5)
+        for resource in resources {
+            switch resource {
+            case .image(let identity, let request), .videoPreview(let identity, let request):
+                let index = Int(identity.referencePrimary.dropFirst()) ?? -1
+                guard [0, 1, 3, 4, 5].contains(index) else {
+                    return XCTFail("Unexpected media request for \(identity)")
+                }
+                XCTAssertEqual(request.displaySize.cgSize, frames[index].size)
+                XCTAssertEqual(identity.kind, index.isMultiple(of: 2) ? .videoPreview : .image)
+            default:
+                XCTFail("Unexpected non-media resource")
+            }
+        }
+    }
+
+    func testPrefetchDiscardsFramesWhenTheAspectOrAvailableWidthChanged() {
+        let wide = CGSize(width: 800, height: 400)
+        let grid = ChatMediaGridLayoutCalculator.layout(sizes: [wide], maxWidth: 288)
+        func sizes(_ size: CGSize, width: CGFloat) -> [ChatCollectionPrefetchSize] {
+            ChatCollectionPrefetchItem(
+                messagePrimary: "message", owner: "owner@example.com", jid: "chat@example.com", avatarURL: nil,
+                media: [.image(ImageAttachment(primary: "image", size: size))],
+                measuredGrid: grid, mediaMaxWidth: width, locations: [], contacts: []
+            ).measuredSizes
+        }
+        XCTAssertEqual(sizes(wide, width: 288).count, 1)
+        XCTAssertTrue(sizes(wide, width: 220).isEmpty)
+        XCTAssertTrue(sizes(CGSize(width: 400, height: 800), width: 288).isEmpty)
+    }
+
+    func testPrefetchUsesMeasuredMediaFramesBeforeFallbackContainerSize() throws {
+        let url = URL(fileURLWithPath: "/photo")
+        let grid = ChatMediaGridLayoutCalculator.layout(sizes: [CGSize(width: 800, height: 400)], maxWidth: 288)
+        let value = ChatCollectionPrefetchItem(
+            messagePrimary: "message", owner: "owner@example.com", jid: "chat@example.com", avatarURL: nil,
+            media: [.image(ImageAttachment(primary: "image", url: url, size: CGSize(width: 800, height: 400)))],
+            measuredGrid: grid, locations: [], contacts: []
+        )
+        let resources = ChatCollectionPrefetchPlanner.resources(
+            for: value, indexPath: IndexPath(item: 0, section: 0), context: .empty()
+        )
+
+        guard case .image(_, let request) = try XCTUnwrap(resources.first) else {
+            return XCTFail("Missing image")
+        }
+        XCTAssertEqual(request.displaySize.cgSize, grid.frames[0].size)
     }
 
     func testCancellationUsesStoredIdentitiesInsteadOfCurrentIndexPathItem() {
@@ -163,7 +236,7 @@ final class ChatCollectionPrefetchTests: XCTestCase {
         let resources = ChatCollectionPrefetchPlanner.resources(
             for: item(
                 primary: "message",
-                images: [.init(primary: "image", url: imageURL)]
+                images: [.init(primary: "image", url: imageURL, size: .init(width: 1800, height: 1200))]
             ),
             indexPath: IndexPath(item: 0, section: 0),
             context: .empty(
@@ -316,7 +389,7 @@ final class ChatCollectionPrefetchTests: XCTestCase {
         XCTAssertEqual(image.url, remoteURL)
     }
 
-    func testVideoReferencesUseDefaultFrameWhenDimensionsAreMissingOrZero() {
+    func testVideoReferencesPreserveUnknownDimensionsUntilLayout() {
         let missingDimensions = videoReference(primary: "missing-dimensions", dimensions: nil)
         let zeroDimensions = videoReference(primary: "zero-dimensions", dimensions: .zero)
         let negativeDimensions = videoReference(
@@ -333,11 +406,7 @@ final class ChatCollectionPrefetchTests: XCTestCase {
             negativeDimensions
         ])
 
-        XCTAssertEqual(mapped.videos.map(\.size), [
-            CGSize(square: 128),
-            CGSize(square: 128),
-            CGSize(square: 128)
-        ])
+        XCTAssertEqual(mapped.videos.map(\.size), [.zero, .zero, .zero])
     }
 
     func testStaleIndexPathsAfterDatasetShrinkDoNotPrefetchWrongContent() {

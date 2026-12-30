@@ -463,11 +463,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         return view
     }()
     
-    var videosView: InlineVideosGridView = {
-        let view = InlineVideosGridView()
-                
-        return view
-    }()
+    let mediaView = InlineMediaGridView(frame: .zero)
+    var imagesView: InlineImagesGridView { mediaView.imagesView }
+    var videosView: InlineVideosGridView { mediaView.videosView }
 
     var locationsView: InlineLocationsGridView = {
         let view = InlineLocationsGridView()
@@ -478,12 +476,6 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     var contactsView: InlineContactsGridView = {
         let view = InlineContactsGridView()
 
-        return view
-    }()
-    
-    var imagesView: InlineImagesGridView = {
-        let view = InlineImagesGridView()
-                
         return view
     }()
     
@@ -585,8 +577,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         super.apply(attributes)
         layoutAuthorView(with: attributes)
         layoutForwardsContainer(with: attributes)
-        layoutImagesView(with: attributes)
-        layoutVideosView(with: attributes)
+        layoutMediaView(with: attributes)
         layoutLocationsView(with: attributes)
         layoutContactsView(with: attributes)
         layoutAudiosView(with: attributes)
@@ -605,8 +596,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             frames: [
                 .init(name: "author", frame: authorView.frame),
                 .init(name: "forwards", frame: forwardsContainer.frame),
-                .init(name: "images", frame: imagesView.frame),
-                .init(name: "videos", frame: videosView.frame),
+                .init(name: "media", frame: mediaView.frame),
                 .init(name: "locations", frame: locationsView.frame),
                 .init(name: "contacts", frame: contactsView.frame),
                 .init(name: "audios", frame: audiosView.frame),
@@ -668,138 +658,27 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         self.forwardsContainer.layout(with: attributes)
     }
     
-    func layoutImagesView(with attributes: MessagesCollectionViewLayoutAttributes) {
-        guard attributes.imagesInlineViewSize != .zero else {
-            if imagesView.frame != .zero { imagesView.frame = .zero }
+    func layoutMediaView(with attributes: MessagesCollectionViewLayoutAttributes) {
+        let block = attributes.imagesInlineViewSize == .zero ? attributes.videosInlineViewSize : attributes.imagesInlineViewSize
+        guard block != .zero else {
+            mediaView.apply(.empty, frame: .zero)
             return
         }
-        let offsetItems = [
-            attributes.authorInlineSize,
-            attributes.forwardsContainerViewSize
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
-        self.imagesView.frame = CGRect(
-            origin: CGPoint(x: 0, y: offset).padding(x: 2, y: 2),
-            size: attributes.imagesInlineViewSize.padding(width: 4, height: 4)
-        )
-//        let radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.image.getRadiusFor(index: "16")
-        var radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.image.getRadiusFor(index: attributes.cornerRadius)
-        switch attributes.tail {
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.noTail.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.smooth.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubble.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubble.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubbles.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubbles.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.curvy.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.curvy.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.stripes.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.stripes.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.transparent.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.transparent.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.wedge.rawValue:
-//                if attributes.isImageMessage {
-//                    
-//                } else {
-//                    
-//                }
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.wedge.image.image.getRadiusFor(index: attributes.cornerRadius)
-            default:
-                break
-        }
-        self.imagesView.configure(
+        let offset = attributes.authorInlineSize.height + attributes.forwardsContainerViewSize.height
+        mediaView.apply(attributes.mediaGrid, frame: CGRect(
+            origin: CGPoint(x: 2, y: offset + 2), size: block.padding(width: 4, height: 4)
+        ))
+        let radius = ChatMessageBubbleGeometry.style(tail: attributes.tail)
+            .image.image.getRadiusFor(index: attributes.cornerRadius)
+        mediaView.configure(
             side: .right,
             radiusLU: radius.leftUpper,
             radiusRU: radius.rightUpper,
             radiusRB: radius.rightBottom,
             radiusLB: radius.leftBottom
         )
-        self.imagesView.refreshThumbnailBindings()
     }
-    
-    func layoutVideosView(with attributes: MessagesCollectionViewLayoutAttributes) {
-        guard attributes.videosInlineViewSize != .zero else {
-            if videosView.frame != .zero { videosView.frame = .zero }
-            return
-        }
-        let offsetItems = [
-            attributes.authorInlineSize,
-            attributes.forwardsContainerViewSize,
-            attributes.imagesInlineViewSize
-        ]
-        let offset = offsetItems.compactMap { $0.height }.reduce(0, +)
-        self.videosView.frame = CGRect(
-            origin: CGPoint(x: 0, y: offset).padding(x: 2, y: 2),
-            size: attributes.videosInlineViewSize.padding(width: 4, height: 4)
-        )
-        var radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-        switch attributes.tail {
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.noTail.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.noTail.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.smooth.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.smooth.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubble.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubble.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.bubbles.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.bubbles.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.curvy.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.curvy.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.stripes.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.stripes.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.transparent.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.transparent.image.image.getRadiusFor(index: attributes.cornerRadius)
-            case MessageStyleConfig.MessageBubbleContainer.CodingKeys.wedge.rawValue:
-                radius = CommonConfigManager.shared.messageStyleConfig.messageBubbles.wedge.image.bubble.getRadiusFor(index: attributes.cornerRadius)
-            default:
-                break
-        }
-        self.videosView.configure(
-            side: .right,
-            radiusLU: radius.leftUpper,
-            radiusRU: radius.rightUpper,
-            radiusRB: radius.rightBottom,
-            radiusLB: radius.leftBottom
-        )
-        self.videosView.refreshThumbnailBindings()
-    }
-    
+
     func layoutAudiosView(with attributes: MessagesCollectionViewLayoutAttributes) {
         guard attributes.audioInlineViewSize != .zero else {
             if audiosView.frame != .zero { audiosView.frame = .zero }
@@ -1028,8 +907,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         super.setupSubviews()
         containerView.addSubview(authorView)
         containerView.addSubview(forwardsContainer)
-        containerView.addSubview(imagesView)
-        containerView.addSubview(videosView)
+        containerView.addSubview(mediaView)
         containerView.addSubview(locationsView)
         containerView.addSubview(contactsView)
         containerView.addSubview(audiosView)
@@ -1165,6 +1043,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if let appliedLayoutPrimary, appliedLayoutPrimary != primary {
             forwardsContainer.resetState()
             forwardsContainer.frame = .zero
+            mediaView.resetState()
             self.appliedLayoutPrimary = nil
         }
         if pendingLayoutAttributes?.messagePrimary != primary {
@@ -1269,10 +1148,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     private func configureInlineAttachments(with message: MessageType, reuseInlineViews: Bool, chatKind: DataStorageChatKind) {
         let palette = AccountColorManager.shared.palette(for: message.owner)
         let allowsPhotos = DataStorageMediaPolicy.automaticallyLoadPhotos(enabled: DataStoragePreferences.shared.photos(chatKind), outgoing: message.isOutgoing, local: false)
-        imagesView.allowsAutomaticPhotos = allowsPhotos
+        mediaView.bind(images: message.images, videos: message.videos, primary: message.primary,
+                       owner: message.owner, allowsPhotos: allowsPhotos, delegate: delegate)
         forwardsContainer.allowsAutomaticPhotos = DataStoragePreferences.shared.photos(chatKind)
         if reuseInlineViews {
-            self.imagesView.updateContent(message.images, representedBy: message.primary, owner: message.owner)
             self.locationsView.updateContent(message.locations, representedBy: message.primary)
             self.contactsView.updateContent(
                 message.contacts,
@@ -1285,7 +1164,6 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 representedBy: message.primary
             )
         } else {
-            self.imagesView.configure(message.images, representedBy: message.primary, owner: message.owner)
             self.locationsView.configure(message.locations, representedBy: message.primary)
             self.contactsView.configure(
                 message.contacts,
@@ -1302,13 +1180,10 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         if reuseInlineViews {
             self.audiosView.updateContent(message.audios, palette: palette)
             self.forwardsContainer.updateContent(message.forwards, palette: palette, delegate: delegate)
-            self.videosView.updateContent(message.videos, representedBy: message.primary, owner: message.owner)
         } else {
             self.audiosView.configure(message.audios, palette: palette)
             self.forwardsContainer.configure(message.forwards, palette: palette, delegate: delegate)
-            self.videosView.configure(message.videos, representedBy: message.primary, owner: message.owner)
         }
-        self.imagesView.layer.backgroundColor = MDCPalette.grey.tint100.cgColor
     }
 
     private func usesTimeMarkerBackplate(for message: MessageType) -> Bool {
@@ -1323,8 +1198,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
     }
 
     private func resetReusableAttachmentState() {
-        imagesView.resetState()
-        videosView.resetState()
+        mediaView.resetState()
         locationsView.resetState()
         contactsView.resetState()
         audiosView.resetState()
@@ -1477,26 +1351,11 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 return view.openLink?() ?? false
             }
         }
+        if mediaView.handleTouch(messageContainerView.convert(touchPoint, to: containerView)) { return true }
         if self.filesView.frame.contains(touchPoint) {
             let translatedPoint = touchPoint.translate(x: -self.filesView.frame.minX, y: -self.filesView.frame.minY)
             if self.filesView.handleTouch(at: translatedPoint, callback: { url in
                 self.delegate?.didTapOnFile(url: url)
-            }) {
-                return true
-            }
-        }
-        if self.imagesView.frame.contains(touchPoint) {
-            let translatedPoint = touchPoint.translate(x: -self.imagesView.frame.minX, y: -self.imagesView.frame.minY)
-            if self.imagesView.handleTouch(at: translatedPoint, callback: { (urls, url, referencePrimary, isSensitive) in
-                self.delegate?.didTapOnPhoto(message: self.messagePrimary, urls: urls, url: url, referencePrimary: referencePrimary, isSensitive: isSensitive)
-            }) {
-                return true
-            }
-        }
-        if self.videosView.frame.contains(touchPoint) {
-            let translatedPoint = touchPoint.translate(x: -self.videosView.frame.minX, y: -self.videosView.frame.minY)
-            if self.videosView.handleTouch(at: translatedPoint, callback: { (_, url, referencePrimary, isSensitive) in
-                self.delegate?.didTapOnVideo(message: self.messagePrimary, url: url, referencePrimary: referencePrimary, isSensitive: isSensitive)
             }) {
                 return true
             }
@@ -1523,11 +1382,9 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
                 return true
             }
         }
-        if self.forwardsContainer.frame.contains(touchPoint) {
-            let forwardPoint = messageContainerView.convert(touchPoint, to: forwardsContainer)
-            if forwardsContainer.handleTouch(at: forwardPoint) {
-                return true
-            }
+        let forwardPoint = messageContainerView.convert(touchPoint, to: forwardsContainer)
+        if forwardsContainer.bounds.contains(forwardPoint), forwardsContainer.handleTouch(at: forwardPoint) {
+            return true
         }
         let labelPoint = messageContainerView.convert(touchPoint, to: messageLabel)
         return messageLabel.handleGesture(labelPoint)

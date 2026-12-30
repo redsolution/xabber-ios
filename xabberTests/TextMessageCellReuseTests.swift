@@ -349,6 +349,42 @@ final class TextMessageCellReuseTests: XCTestCase {
         XCTAssertFalse(cell.filesView.views.first === oldView)
     }
 
+    func testTapsNearMixedTileEdgesUseTheGridCoordinatesIncludingForwardInsets() throws {
+        let cell = makeCell(loader: FakeAvatarLoader())
+        let spy = KeyboardTapDelegateSpy()
+        let size = CGSize(width: 720, height: 1280)
+        let clip = VideoAttachment(primary: "clip", url: URL(fileURLWithPath: "/clip.mp4"),
+                                   size: size, duration: 10, downloaded: true, mediaIndex: 0)
+        let photo = ImageAttachment(primary: "photo", url: URL(fileURLWithPath: "/photo.jpg"),
+                                    size: size, mediaIndex: 1)
+        let forward = makeForward(primary: "quote", text: "caption")
+        forward.images = [photo]
+        forward.videos = [clip]
+        var message = makeMessage(primary: "album", images: [photo], videos: [clip])
+        message.forwards = [forward]
+        configure(cell, with: message, delegate: spy)
+        let context = ChatMessageLayoutContext(width: 390, contentSizeCategory: UIContentSizeCategory.large.rawValue,
+            localeIdentifier: "en_US", interfaceStyleRawValue: 1, messageStyle: "bubble",
+            cornerRadius: "16", avatarMode: "bottom")
+        let layout = ChatMessageLayoutCalculator.measure(message, context: context)
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+        layout.apply(to: attributes)
+        attributes.frame = CGRect(origin: .zero, size: layout.cellSize)
+        cell.frame = attributes.frame
+        cell.apply(attributes)
+        let quoted = try XCTUnwrap(cell.forwardsContainer.inlineViews.first)
+
+        for mosaic in [cell.mediaView, quoted.mediaView] {
+            let first = try XCTUnwrap(mosaic.videosView.views.first)
+            let point = first.convert(CGPoint(x: first.bounds.maxX - 1, y: first.bounds.midY), to: cell.messageContainerView)
+            XCTAssertTrue(cell.cellContentView(canHandle: point))
+            let second = try XCTUnwrap(mosaic.imagesView.views.first)
+            let center = second.convert(CGPoint(x: second.bounds.midX, y: second.bounds.midY), to: cell.messageContainerView)
+            XCTAssertTrue(cell.cellContentView(canHandle: center))
+        }
+        XCTAssertEqual(spy.openedMedia, ["album/clip", "album/photo", "quote/clip", "quote/photo"])
+    }
+
     func testPrepareForReuseClearsInlineMediaViews() throws {
         let loader = FakeAvatarLoader()
         let cell = makeCell(loader: loader)
@@ -464,8 +500,13 @@ private final class KeyboardTapDelegateSpy: MessageCellDelegate {
     func didTapOnInitialFooterLabel(in cell: MessageCollectionViewCell) {}
     func isInSelection() -> Bool { false }
     func didTapOnFile(url: URL) {}
-    func didTapOnPhoto(message messagePrimary: String, urls: [URL], url: URL, referencePrimary: String, isSensitive: Bool) {}
-    func didTapOnVideo(message messagePrimary: String, url: URL?, referencePrimary: String, isSensitive: Bool) {}
+    var openedMedia: [String] = []
+    func didTapOnPhoto(message messagePrimary: String, urls: [URL], url: URL, referencePrimary: String, isSensitive: Bool) {
+        openedMedia.append("\(messagePrimary)/\(referencePrimary)")
+    }
+    func didTapOnVideo(message messagePrimary: String, url: URL?, referencePrimary: String, isSensitive: Bool) {
+        openedMedia.append("\(messagePrimary)/\(referencePrimary)")
+    }
     func didTapOnLocation(message messagePrimary: String, referencePrimary: String, coordinate: CLLocationCoordinate2D, address: String?, geoURI: String) {}
     func didTapOnContact(message messagePrimary: String, contact: ContactAttachment) {}
     func didTapOnAudio(_ audioView: InlineAudiosGridView.AudioView?, url: URL?) {}

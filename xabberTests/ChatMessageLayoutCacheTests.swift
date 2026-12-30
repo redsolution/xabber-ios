@@ -2,6 +2,46 @@ import XCTest
 @testable import xabber
 
 final class ChatMessageLayoutCacheTests: XCTestCase {
+    func testMediaOrderAndDimensionsInvalidateLayoutEvenWithUnchangedReferenceIDs() {
+        var original = makeDatasource(text: "")
+        let size = CGSize(width: 1920, height: 1080)
+        original.images = [ImageAttachment(primary: "p", size: size, mediaIndex: 1)]
+        original.videos = [VideoAttachment(primary: "v", url: nil, size: size, duration: 1,
+                                           downloaded: false, mediaIndex: 0)]
+        var changed = original
+        changed.videos = [VideoAttachment(primary: "v", url: nil, size: size, duration: 1,
+                                          downloaded: false, mediaIndex: 2)]
+        let context = context(width: 390)
+        XCTAssertNotEqual(ChatMessageLayoutKey(message: original, context: context),
+                          ChatMessageLayoutKey(message: changed, context: context))
+        XCTAssertNotEqual(ChatMessageLayoutSignature(original), ChatMessageLayoutSignature(changed))
+
+        changed = original
+        changed.images = [ImageAttachment(primary: "p", size: CGSize(square: 300), mediaIndex: 1)]
+        XCTAssertNotEqual(ChatMessageLayoutSignature(original), ChatMessageLayoutSignature(changed))
+    }
+
+    func testLandscapePairUsesOneCompactMediaBlockRegardlessOfType() {
+        let size = CGSize(width: 1920, height: 1080)
+        let photos = (0..<2).map { ImageAttachment(primary: "p\($0)", size: size) }
+        let clips = (0..<2).map {
+            VideoAttachment(primary: "v\($0)", url: nil, size: size, duration: 10, downloaded: false)
+        }
+        var message = makeDatasource(text: "")
+        message.images = photos
+        let pictures = ChatMessageLayoutCalculator.measure(message, context(width: 376))
+        message.images = [photos[0]]
+        message.videos = [clips[0]]
+        let mixed = ChatMessageLayoutCalculator.measure(message, context(width: 376))
+        message.images = []
+        message.videos = clips
+        let videos = ChatMessageLayoutCalculator.measure(message, context(width: 376))
+
+        XCTAssertEqual(pictures.cellSize, mixed.cellSize)
+        XCTAssertEqual(mixed.cellSize, videos.cellSize)
+        XCTAssertLessThanOrEqual(videos.cellSize.height, 312)
+    }
+
     func testDirectIncomingBubbleBodyAlignsWithComposerButton() {
         for width: CGFloat in [320, 390, 768] {
             let frame = ChatMessageBubbleGeometry.containerFrame(
@@ -531,6 +571,20 @@ final class ChatMessageLayoutCacheTests: XCTestCase {
             ),
             []
         )
+    }
+
+    func testNarrowForwardedMediaLeavesRoomForTimestamp() throws {
+        let forward = MessageAttachment(
+            primary: "quoted", author: "A", jid: "peer@example.com", outgoing: false, textMessage: nil,
+            images: [ImageAttachment(primary: "tall", url: nil, size: CGSize(width: 50, height: 2000))],
+            videos: [], files: [], audios: [],
+            timeMarker: NSAttributedString(string: "Yesterday 12:45 PM"), subforwards: []
+        )
+        let layout = ChatMessageLayoutCalculator.measure(
+            makeDatasource(primary: "narrow", text: "", forwards: [forward]), context(width: 320)
+        )
+        let quoted = try XCTUnwrap(layout.forwardsInlineViewSize.first)
+        XCTAssertGreaterThanOrEqual(quoted.containerSize.width, quoted.timeMarker.width)
     }
 
     func testForwardedAudioUsesInlineAvailableWidthAt320Points() throws {

@@ -7,6 +7,63 @@ final class ChatMediaCellHitAreaTests: XCTestCase {
     private let width: CGFloat = 765.5
     private let indexPath = IndexPath(item: 0, section: 0)
 
+    func testMixedMosaicBindsInMessageOrderAndReflowsWithoutRecreatingTiles() throws {
+        var item = message(primary: "mixed", image: false)
+        item.images = [1, 3, 5].map { ImageAttachment(primary: "p\($0)", size: CGSize(square: 800), mediaIndex: $0) }
+        item.videos = [0, 2, 4, 6].map {
+            VideoAttachment(primary: "v\($0)", url: nil, size: CGSize(width: 720, height: 1280),
+                            duration: 10, downloaded: false, mediaIndex: $0)
+        }
+        let attributes = attributes(for: item)
+        let cell = TextMessageCell(frame: attributes.frame)
+        cell.configureForAppearancePreview(with: item)
+        cell.apply(attributes)
+        let first = try XCTUnwrap(cell.videosView.views.first)
+        let second = try XCTUnwrap(cell.imagesView.views.first)
+        XCTAssertEqual(cell.videosView.views.map(\.primary), ["v0", "v2", "v4"])
+        XCTAssertEqual(cell.imagesView.views.map(\.primary), ["p1", "p3", "p5"])
+        XCTAssertEqual(first.frame, attributes.mediaGrid.frames.first)
+        XCTAssertEqual(second.frame, attributes.mediaGrid.frames.dropFirst().first)
+        XCTAssertEqual(cell.mediaView.overflowCount, 1)
+        XCTAssertFalse(first.frame.intersects(second.frame))
+        XCTAssertGreaterThanOrEqual(cell.labelContainer.frame.minY, cell.mediaView.frame.maxY)
+        let point = CGPoint(x: second.frame.midX, y: second.frame.midY)
+        let hit = try XCTUnwrap(cell.mediaView.hitTest(point, with: nil))
+        XCTAssertTrue(hit === cell.imagesView || hit.isDescendant(of: cell.imagesView))
+
+        let smaller = self.attributes(for: item, width: 340)
+        let copy = try XCTUnwrap(smaller.copy() as? MessagesCollectionViewLayoutAttributes)
+        XCTAssertEqual(copy.mediaGrid, smaller.mediaGrid)
+        XCTAssertEqual(ChatMessageLayout(attributes: copy).mediaGrid, smaller.mediaGrid)
+        cell.apply(copy)
+        XCTAssertTrue(first === cell.videosView.views.first)
+        XCTAssertEqual(first.frame, smaller.mediaGrid.frames.first)
+        XCTAssertNotEqual(first.frame, attributes.mediaGrid.frames.first)
+        cell.prepareForReuse()
+        XCTAssertEqual(cell.mediaView.overflowCount, 0)
+    }
+
+    func testForwardHasIndependentMixedMosaicWhenLayoutArrivesBeforeContent() throws {
+        var item = message(primary: "parent", image: true)
+        let clip = VideoAttachment(primary: "clip", url: nil, size: CGSize(width: 1280, height: 720),
+                                   duration: 2, downloaded: false, mediaIndex: 0)
+        item.forwards = [MessageAttachment(primary: "quoted", author: "Peer", jid: item.jid, outgoing: false,
+            textMessage: nil, images: [ImageAttachment(primary: "photo", size: clip.size, mediaIndex: 1)],
+            videos: [clip], files: [], audios: [], timeMarker: NSAttributedString(string: "12:00"), subforwards: [])]
+        let attributes = attributes(for: item)
+        let cell = TextMessageCell(frame: attributes.frame)
+        cell.apply(attributes)
+        cell.configureForAppearancePreview(with: item)
+
+        let forward = try XCTUnwrap(cell.forwardsContainer.inlineViews.first)
+        let grid = try XCTUnwrap(attributes.forwardsInlineViewSize.first?.mediaGrid)
+        XCTAssertEqual(grid.frames.count, 2)
+        XCTAssertEqual(forward.videosView.views.first?.frame, grid.frames.first)
+        XCTAssertEqual(forward.imagesView.views.first?.frame, grid.frames.last)
+        XCTAssertEqual(attributes.mediaGrid.frames.count, 1)
+        XCTAssertEqual(cell.imagesView.views.first?.frame, attributes.mediaGrid.frames.first)
+    }
+
     func testReusedImageCellKeepsImageAndCaptionHittableAfterFinalContentViewGrowth() throws {
         let controller = ChatViewController()
         controller.owner = "media-layout-owner@example.test"
@@ -157,8 +214,8 @@ final class ChatMediaCellHitAreaTests: XCTestCase {
         XCTAssertEqual(actual.height, expected.height, accuracy: pixel, file: file, line: line)
     }
 
-    private func attributes(for message: ChatViewController.Datasource) -> MessagesCollectionViewLayoutAttributes {
-        let context = ChatMessageLayoutContext(width: width,
+    private func attributes(for message: ChatViewController.Datasource, width: CGFloat? = nil) -> MessagesCollectionViewLayoutAttributes {
+        let context = ChatMessageLayoutContext(width: width ?? self.width,
             contentSizeCategory: UIContentSizeCategory.large.rawValue, localeIdentifier: "en_US",
             interfaceStyleRawValue: UIUserInterfaceStyle.light.rawValue,
             messageStyle: "bubble", cornerRadius: "16", avatarMode: "bottom")
