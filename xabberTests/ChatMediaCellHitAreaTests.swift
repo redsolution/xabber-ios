@@ -7,6 +7,205 @@ final class ChatMediaCellHitAreaTests: XCTestCase {
     private let width: CGFloat = 765.5
     private let indexPath = IndexPath(item: 0, section: 0)
 
+    func testReusedPhotoRestoresThumbnailWhenUIKitDoesNotReapplyIdenticalAttributes() throws {
+        let item = screenshot()
+        let source = ChatViewController()
+        defer { withExtendedLifetime(source) {} }
+        let collection = try collectionWithReadyLayouts([item], source: source)
+        let layout = attributes(for: item, width: 390)
+        let cell = TextMessageCell(frame: layout.frame)
+        cell.configure(with: item, at: indexPath, and: collection)
+        cell.apply(layout)
+        let frame = cell.mediaView.frame
+        let original = try XCTUnwrap(cell.imagesView.views.first)
+        XCTAssertFalse(frame.isEmpty)
+        XCTAssertNotNil(original.representedThumbnailRequest)
+
+        cell.cancelOffscreenWork()
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.imagesView.views.isEmpty)
+        cell.configure(with: item, at: indexPath, and: collection)
+        cell.resumeOnscreenWork()
+        cell.layoutIfNeeded()
+
+        let restored = try XCTUnwrap(cell.imagesView.views.first)
+        XCTAssertFalse(original === restored)
+        XCTAssertEqual(cell.mediaView.frame, frame)
+        XCTAssertEqual(restored.frame, layout.mediaGrid.frames.first)
+        XCTAssertEqual(restored.representedThumbnailRequest?.displaySize.cgSize, frame.size)
+        XCTAssertFalse(restored.fitsWholeImage)
+    }
+
+    func testReusedPhotoWaitsForUpdatedGeometryAfterWidthOrCaptionChanges() throws {
+        var item = screenshot()
+        let source = ChatViewController()
+        defer { withExtendedLifetime(source) {} }
+        let collection = try collectionWithReadyLayouts([item], source: source)
+        let initial = attributes(for: item, width: 390)
+        let cell = TextMessageCell(frame: initial.frame)
+        cell.configure(with: item, at: indexPath, and: collection)
+        cell.apply(initial)
+        cell.prepareForReuse()
+        collection.frame.size.width = 320
+        cell.configure(with: item, at: indexPath, and: collection)
+        XCTAssertNil(cell.imagesView.views.first?.representedThumbnailRequest)
+        cell.prepareForReuse()
+        collection.frame.size.width = 390
+        item.kind = .attributedText(NSAttributedString(string: ""))
+        cell.configure(with: item, at: indexPath, and: collection)
+        XCTAssertNil(cell.imagesView.views.first?.representedThumbnailRequest)
+        let updated = attributes(for: item, width: 390)
+        cell.apply(updated)
+        XCTAssertEqual(cell.imagesView.views.first?.frame, updated.mediaGrid.frames.first)
+        XCTAssertTrue(try XCTUnwrap(cell.imagesView.views.first).fitsWholeImage)
+    }
+
+    func testForwardedAlbumRestoresBothTilesAfterReuseWithoutAnotherApply() throws {
+        var item = message(primary: "quoted-album", image: false)
+        let image = screenshot().images[0]
+        let video = VideoAttachment(primary: "clip", url: nil, size: image.size, duration: 1, downloaded: false)
+        item.forwards = [MessageAttachment(primary: "quote", author: "A", jid: item.jid, outgoing: false,
+            textMessage: nil, images: [image], videos: [video], files: [], audios: [],
+            timeMarker: NSAttributedString(string: "12:00"), subforwards: [])]
+        let source = ChatViewController()
+        defer { withExtendedLifetime(source) {} }
+        let collection = try collectionWithReadyLayouts([item], source: source)
+        let initial = attributes(for: item, width: 390)
+        let cell = TextMessageCell(frame: initial.frame)
+        cell.configure(with: item, at: indexPath, and: collection)
+        cell.apply(initial)
+        cell.prepareForReuse()
+        cell.configure(with: item, at: indexPath, and: collection)
+        let quote = try XCTUnwrap(cell.forwardsContainer.inlineViews.first)
+        let expected = try XCTUnwrap(initial.forwardsInlineViewSize.first?.mediaGrid)
+        XCTAssertEqual(quote.imagesView.views.first?.frame, expected.frames.first)
+        XCTAssertEqual(quote.videosView.views.first?.frame, expected.frames.last)
+        XCTAssertFalse(quote.mediaView.frame.isEmpty)
+    }
+
+    func testTemporaryLayoutWhileScrollingCannotEraseMediaOrBlockRemoval() throws {
+        var item = screenshot()
+        let layout = attributes(for: item, width: 390)
+        let cell = TextMessageCell(frame: layout.frame)
+        cell.configureForAppearancePreview(with: item)
+        cell.apply(layout)
+        let tile = try XCTUnwrap(cell.imagesView.views.first)
+        let frame = cell.mediaView.frame
+        let bubble = cell.messageContainerView.frame
+        let thumbnail = UIImage()
+        tile.showThumbnail(.init(image: thumbnail, pixelSize: .init(width: 1170, height: 2532), source: .loader))
+
+        cell.cancelOffscreenWork()
+        let temporary = MessagesCollectionViewLayoutAttributes(forCellWith: indexPath)
+        ChatMessageLayout.fallback(for: item, width: 390).apply(to: temporary)
+        cell.apply(temporary)
+        cell.resumeOnscreenWork()
+        XCTAssertEqual(cell.messageContainerView.frame, bubble)
+        XCTAssertEqual(cell.mediaView.frame, frame)
+        XCTAssertEqual(tile.frame, layout.mediaGrid.frames.first)
+        XCTAssertTrue(tile.image === thumbnail)
+
+        item.images = []
+        cell.apply(attributes(for: item, width: 390))
+        cell.configureForAppearancePreview(with: item)
+        XCTAssertTrue(cell.imagesView.views.isEmpty)
+        XCTAssertTrue(cell.mediaView.frame.isEmpty)
+    }
+
+    func testScrollRoundTripWithOneReusablePhotoCell() throws {
+        let source = ChatViewController()
+        let renderer = MessagesViewController()
+        defer { withExtendedLifetime((source, renderer)) {} }
+        let item = screenshot()
+        let expected = attributes(for: item, width: 390).mediaGrid
+        let rows = (0..<60).map { index in
+            var row = message(primary: "system-\(index)", image: false)
+            row.kind = .system(NSAttributedString(string: "System message"))
+            return row
+        }
+        let collection = try collectionWithReadyLayouts([item] + rows, source: source)
+        collection.dataSource = renderer
+        collection.delegate = renderer
+        collection.isPrefetchingEnabled = false
+        collection.reloadData()
+        collection.layoutIfNeeded()
+        for _ in 0..<3 {
+            let end = collection.contentSize.height - collection.bounds.height
+            collection.setContentOffset(CGPoint(x: 0, y: end), animated: false)
+            collection.layoutIfNeeded()
+            XCTAssertFalse(collection.indexPathsForVisibleItems.contains(indexPath))
+            collection.setContentOffset(.zero, animated: false)
+            collection.layoutIfNeeded()
+            let cell = try XCTUnwrap(collection.cellForItem(at: indexPath) as? TextMessageCell)
+            XCTAssertEqual(cell.mediaView.frame.size, expected.size)
+            XCTAssertEqual(cell.imagesView.views.first?.representedThumbnailRequest?.displaySize.cgSize, expected.size)
+        }
+    }
+
+    func testPhotoAndMixedAlbumReturnAfterRepeatedCollectionScrolling() throws {
+        let source = ChatViewController()
+        let renderer = MessagesViewController()
+        var album = message(primary: "album", image: true)
+        album.videos = [VideoAttachment(primary: "video", url: nil, size: CGSize(width: 720, height: 1280),
+                                         duration: 1, downloaded: false)]
+        let items = [screenshot(), album] + (0..<40).map { message(primary: "row-\($0)", image: false) }
+        let collection = try collectionWithReadyLayouts(items, source: source)
+        collection.dataSource = renderer
+        collection.delegate = renderer
+        collection.isPrefetchingEnabled = false
+        collection.reloadData()
+        collection.layoutIfNeeded()
+        let end = collection.contentSize.height - collection.bounds.height
+        XCTAssertGreaterThan(end, collection.bounds.height)
+        for _ in 0..<3 {
+            collection.setContentOffset(CGPoint(x: 0, y: end), animated: false)
+            collection.layoutIfNeeded()
+            XCTAssertFalse(collection.indexPathsForVisibleItems.contains(indexPath))
+            collection.setContentOffset(.zero, animated: false)
+            collection.layoutIfNeeded()
+            for section in 0...1 {
+                let path = IndexPath(item: 0, section: section)
+                let cell = try XCTUnwrap(collection.cellForItem(at: path) as? TextMessageCell)
+                let grid = attributes(for: items[section], width: 390).mediaGrid
+                XCTAssertEqual(cell.messagePrimary, items[section].primary)
+                XCTAssertEqual(cell.mediaView.frame.size, grid.size)
+                XCTAssertEqual(cell.imagesView.views.first?.frame, grid.frames.first)
+                if section == 1 {
+                    let video = try XCTUnwrap(cell.videosView.views.first)
+                    let frame = try XCTUnwrap(grid.frames.last)
+                    XCTAssertEqual(video.frame.size, frame.size)
+                    XCTAssertEqual(video.frame.minX, frame.minX, accuracy: 0.001)
+                    XCTAssertEqual(video.frame.minY, frame.minY, accuracy: 0.001)
+                }
+            }
+        }
+        withExtendedLifetime((source, renderer)) {}
+    }
+
+    private func screenshot() -> ChatViewController.Datasource {
+        var item = message(primary: "scroll-photo", image: true)
+        item.images[0].url = URL(fileURLWithPath: "/scroll-photo.jpg")
+        item.images[0].size = CGSize(width: 1170, height: 2532)
+        return item
+    }
+
+    private func collectionWithReadyLayouts(_ items: [ChatViewController.Datasource], source: ChatViewController) throws -> MessagesCollectionView {
+        let collection = MessagesCollectionView()
+        collection.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        source.owner = "media-layout-owner@example.test"
+        source.jid = "media-layout-peer@example.test"
+        source.datasource = items
+        collection.messagesDataSource = source
+        collection.messagesLayoutDelegate = source
+        let flow = try XCTUnwrap(collection.collectionViewLayout as? MessagesCollectionViewFlowLayout)
+        let context = ChatMessageLayoutContext(width: 390, contentSizeCategory: UIContentSizeCategory.large.rawValue,
+            localeIdentifier: "en_US", interfaceStyleRawValue: UIUserInterfaceStyle.light.rawValue,
+            messageStyle: "bubble", cornerRadius: "16", avatarMode: "bottom")
+        flow.cache.install(ChatMessageLayoutPrewarmer.prewarm(items: items, context: context,
+                                                            reuse: .empty, capacity: flow.cache.capacity))
+        return collection
+    }
+
     func testCaptionedScreenshotFillsBubbleAndRestoresFitWhenCaptionIsRemoved() throws {
         let screen = CGSize(width: 1170, height: 2532)
         var item = message(primary: "screen", image: true)

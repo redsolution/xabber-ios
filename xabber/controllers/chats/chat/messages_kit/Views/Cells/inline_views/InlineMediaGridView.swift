@@ -12,6 +12,17 @@ final class InlineMediaGridView: ModernContainerView {
     private weak var delegate: MessageCellDelegate?
     private var overflowButton: UIButton?
 
+    var hasItems: Bool { !items.isEmpty }
+    var needsGeometry: Bool {
+        hasItems && (bounds.isEmpty || grid.frames.count != min(items.count, ChatMediaGridLayoutCalculator.visibleLimit))
+    }
+
+    func matches(_ layout: ChatMediaGridLayout, hasCaption: Bool) -> Bool {
+        guard hasItems else { return layout.frames.isEmpty }
+        let sizes = items.prefix(ChatMediaGridLayoutCalculator.visibleLimit).map(\.size)
+        return layout.matches(sizes: sizes, maxWidth: nil, hasCaption: hasCaption)
+    }
+
     var overflowCount: Int { max(0, items.count - ChatMediaGridLayoutCalculator.visibleLimit) }
 
     override init(frame: CGRect) {

@@ -564,9 +564,7 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         }
         // Pair bubble and attachment geometry with their content. UIKit can
         // deliver a replacement row's layout before reconfiguring this cell.
-        guard messagePrimary.isEmpty ||
-                (attributes.messagePrimary == messagePrimary &&
-                 attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount) else {
+        guard messagePrimary.isEmpty || matchesBoundContent(attributes) else {
             pendingLayoutAttributes = attributes.copy() as? MessagesCollectionViewLayoutAttributes
             return
         }
@@ -883,7 +881,8 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         representedAvatarIdentity = nil
         avatarNeedsResume = false
         messagePrimary = ""
-        appliedLayoutPrimary = nil
+        // Keep only the identity of the last layout. Rebinding the same row can
+        // require restoring its frames from the current collection snapshot.
         pendingLayoutAttributes = nil
         avatarView.image = nil
         avatarView.isHidden = true
@@ -1035,6 +1034,28 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
             chatKind: (messagesCollectionView.messagesDataSource as? ChatViewController).map { DataStorageChatKind(conversationType: $0.conversationType) } ?? .privateChat
         )
         applyPendingLayout()
+        restoreMediaLayoutIfNeeded(for: message, at: indexPath, in: messagesCollectionView)
+    }
+
+    /// Reuse removes the old tiles and their frames. UIKit can rebind the same row
+    /// without calling apply again when its layout attributes have not changed.
+    private func restoreMediaLayoutIfNeeded(for message: MessageType, at indexPath: IndexPath,
+                                           in collection: MessagesCollectionView) {
+        guard appliedLayoutPrimary == message.primary,
+              mediaView.needsGeometry || forwardsContainer.inlineViews.contains(where: { $0.mediaView.needsGeometry }),
+              let flow = collection.collectionViewLayout as? MessagesCollectionViewFlowLayout,
+              let layout = flow.cache.layout(forPrimary: message.primary),
+              abs(layout.cellSize.width - flow.itemWidth) < 0.01,
+              layout.forwardsInlineViewSize.count == message.forwards.count,
+              forwardsContainer.inlineViews.count == message.forwards.count,
+              mediaView.matches(layout.mediaGrid, hasCaption: message.hasMediaCaption) else { return }
+        for (index, view) in forwardsContainer.inlineViews.enumerated() {
+            let hasCaption = (message.forwards[index].textMessage?.length ?? 0) > 0
+            guard view.mediaView.matches(layout.forwardsInlineViewSize[index].mediaGrid, hasCaption: hasCaption) else { return }
+        }
+        let attributes = MessagesCollectionViewLayoutAttributes(forCellWith: indexPath)
+        flow.previewLayout(layout, for: message).apply(to: attributes)
+        apply(attributes)
     }
 
     private func bindMessagePrimary(_ primary: String) {
@@ -1051,10 +1072,16 @@ public class TextMessageCell: MessageContentCell, ChatOffscreenWorkManaging {
         }
     }
 
+    private func matchesBoundContent(_ attributes: MessagesCollectionViewLayoutAttributes) -> Bool {
+        guard attributes.messagePrimary == messagePrimary,
+              attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount else { return false }
+        // A temporary cache miss has no media block. Keep the existing frames
+        // until a matching layout arrives or the content actually loses its media.
+        return !mediaView.hasItems || attributes.imagesInlineViewSize != .zero || attributes.videosInlineViewSize != .zero
+    }
+
     private func applyPendingLayout() {
-        guard let attributes = pendingLayoutAttributes,
-              attributes.messagePrimary == messagePrimary,
-              attributes.forwardsInlineViewSize.count == forwardsContainer.representedMessageCount else { return }
+        guard let attributes = pendingLayoutAttributes, matchesBoundContent(attributes) else { return }
         apply(attributes)
     }
 
